@@ -345,6 +345,39 @@ MCP 客户端三条路共用同一套连接规则：`${pluginRoot}` / `${setting
   （没开 Web）时才用本进程自己的插件宿主拉起插件。
 - Runtime 任务显式限定了 MCP 服务白名单时不带插件工具。
 
+- Runtime 任务显式限定了 MCP 服务白名单时不带插件工具。
+
+### 插件声明工具注入内置工具集
+
+插件还能往**内置工具集**里加自己的工具调用：在清单 `contributes.tools` 里声明
+`contributes.tools`（名字、描述、参数 Schema、落地的 MCP 服务），宿主审批并启用后，
+声明出的工具会以 `plugin__<插件ID>__<声明名>` 的名字**直接进每回合的内置工具表**——
+模型像调 `read_file` 一样调它，不用先把回调 `list_mcp_tools` 查目录。
+
+```jsonc
+// 示例见 examples/plugin-declared-tools
+"contributes": {
+  "tools": [{
+    "name": "greet",                 // 对外声明名 → plugin__插件ID__greet
+    "description": "…",
+    "inputSchema": {"type":"object","properties":{…}},
+    "server": "tools",               // 必须是 dependencies.mcpServers 之一
+    "tool": "greet"                  // 该服务上的原始工具名；缺省用 name
+  }]
+}
+```
+
+- **要声明才注册。** 没声明的不进表；`server` 必须落在 `dependencies.mcpServers`，
+  否则引用悬空拒装。
+- **命名空间隔离。** 每个工具都带插件前缀，两个插件不互相抢名，也不能覆盖、改名或撤
+  内置工具。「工具集的修改开放给插件」是「插件能加自己声明的工具」，不是改内置定义。
+- **启用才可见。** 定义与调用都按「现读注册表」过滤：停用或卸载后立刻从工具表消失；
+  调用时也重新验启用与审批。`process.execute` + `dependencies.mcpServers` 之外不暴露。
+- **调用落在插件自己的 MCP 服务。** 与目录那套 `mcp__…` 元工具共用同一条
+  `PluginChatTools::request`（网关优先→本进程宿主回退）；边柬只是一个额外入口，
+  不是一套新的工具协议。
+- 只读会话与子 Agent 不带这些工具（与 `call_mcp_tool` 同一收口）。
+
 ### 插件 MCP 网关
 
 契约见 [decisions/2026-09-26-plugin-mcp-gateway.md](decisions/2026-09-26-plugin-mcp-gateway.md)。
@@ -390,7 +423,7 @@ claude mcp add --transport http video-studio \
 | 选文件 | 插件自己弹原生框 | 宿主接管：浏览器选 + 上传（见上） |
 | `defaultPinned` | `bundled` 来源可占住入口，用户不能取消 | 只影响排序建议。rs 没有 bundled 来源，插件一律来自共享目录 |
 | MCP 工具执行确认 | 非 bundled 来源每次执行都要用户点头 | 页面命令不逐条确认，边界由启用前的权限审批把住；聊天里调插件工具走与配置 MCP 工具同一套审批（`mcp:<工具名>`，可 Always Allow） |
-| 聊天里的插件工具 | 一等工具，参数是 `arguments_json` 字符串，直接进每回合工具表 | 进 `list_mcp_tools` / `call_mcp_tool` 两个元工具（与配置的 MCP 工具一致），schema 按需搜索，不随每回合进上下文 |
+| 聊天里的插件工具 | 一等工具，参数是 `arguments_json` 字符串，直接进每回合工具表 | 目录那套（`mcp__…`）进 `list_mcp_tools` / `call_mcp_tool` 两个元工具。另提供 `contributes.tools` 声明工具，声明后直接进每回合工具表（`plugin__插件ID__声明名`） |
 | 插件 MCP 网关 | App 进程内，随 App 常驻 | `willdeep web` 进程内；没开 Web 就没有网关 |
 | 网关 stdio 中转的错误 | 一律包成 -32603 | 插件回的 JSON-RPC 错误对象原样带回；宿主侧失败才 -32603 |
 | 反向请求 | `willdeep/images/generate`、`willdeep/ai/complete`、`willdeep/roundtable/run` | 同（均不含 `willdeep/audio/synthesize`）；圆桌一次性返回并保存报告，`ai/complete` 带 `videoPaths` 报 `videosUnsupported` |

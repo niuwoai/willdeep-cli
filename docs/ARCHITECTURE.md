@@ -1,6 +1,6 @@
 # CLI Harness 架构
 
-> 最后更新：2026-11-30 | 当前版本：v0.167.0-rc3
+> 最后更新：2026-11-30 | 当前版本：v0.168.0-rc1
 
 正式版标签的 GitHub Release 额外附带 Windows x64 NSIS 安装包和 Linux amd64 DEB。发布步骤等这两份完成，失败或取消会挡住发布。rc 标签跳过它们时仍发布 CLI，Windows 测试也仍不在 CI 矩阵里。桌面壳通过 Web 适配器 stdout 上的 JSON 行接收系统通知，再用系统通知发出。每个 TUI 进程在 `$WILLDEEP_HOME/runtime/tui-presence/<pid>` 持有一把共享锁并写入当前会话；macOS 和 Linux 上桌面端看到同一会话有活着的 TUI 就不再发，Windows 不看这份记录。
 
