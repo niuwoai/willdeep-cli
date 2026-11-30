@@ -1,9 +1,9 @@
-// 一级入口栏。获准固定的插件排在定时任务下方，配置与其余插件按需展开。
+// 一级入口栏。获准固定的插件排在对话下方，设置与其余插件按需展开。
 // 所有选中状态沿用宿主灰度，不使用插件自己的品牌色。
 
 import { Box, Flex, Portal, Text } from "@chakra-ui/react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { FlaskConical, Globe, Library, Plug, Settings2, Terminal, Users, Waypoints } from "lucide-react";
+import { Clock, FlaskConical, Globe, Library, Plug, Settings2, Terminal, Users, Waypoints } from "lucide-react";
 import brandIcon from "./assets/willdeep-app-icon.png";
 
 import type { Messages } from "./i18n";
@@ -39,7 +39,7 @@ export function PluginRail({ entries, selection, messages, schedulesLabel, agent
   const menuEntries = entries.filter(({ destination }) => !pinnedIds.has(destination.qualified_id));
   const activeId = selection.kind === "plugin" ? selection.qualifiedId : null;
   const configurationActive = selection.kind === "configuration" || selection.kind === "intake" || selection.kind === "mcp" || selection.kind === "mcp-servers" || selection.kind === "cli"
-    || selection.kind === "agents" || selection.kind === "agent-experiments";
+    || selection.kind === "agents" || selection.kind === "agent-experiments" || selection.kind === "schedules" || selection.kind === "federation";
   const pluginsActive = selection.kind === "center" || (selection.kind === "plugin" && !pinnedIds.has(selection.qualifiedId));
 
   const closeMenus = useCallback(() => setOpenMenu(null), []);
@@ -113,8 +113,6 @@ export function PluginRail({ entries, selection, messages, schedulesLabel, agent
           selection.kind === "conversation",
           () => onSelect({ kind: "conversation" })
         )}
-        {button("schedules", schedulesLabel, <SfIcon name="sf:clock" size={20} />, selection.kind === "schedules", () => onSelect({ kind: "schedules" }))}
-        {button("federation", messages.federationEntry, <Waypoints size={20} />, selection.kind === "federation", () => onSelect({ kind: "federation" }))}
         {pinned.map(({ plugin, destination }) => button(
           destination.qualified_id,
           destination.title,
@@ -148,6 +146,8 @@ export function PluginRail({ entries, selection, messages, schedulesLabel, agent
           <Box id="rail-configuration-menu" ref={configurationMenuRef} className="rail-configuration-menu" role="group" aria-label={messages.configEntry}>
             <Text className="rail-configuration-heading">{messages.configEntry}</Text>
             {menuItem("configuration-page", messages.configTitle, <Settings2 size={16} />, selection.kind === "configuration", () => onSelect({ kind: "configuration" }))}
+            {menuItem("schedules", schedulesLabel, <Clock size={16} />, selection.kind === "schedules", () => onSelect({ kind: "schedules" }))}
+            {menuItem("federation", messages.federationEntry, <Waypoints size={16} />, selection.kind === "federation", () => onSelect({ kind: "federation" }))}
             {menuItem("intake", messages.intakeEntry, <Globe size={16} />, selection.kind === "intake", () => onSelect({ kind: "intake" }))}
             {menuItem("mcp", messages.mcpAccess, <Plug size={16} />, selection.kind === "mcp", () => onSelect({ kind: "mcp" }))}
             {menuItem("mcp-servers", messages.mcpServersEntry, <Waypoints size={16} />, selection.kind === "mcp-servers", () => onSelect({ kind: "mcp-servers" }))}

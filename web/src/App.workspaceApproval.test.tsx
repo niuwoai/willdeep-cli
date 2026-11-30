@@ -653,17 +653,13 @@ it("keeps a goal set while a chat request is awaiting its submitted event", asyn
   expect(screen.getByRole("button", { name: t.stop })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("checkbox", { name: t.goalMode }));
-  const editor = screen.getByRole("textbox", { name: t.goalMode });
-  fireEvent.focus(editor);
-  fireEvent.change(editor, { target: { value: "持续检查测试" } });
-  fireEvent.blur(editor);
-  expect(screen.getByText("持续检查测试")).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: t.goalMode })).toBeNull();
+  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true });
 
   const event = { session_id: restored.id, turn_id: "goal-turn" };
   finishChat(new Response(`data: ${JSON.stringify({ ...event, type: "submitted" })}\n\ndata: ${JSON.stringify({ ...event, type: "completed", text: "本轮完成" })}\n\n`));
   await screen.findByRole("button", { name: t.send });
-  expect(screen.getByText("持续检查测试")).toBeTruthy();
-  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toEqual({ text: "持续检查测试", enabled: true });
+  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true });
 });
 
 it.each([false, true])("ordinary Enter durably queues a running session (randomUUID missing: %s)", async (missingUUID) => {

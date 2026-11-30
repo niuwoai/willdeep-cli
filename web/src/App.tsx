@@ -56,7 +56,7 @@ import chatScrollRocket from "./assets/chat-scroll-rocket.png";
 import { SfIcon } from "./sfSymbols";
 import { replayToolState } from "./replayTools";
 import { enqueueButtonState, queueText, runningInputFeedback } from "./queueMessages";
-import { FolderGit2, ListPlus, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis } from "lucide-react";
+import { FolderGit2, ListPlus, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, SquarePen } from "lucide-react";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
@@ -334,6 +334,11 @@ export function App() {
   const displayRevisionRef = useRef("");
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   const [sessionSearch, setSessionSearch] = useState("");
+  // 搜索弹窗与侧栏输入框共用同一个查询，所以侧栏里打的字在弹窗里还在。
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchSelection, setSearchSelection] = useState(0);
+  // 新会话先开一张空白聊天，项目在聊天区中间选，而不是先在侧栏里点项目。
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
   const [skillSearch, setSkillSearch] = useState("");
   const [version, setVersion] = useState("");
@@ -412,11 +417,14 @@ export function App() {
   const [goal, setGoal] = useState("");
   const [goalEnabled, setGoalEnabled] = useState(false);
   const pendingGoalPreference = useRef<GoalPreference | null>(null);
+  // 目标开关在一轮进行中也会被点。那时 sessionId 这个 state 可能还没跟上
+  // sessionIdRef，用 state 判断会把已有会话的目标误存成待建会话的草稿。
   function updateGoalPreference(text: string, enabled: boolean) {
     const preference = { text, enabled };
     setGoal(text);
     setGoalEnabled(enabled);
-    if (sessionId) localStorage.setItem(`${goalPreferencePrefix}${sessionId}`, JSON.stringify(preference));
+    const currentSession = sessionIdRef.current;
+    if (currentSession) localStorage.setItem(`${goalPreferencePrefix}${currentSession}`, JSON.stringify(preference));
     else pendingGoalPreference.current = preference;
   }
   const [composerCursor, setComposerCursor] = useState(0);
@@ -748,17 +756,6 @@ export function App() {
     }
   }, [runPluginCommand, setChatSelection, refreshPluginViews]);
 
-  useEffect(() => {
-    if (!paletteEntries.length) return;
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setShowPalette((current) => !current);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [paletteEntries.length]);
 
   const popupEntries = popup?.entries.filter((entry) => plugins.some((plugin) =>
     plugin.id === entry.pluginId && isPluginRunnable(plugin) && plugin.commands.some((command) => command.id === entry.commandId),
@@ -879,6 +876,12 @@ export function App() {
   const [showArchived, setShowArchived] = useState(false);
   const sessionQuery = sessionSearch.trim().toLowerCase();
   const searching = sessionQuery.length > 0;
+  const searchInput = useRef<HTMLInputElement>(null);
+  // 弹窗里的结果跨所有项目，最多 50 条。侧栏搜索仍按项目分组，不受这个上限影响。
+  const searchResults = () => sessions
+    .filter((item) => !item.archived && matchesSessionQuery(item, sessionQuery))
+    .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at)
+    .slice(0, 50);
   // 搜索跨所有项目。不搜索时每个项目只露已加载的那几条，置顶的排在前面。
   const projectSessions = useMemo(() => {
     const grouped = new Map<string, Session[]>();
@@ -973,10 +976,13 @@ export function App() {
     conciseLineRef.current = null;
     sessionIdRef.current = detail.id;
     setSessionId(detail.id);
-    pendingGoalPreference.current = null;
-    const goalPreference = savedGoalPreference(detail.id);
-    setGoal(goalPreference.text);
-    setGoalEnabled(goalPreference.enabled);
+    // 请求还没被服务端收下时，用户刚改的目标只活在 state 里。
+    // 这时用详情刷新覆盖，会把还没落进 localStorage 的目标冲掉。
+    if (!pendingGoalPreference.current) {
+      const goalPreference = savedGoalPreference(detail.id);
+      setGoal(goalPreference.text);
+      setGoalEnabled(goalPreference.enabled);
+    }
     // 换会话才重置窗口；同一个会话的轮询刷新不能把用户展开的历史收回去。
     if (chatSessionRef.current !== detail.id) {
       chatSessionRef.current = detail.id;
@@ -1509,13 +1515,59 @@ export function App() {
   }
 
   function startProjectSession(project: Workspace) {
+    setProjectPickerOpen(false);
     const enter = () => requestWorkspaceEntry(project, { fresh: true });
     if (isDesktop) navigateInDesktop(enter);
     else enter();
   }
 
-  const desktopActionHandlers = useRef({ addWorkspace, startProjectSession });
-  desktopActionHandlers.current = { addWorkspace, startProjectSession };
+  // 新会话先到对话页，再让人在聊天区中间选项目。只有一个项目时没有可选项，直接开。
+  function beginNewSession() {
+    setRail({ kind: "conversation" });
+    setMobileSessionsOpen(false);
+    if (workspaces.length <= 1) {
+      const only = workspaces.find((item) => item.path === workspaceRef.current) ?? workspaces[0];
+      if (only) startProjectSession(only);
+      else if (isDesktop) pickDesktopWorkspace();
+      return;
+    }
+    setProjectPickerOpen(true);
+  }
+
+  // ⌘K 始终打开会话搜索。有插件命令时再在搜索弹窗里给一处入口去命令面板，
+  // 不再让同一个快捷键在两种弹窗之间摇摆。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setShowPalette(false);
+        setSearchOpen((current) => !current);
+      } else if (modifier && event.key.toLowerCase() === "n" && !event.shiftKey && !event.altKey) {
+        // 浏览器拦不住 Ctrl+N，但 Web 上按钮与 ⌘N 走同一条路；桌面壳的菜单也走这里。
+        event.preventDefault();
+        beginNewSession();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [workspaces]);
+
+  function openSearchedSession(item: Session) {
+    setSearchOpen(false);
+    setSessionSearch("");
+    setMobileSessionsOpen(false);
+    const project = workspaces.find((candidate) => candidate.path === item.workspace);
+    if (project && project.path !== workspaceRef.current) {
+      requestWorkspaceEntry(project, { session: { id: item.id, turnId: item.active_turn_id } });
+      return;
+    }
+    if (isDesktop && busy) openRelatedSession(item.id, item.active_turn_id);
+    else void loadSession(item.id, item.active_turn_id);
+  }
+
+  const desktopActionHandlers = useRef({ addWorkspace, beginNewSession });
+  desktopActionHandlers.current = { addWorkspace, beginNewSession };
   useEffect(() => {
     if (!isDesktop) return;
     const openFolder = (event: Event) => {
@@ -1523,11 +1575,7 @@ export function App() {
         void desktopActionHandlers.current.addWorkspace(event.detail);
       }
     };
-    const newSession = () => {
-      const current = workspaces.find((item) => item.path === workspaceRef.current);
-      if (current) desktopActionHandlers.current.startProjectSession(current);
-      else pickDesktopWorkspace();
-    };
+    const newSession = () => desktopActionHandlers.current.beginNewSession();
     const toggleChanges = () => setChangesOpen((open) => !open);
     window.addEventListener("willdeep-desktop-workspace", openFolder);
     window.addEventListener("willdeep-desktop-new-session", newSession);
@@ -2055,6 +2103,16 @@ export function App() {
       </Flex>
       {/* 项目是一棵树，不再用下拉框切换。加号贴在树的右上角。 */}
       <Flex gap="1" align="center" justify="flex-end">
+        <button type="button" className="session-quick" title={t.newSessionShortcut} aria-label={t.newSessionButton} disabled={busy && !isDesktop} onClick={beginNewSession}>
+          <SquarePen size={15} aria-hidden="true" />
+          <span>{t.newSessionButton}</span>
+          <kbd>⌘N</kbd>
+        </button>
+        <button type="button" className="session-quick" title={t.searchShortcut} aria-label={t.searchDialogTitle} onClick={() => setSearchOpen(true)}>
+          <Search size={15} aria-hidden="true" />
+          <span>{t.searchDialogTitle}</span>
+          <kbd>⌘K</kbd>
+        </button>
         <button type="button" className={`workspace-add${addingWorkspace ? " active" : ""}`} title={addingWorkspace ? t.cancel : t.addWorkspace} aria-label={addingWorkspace ? t.cancel : t.addWorkspace} aria-expanded={isDesktop ? undefined : addingWorkspace} onClick={() => { if (isDesktop) pickDesktopWorkspace(); else setAddingWorkspace((current) => !current); setWorkspaceError(""); }}>
           <SfIcon name={addingWorkspace ? "sf:x.mark" : "sf:plus.circle"} size={15} />
         </button>
@@ -2124,6 +2182,43 @@ export function App() {
       {/* closeOnInteractOutside 必须显式写：zag 对 role="alertdialog" 默认关掉外部点击，
           于是这个框只认 Esc，点旁边的输入框什么也不发生。删除仍要点「删除」才发生，
           点外面等同取消，没有误删风险。 */}
+      <Dialog.Root open={searchOpen} initialFocusEl={() => searchInput.current} onOpenChange={({ open }) => setSearchOpen(open)}>
+        <Portal>
+          <Dialog.Backdrop bg="var(--shadow)" />
+          <Dialog.Positioner alignItems="flex-start" pt="12vh">
+            <Dialog.Content className="session-search-dialog" bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="640px" w="92vw">
+              <Dialog.Header pb="2">
+                <Dialog.Title fontSize="md">{t.searchDialogTitle}</Dialog.Title>
+                <Dialog.Description fontSize="xs" color="var(--text-dim)">{t.searchDialogHint}</Dialog.Description>
+              </Dialog.Header>
+              <Dialog.Body>
+                <div className="session-search"><Search size={15} /><Input ref={searchInput} size="sm" value={sessionSearch} placeholder={t.searchSessions} aria-label={t.searchSessions} color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} bg="var(--bg-page)" borderColor="var(--border)"
+                  onChange={(event) => { setSessionSearch(event.target.value); setSearchSelection(0); }}
+                  onKeyDown={(event) => {
+                    const results = searchResults();
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                      event.preventDefault();
+                      if (!results.length) return;
+                      setSearchSelection((current) => (current + (event.key === "ArrowDown" ? 1 : -1) + results.length) % results.length);
+                    } else if (event.key === "Enter") {
+                      event.preventDefault();
+                      const chosen = results[searchSelection];
+                      if (chosen) openSearchedSession(chosen);
+                    }
+                  }} /></div>
+                <div className="session-search-results" role="listbox" aria-label={t.searchDialogTitle}>
+                  {searchResults().length === 0 && <Text color="var(--text-faint)" fontSize="sm" py="3">{searching ? t.noSessionMatch : t.noSessions}</Text>}
+                  {searchResults().map((item, index) => <button key={item.id} type="button" role="option" aria-selected={index === searchSelection} className={`session-search-result${index === searchSelection ? " selected" : ""}`} onMouseEnter={() => setSearchSelection(index)} onClick={() => openSearchedSession(item)}>
+                    <span className="session-search-title">{item.preview || item.title}</span>
+                    <span className="session-search-project">{workspaces.find((project) => project.path === item.workspace)?.name ?? item.workspace}</span>
+                  </button>)}
+                </div>
+                {paletteEntries.length > 0 && <button type="button" className="session-search-commands" onClick={() => { setSearchOpen(false); setShowPalette(true); }}>{t.commands}</button>}
+              </Dialog.Body>
+            </Dialog.Content>
+          </Dialog.Positioner>
+        </Portal>
+      </Dialog.Root>
       <Dialog.Root role="alertdialog" closeOnEscape={!deletePending} closeOnInteractOutside={!deletePending} open={deleteTarget !== null} onOpenChange={(details) => { if (!details.open && !deletePending) setDeleteTarget(null); }}>
         <Portal>
           <Dialog.Backdrop bg="var(--shadow)" />
@@ -2229,6 +2324,13 @@ export function App() {
       <Box ref={chatViewportRef} className="chat-viewport" role="region" aria-label={t.chatTranscript} tabIndex={chat.length ? 0 : undefined}
         flex="1" minH="0" overflowY="auto" pb="10" onScroll={handleChatScroll}>
         {!chat.length && <Box className="chat-welcome" py="24"><span className="welcome-icon"><MessageSquare size={25} /></span><Heading size="2xl" mb="4">{t.welcomeTitle}</Heading><Text color="var(--text-dim)">{t.welcomeBody}</Text>
+          {projectPickerOpen && <div className="project-picker" role="listbox" aria-label={t.workspace}>
+            {workspaces.map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
+              <FolderGit2 size={15} aria-hidden="true" />
+              <span className="project-picker-name">{project.name}</span>
+              <span className="project-picker-path">{project.path}</span>
+            </button>)}
+          </div>}
           {isDesktop && !workspace && <Button mt="5" variant="outline" onClick={pickDesktopWorkspace}><FolderGit2 size={15} />{t.addWorkspace}</Button>}
         </Box>}
         <div ref={chatContentRef}>
@@ -2288,6 +2390,7 @@ export function App() {
       <RuntimeQueue key={sessionId ?? "new"} sessionId={sessionId || null} language={language} />
       {selectionNotice && <Text className="selection-notice" role="status">{selectionNotice}</Text>}
       {submissionNotice?.sessionId === sessionId && <Text className="selection-notice" role="status">{submissionNotice.text}</Text>}
+      <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} onChange={updateGoalPreference} />
       <Box className="composer-shell">
         {references.query && <ComposerReferences entries={references.entries} selected={references.selected} loading={references.loading} messages={t} choose={chooseReference} />}
         {busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking) && <Flex className="thinking-strip"><Box className="thinking-pulse" /><Text title={activity}>{activity || t.thinking}</Text></Flex>}
@@ -2356,7 +2459,6 @@ export function App() {
           <ReasoningPicker key={`reasoning-${sessionId || "draft"}`} sessionId={sessionId || null} language={language} current={sessionId ? sessionReasoningLevel : null} currentProviderId={sessionId ? sessionModelProviderId : draftModel?.providerId ?? null} onChanged={setSessionReasoningLevel} onApplied={showSelectionNotice} />
           <PermissionsPanel key={`permissions-${sessionId || "draft"}`} sessionId={sessionId || null} language={language} messages={t} override={approvalMode} workspaceAccess={workspacePolicy} open={permissionsOpen} onOpenChange={(open) => { setPermissionsOpen(open); if (open && sessionId) void refreshApprovalMode(sessionId); }} onSaved={setApprovalMode} onApplied={showSelectionNotice} />
         </div>
-        <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} onChange={updateGoalPreference} />
       </div>
       <QuickSettings messages={t} language={language} onLanguageChange={setLanguage} theme={theme} onThemeChange={setTheme} />
     </Container>
