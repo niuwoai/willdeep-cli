@@ -363,6 +363,82 @@ pub struct PluginCommand {
     pub handler: CommandHandler,
 }
 
+/// 插件声明要注入内置工具集的一个工具（`contributes.tools`）。
+///
+/// 声明里是给模型看的静态描述；真正干活落在插件自己的 MCP 服务
+/// `dependencies.mcpServers` 上（`server` + `tool`），与本文件的
+/// `CommandHandler::McpTool` 同一套路由语义。宿主只注册这里声明的工具，
+/// 没声明的不能注册——工具集向插件开放的是「加自己声明的东西」，不是改内置定义。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredTool {
+    /// 对外声明名；暴露给模型的完整名是 `plugin__<插件ID>__<声明名>`。
+    pub name: String,
+    /// 给模型看的静态描述。
+    pub description: String,
+    /// 参数 JSON Schema（对象）。缺省空对象 `{"type":"object"}`。
+    pub input_schema: serde_json::Value,
+    /// 落「工具调用」的 MCP server（必须是 `dependencies.mcpServers` 之一）。
+    pub server: String,
+    /// 该 server 上的原始工具名；省略时用 `name`。
+    pub tool: String,
+}
+
+fn empty_object_schema() -> serde_json::Value {
+    serde_json::json!({"type": "object"})
+}
+
+/// 解析一项 `contributes.tools` 声明。`server` 必须落在 `known_servers`
+/// （`dependencies.mcpServers`）里；认不出的字段降级进 `unsupported` 照装。
+fn parse_declared_tool(
+    value: &Value,
+    unsupported: &mut UnsupportedItems,
+    known_servers: &[String],
+) -> Result<DeclaredTool, ManifestError> {
+    let object = object_of(value, "tool")?;
+    note_unknown(
+        object,
+        &["name", "description", "inputSchema", "server", "tool"],
+        "tool",
+        unsupported,
+    );
+    let name = required_id(object, "name")?;
+    let server = required_id(object, "server")?;
+    if !known_servers.iter().any(|item| item == &server) {
+        return Err(ManifestError::DanglingReference {
+            kind: "tool",
+            id: name.clone(),
+            target: "mcp server",
+            reference: server,
+        });
+    }
+    let tool = match object.get("tool") {
+        Some(_) => required_id(object, "tool")?,
+        None => name.clone(),
+    };
+    // inputSchema 必须是对象；缺省给空对象 schema（与 tool_catalog 的默认一致）。
+    let input_schema = match object.get("inputSchema") {
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => {
+            return Err(ManifestError::Field {
+                field: "tool.inputSchema".into(),
+            });
+        }
+        None => empty_object_schema(),
+    };
+    let description = object
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_default();
+    Ok(DeclaredTool {
+        name,
+        description,
+        input_schema,
+        server,
+        tool,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingType {
     String,
@@ -505,6 +581,9 @@ pub struct PluginManifest {
     pub commands: Vec<PluginCommand>,
     pub menus: BTreeMap<PluginMenuLocation, Vec<String>>,
     pub settings: Vec<PluginSetting>,
+    /// 插件声明要注入内置工具集的工具（`contributes.tools`）。工具名带插件前缀，
+    /// 不能覆盖内置工具；没声明的不注册。
+    pub declared_tools: Vec<DeclaredTool>,
     /// 解析时遇到的、本宿主还不认识的词汇与字段。见 [`UnsupportedItems`]。
     pub unsupported: UnsupportedItems,
 }
@@ -617,6 +696,15 @@ impl PluginManifest {
                 .commands
                 .push(parse_command(item, &mut unsupported)?);
         }
+        // `contributes.tools`：插件声明要注入内置工具集的工具。server 必须落在
+        // dependencies.mcpServers 里，否则引用悬空拒装（与 command.handler 的 server 一致）。
+        for item in array_of(contributes.get("tools"), "contributes.tools")? {
+            manifest.declared_tools.push(parse_declared_tool(
+                item,
+                &mut unsupported,
+                &manifest.dependencies.mcp_servers,
+            )?);
+        }
         if let Some(menus) = contributes.get("menus") {
             let menus = menus.as_object().ok_or(ManifestError::Field {
                 field: "contributes.menus".into(),
@@ -653,6 +741,10 @@ impl PluginManifest {
             "destination",
         )?;
         unique_ids(self.settings.iter().map(|item| item.id.as_str()), "setting")?;
+        unique_ids(
+            self.declared_tools.iter().map(|item| item.name.as_str()),
+            "declared tool",
+        )?;
 
         for destination in &self.destinations {
             if !page_ids.contains(destination.main_page.as_str()) {

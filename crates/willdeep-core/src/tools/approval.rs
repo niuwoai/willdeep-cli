@@ -253,6 +253,17 @@ impl ToolRegistry {
             .await
     }
 
+    /// 插件声明工具（`contributes.tools`）的调用审批。与 MCP 工具同一条可记忆审批链，
+    /// 但用独立前缀 `plugin-tool:` 存 Always-Allow，跟 `mcp:` 的键空间分开。
+    pub(super) async fn require_plugin_tool_approval(&self, name: &str) -> Result<(), ToolError> {
+        let action = format!("call plugin tool: {name}");
+        if self.allowed_by_full_access(&action) {
+            return Ok(());
+        }
+        self.require_rememberable_approval(&action, format!("plugin-tool:{name}"))
+            .await
+    }
+
     /// 主 Agent 的 Shell 审批。子 Agent 的几种收窄策略在调用方已经处理完。
     pub(super) async fn gate_main_command(
         &self,
