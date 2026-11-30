@@ -226,6 +226,9 @@ struct SessionDetail {
     delegation_read_only: bool,
     delegation_detached: bool,
     messages: Vec<willdeep_core::conversation::ConversationItem>,
+    /// Last persisted goal wording. Activation still belongs to the human's /goal command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goal_statement: Option<String>,
     /// `/short` 与 `/verbose` 的会话级开关。刷新页面后前端靠它恢复，不靠自己的内存。
     #[serde(skip_serializing_if = "Option::is_none")]
     response_style: Option<willdeep_core::ResponseStyle>,
@@ -1520,6 +1523,10 @@ async fn session_detail(
         delegation_read_only: session.delegation_read_only,
         delegation_detached: session.delegation_detached,
         messages,
+        goal_statement: session
+            .goal_state
+            .as_ref()
+            .map(|goal| goal.statement.clone()),
         response_style: session.response_style,
         approval_mode: runtime_session
             .as_ref()

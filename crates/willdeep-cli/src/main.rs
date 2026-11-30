@@ -2211,6 +2211,10 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                 && call.name == "update_plan"
                 && let Some(mut receipt) = willdeep_core::planning::receipt(&output)
             {
+                receipt.goal_statement = receipt
+                    .goal_statement
+                    .as_deref()
+                    .map(willdeep_core::judge::redact_credentials);
                 for step in &mut receipt.plan.steps {
                     step.text = willdeep_core::judge::redact_credentials(&step.text);
                     step.detail = step

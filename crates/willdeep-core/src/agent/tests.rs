@@ -2292,6 +2292,20 @@ async fn update_plan_is_available_without_a_goal() {
     );
     assert!(!provider.systems.lock().expect("systems")[0].contains("<goal-state>"));
     assert!(!provider.tails.lock().expect("tails")[0].contains("<goal-state>"));
+    let change = ToolCall {
+        id: "cannot-enable".into(),
+        name: "update_plan".into(),
+        arguments: serde_json::json!({"goal_statement":"model cannot turn goal mode on"})
+            .to_string(),
+    };
+    let mut plan = None;
+    assert!(
+        agent
+            .execute_planned_tool(&change, &mut plan)
+            .await
+            .is_err()
+    );
+    assert!(plan.is_none());
 }
 
 #[tokio::test]

@@ -328,6 +328,9 @@ pub struct PlanUpdate {
     /// 阻塞原因；传空字符串清除。
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    /// Optional revision of the active goal's wording; never activates a goal.
+    #[serde(default)]
+    pub goal_statement: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -343,6 +346,7 @@ pub struct ChecklistUpdate {
 
 /// 单条验收标准 / 步骤 / 证据的长度上限，免得清单本身把上下文吃掉。
 const MAX_PLAN_TEXT_CHARS: usize = 500;
+const MAX_GOAL_STATEMENT_CHARS: usize = 4_000;
 const MAX_PLAN_ITEMS: usize = 24;
 
 struct ActiveGoal {
@@ -627,6 +631,28 @@ impl GoalContinuation {
             .filter(|item| item.done)
             .map(|item| item.index)
             .collect();
+        if let Some(statement) = update.goal_statement {
+            let statement = statement.trim();
+            if statement.is_empty()
+                || statement.chars().count() > MAX_GOAL_STATEMENT_CHARS
+                || statement.contains('\0')
+            {
+                return Err(format!(
+                    "goal_statement must contain 1 to {MAX_GOAL_STATEMENT_CHARS} characters and no NUL byte"
+                ));
+            }
+            if next.statement != statement {
+                next.statement = statement.to_owned();
+                // Evidence is scoped to goal_id. A revised objective must not
+                // reuse receipts that proved the previous wording.
+                next.goal_id = uuid::Uuid::new_v4().to_string();
+                next.criteria.clear();
+                next.steps.clear();
+                next.blocked_reason = None;
+                next.wrap_up_injected = false;
+                next.consecutive_no_progress = 0;
+            }
+        }
         if let Some(criteria) = update.criteria {
             if criteria.len() > MAX_PLAN_ITEMS {
                 return Err(format!(
@@ -751,7 +777,7 @@ impl GoalContinuation {
         }
         active.state = next;
         let open = active.state.open_criteria().len();
-        Ok(format!(
+        let result = format!(
             "Plan updated: {} of {} acceptance criteria met, {} step(s). {}",
             active.state.criteria.len() - open,
             active.state.criteria.len(),
@@ -763,7 +789,10 @@ impl GoalContinuation {
             } else {
                 "Keep working on the open criteria."
             }
-        ))
+        );
+        drop(slots);
+        self.sync_evidence_goal();
+        Ok(result)
     }
 
     /// 预算是否已经耗尽：壁钟、续推次数或 token 任一维超限就算。
@@ -1636,6 +1665,39 @@ mod tests {
     }
     fn update(continuation: &GoalContinuation, json: serde_json::Value) -> Result<String, String> {
         continuation.update_plan(serde_json::from_value(json).expect("plan update"))
+    }
+
+    #[test]
+    fn model_revises_active_goal_without_restarting_its_budget_or_reusing_old_criteria() {
+        let continuation = goal_with(GoalBudget::default());
+        continuation.record_tokens(71);
+        update(&continuation, serde_json::json!({"criteria":["old proof"], "steps":[{"title":"old step","status":"pending"}]})).unwrap();
+        let before = continuation.snapshot().unwrap();
+        update(
+            &continuation,
+            serde_json::json!({"goal_statement":"  revised goal  ", "criteria":["new proof"]}),
+        )
+        .unwrap();
+        let after = continuation.snapshot().unwrap();
+        assert_eq!(after.statement, "revised goal");
+        assert_ne!(after.goal_id, before.goal_id);
+        assert_eq!(after.tokens_used, 71);
+        assert_eq!(after.criteria.len(), 1);
+        assert_eq!(after.criteria[0].text, "new proof");
+        assert!(!after.criteria[0].done);
+        assert!(after.steps.is_empty());
+        assert!(continuation.is_active());
+        assert!(update(&continuation, serde_json::json!({"goal_statement":"  "})).is_err());
+        assert_eq!(continuation.snapshot().unwrap(), after);
+        continuation.clear();
+        assert!(
+            update(
+                &continuation,
+                serde_json::json!({"goal_statement":"cannot enable"})
+            )
+            .is_err()
+        );
+        assert!(!continuation.is_active());
     }
 
     #[test]

@@ -10,7 +10,7 @@ const MAX_TEXT: usize = 500;
 
 pub const SCHEDULING_CONTRACT: &str = r#"Session planning:
 - Execute bounded, routine requests directly. A local Git commit of known changes, for example, can require inspecting status and the diff, staging, committing and confirming the result. These checks and tool calls are parts of one operation. Do not create a plan or emit plan/progress fences for it. If scope is unclear, inspect it first and reassess once you know what the work entails.
-- Create a plan when the user asks for one or when substantive milestones need coordination or tracking, for example across independent workstreams, dependent deliverables, or background jobs. Keep active /goal criteria and already-running planned work current. Use update_plan with stable ids and explicit depends_on ids. List order is not execution order. Omitted dependencies on a new step mean independent work. When the user changes the objective, revise or replace the plan before dispatching planned work; an old ready entry alone is not authorization to resume unrelated work.
+- Create a plan when the user asks for one or when substantive milestones need coordination or tracking, for example across independent workstreams, dependent deliverables, or background jobs. Keep active /goal criteria and already-running planned work current. Use update_plan with stable ids and explicit depends_on ids. List order is not execution order. Omitted dependencies on a new step mean independent work. When the user changes the objective of an active /goal, use update_plan(goal_statement=...) to update its wording and replace its criteria/steps before dispatching planned work; only the user can turn /goal on or off. An old ready entry alone is not authorization to resume unrelated work.
 - The tool returns ready, running and waiting. Advance ALL independent ready steps when resources and permissions allow: dispatch bounded workers with spawn_agent(run_in_background=true), or batch eligible read-only tools. Keep doing ready work while external jobs run; join workers only when their results are needed or no independent work remains.
 - Dependencies must be done before starting or completing a dependent step. Failed, blocked and skipped prerequisites do not satisfy dependencies: repair/retry them or explicitly revise the plan. Serialize writes to shared files, Git/index/version metadata, deployment targets and other shared resources; add dependencies for these conflicts. Parallelism never changes approval, tool allowlists or budgets.
 - Mark a step in_progress only when actually starting its work, and update all concurrently running steps using merge=true. Keep unrelated running steps unchanged. After each result record done/failed/blocked and a concise note, then start newly ready work. A dispatched worker or running CI job is not done; verify its result first.
@@ -27,6 +27,8 @@ pub(crate) struct Update {
     #[serde(default)]
     pub checklist: Vec<crate::goal::ChecklistUpdate>,
     pub blocked_reason: Option<String>,
+    /// Change the active goal's wording without activating a new goal.
+    pub goal_statement: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,6 +49,9 @@ pub struct Receipt {
     pub ready: Vec<String>,
     pub running: Vec<String>,
     pub waiting: BTreeMap<String, Vec<String>>,
+    /// Present when the model revised an already active goal in this update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_statement: Option<String>,
 }
 
 impl Receipt {
@@ -57,6 +62,7 @@ impl Receipt {
             ready: Vec::new(),
             running: Vec::new(),
             waiting: BTreeMap::new(),
+            goal_statement: None,
         };
         for step in &result.plan.steps {
             if step.status == StepStatus::InProgress {

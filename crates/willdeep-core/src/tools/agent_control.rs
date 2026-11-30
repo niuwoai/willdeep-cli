@@ -38,11 +38,12 @@ pub(crate) fn update_plan_definition() -> ToolDefinition {
 Use merge=true for partial updates by stable id; omitted fields keep their values. New steps require a title. \
 Start independent ready steps concurrently using available background workers/read tools, subject to permissions, budgets and resource conflicts. \
 Mark work in_progress when starting it, and done only after verifying its result. Dependencies must all be done before a step starts or finishes. \
-Only with an active /goal: record acceptance criteria, mark criteria done with evidence_ref, or record what blocks the goal. \
+Only with an active /goal: revise goal_statement when the human changes the objective in chat, record acceptance criteria, mark criteria done with evidence_ref, or record what blocks the goal. A goal_statement revision never turns goal mode on or resets its budget; replace the acceptance criteria and steps to match. \
 The goal can only be declared complete when every acceptance criterion has a valid runtime evidence_ref for the current session, goal and workspace snapshot, and no delegated worker is still running. \
 Define concrete, checkable criteria early. Copy evidence_ref from the [goal-evidence] receipt of a real verification; evidence is optional explanation only. Text, file paths, test names and self-reported human observations cannot prove completion. \
 All fields are optional; only the fields you pass change. No approval is needed.",
         json!({"type":"object","properties":{
+            "goal_statement":{"type":"string","minLength":1,"maxLength":4000,"description":"Revise the wording of an already active /goal after the human changes it in chat. Cannot enable or disable goal mode. Previous acceptance evidence is cleared on change."},
             "criteria":{"type":"array","maxItems":24,"items":{"type":"string"},"description":"Replace the full list of acceptance criteria. A criterion keeps its done state and evidence only when its text is unchanged; any change in wording starts that criterion over as not done."},
             "checklist":{"type":"array","items":{"type":"object","properties":{
                 "index":{"type":"integer","minimum":1,"description":"1-based criterion number."},

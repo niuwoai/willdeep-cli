@@ -18,6 +18,18 @@ pub(super) fn dispatch_prompt(
     }
     .claim()?;
     store.refresh_execution(session)?;
+    // 模型改过目标文字时，检查点会同步持久化目标；同一 TUI 进程的
+    // app.goal 仍可能是上一轮的文字。只接受存储中目标与快照一致的更新，
+    // 不覆盖用户刚刚通过 /goal 指定的新目标。
+    let saved = store.load(session.id)?;
+    if let Some(state) = saved.goal_state.as_ref()
+        && saved.goal.as_deref() == Some(state.statement.as_str())
+        && app.goal == session.goal
+        && app.goal.as_deref() != Some(state.statement.as_str())
+    {
+        app.goal = saved.goal.clone();
+        session.goal = saved.goal;
+    }
     // `/goal` 是长程续推的开关：目标在场时，宿主会拒绝模型的隐式收口（long-horizon.v1 RA1）。
     // 预算读 `[agent] goal_*`，与 daemon、无头运行同一份配置；读不到时退回默认预算。
     if let Some(continuation) = agent.goal_continuation() {

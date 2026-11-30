@@ -56,7 +56,7 @@ import chatScrollRocket from "./assets/chat-scroll-rocket.png";
 import { SfIcon } from "./sfSymbols";
 import { replayToolState } from "./replayTools";
 import { enqueueButtonState, queueText, runningInputFeedback } from "./queueMessages";
-import { FolderGit2, ListPlus, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, SquarePen } from "lucide-react";
+import { FolderGit2, FolderPlus, ListPlus, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, SquarePen } from "lucide-react";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
@@ -102,7 +102,7 @@ function lineageTime(createdAt: number, t: Messages): string {
   if (elapsed < 86400) return t.timeHoursAgo.replace("{count}", String(Math.floor(elapsed / 3600)));
   return t.timeDaysAgo.replace("{count}", String(Math.floor(elapsed / 86400)));
 }
-type SessionDetail = { id: string; failure?: RuntimeFailure | null; workspace: string; parent_session_id?: string | null; delegation_read_only?: boolean; delegation_detached?: boolean; messages: ConversationItem[]; response_style?: "short" | "detailed" | null; approval_mode?: WorkspaceAccess | null; workspace_access: WorkspaceAccess; model?: string | null; provider_id?: string | null; reasoning_level?: string | null };
+type SessionDetail = { id: string; failure?: RuntimeFailure | null; workspace: string; parent_session_id?: string | null; delegation_read_only?: boolean; delegation_detached?: boolean; messages: ConversationItem[]; goal_statement?: string | null; response_style?: "short" | "detailed" | null; approval_mode?: WorkspaceAccess | null; workspace_access: WorkspaceAccess; model?: string | null; provider_id?: string | null; reasoning_level?: string | null };
 type RewindPoint = { step: number; turn_id: string | null; snippet: string; completed_at: number | null; can_restore_workspace: boolean };
 type RewindResult = { message_count: number; dropped_turn_ids: string[]; workspace: { restored: string[]; removed: string[]; skipped: string[]; recovery_path: string | null } | null };
 
@@ -187,7 +187,7 @@ type RuntimeStreamEvent = {
   id?: string;
   name?: string;
   is_error?: boolean;
-  plan_update?: { plan: Plan; replaced: boolean } | null;
+  plan_update?: { plan: Plan; replaced: boolean; goal_statement?: string | null } | null;
   message?: string;
   task_id?: string | null;
   reason?: string | null;
@@ -334,7 +334,8 @@ export function App() {
   const displayRevisionRef = useRef("");
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   const [sessionSearch, setSessionSearch] = useState("");
-  // 搜索弹窗与侧栏输入框共用同一个查询，所以侧栏里打的字在弹窗里还在。
+  const [loadingSessionId, setLoadingSessionId] = useState("");
+  // 搜索查询只在独立弹窗中编辑。
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSelection, setSearchSelection] = useState(0);
   // 新会话先开一张空白聊天，项目在聊天区中间选，而不是先在侧栏里点项目。
@@ -417,6 +418,7 @@ export function App() {
   const [goal, setGoal] = useState("");
   const [goalEnabled, setGoalEnabled] = useState(false);
   const pendingGoalPreference = useRef<GoalPreference | null>(null);
+  const awaitingGoalSubmission = useRef(new Map<string, string>());
   // 目标开关在一轮进行中也会被点。那时 sessionId 这个 state 可能还没跟上
   // sessionIdRef，用 state 判断会把已有会话的目标误存成待建会话的草稿。
   function updateGoalPreference(text: string, enabled: boolean) {
@@ -424,8 +426,21 @@ export function App() {
     setGoal(text);
     setGoalEnabled(enabled);
     const currentSession = sessionIdRef.current;
-    if (currentSession) localStorage.setItem(`${goalPreferencePrefix}${currentSession}`, JSON.stringify(preference));
-    else pendingGoalPreference.current = preference;
+    if (currentSession) {
+      if (text !== savedGoalPreference(currentSession).text) awaitingGoalSubmission.current.set(currentSession, text.trim());
+      localStorage.setItem(`${goalPreferencePrefix}${currentSession}`, JSON.stringify(preference));
+    } else pendingGoalPreference.current = preference;
+  }
+  function syncGoalStatement(detail: SessionDetail) {
+    const stored = savedGoalPreference(detail.id);
+    const statement = detail.goal_statement?.trim();
+    const awaiting = awaitingGoalSubmission.current.get(detail.id);
+    if (awaiting && statement !== awaiting) return stored;
+    if (awaiting && statement === awaiting) awaitingGoalSubmission.current.delete(detail.id);
+    if (!statement || stored.text === statement) return stored;
+    const next = { ...stored, text: statement };
+    localStorage.setItem(`${goalPreferencePrefix}${detail.id}`, JSON.stringify(next));
+    return next;
   }
   const [composerCursor, setComposerCursor] = useState(0);
   const [skillSelected, setSkillSelected] = useState(0);
@@ -799,6 +814,7 @@ export function App() {
     abortRef.current?.abort();
     sessionIdRef.current = "";
     setSessionId("");
+    setLoadingSessionId("");
     setChat([]);
     // 新会话使用此目录已选的审批值；恢复后再取会话自身的覆盖值。
     setApprovalMode(workspaceDraftApprovalRef.current);
@@ -848,9 +864,15 @@ export function App() {
           const visible = currentSessions.find((item) => item.id === sessionIdRef.current);
           const revision = visible ? `${visible.id}:${visible.updated_at}:${t.attachmentCount}` : "";
           if (!visible || activeRunRef.current || displayRevisionRef.current === revision) return;
+          const requestRevision = workspaceEntryRevision.current;
           const detail = await json<SessionDetail>(`/api/sessions/${encodeURIComponent(visible.id)}`);
-          if (active && sessionIdRef.current === visible.id && !activeRunRef.current) {
+          if (active && requestRevision === workspaceEntryRevision.current && detail.workspace === workspaceRef.current && sessionIdRef.current === visible.id && !activeRunRef.current) {
             displayRevisionRef.current = revision;
+            if (!pendingGoalPreference.current) {
+              const preference = syncGoalStatement(detail);
+              setGoal(preference.text);
+              setGoalEnabled(preference.enabled);
+            }
             setChat(sessionChat(detail, t));
           }
         })
@@ -877,7 +899,7 @@ export function App() {
   const sessionQuery = sessionSearch.trim().toLowerCase();
   const searching = sessionQuery.length > 0;
   const searchInput = useRef<HTMLInputElement>(null);
-  // 弹窗里的结果跨所有项目，最多 50 条。侧栏搜索仍按项目分组，不受这个上限影响。
+  // 搜索只在弹窗里进行，跨所有项目，最多显示 50 条。
   const searchResults = () => sessions
     .filter((item) => !item.archived && matchesSessionQuery(item, sessionQuery))
     .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at)
@@ -911,9 +933,9 @@ export function App() {
   }, [orderedProjects]);
   const archivedSessions = useMemo(() => {
     return sessions
-      .filter((item) => item.archived && item.workspace === workspace && matchesSessionQuery(item, sessionQuery))
+      .filter((item) => item.archived && item.workspace === workspace)
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at);
-  }, [sessions, workspace, sessionQuery]);
+  }, [sessions, workspace]);
   const selectedSession = useMemo(() => sessions.find((item) => item.id === sessionId), [sessions, sessionId]);
   const desktopChanges = useDesktopChanges(workspace, sessionId, selectedSession?.updated_at ?? 0, isDesktop || changesOpen);
   const childParentId = selectedSession?.parent_session_id ?? (sessionRelation?.id === sessionId ? sessionRelation.parent : null);
@@ -979,7 +1001,7 @@ export function App() {
     // 请求还没被服务端收下时，用户刚改的目标只活在 state 里。
     // 这时用详情刷新覆盖，会把还没落进 localStorage 的目标冲掉。
     if (!pendingGoalPreference.current) {
-      const goalPreference = savedGoalPreference(detail.id);
+      const goalPreference = syncGoalStatement(detail);
       setGoal(goalPreference.text);
       setGoalEnabled(goalPreference.enabled);
     }
@@ -1349,6 +1371,7 @@ export function App() {
     if (busy) return;
     workspaceApproval.cancel();
     const revision = ++workspaceEntryRevision.current;
+    setLoadingSessionId(id);
     try {
       const detail = await json<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
       if (revision !== workspaceEntryRevision.current) return;
@@ -1364,6 +1387,8 @@ export function App() {
       if (activeTurnId) await resumeTurn(detail.id, activeTurnId);
     } catch (reason) {
       if (revision === workspaceEntryRevision.current) setError(`${t.loadFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
+    } finally {
+      if (revision === workspaceEntryRevision.current) setLoadingSessionId("");
     }
   }
   loadSessionRef.current = loadSession;
@@ -1505,6 +1530,7 @@ export function App() {
     try {
       const added = await workspaceApproval.addWorkspace(path);
       if (revision === workspaceEntryRevision.current) {
+        setAddingWorkspace(false);
         const enter = () => requestWorkspaceEntry(added, { fresh: true, added: true });
         if (isDesktop) navigateInDesktop(enter);
         else enter();
@@ -1821,7 +1847,8 @@ export function App() {
     if (typed === "/clear") { setChat([]); clearCommandText(); return; }
     if (typed === "/help") { setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: t.helpText }]); clearCommandText(); return; }
     if (typed === "/skills") { setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: composer.skills.length ? composer.skills.map((skill) => `$${skill.identifier} · ${skill.name}\n${skill.description}`).join("\n\n") : t.noSkills }]); clearCommandText(); return; }
-    if (typed === "/goal off") { updateGoalPreference("", false); setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: t.goalOff }]); clearCommandText(); return; }
+    if (typed === "/goal off") { updateGoalPreference(goal, false); setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: t.goalOff }]); clearCommandText(); return; }
+    if (typed === "/goal") { if (goal.trim()) updateGoalPreference(goal, true); setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: goal.trim() ? `${t.goalSet}: ${goal.trim()}` : t.goalNeedsText }]); clearCommandText(); return; }
     if (typed === "/short" || typed === "/verbose") {
       clearCommandText();
       // 风格记在会话上。还没有会话时无处可记，先说清楚，不假装已经切过去了。
@@ -1982,6 +2009,11 @@ export function App() {
       const divider = turnDivider(runId, startedAt);
       if (completedSessionId) {
         const detail = await json<SessionDetail>(`/api/sessions/${encodeURIComponent(completedSessionId)}`);
+        // Accept a model revision only after the turn that carried this goal.
+        // A /goal entered while an older turn runs has not reached the model yet.
+        if (activeGoal && content !== "/compress" && awaitingGoalSubmission.current.get(completedSessionId) === activeGoal) {
+          awaitingGoalSubmission.current.delete(completedSessionId);
+        }
         applySessionDetail(detail);
       }
       setChat((current) => [...current, divider]);
@@ -2102,47 +2134,31 @@ export function App() {
         <SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} />
       </Flex>
       {/* 项目是一棵树，不再用下拉框切换。加号贴在树的右上角。 */}
-      <Flex gap="1" align="center" justify="flex-end">
+      <Flex className="session-quick-actions" gap="1" align="center">
         <button type="button" className="session-quick" title={t.newSessionShortcut} aria-label={t.newSessionButton} disabled={busy && !isDesktop} onClick={beginNewSession}>
           <SquarePen size={15} aria-hidden="true" />
-          <span>{t.newSessionButton}</span>
-          <kbd>⌘N</kbd>
         </button>
         <button type="button" className="session-quick" title={t.searchShortcut} aria-label={t.searchDialogTitle} onClick={() => setSearchOpen(true)}>
-          <Search size={15} aria-hidden="true" />
-          <span>{t.searchDialogTitle}</span>
-          <kbd>⌘K</kbd>
+          <Search size={16} aria-hidden="true" />
         </button>
-        <button type="button" className={`workspace-add${addingWorkspace ? " active" : ""}`} title={addingWorkspace ? t.cancel : t.addWorkspace} aria-label={addingWorkspace ? t.cancel : t.addWorkspace} aria-expanded={isDesktop ? undefined : addingWorkspace} onClick={() => { if (isDesktop) pickDesktopWorkspace(); else setAddingWorkspace((current) => !current); setWorkspaceError(""); }}>
-          <SfIcon name={addingWorkspace ? "sf:x.mark" : "sf:plus.circle"} size={15} />
+        <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={() => { setNewWorkspacePath(""); setAddingWorkspace(true); setWorkspaceError(""); }}>
+          <FolderPlus size={17} aria-hidden="true" />
         </button>
       </Flex>
-      {addingWorkspace && <Box mt="2">
-        <Input size="sm" autoFocus value={newWorkspacePath} placeholder={t.addWorkspacePlaceholder} aria-label={t.addWorkspace} color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} bg="var(--bg-raised)" borderColor="var(--border-strong)"
-          onChange={(event) => setNewWorkspacePath(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter") void addWorkspace(); if (event.key === "Escape") { setAddingWorkspace(false); setWorkspaceError(""); } }} />
-        <Text fontSize="2xs" color="var(--text-faint)" mt="1">{t.addWorkspaceHint}</Text>
-      </Box>}
-      {workspaceError && <Text role="alert" fontSize="xs" color="var(--danger-text)" mt="1">{workspaceError}</Text>}
       <RuntimeSidebar language={language} onOpenSession={openRelatedSession} workflowPanel={<WorkflowSidebar key={sessionId} parentSessionId={sessionId} language={language} messages={t} canControl={identity !== null && workspacePolicy !== "read_only"} />} onLoadRuns={(id, after) => json(`/api/runtime/agents/${encodeURIComponent(id)}/runs?workspace=${encodeURIComponent(workspace)}${after === undefined ? "" : `&after=${after}`}`)} activity={{ ...runtimeActivity, gates: visibleHumanGates }} events={runtimeEvents} onIgnoreEvent={ignoreRuntimeEvent} messages={t} onOpenGate={openRuntimeGate} onAgentAction={runAgentAction} canSpawnAgent={Boolean(sessionId) && !childReadOnly && (selectedSession?.active === true || activeRuntimeSessionId === sessionId)} onSpawnAgent={spawnRuntimeAgent} />
       {/* 会话区吃掉剩余高度。minH=0 是必须的：没有它，flex 子项的最小高度是
           内容高度，列表撑破容器而不是内部滚动。 */}
       <Flex direction="column" flex="1" minH="0" mt="4">
-        <div className="session-search"><Search size={15} /><Input size="sm" mb="2" flex="0 0 auto" value={sessionSearch} onChange={(event) => setSessionSearch(event.target.value)} placeholder={t.searchSessions} aria-label={t.searchSessions} color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} bg="var(--bg-raised)" borderColor="var(--border-strong)" /></div>
         {sessionActionError && <Text role="alert" className="session-action-error">{sessionActionError}</Text>}
         <Box className="session-list" flex="1" minH="0">
           {!orderedProjects.length && <Text color="var(--text-faint)" fontSize="sm">{t.noSessions}</Text>}
-          {searching && !orderedProjects.some((project) => (projectSessions.get(project.path) ?? []).some((item) => matchesSessionQuery(item, sessionQuery))) && <Text color="var(--text-faint)" fontSize="sm">{t.noSessionMatch}</Text>}
           {orderedProjects.map((project) => {
-            const all = projectSessions.get(project.path) ?? [];
-            // 搜索按标题，占位标题还比对侧栏上显示的首条消息。命中全部列出，不受 20 条上限。
-            const matched = searching ? all.filter((item) => matchesSessionQuery(item, sessionQuery)) : all;
-            if (searching && !matched.length) return null;
-            const open = searching || expandedProjects.has(project.path);
-            const shown = listedSessionCount(matched.length, projectShown[project.path] ?? PROJECT_PREVIEW, searching);
+            const matched = projectSessions.get(project.path) ?? [];
+            const open = expandedProjects.has(project.path);
+            const shown = listedSessionCount(matched.length, projectShown[project.path] ?? PROJECT_PREVIEW, false);
             const rows = sessionTree(matched.slice(0, shown));
-            const canShowMore = !searching && shown < Math.min(matched.length, PROJECT_CAP);
-            const canCollapse = !searching && shown > PROJECT_PREVIEW;
+            const canShowMore = shown < Math.min(matched.length, PROJECT_CAP);
+            const canCollapse = shown > PROJECT_PREVIEW;
             const capped = shown >= PROJECT_CAP && matched.length > PROJECT_CAP;
             return <Box key={project.id} className="project-group">
               <div className={`project-head${project.path === workspace ? " current" : ""}`}>
@@ -2182,6 +2198,24 @@ export function App() {
       {/* closeOnInteractOutside 必须显式写：zag 对 role="alertdialog" 默认关掉外部点击，
           于是这个框只认 Esc，点旁边的输入框什么也不发生。删除仍要点「删除」才发生，
           点外面等同取消，没有误删风险。 */}
+      <Dialog.Root open={addingWorkspace} onOpenChange={({ open }) => { setAddingWorkspace(open); if (!open) setWorkspaceError(""); }}>
+        <Portal>
+          <Dialog.Backdrop bg="var(--shadow)" />
+          <Dialog.Positioner>
+            <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
+              <Dialog.Header><Dialog.Title fontSize="md">{t.newProject}</Dialog.Title></Dialog.Header>
+              <Dialog.Body>
+                {isDesktop ? <Button variant="outline" onClick={() => { pickDesktopWorkspace(); setAddingWorkspace(false); }}><FolderPlus size={16} />{t.chooseProjectFolder}</Button> : <>
+                  <Input value={newWorkspacePath} placeholder={t.addWorkspacePlaceholder} aria-label={t.addWorkspace} color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} bg="var(--bg-page)" borderColor="var(--border-strong)" onChange={(event) => setNewWorkspacePath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void addWorkspace(); }} />
+                  <Text fontSize="xs" color="var(--text-faint)" mt="2">{t.addWorkspaceHint}</Text>
+                  {workspaceError && <Text role="alert" fontSize="xs" color="var(--danger-text)" mt="2">{workspaceError}</Text>}
+                </>}
+              </Dialog.Body>
+              {!isDesktop && <Dialog.Footer><Button variant="ghost" onClick={() => setAddingWorkspace(false)}>{t.cancel}</Button><Button disabled={!newWorkspacePath.trim()} onClick={() => void addWorkspace()}>{t.addWorkspace}</Button></Dialog.Footer>}
+            </Dialog.Content>
+          </Dialog.Positioner>
+        </Portal>
+      </Dialog.Root>
       <Dialog.Root open={searchOpen} initialFocusEl={() => searchInput.current} onOpenChange={({ open }) => setSearchOpen(open)}>
         <Portal>
           <Dialog.Backdrop bg="var(--shadow)" />
@@ -2323,7 +2357,8 @@ export function App() {
       <div className="chat-scroll-frame">
       <Box ref={chatViewportRef} className="chat-viewport" role="region" aria-label={t.chatTranscript} tabIndex={chat.length ? 0 : undefined}
         flex="1" minH="0" overflowY="auto" pb="10" onScroll={handleChatScroll}>
-        {!chat.length && <Box className="chat-welcome" py="24"><span className="welcome-icon"><MessageSquare size={25} /></span><Heading size="2xl" mb="4">{t.welcomeTitle}</Heading><Text color="var(--text-dim)">{t.welcomeBody}</Text>
+        {loadingSessionId && <Text role="status" color="var(--text-dim)" py="12" textAlign="center">{t.sessionLoading}</Text>}
+        {!chat.length && !loadingSessionId && <Box className="chat-welcome" py="24"><span className="welcome-icon"><MessageSquare size={25} /></span><Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>{!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
           {projectPickerOpen && <div className="project-picker" role="listbox" aria-label={t.workspace}>
             {workspaces.map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
               <FolderGit2 size={15} aria-hidden="true" />
@@ -2390,7 +2425,7 @@ export function App() {
       <RuntimeQueue key={sessionId ?? "new"} sessionId={sessionId || null} language={language} />
       {selectionNotice && <Text className="selection-notice" role="status">{selectionNotice}</Text>}
       {submissionNotice?.sessionId === sessionId && <Text className="selection-notice" role="status">{submissionNotice.text}</Text>}
-      <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} onChange={updateGoalPreference} />
+      <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} />
       <Box className="composer-shell">
         {references.query && <ComposerReferences entries={references.entries} selected={references.selected} loading={references.loading} messages={t} choose={chooseReference} />}
         {busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking) && <Flex className="thinking-strip"><Box className="thinking-pulse" /><Text title={activity}>{activity || t.thinking}</Text></Flex>}

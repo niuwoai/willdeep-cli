@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string })[]; history?: ConversationItem[]; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[] } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[] } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let queueFailures = options.queueFailures ?? 0;
@@ -108,7 +108,7 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
     if (url === "/api/workspaces") return Response.json(workspaces);
     if (url === "/api/sessions") return Response.json([...sessions, ...(fork ? [fork] : [])]);
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
-    if (url === "/api/sessions/restored") return Response.json({ ...restored, messages: options.history ?? [], approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
+    if (url === "/api/sessions/restored") return Response.json({ ...restored, messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
     if (url.startsWith("/api/composer?")) return Response.json({ commands: [], skills: [], references: options.references ?? [] });
@@ -178,11 +178,22 @@ it("canceling a new directory preserves the current directory and composer text"
   expect(posts).toEqual([]);
 });
 
+it("keeps session search only in the dialog and uses compact sidebar actions", async () => {
+  const { container } = mount({ workspaces: [first] }); await ready();
+  const sidebar = container.querySelector(".chat-sidebar")!;
+  expect(sidebar.querySelector(".session-search")).toBeNull();
+  expect(sidebar.querySelectorAll(".session-quick-actions button")).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: t.searchDialogTitle, hidden: true }));
+  expect(await screen.findByRole("dialog", { name: t.searchDialogTitle })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: t.searchSessions })).toBeTruthy();
+});
+
 it("adding a directory waits for the same guide and cancellation preserves both drafts", async () => {
   const { posts, container } = mount({ workspaces: [first] }); await ready();
   fireEvent.change(container.querySelector("textarea")!, { target: { value: "Keep conversation draft" } });
-  fireEvent.click(screen.getByRole("button", { name: t.addWorkspace, hidden: true }));
-  const path = screen.getByRole("textbox", { name: t.addWorkspace, hidden: true }) as HTMLInputElement;
+  fireEvent.click(screen.getByRole("button", { name: t.newProject, hidden: true }));
+  const projectDialog = await screen.findByRole("dialog", { name: t.newProject });
+  const path = within(projectDialog).getByRole("textbox", { name: t.addWorkspace }) as HTMLInputElement;
   fireEvent.change(path, { target: { value: "/other" } });
   fireEvent.keyDown(path, { key: "Enter" });
   await screen.findByRole("dialog");
@@ -217,6 +228,25 @@ it.each(["deep-link", "remembered"])("restores the existing session override aft
   expect(state().override).toBe("strict");
   expect(state().workspaceAccess).toBe("full_access");
   expect(posts.map((item) => item.url)).toEqual(["/api/workspaces/approval-mode"]);
+});
+
+it.each([true, false])("restores a model-revised goal without changing the human's enabled choice (%s)", async (enabled) => {
+  localStorage.setItem(`willdeep.web.goal.${restored.id}`, JSON.stringify({ text: "旧目标", enabled }));
+  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [restored], goalStatement: "模型更新的目标" });
+  await ready("/other");
+  fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
+  await waitFor(() => expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toEqual({ text: "模型更新的目标", enabled }));
+  if (enabled) expect(screen.getByText("模型更新的目标")).toBeTruthy();
+  else expect(screen.queryByText("模型更新的目标")).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: t.goalMode })).toBeNull();
+});
+
+it("shows saved conversation messages when a session is selected", async () => {
+  const view = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [restored], history: [{ role: "user", content: "已保存的对话正文", attachment_count: 0 }] });
+  await ready("/other");
+  fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
+  await waitFor(() => expect(state().sessionId).toBe(restored.id));
+  expect(within(view.container.querySelector(".chat-viewport") as HTMLElement).getByText("已保存的对话正文")).toBeTruthy();
 });
 
 it("cross-directory session navigation guides first and preserves the session override", async () => {
@@ -644,7 +674,7 @@ it("keeps a goal set while a chat request is awaiting its submitted event", asyn
   localStorage.setItem("willdeep.web.last-session./other", restored.id);
   let finishChat!: (response: Response) => void;
   const chatResponse = new Promise<Response>((resolve) => { finishChat = resolve; });
-  const { posts, container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [restored], chatResponse });
+  const { posts, container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [restored], goalStatement: "旧目标", chatResponse });
   await waitFor(() => expect(state().sessionId).toBe(restored.id));
   const composer = container.querySelector("textarea")!;
   fireEvent.change(composer, { target: { value: "开始聊天" } });
@@ -652,14 +682,21 @@ it("keeps a goal set while a chat request is awaiting its submitted event", asyn
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(screen.getByRole("button", { name: t.stop })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: t.goalMode }));
-  expect(screen.queryByRole("textbox", { name: t.goalMode })).toBeNull();
-  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true });
+  fireEvent.change(composer, { target: { value: "/goal 完成当前任务" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true, text: "完成当前任务" }));
+  expect(screen.queryByRole("checkbox", { name: t.goalMode })).toBeNull();
 
   const event = { session_id: restored.id, turn_id: "goal-turn" };
   finishChat(new Response(`data: ${JSON.stringify({ ...event, type: "submitted" })}\n\ndata: ${JSON.stringify({ ...event, type: "completed", text: "本轮完成" })}\n\n`));
   await screen.findByRole("button", { name: t.send });
-  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true });
+  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true, text: "完成当前任务" });
+  fireEvent.change(composer, { target: { value: "/goal off" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: false, text: "完成当前任务" });
+  fireEvent.change(composer, { target: { value: "/goal" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect(JSON.parse(localStorage.getItem(`willdeep.web.goal.${restored.id}`) ?? "null")).toMatchObject({ enabled: true, text: "完成当前任务" });
 });
 
 it.each([false, true])("ordinary Enter durably queues a running session (randomUUID missing: %s)", async (missingUUID) => {

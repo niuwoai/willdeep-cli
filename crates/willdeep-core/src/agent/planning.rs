@@ -89,6 +89,9 @@ impl Agent {
         let update: crate::planning::Update =
             serde_json::from_str(&call.arguments).map_err(|error| invalid(error.to_string()))?;
         let mut next = crate::planning::apply(plan.as_ref(), &update).map_err(&invalid)?;
+        if update.goal_statement.is_some() && update.steps.is_none() {
+            next.steps.clear();
+        }
         // A full model-authored snapshot must not silently erase runtime bindings.
         if !update.merge
             && let Some(previous) = plan.as_ref()
@@ -121,6 +124,7 @@ impl Agent {
         next = reconciled.unwrap();
         crate::planning::validate(&next).map_err(&invalid)?;
         let replaced = crate::planning::starts_new_plan(plan.as_ref(), &next, &update);
+        let goal_statement = update.goal_statement.clone();
         let active = self
             .goal_continuation
             .as_ref()
@@ -149,15 +153,20 @@ impl Agent {
                 checklist: update.checklist,
                 steps,
                 blocked_reason: update.blocked_reason,
+                goal_statement: update.goal_statement,
             })
             .map_err(invalid)?;
         } else if update.criteria.is_some()
             || !update.checklist.is_empty()
             || update.blocked_reason.is_some()
+            || update.goal_statement.is_some()
         {
             return Err(invalid("criteria, checklist and blocked_reason require an active /goal; use step status/note for session plans".into()));
         }
-        let receipt = crate::planning::Receipt::new(next.clone(), replaced);
+        let mut receipt = crate::planning::Receipt::new(next.clone(), replaced);
+        if goal_statement.is_some() {
+            receipt.goal_statement = active.and_then(|goal| goal.statement());
+        }
         *plan = Some(next);
         serde_json::to_string(&receipt).map_err(|error| invalid(error.to_string()))
     }
