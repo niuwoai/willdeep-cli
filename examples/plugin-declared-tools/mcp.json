@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "tools": {
+      "command": "python3",
+      "args": ["${pluginRoot}/server/server.py"],
+      "startup_timeout_sec": 30
+    }
+  }
+}

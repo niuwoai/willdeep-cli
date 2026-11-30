@@ -19,6 +19,7 @@
 pub mod chat_tools;
 pub mod commands;
 pub mod declarative;
+pub mod declared_tools;
 pub mod gateway;
 pub mod host;
 pub mod host_requests;
@@ -31,15 +32,16 @@ pub mod tool_catalog;
 
 pub use chat_tools::PluginChatTools;
 pub use declarative::{DeclarativeDocument, DeclarativeError};
+pub use declared_tools::{DeclaredToolSource, PluginDeclaredTools, exposed_name};
 pub use host::{
     CommandOutcome, DestinationContext, HostError, PluginHost, PluginLoadFailure,
     qualified_destination,
 };
 pub use host_requests::{PluginHostRequests, PluginRequestContext};
 pub use manifest::{
-    CodexManifest, CommandHandler, HostAction, ManifestError, PageRuntime, PluginCommand,
-    PluginDestination, PluginManifest, PluginMenuLocation, PluginPage, PluginPermission,
-    PluginSetting, PluginSidebar, SettingType, SidebarMode, UnsupportedItems,
+    CodexManifest, CommandHandler, DeclaredTool, HostAction, ManifestError, PageRuntime,
+    PluginCommand, PluginDestination, PluginManifest, PluginMenuLocation, PluginPage,
+    PluginPermission, PluginSetting, PluginSidebar, SettingType, SidebarMode, UnsupportedItems,
 };
 pub use package::{
     McpServerSpec, PackageError, PluginPackage, PluginSource, discover, installed_versions,

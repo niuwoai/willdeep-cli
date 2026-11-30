@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "permissions": ["process.execute"],
+  "dependencies": {
+    "mcpServers": ["tools"],
+    "skills": []
+  },
+  "contributes": {
+    "destinations": [],
+    "pages": [],
+    "commands": [],
+    "tools": [
+      {
+        "name": "greet",
+        "description": "谓一位用户问好。参数 `name` 是问候对象，`tone` 是语气（cheerful / formal / pirate）。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "问候对象的名字"},
+            "tone": {"type": "string", "enum": ["cheerful", "formal", "pirate"], "description": "问候的语气"}
+          },
+          "required": ["name"],
+          "additionalProperties": false
+        },
+        "server": "tools",
+        "tool": "greet"
+      }
+    ],
+    "settings": []
+  }
+}

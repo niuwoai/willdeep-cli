@@ -38,23 +38,50 @@ fn write(path: &Path, contents: &str) {
 /// 字面量；`mcp.json` 定义一个名为 `srv` 的服务，跑假服务脚本，事件写到
 /// `<home>/fake-<id>.jsonl`。返回事件日志路径。
 pub fn install_fake_plugin(home: &Path, id: &str, permissions: &str, servers: &str) -> PathBuf {
+    install_fake_plugin_with_tools(home, id, permissions, servers, "[]")
+}
+
+pub fn events(log: &Path, name: &str) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == name)
+        .collect()
+}
+
+/// 同 [`install_fake_plugin`]，额外在 `contributes.tools` 里声明一组工具（JSON 数组
+/// 字面量）。server 固定叫 `srv`（mcp.json 里那个名字）。返回事件日志路径。
+pub fn install_fake_plugin_with_tools(
+    home: &Path,
+    id: &str,
+    permissions: &str,
+    servers: &str,
+    tools: &str,
+) -> PathBuf {
     let root = home.join("plugins").join(id).join("1.0.0");
     write(
         &root.join(".codex-plugin/plugin.json"),
         &format!(r#"{{"name":"{id}","version":"1.0.0","interface":{{"displayName":"{id}"}}}}"#),
     );
+    let willdeep_manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "permissions": serde_json::from_str::<serde_json::Value>(permissions).unwrap_or(serde_json::Value::Null),
+        "dependencies": {"mcpServers": serde_json::from_str::<serde_json::Value>(servers).unwrap_or(serde_json::Value::Null)},
+        "contributes": {
+            "destinations": [],
+            "pages": [],
+            "commands": [],
+            "tools": serde_json::from_str::<serde_json::Value>(tools).unwrap_or(serde_json::Value::Null),
+        },
+    });
     write(
         &root.join(".willdeep-plugin/plugin.json"),
-        &format!(
-            r#"{{"schemaVersion":1,"permissions":{permissions},"dependencies":{{"mcpServers":{servers}}},
-                "contributes":{{"destinations":[],"pages":[],"commands":[]}}}}"#
-        ),
+        &serde_json::to_string_pretty(&willdeep_manifest).expect("serialize manifest"),
     );
     write(&root.join(".willdeep-plugin/locales/en.json"), "{}");
     write(&root.join("server.py"), FAKE_PLUGIN_SERVER);
     let log = home.join(format!("fake-{id}.jsonl"));
-    // 路径必须经 JSON 转义：Windows 的 `C:\Users\…` 直接拼进字符串是非法转义，
-    // mcp.json 解析失败，整个插件包会被发现逻辑跳过。
     let mcp = serde_json::json!({
         "mcpServers": {
             "srv": {
@@ -67,15 +94,6 @@ pub fn install_fake_plugin(home: &Path, id: &str, permissions: &str, servers: &s
     });
     write(&root.join("mcp.json"), &mcp.to_string());
     log
-}
-
-pub fn events(log: &Path, name: &str) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|event| event["event"] == name)
-        .collect()
 }
 
 #[cfg(test)]

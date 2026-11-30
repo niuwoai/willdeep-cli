@@ -28,11 +28,11 @@ use crate::mcp::{LazyToolSource, McpError};
 use crate::types::ToolDefinition;
 
 /// 某一时刻的启用快照：注册表文件没变就一直用它（和它背后那个插件宿主）。
-struct Snapshot {
-    registry_modified: Option<SystemTime>,
-    host: Arc<PluginHost>,
+pub(crate) struct Snapshot {
+    pub(crate) registry_modified: Option<SystemTime>,
+    pub(crate) host: Arc<PluginHost>,
     /// `plugin:<id>:<server>` —— 已启用且能运行的服务。
-    allowed: BTreeSet<String>,
+    pub(crate) allowed: BTreeSet<String>,
 }
 
 pub struct PluginChatTools {
@@ -96,7 +96,7 @@ impl PluginChatTools {
 
     /// 当前快照。注册表文件改过（启用、停用、审批）就重新发现一遍——旧宿主
     /// 连同它拉起的插件进程一起丢掉，免得一个刚停用的插件还在被调用。
-    fn snapshot(&self) -> Option<Arc<Snapshot>> {
+    pub(crate) fn snapshot(&self) -> Option<Arc<Snapshot>> {
         let modified = self.registry_modified();
         let mut guard = self
             .snapshot
@@ -197,6 +197,27 @@ impl PluginChatTools {
         }
         let mcp = snapshot.host.mcp(plugin_id).await.map_err(host_error)?;
         mcp.request(server, method, params).await
+    }
+
+    /// 按原始工具名调插件声明工具的落地：`tools/call {"name": raw_tool}`。
+    /// 与 `call`（按目录 exposed 名路由）共用网关优先→本进程宿主回退的传输。
+    pub(crate) async fn call_raw(
+        &self,
+        plugin_id: &str,
+        server: &str,
+        raw_tool: &str,
+        arguments: Value,
+    ) -> Result<String, McpError> {
+        let arguments = self.scoped_arguments(plugin_id, arguments);
+        let result = self
+            .request(
+                plugin_id,
+                server,
+                "tools/call",
+                json!({"name": raw_tool, "arguments": arguments}),
+            )
+            .await?;
+        Ok(serde_json::to_string_pretty(&result)?)
     }
 }
 
