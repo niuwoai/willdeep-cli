@@ -1,8 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-11-30 | 当前版本：v0.167.0-rc1
+> 最后更新：2026-11-30 | 当前版本：v0.167.0-rc2
 
-正式版标签的 GitHub Release 额外附带 Windows x64 NSIS 安装包和 Linux amd64 DEB。rc 标签不构建这两份，Windows 测试也仍不在 CI 矩阵里。桌面壳通过 Web 适配器 stdout 上的 JSON 行接收系统通知，再用系统通知发出。每个 TUI 进程在 `$WILLDEEP_HOME/runtime/tui-presence/<pid>` 持有一把共享锁并写入当前会话；macOS 和 Linux 上桌面端看到同一会话有活着的 TUI 就不再发，Windows 不看这份记录。
+正式版标签的 GitHub Release 额外附带 Windows x64 NSIS 安装包和 Linux amd64 DEB。发布步骤等这两份完成，失败或取消会挡住发布。rc 标签跳过它们时仍发布 CLI，Windows 测试也仍不在 CI 矩阵里。桌面壳通过 Web 适配器 stdout 上的 JSON 行接收系统通知，再用系统通知发出。每个 TUI 进程在 `$WILLDEEP_HOME/runtime/tui-presence/<pid>` 持有一把共享锁并写入当前会话；macOS 和 Linux 上桌面端看到同一会话有活着的 TUI 就不再发，Windows 不看这份记录。
 
 Web、桌面和 TUI 聊天允许 Agent 为独立任务主动填写子会话提议。TUI 通过当前会话的 Runtime 工具完成事件刷新持久提议列表。各端确认时，Runtime 按既有流程复核权限、创建会话并排队。
 

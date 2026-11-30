@@ -713,7 +713,16 @@ class CiRunnerWorkflowContractTest < Minitest::Test
     assert_equal false, @ci.dig('jobs', 'test', 'steps', 0, 'with', 'persist-credentials')
     assert_equal({ 'contents' => 'read' }, @ci.fetch('permissions'))
     assert_equal 'write', @release.dig('jobs', 'verify', 'permissions', 'actions')
-    assert_equal %w[linux macos verify], @release.dig('jobs', 'publish', 'needs')
+    assert_equal %w[linux macos verify desktop-windows desktop-linux], @release.dig('jobs', 'publish', 'needs')
+  end
+
+  def test_stable_tags_build_desktop_installers_without_blocking_rc_publish
+    %w[desktop-windows desktop-linux].each do |name|
+      job = @release.fetch('jobs').fetch(name)
+      assert_equal "${{ !contains(github.ref_name, '-rc') }}", job.fetch('if')
+    end
+    assert_equal "${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}",
+                 @release.dig('jobs', 'publish', 'if')
   end
 
   def test_worker_dispatch_cannot_create_skipped_checks_with_original_gate_names

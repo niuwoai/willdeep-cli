@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.167.0-rc2] - 2026-11-30
+### Fixed
+- 发布契约测试认可正式版标签额外构建 Windows 与 Linux 桌面安装包。发布仍等待这两个任务；它们在 rc 标签上被跳过时不挡住 CLI 发布，失败或取消仍会挡住。
+
 ## [0.167.0-rc1] - 2026-11-30
 ### Changed
 - 正式版标签（不带 rc）发布时，额外构建 Windows x64 的 NSIS 安装包和 Linux amd64 的 DEB，并附到 GitHub Release。带 rc 的标签仍只发布 CLI 的三个压缩包。
