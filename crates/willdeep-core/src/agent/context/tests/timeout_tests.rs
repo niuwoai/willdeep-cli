@@ -266,7 +266,10 @@ async fn failed_incremental_refresh_keeps_the_previous_cache_and_reports_no_succ
                     bills.push(usage.clone());
                     Ok(())
                 },
-                Some(&mut short_budget(100, 20)),
+                // The 20ms candidate limit is what this case asserts. The shared
+                // deadline must stay far enough behind it that runner scheduling
+                // cannot exhaust the shared budget before the candidate times out.
+                Some(&mut short_budget(5_000, 20)),
             )
             .await;
         let reason = result.unwrap_err().to_string();
