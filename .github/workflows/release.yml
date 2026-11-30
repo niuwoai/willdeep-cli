@@ -78,9 +78,83 @@ jobs:
           name: willdeep-macos-universal
           path: willdeep-macos-universal.tar.gz
 
+  desktop-windows:
+    name: Windows desktop installer
+    # 正式版标签才构建桌面安装包。带 rc 的标签仍只发布 CLI。
+    # 这里只打安装包，不跑 Windows 测试。CI 里的 Windows 测试仍因 runner 进程枚举超时停用。
+    if: ${{ !contains(github.ref_name, '-rc') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: |
+            web/yarn.lock
+            desktop/yarn.lock
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+          targets: x86_64-pc-windows-msvc
+      - name: Install desktop dependencies
+        run: |
+          yarn --cwd web install --frozen-lockfile
+          yarn --cwd desktop install --frozen-lockfile
+      - name: Build the Windows installer
+        run: yarn --cwd desktop bundle --target x86_64-pc-windows-msvc
+      - name: Collect the NSIS installer
+        shell: bash
+        run: |
+          installer=$(find desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis -name '*.exe' -type f)
+          test "$(printf '%s\n' "$installer" | wc -l)" -eq 1
+          cp "$installer" WillDeep-Desktop-windows-x64-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: willdeep-desktop-windows-x64
+          path: WillDeep-Desktop-windows-x64-setup.exe
+
+  desktop-linux:
+    name: Linux desktop installer
+    if: ${{ !contains(github.ref_name, '-rc') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: |
+            web/yarn.lock
+            desktop/yarn.lock
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+          targets: x86_64-unknown-linux-gnu
+      - name: Install desktop dependencies
+        run: |
+          yarn --cwd web install --frozen-lockfile
+          yarn --cwd desktop install --frozen-lockfile
+      - name: Build the Linux installer
+        run: yarn --cwd desktop bundle --target x86_64-unknown-linux-gnu
+      - name: Collect the DEB package
+        run: |
+          package=$(find desktop/target/x86_64-unknown-linux-gnu/release/bundle/deb -name '*.deb' -type f)
+          test "$(printf '%s\n' "$package" | wc -l)" -eq 1
+          cp "$package" WillDeep-Desktop-linux-amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: willdeep-desktop-linux-amd64
+          path: WillDeep-Desktop-linux-amd64.deb
+
   publish:
     name: Publish GitHub Release
-    needs: [linux, macos, verify]
+    needs: [linux, macos, verify, desktop-windows, desktop-linux]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
