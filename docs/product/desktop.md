@@ -34,7 +34,7 @@
 
 ## 三平台交付
 
-三端共用一套产品功能和验收用例，各自构建安装包并在目标系统验证。当前 Runtime 发包流程有 macOS 通用包和 Linux AMD64、ARM64 包。Windows 源码仍有本地传输和后台进程支持，当前 CI 与发包流程已停用 Windows。Windows 原生构建、后台任务生命周期和权限行为是第一阶段的验证项，进程枚举超时需在原生测试环境复核。[现有发包流程](../../.github/workflows/release.yml) · [CI 平台矩阵](../../.github/workflows/ci.yml#L26) · [本地传输实现](../../crates/willdeep-cli/src/daemon/local_transport.rs)
+三端共用一套产品功能和验收用例，各自构建安装包并在目标系统验证。当前 Runtime 发包流程有 macOS 通用包和 Linux AMD64、ARM64 包。Windows 源码仍有本地传输和后台进程支持，CI 的 Windows 测试仍停用。正式版标签会额外构建 Windows x64 的 NSIS 安装包和 Linux amd64 的 DEB；rc 标签不构建这两份。Windows 原生构建、后台任务生命周期和权限行为是第一阶段的验证项，进程枚举超时需在原生测试环境复核。[现有发包流程](../../.github/workflows/release.yml) · [CI 平台矩阵](../../.github/workflows/ci.yml#L26) · [本地传输实现](../../crates/willdeep-cli/src/daemon/local_transport.rs)
 
 桌面构建与 CLI 构建分别运行，桌面安装包附带本仓同版本 Runtime。当前交付先做 macOS 本地内测，安装包构建与复测命令见[桌面开发文档](../../desktop/README.md)。
 
