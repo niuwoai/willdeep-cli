@@ -1262,6 +1262,7 @@ fn parse_setting(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const MINIMAL: &str = r#"{
         "schemaVersion": 1,
@@ -1277,6 +1278,75 @@ mod tests {
         assert_eq!(manifest.destinations.len(), 1);
         assert_eq!(manifest.pages[0].runtime, PageRuntime::LocalWeb);
         assert!(!manifest.destinations[0].default_pinned);
+    }
+
+    /// `contributes.tools`：声明工具要 `dependencies.mcpServers` 里的 server；缺省
+    /// `description` 与 `tool`，inputSchema 缺省空对象。
+    #[test]
+    fn declared_tools_parse_and_need_a_declared_mcp_server() {
+        let source = r#"{
+            "schemaVersion": 1,
+            "permissions": ["process.execute"],
+            "dependencies": {"mcpServers": ["srv"]},
+            "contributes": {
+                "destinations": [],
+                "pages": [],
+                "commands": [],
+                "tools": [
+                    {"name":"weather","description":"Weather","inputSchema":{"type":"object","properties":{"city":{"type":"string"}}},"server":"srv"},
+                    {"name":"snapshot","server":"srv","tool":"config.snapshot"}
+                ]
+            }
+        }"#;
+        let manifest = PluginManifest::parse(source).expect("declared tools parse");
+        assert_eq!(manifest.declared_tools.len(), 2);
+        assert_eq!(manifest.declared_tools[0].name, "weather");
+        assert_eq!(
+            manifest.declared_tools[0].tool, "weather",
+            "tool defaults to name"
+        );
+        assert_eq!(
+            manifest.declared_tools[0].input_schema["properties"]["city"],
+            json!({"type":"string"})
+        );
+        assert_eq!(manifest.declared_tools[1].tool, "config.snapshot");
+        assert!(
+            manifest.unsupported.is_empty(),
+            "{:?}",
+            manifest.unsupported.iter().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn declared_tool_with_unknown_server_is_refused() {
+        let source = r#"{
+            "schemaVersion": 1,
+            "permissions": ["process.execute"],
+            "dependencies": {"mcpServers": ["srv"]},
+            "contributes": {"tools": [{"name":"x","server":"not-declared"}], "destinations": [], "pages": [], "commands": []}
+        }"#;
+        assert!(
+            PluginManifest::parse(source).is_err(),
+            "dangling server must be refused"
+        );
+    }
+
+    /// 认不出的字段仍降级照装，不打断解析（与其它贡献点同一契约）。
+    #[test]
+    fn unknown_declared_tool_fields_are_noted_and_degrade() {
+        let source = r#"{
+            "schemaVersion": 1,
+            "permissions": ["process.execute"],
+            "dependencies": {"mcpServers": ["srv"]},
+            "contributes": {"tools": [{"name":"x","server":"srv","futureField":true}], "destinations": [], "pages": [], "commands": []}
+        }"#;
+        let manifest = PluginManifest::parse(source).expect("unknown field degrades");
+        assert!(
+            manifest
+                .unsupported
+                .iter()
+                .any(|item| item.contains("tool.futureField"))
+        );
     }
 
     #[test]

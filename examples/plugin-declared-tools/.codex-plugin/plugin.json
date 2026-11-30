@@ -1,0 +1,10 @@
+{
+  "name": "willdeep-tools-demo",
+  "version": "0.1.0",
+  "description": "A minimal plugin that injects its own tools into the built-in tool set",
+  "interface": {
+    "displayName": "Tools Demo",
+    "shortDescription": "声明工具注入内置工具集示例",
+    "composerIcon": "sf:wand.and.stars"
+  }
+}

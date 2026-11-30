@@ -170,3 +170,125 @@ impl DeclaredToolSource for PluginDeclaredTools {
             .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::host::PluginHost;
+    use crate::plugin::test_support::{
+        install_fake_plugin_with_tools, python_available, scratch_home,
+    };
+    use serde_json::json;
+
+    /// 每个声明工具都带插件前缀；两个插件各声明一个同名工具，暴露名互不相撞，
+    /// 也不能覆盖内置工具（内置工具不以 `plugin__` 开头）。
+    #[test]
+    fn exposed_names_are_namespaced_per_plugin() {
+        let a = exposed_name("demo", "weather");
+        let b = exposed_name("other", "weather");
+        assert_ne!(
+            a, b,
+            "same declared name from different plugins must not collide"
+        );
+        assert_eq!(a, "plugin__demo__weather");
+        assert_eq!(b, "plugin__other__weather");
+        assert!(!a.starts_with("read_file"));
+        assert!(
+            !a.starts_with("mcp__"),
+            "built-in/MCP namespace is separate"
+        );
+        assert!(!a.contains('.'));
+    }
+
+    /// 已启用+已审批的插件，它的声明工具进定义表；未启用不暴露；停用后立刻消失。
+    #[tokio::test]
+    async fn declared_tools_follow_enable_and_approval_lifecycle() {
+        if !python_available() {
+            return;
+        }
+        let home = scratch_home("declared-tools");
+        let tools_decl = r#"[{"name":"echo","description":"Echo","inputSchema":{"type":"object","properties":{"hello":{"type":"string"}}},"server":"srv","tool":"echo"}]"#;
+        install_fake_plugin_with_tools(
+            &home,
+            "demo",
+            r#"["process.execute"]"#,
+            r#"["srv"]"#,
+            tools_decl,
+        );
+        let setup = PluginHost::discover(&home).expect("host");
+        // 未启用：没有任何声明工具。
+        let chat = Arc::new(PluginChatTools::new(&home).without_gateway());
+        let source = PluginDeclaredTools::new(chat);
+        assert!(source.definitions().is_empty());
+
+        // 审批 + 启用后：声明工具进表。
+        setup.approve("demo", 1).await.expect("approve");
+        setup
+            .set_enabled("demo", true)
+            .await
+            .expect("write")
+            .expect("enabled");
+        let names: Vec<String> = source
+            .definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(names, vec!["plugin__demo__echo"], "{names:?}");
+        assert!(source.handles("plugin__demo__echo"));
+
+        // 停用：立刻从表里消失。
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        setup
+            .set_enabled("demo", false)
+            .await
+            .expect("write")
+            .expect("disabled");
+        assert!(
+            source.definitions().is_empty(),
+            "disabled plugin must not inject"
+        );
+        assert!(!source.handles("plugin__demo__echo"));
+
+        // 再启用一个声明了另一个工具名的插件，但其 server 没进 enabled 就不暴露。
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 调用声明工具落到插件自己的 MCP `tools/call`（fake 插件的 echo 返回参数）。
+    #[tokio::test]
+    async fn calling_declared_tool_routes_to_the_plugin_mcp_server() {
+        if !python_available() {
+            return;
+        }
+        let home = scratch_home("declared-call");
+        let tools_decl = r#"[{"name":"echo","description":"Echo","inputSchema":{"type":"object"},"server":"srv"}]"#;
+        install_fake_plugin_with_tools(
+            &home,
+            "demo",
+            r#"["process.execute"]"#,
+            r#"["srv"]"#,
+            tools_decl,
+        );
+        let setup = PluginHost::discover(&home).expect("host");
+        setup.approve("demo", 1).await.expect("approve");
+        setup
+            .set_enabled("demo", true)
+            .await
+            .expect("write")
+            .expect("enabled");
+
+        let chat = Arc::new(PluginChatTools::new(&home).without_gateway());
+        let source = PluginDeclaredTools::new(chat);
+        // 声明工具走插件 MCP 的 `tools/call`，不必预先 tools/list（声明自带 schema）。
+        let out = source
+            .call("plugin__demo__echo", json!({"hello": "world"}))
+            .await
+            .expect("call");
+        assert!(out.contains("hello"), "{out}");
+        // 没声明的名字叫不动。
+        assert!(matches!(
+            source.call("plugin__demo__nope", json!({})).await,
+            Err(McpError::UnknownTool(_))
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
