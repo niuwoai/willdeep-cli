@@ -4,7 +4,7 @@
 require 'json'
 
 version = ARGV.fetch(0)
-abort "invalid release version: #{version.inspect}" unless version.match?(/\A\d+\.\d+\.\d+-rc\d+\z/)
+abort "invalid release version: #{version.inspect}" unless version.match?(/\A\d+\.\d+\.\d+(?:-rc\d+)?\z/)
 root = File.expand_path('..', __dir__)
 read = ->(path) { File.read(File.join(root, path), encoding: 'UTF-8') }
 check = lambda do |path, actual, expected = version|

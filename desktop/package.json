@@ -1,7 +1,7 @@
 {
   "name": "willdeep-desktop",
   "private": true,
-  "version": "0.166.0-rc2",
+  "version": "0.167.0-rc1",
   "scripts": {
     "bundle": "ruby bundle.rb"
   },

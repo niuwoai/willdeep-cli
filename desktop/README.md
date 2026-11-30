@@ -15,7 +15,7 @@ yarn --cwd desktop bundle
 
 安装包生成在仓库的 `.build/desktop/`，命令会打印文件路径与 SHA-256。只构建本机 Apple Silicon 调试包可用 `yarn --cwd desktop bundle --target aarch64-apple-darwin`。内测包使用本地临时签名。公开分发使用发行签名与公证流程。
 
-Windows 使用 WebView2 与本地命名管道，Linux 使用 WebKitGTK 与 Unix Socket。构建入口可在目标系统运行，分别采用 NSIS 和 DEB。平台依赖与工具链见 [Tauri 构建要求](https://v2.tauri.app/start/prerequisites/)。
+Windows 使用 WebView2 与本地命名管道，Linux 使用 WebKitGTK 与 Unix Socket。构建入口可在目标系统运行，分别采用 NSIS 和 DEB。平台依赖与工具链见 [Tauri 构建要求](https://v2.tauri.app/start/prerequisites/)。正式版标签会在 GitHub Actions 里构建 Windows x64 安装包和 Linux amd64 的 DEB；rc 标签不构建这两份。
 
 ## 使用与验证
 
