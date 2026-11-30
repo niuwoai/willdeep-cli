@@ -828,6 +828,11 @@ impl CheckpointSink for SessionCheckpointSink {
                     .extend(&checkpoint.metadata.agent_reports_received);
                 session.execution_checkpoint = Some(checkpoint.metadata.clone());
                 if let Some(goal) = &checkpoint.goal {
+                    // TUI stores the human's /goal in session.goal; Web deliberately
+                    // leaves it empty and requires the next message's <goal> envelope.
+                    if session.goal.is_some() && goal.status == crate::GoalStatus::Active {
+                        session.goal = Some(goal.statement.clone());
+                    }
                     session.goal_state =
                         Some(goal.clone().merged_over(session.goal_state.as_ref()));
                 }
