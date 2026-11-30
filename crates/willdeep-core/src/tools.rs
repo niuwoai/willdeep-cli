@@ -252,6 +252,9 @@ pub struct ToolRegistry {
     approver: Arc<dyn Approver>,
     skills: Arc<SkillCatalog>,
     mcp: Arc<McpRegistry>,
+    /// 已启用、已审批插件的声明工具（`contributes.tools`）。它们直接进每回合工具表，
+    /// 名字带插件前缀，模型像调内置工具一样调。见 [`crate::plugin::declared_tools`]。
+    declared_tools: Option<Arc<dyn crate::plugin::DeclaredToolSource>>,
     web: Option<WebToolConfig>,
     background: Arc<BackgroundTaskRegistry>,
     /// 脱离父进程的后台作业。挂上它之后，显式 `run_in_background` 的命令不再
@@ -411,6 +414,7 @@ impl ToolRegistry {
             approver: Arc::new(DenyApprover),
             skills: Arc::new(SkillCatalog::default()),
             mcp: Arc::new(McpRegistry::default()),
+            declared_tools: None,
             web: None,
             background: Arc::new(BackgroundTaskRegistry::default()),
             allowed_tools: None,
@@ -545,6 +549,29 @@ impl ToolRegistry {
 
     pub fn with_mcp(mut self, mcp: Arc<McpRegistry>) -> Self {
         self.mcp = mcp;
+        self
+    }
+    /// 挂插件声明工具源：已启用、已审批插件的声明工具进每回合工具表。
+    pub fn with_plugin_declared_tools(
+        mut self,
+        source: Arc<dyn crate::plugin::DeclaredToolSource>,
+    ) -> Self {
+        if !self.delegation_read_only {
+            self.declared_tools = Some(source);
+        }
+        self
+    }
+
+    /// `None` 直接跳过：让调用方把「要不要挂」的判定留在外面（如没构造出来）。
+    pub fn with_plugin_declared_tools_opt(
+        mut self,
+        source: Option<Arc<dyn crate::plugin::DeclaredToolSource>>,
+    ) -> Self {
+        if let Some(source) = source
+            && !self.delegation_read_only
+        {
+            self.declared_tools = Some(source);
+        }
         self
     }
     pub fn with_web_tools(mut self, config: Option<WebToolConfig>) -> Self {
@@ -1032,6 +1059,10 @@ impl ToolRegistry {
                 ),
             ]);
         }
+        // 插件声明工具：直接进每回合工具表（一等工具），名字带插件前缀。
+        if let Some(declared) = &self.declared_tools {
+            tools.extend(declared.definitions());
+        }
         if let Some(allowed) = &self.allowed_tools {
             tools.retain(|tool| allowed.contains(&tool.name) || tool.name == "read_tool_output");
         }
@@ -1045,6 +1076,14 @@ impl ToolRegistry {
                 .allowed_tools
                 .as_ref()
                 .is_none_or(|allowed| allowed.contains(name))
+    }
+
+    /// 这个名字是不是插件声明工具。
+    fn declared_tools_handles(&self, name: &str) -> bool {
+        match &self.declared_tools {
+            Some(source) => source.handles(name),
+            None => false,
+        }
     }
 
     pub async fn execute(&self, call: &ToolCall) -> Result<String, ToolError> {
@@ -1153,6 +1192,20 @@ impl ToolRegistry {
             "run_command" => self.run_command(parse(call)?).await,
             "create_file" => self.create_file(parse(call)?).await,
             "edit_file" => self.edit_file(parse(call)?).await,
+            name if self.declared_tools_handles(name) => {
+                self.require_plugin_tool_approval(name).await?;
+                let arguments =
+                    call.parsed_arguments()
+                        .map_err(|source| ToolError::InvalidArguments {
+                            tool: call.name.clone(),
+                            source,
+                        })?;
+                let source = self
+                    .declared_tools
+                    .clone()
+                    .expect("handles() implies the source is set");
+                Ok(source.call(name, arguments).await?)
+            }
             name if self.mcp.handles(name) => {
                 self.require_mcp_approval(name).await?;
                 let arguments =

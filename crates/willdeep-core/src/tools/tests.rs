@@ -1864,3 +1864,73 @@ async fn full_access_does_not_widen_a_verifier_only_child() {
     assert!(matches!(other, Err(ToolError::ApprovalDenied(_))));
     std::fs::remove_dir_all(root).expect("cleanup");
 }
+
+// ===== plugin-declared tools integration =====
+
+/// 假声明工具源：`definitions` 返回一个声明工具，`call` 记次数并回一段文本。
+struct FakeDeclaredSource {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::plugin::DeclaredToolSource for FakeDeclaredSource {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        vec![definition(
+            crate::plugin::declared_tools::exposed_name("demo", "weather"),
+            "Fake weather",
+            serde_json::json!({"type":"object","properties":{"city":{"type":"string"}}}),
+        )]
+    }
+    fn handles(&self, name: &str) -> bool {
+        name == crate::plugin::declared_tools::exposed_name("demo", "weather")
+    }
+    async fn call(
+        &self,
+        _name: &str,
+        _arguments: serde_json::Value,
+    ) -> Result<String, crate::mcp::McpError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok("sunny".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn declared_tools_inject_into_the_round_table_and_dispatch() {
+    let root = std::env::temp_dir().join(format!("tool-declared-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let source = Arc::new(FakeDeclaredSource {
+        calls: AtomicUsize::new(0),
+    });
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_plugin_declared_tools(source.clone());
+    let names: Vec<String> = tools.definitions().into_iter().map(|d| d.name).collect();
+    assert!(
+        names.contains(&"plugin__demo__weather".to_owned()),
+        "{names:?}"
+    );
+
+    // 只读会话不暴露声明工具（可能改插件状态），与 `call_mcp_tool` 同一收口。
+    let read_only = ToolRegistry::new(&root, ApprovalMode::ReadOnly)
+        .unwrap()
+        .with_plugin_declared_tools(source.clone());
+    let read_names: Vec<String> = read_only
+        .definitions()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert!(
+        !read_names.contains(&"plugin__demo__weather".to_owned()),
+        "{read_names:?}"
+    );
+
+    let call = ToolCall {
+        id: "t".to_owned(),
+        name: crate::plugin::declared_tools::exposed_name("demo", "weather"),
+        arguments: serde_json::json!({"city": "beijing"}).to_string(),
+    };
+    let out = tools.execute(&call).await.expect("declared tool executes");
+    assert!(out.contains("sunny"), "{out}");
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    std::fs::remove_dir_all(root).expect("cleanup");
+}

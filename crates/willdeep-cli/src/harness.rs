@@ -1344,6 +1344,9 @@ pub(crate) async fn build(
     let (skills, sandbox, workspace_sandbox) = local_prep_result?;
     preparation.mark("skills");
     let mut mcp_registry = mcp_result?;
+    let mut plugin_declared_tools_source: Option<
+        Arc<dyn willdeep_core::plugin::DeclaredToolSource>,
+    > = None;
     preparation.mark("mcp");
     // 已启用插件的 MCP 工具（docs/PLUGINS.md「聊天里的插件工具」）：定义读持久化
     // 目录，调用时才拉起插件，优先经 Web 进程的插件网关。显式限定了 MCP 服务
@@ -1361,11 +1364,19 @@ pub(crate) async fn build(
             )
             .with_usage_context(session_id, workspace.clone()),
         );
-        mcp_registry = mcp_registry.with_lazy_tools(Arc::new(
+        // 同一个客户端同时供两处用：作为 `LazyToolSource` 挂 `McpRegistry` 走
+        // `list_mcp_tools` / `call_mcp_tool`（MCP 目录那套），也作为插件声明工具源
+        // 让 `contributes.tools` 直接进每回合工具表。两边共用一份插件进程与快照。
+        let chat_tools = Arc::new(
             willdeep_core::plugin::PluginChatTools::new(home)
                 .with_session(session_id, workspace.clone())
                 .with_host_requests(host_requests),
-        ));
+        );
+        mcp_registry = mcp_registry.with_lazy_tools(chat_tools.clone());
+        plugin_declared_tools_source = Some(Arc::new(
+            willdeep_core::plugin::PluginDeclaredTools::new(chat_tools),
+        )
+            as Arc<dyn willdeep_core::plugin::DeclaredToolSource>);
     }
     let screenplay_plugins_allowed = !delegation_child && allowed_mcp_servers.is_empty();
     let mcp = Arc::new(mcp_registry);
@@ -1377,6 +1388,9 @@ pub(crate) async fn build(
         .with_hooks(hooks)
         .with_session_id(Some(session_id.to_string()))
         .with_approver(approver)
+        // 插件声明工具直接进每回合工具表；source 只在主会话（非 delegation 子、无
+        // MCP 白名单）构造，见上文 PluginChatTools 的挂载分支。
+        .with_plugin_declared_tools_opt(plugin_declared_tools_source)
         .with_approval_reporter(move |trace| {
             record_approval_trace(&approval_log, Some(session_id), &trace);
         })

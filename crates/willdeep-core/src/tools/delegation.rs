@@ -52,6 +52,9 @@ impl ToolRegistry {
         self.agent_definition_host = None;
         self.configuration_host = None;
         self.group_conversation_host = None;
+        // 子 Agent 干活范围被收窄成工作区读写，插件声明工具（可能改插件状态）
+        // 不带给它。
+        self.declared_tools = None;
         self
     }
 
@@ -82,7 +85,9 @@ impl ToolRegistry {
                             | "agent_library_manage"
                             | "workflow_control"
                     )
-                    || self.mcp.handles(name)))
+                    || self.mcp.handles(name)
+                    || self.declared_tools_handles(name)
+            ))
     }
 
     pub(crate) fn check_tool_policy(&self, name: &str) -> Result<(), ToolError> {
