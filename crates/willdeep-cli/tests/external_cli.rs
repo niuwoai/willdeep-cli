@@ -111,7 +111,10 @@ fn times_out_and_reports_status() {
 
 #[test]
 fn ends_when_descendant_keeps_output_pipes_open() {
-    let dir = fixture("claude", "#!/bin/sh\n/bin/sleep 30 &\nexit 0\n");
+    let dir = fixture(
+        "claude",
+        "#!/bin/sh\nread prompt\n/bin/sleep 30 &\nexit 0\n",
+    );
     let start = std::time::Instant::now();
     let output = invoke(&dir, "claude", "1");
     assert!(
