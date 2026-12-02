@@ -128,11 +128,36 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
   const view = render(<QueryClientProvider client={client}><ChakraProvider value={defaultSystem}><App /></ChakraProvider></QueryClientProvider>);
-  return { ...view, posts, deletes, requests };
+  return { ...view, posts, deletes, requests, replaceSessions: (next: typeof sessions) => { sessions = next; } };
 }
 
 function state() { return JSON.parse(screen.getByTestId("approval-state").textContent ?? "{}") as { override: WorkspaceAccess | null; workspaceAccess: WorkspaceAccess; sessionId: string | null }; }
 async function ready(path = "/first") { await waitFor(() => expect(document.querySelector(".project-head.current .project-toggle")?.getAttribute("title")).toBe(path)); }
+it("opens the newest date when the previous date disappears while project view is active", async () => {
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+  const original = { ...restored, workspace: first.path, updated_at: yesterday.getTime() / 1000 };
+  const { replaceSessions } = mount({ workspaces: [first], sessions: [original] });
+  const toggle = (name: string) => fireEvent.click(screen.getByRole("button", { name, hidden: true }));
+  await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", original.title), hidden: true });
+  toggle(t.groupByDate);
+  expect(rowActions(original.title)).toBeTruthy();
+  toggle(t.groupByProject);
+
+  const updated = { ...original, title: "Updated conversation", updated_at: Math.floor(now.getTime() / 1000) };
+  replaceSessions([updated]);
+  await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", updated.title), hidden: true }, { timeout: 3500 });
+  toggle(t.groupByDate);
+  expect(rowActions(updated.title)).toBeTruthy();
+}, 15_000);
+
+it("shows an empty state instead of a blank date sidebar", async () => {
+  const { container } = mount();
+  await ready();
+  fireEvent.click(screen.getByRole("button", { name: t.groupByDate, hidden: true }));
+  expect(within(container.querySelector<HTMLElement>(".session-list")!).getByText("还没有会话")).toBeTruthy();
+});
+
 function newIn(name: string) {
   const group = screen.getByText(name).closest(".project-group")!;
   fireEvent.click(within(group as HTMLElement).getByRole("button", { name: t.newSessionIn, hidden: true }));

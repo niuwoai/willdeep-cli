@@ -337,7 +337,7 @@ export function App() {
     } catch { return {}; }
   });
   const [sessionGrouping, setSessionGrouping] = useState<"project" | "date">(() => localStorage.getItem("willdeep-session-grouping") === "date" ? "date" : "project");
-  const [expandedDays, setExpandedDays] = useState<Set<number>>(new Set());
+  const [expandedDays, setExpandedDays] = useState<Set<number> | null>(null);
   const [projectShown, setProjectShown] = useState<Record<string, number>>({});
   const treeInitialized = useRef(false);
   // 轮询闭包里读得到当前会话，而不必把 sessionId 放进依赖数组重开定时器。
@@ -944,7 +944,14 @@ export function App() {
   const datedSessions = useMemo(() => groupSessionsByLocalDay(sessions), [sessions]);
   useEffect(() => {
     if (!datedSessions.length) return;
-    setExpandedDays((current) => current.size ? current : new Set([datedSessions[0].day]));
+    setExpandedDays((current) => {
+      if (current === null) return new Set([datedSessions[0].day]);
+      const available = new Set(datedSessions.map(({ day }) => day));
+      const retained = new Set([...current].filter((day) => available.has(day)));
+      // Keep an intentional collapse, but recover when refresh removes every open day.
+      if (retained.size === current.size) return current;
+      return retained.size ? retained : new Set([datedSessions[0].day]);
+    });
   }, [datedSessions]);
   function toggleSessionGrouping() {
     const next = sessionGrouping === "project" ? "date" : "project";
@@ -2161,19 +2168,25 @@ export function App() {
       <Flex direction="column" flex="1" minH="0" mt="4">
         {sessionActionError && <Text role="alert" className="session-action-error">{sessionActionError}</Text>}
         <Box className="session-list" flex="1" minH="0">
-          {sessionGrouping === "date" ? datedSessions.map(({ day, sessions: items }) => {
-            const open = expandedDays.has(day);
+          {sessionGrouping === "date" ? <>
+          {!datedSessions.length && <Text color="var(--text-faint)" fontSize="sm">{t.noDatedSessions}</Text>}
+          {datedSessions.map(({ day, sessions: items }) => {
+            const open = expandedDays?.has(day) ?? day === datedSessions[0].day;
             const now = new Date();
             const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
             const previous = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
             const label = day === today ? t.today : day === previous ? t.yesterday : new Intl.DateTimeFormat(language, { year: "numeric", month: "short", day: "numeric" }).format(day);
             return <Box key={day} className="project-group">
-              <div className="project-head"><button type="button" className="project-toggle" aria-expanded={open} onClick={() => setExpandedDays((current) => { const next = new Set(current); if (next.has(day)) next.delete(day); else next.add(day); return next; })}>
+              <div className="project-head"><button type="button" className="project-toggle" aria-expanded={open} onClick={() => setExpandedDays((current) => {
+                const next = new Set(current ?? [datedSessions[0].day]);
+                if (next.has(day)) next.delete(day); else next.add(day);
+                return next;
+              })}>
                 <span className={`archived-caret${open ? " open" : ""}`}>▸</span><CalendarDays size={13} /><span className="project-name">{label}</span><span className="project-count">{items.length}</span>
               </button></div>
               {open && <VStack align="stretch" gap="1" className="project-sessions">{sessionTree(items).map((entry) => sessionRow(entry.session, entry.depth))}</VStack>}
             </Box>;
-          }) : <>
+          })}</> : <>
           {!orderedProjects.length && <Text color="var(--text-faint)" fontSize="sm">{t.noSessions}</Text>}
           {orderedProjects.map((project) => {
             const matched = projectSessions.get(project.path) ?? [];
