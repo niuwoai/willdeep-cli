@@ -963,7 +963,7 @@ impl ToolRegistry {
             ),
             definition(
                 "ask_user",
-                "Ask the user a necessary clarifying question and wait for their answer. Provide options when the valid choices are known; the user may still type another answer.",
+                "Ask the user a necessary clarifying question and wait for their answer. If several independent required values are missing, ask for one value at a time; do not bundle fields into one free-text question or offer field names as choices. Provide options for genuine alternatives when known; the user may still type another answer. A skipped required answer does not authorize the dependent action.",
                 json!({"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}},"multi_select":{"type":"boolean"}},"required":["question"],"additionalProperties":false}),
             ),
             definition(

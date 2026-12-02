@@ -1,6 +1,6 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-02 | 当前版本：v0.171.0-rc4
+> 最后更新：2026-12-02 | 当前版本：v0.171.0-rc5
 
 Web 与 Desktop 会话列表可按项目或本地日期分组。`/api/sessions/{id}/project-group` 在跨进程文件锁保护下将展示用项目路径写入 `$WILLDEEP_HOME/session-project-groups.json`；文件损坏时会记告警并继续列出原项目的会话，列表仅向已授权项目返回展示路径；会话真实 `workspace` 仍控制执行、文件访问和恢复。Desktop 手机绑定接口只挂在桌面专用路由中，复用其来源校验；启用响应只返回二维码矩阵且禁止缓存，关闭弹窗清除页面内矩阵。隔离的真实 Desktop HTTP 验收夹具采用私有 Runtime 和仅指向回环地址的中继配置，检查一次性启动入口、启用、二维码矩阵与停用，不发模型请求。`willdeep external` 是用户显式调用的独立 CLI，不走内部 `agent.spawn`；目前仅对已核实 stdin 提示词契约与受限参数的 Codex、Claude、Pi 开放执行；单有 stdin 契约不足以启用 Cline 或 OpenCode。Codex 外部 MCP 工具不一定受只读沙箱约束，接口不会把这些调用伪装为 Runtime 审批。子进程有超时、输出限额和凭据脱敏。
 
