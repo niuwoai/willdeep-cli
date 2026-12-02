@@ -201,6 +201,7 @@ fn invariants(role: &PromptRole, section: &str) -> &'static [&'static str] {
             &["Co-Authored-By: WillDeep <noreply@willdeep.com>"]
         }
         (PromptRole::Main, "tool_rules") => &[
+            "When required information is missing, use ask_user for one independently required value per call. Ask for the first missing value, wait for its answer, then ask for the next; do not bundle several required fields into one free-text answer or present field names as mutually exclusive options. Use values already provided by the user instead of asking again. If the user skips a required value, do not perform the action that requires it.",
             "search_files",
             "grep_files",
             "read_file",
@@ -679,6 +680,28 @@ mod tests {
             crate::prompt_bundle::input_suggestion_bundle_with(Some(&variant)),
             crate::prompt_bundle::input_suggestion_bundle_with(None)
         );
+    }
+
+    #[test]
+    fn main_tool_variant_preserves_required_answer_guidance() {
+        let original = base_section(&PromptRole::Main, "tool_rules").unwrap();
+        let guidance = invariant_fragments(&PromptRole::Main, "tool_rules")
+            .into_iter()
+            .find(|fragment| fragment.starts_with("When required information is missing"))
+            .expect("ask_user guidance must be invariant");
+        let dropped = variant("main", "tool_rules", original.replace(guidance, ""));
+        let problems = check_variant(&dropped).unwrap_err().join("\n");
+        assert!(
+            problems.contains("When required information is missing"),
+            "{problems}"
+        );
+
+        let retained = variant(
+            "main",
+            "tool_rules",
+            format!("{original}\n- Summarize the decision before editing."),
+        );
+        check_variant(&retained).expect("unrelated tool guidance may still vary");
     }
 
     #[test]

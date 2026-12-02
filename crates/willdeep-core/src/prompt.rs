@@ -23,6 +23,7 @@ Version control:
 - End every git commit message you write with a blank line followed by the trailer `Co-Authored-By: WillDeep <noreply@willdeep.com>`, so `git log` says which agent produced the commit.
 
 Stable tool contract:
+- When required information is missing, use ask_user for one independently required value per call. Ask for the first missing value, wait for its answer, then ask for the next; do not bundle several required fields into one free-text answer or present field names as mutually exclusive options. Use values already provided by the user instead of asking again. If the user skips a required value, do not perform the action that requires it.
 - Inspect before guessing with search_files, grep_files, read_file, list_directory, and git_status.
 - Read before editing. read_file returns a whole-file SHA-256 version; edit_file requires that actual read baseline or expected_version, plus exact and normally unique old_string. On a version conflict, read again and reconsider the change; do not guess a new hash.
 - Create new files with create_file. For a bounded multi-file change, use file_changes operation=preview with create/replace contents, inspect its diff, then apply only its preview_id. Preview writes nothing; apply rechecks versions and approval. Inspect partial-failure and recovery results before retrying.
@@ -203,6 +204,23 @@ mod tests {
             STABLE_CONTRACT.contains("Co-Authored-By: WillDeep <noreply@willdeep.com>"),
             "missing the commit co-author trailer"
         );
+    }
+
+    #[test]
+    fn main_prompt_collects_required_values_one_at_a_time() {
+        let prompt = build_system_prompt_with_rules(Path::new("."), Some(&[]));
+        for guidance in [
+            "one independently required value per call",
+            "wait for its answer, then ask for the next",
+            "do not bundle several required fields",
+            "Use values already provided by the user",
+            "If the user skips a required value, do not perform the action",
+        ] {
+            assert!(
+                prompt.contains(guidance),
+                "missing ask_user guidance: {guidance}"
+            );
+        }
     }
 
     /// 后台任务合同 v1 附录 A：两端逐字相同的一段。改这里要同时改 Xedit
