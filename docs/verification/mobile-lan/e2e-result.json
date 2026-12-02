@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "scope": "isolated Runtime + loopback HTTPS/WSS wire fixture, no terminal frontend or Android app",
+  "checks": [
+    "unavailable Daemon stays stopped",
+    "registered workspace only; no terminal frontend",
+    "pinned TLS, ephemeral port, one-time pairing and isolated devices",
+    "desktop-created session: first mobile message, lost ACK, no resend, UTF-8 unchanged",
+    "two mobile-created sessions, no automatic submission or duplicate creation",
+    "independent histories and same selected session after reconnect",
+    "create and session revocation, device disconnect, approvals stay on Mac",
+    "gateway shutdown leaves original Daemon alive"
+  ]
+}

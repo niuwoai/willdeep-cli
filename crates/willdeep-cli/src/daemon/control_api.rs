@@ -335,6 +335,7 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
         "session.peer.send" => peer_sessions::send(state, &request),
         "session.peer.inbox" | "session.peer.read" => peer_sessions::inbox(state, &request),
         "session.create" => session_create(state, &request).await,
+        "session.create_registered" => session_create_registered(state, &request).await,
         "session.attachments" => attachments::get(state, &request),
         "session.rename" => session_rename(state, &request),
         "session.update_model" => session_update_model(state, &request),
@@ -882,6 +883,7 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "approval.resolve",
     "question.answer",
     "session.create",
+    "session.create_registered",
     "session.rename",
     "session.update_model",
     "session.update_reasoning_level",
@@ -920,6 +922,7 @@ fn is_work_producing_operation(operation: &str) -> bool {
     matches!(
         operation,
         "turn.submit"
+            | "session.create_registered"
             | "session.child.start"
             | "session.child.proposal.start"
             | "session.child.continue"
@@ -1465,11 +1468,41 @@ async fn session_create(state: &ServerState, request: &ApiRequest) -> ApiResult 
         .workspaces
         .ensure_registered(Path::new(&params.workspace))
         .map_err(|error| ApiFailure::invalid(format!("invalid Session Workspace: {error}")))?;
-    let profile = params.profile;
+    create_session_in_workspace(state, workspace, params).await
+}
+
+async fn session_create_registered(state: &ServerState, request: &ApiRequest) -> ApiResult {
+    let params = params::<willdeep_runtime_protocol::CreateRegisteredSessionParams>(request)?;
+    let workspace = state
+        .workspaces
+        .get(params.workspace_id)
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(|| ApiFailure::not_found("Registered Workspace not found"))?;
+    // Never pass a selected path to ensure_registered: a removed registration
+    // is a denial, not authorization to register the directory again.
+    create_session_in_workspace(
+        state,
+        workspace,
+        willdeep_runtime_protocol::CreateSessionParams {
+            id: Some(params.id),
+            workspace: String::new(),
+            profile: None,
+            model: None,
+            title: None,
+        },
+    )
+    .await
+}
+
+async fn create_session_in_workspace(
+    state: &ServerState,
+    workspace: workspace_store::RuntimeWorkspace,
+    params: willdeep_runtime_protocol::CreateSessionParams,
+) -> ApiResult {
     let mut create = session_store::CreateRuntimeSession {
         id: params.id,
         workspace: workspace.root,
-        profile,
+        profile: params.profile,
         model: params.model,
         config: None,
         title: params.title,
