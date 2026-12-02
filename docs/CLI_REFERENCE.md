@@ -13,6 +13,7 @@ willdeep [OPTIONS] [PROMPT]... [COMMAND]
 | 命令 | 用途 |
 |---|---|
 | `run` | 执行一次非交互 Coding Agent 轮次 |
+| `external` | 查询或显式调用已验证的外部 CLI 执行器 |
 | `web` | 未运行时启动 Runtime Web App，并打开浏览器 |
 | `qr` | 开启手机中继并直接显示配对二维码 |
 | `identity` | 查看或修改这台实例的名字；UUID 与文件位置见 [FEDERATION.md](FEDERATION.md) |
@@ -181,6 +182,16 @@ willdeep run --local "显式使用进程内兼容 Harness"
 | `5` | Harness / Tool 执行失败 |
 
 放进 CI 流水线的做法（安装、凭据、`--local`、退出码策略、产物与审计报告）见 [CI 集成](CI_INTEGRATION.md)，样例在 `examples/ci/`。
+
+## `willdeep external` — 显式调用外部 CLI
+
+`willdeep external <executor>` 只返回 JSON 支持状态，不运行模型。支持查询 `hermes`、`cline`、`codex`、`claude`、`opencode`、`pi`。`codex`、`claude`、`pi` 提供已核实的非交互 stdin 调用；`hermes`、`cline`、`opencode` 返回 `unsupported`，`--run` 会明确报错。命令不走内部 `agent.spawn`，也不继承当前会话的审批。
+
+```bash
+printf '%s' '检查当前项目的目录结构' | willdeep external codex --run --workspace .
+```
+
+任务必须由 UTF-8 标准输入提供，上限 64 KiB；`--run` 必须显式传入。默认超时 120 秒，`--timeout` 允许 1–600 秒。输出为限量 JSON 回执，含状态、退出码和脱敏后的输出；若输出含无法识别的私密内容，仍可能出现在本机回执中，请不要将回执公开。Codex 使用只读沙箱，但外部 MCP 工具未必受它约束；Claude 禁用内建工具及 MCP；Pi 用 `--offline --no-tools --no-mcp --no-extensions --no-context-files --no-approve --no-session --print` 从 stdin 接收任务，其中 `--offline` 仅阻止启动阶段自动联网，不阻止按任务请求已配置的模型。Hermes 的一次性模式会自动跳过审批，提示词只能放进进程参数；`--safe-mode` 在此路径仍可能加载用户配置与额外工具。Cline 的 stdin 契约已核实，但本机缺少平台二进制；即使关闭自动审批，继承的 Desktop 审批 IPC、插件或启动钩子仍可能绕过无 TTY 拒绝。OpenCode `run --pure` 能从 stdin 接收提示词并拒绝待审批调用，但自定义工具的动态导入和 MCP 连接可能在模型权限过滤前发生，因此三者保持禁用。实际调用仍依赖用户本机安装和配置的外部 CLI。
 
 ## `willdeep session` — 会话查询与停止
 

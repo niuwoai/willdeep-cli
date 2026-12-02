@@ -1,0 +1,5 @@
+.desktop-mobile-entry { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; font: inherit; font-size: 12px; }
+.desktop-mobile-entry:hover, .desktop-mobile-entry:focus-visible { background: var(--bg-panel); color: var(--text); }
+.desktop-mobile-qr { display: grid; width: min(100%, 320px); aspect-ratio: 1; margin: 16px auto; padding: 14px; background: #fff; }
+.desktop-mobile-qr span { background: #fff; }
+.desktop-mobile-qr span.dark { background: #000; }

@@ -209,9 +209,59 @@ pub(super) fn routes(state: Arc<WebState>) -> Router {
         .route("/api/desktop/cli/install", post(cli_install))
         .merge(mcp_routes())
         .route("/api/desktop/selection", get(selection).put(save_selection))
+        .route("/api/desktop/mobile", get(mobile_status))
+        .route("/api/desktop/mobile/enable", post(mobile_enable))
+        .route("/api/desktop/mobile/disable", post(mobile_disable))
         .route("/api/desktop/changes", get(changes))
         .route("/api/desktop/changes/file", get(change_file))
         .with_state(state)
+}
+
+#[derive(Serialize)]
+struct MobilePairing {
+    status: willdeep_runtime_protocol::MobileRelayStatus,
+    width: usize,
+    modules: Vec<bool>,
+}
+
+async fn mobile_status(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<Option<willdeep_runtime_protocol::MobileRelayStatus>>, WebError> {
+    crate::daemon::mobile_status(&state.home)
+        .await
+        .map(Json)
+        .map_err(WebError::from_anyhow)
+}
+
+async fn mobile_enable(State(state): State<Arc<WebState>>) -> Result<Response, WebError> {
+    let enabled = crate::daemon::mobile_enable(&state.home)
+        .await
+        .map_err(WebError::from_anyhow)?;
+    let code = qrcode::QrCode::with_error_correction_level(
+        enabled.pairing_url.as_bytes(),
+        qrcode::EcLevel::L,
+    )
+    .map_err(|error| WebError::internal(format!("cannot render mobile pairing code: {error}")))?;
+    Ok((
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(MobilePairing {
+            status: enabled.status,
+            width: code.width(),
+            modules: code
+                .to_colors()
+                .into_iter()
+                .map(|color| color == qrcode::Color::Dark)
+                .collect(),
+        }),
+    )
+        .into_response())
+}
+
+async fn mobile_disable(State(state): State<Arc<WebState>>) -> Result<StatusCode, WebError> {
+    crate::daemon::mobile_disable(&state.home)
+        .await
+        .map_err(WebError::from_anyhow)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Default, Deserialize, Serialize)]

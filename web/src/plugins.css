@@ -475,6 +475,9 @@
 /* ---------------------------------------------------------- 侧栏设置入口 */
 
 .sidebar-settings { position: relative; flex: 0 0 auto; }
+.desktop-sidebar-footer { display: flex; flex-direction: column; border-top: 1px solid var(--border-subtle); margin-top: 8px; }
+.desktop-sidebar-settings { display: flex; align-items: center; justify-content: space-between; }
+.desktop-sidebar-footer .sidebar-settings-panel { top: auto; bottom: calc(100% + 6px); right: auto; left: 0; }
 
 .sidebar-settings-button {
   display: inline-flex;

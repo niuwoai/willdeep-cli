@@ -28,6 +28,7 @@ mod detached_delivery;
 mod doctor;
 mod editor;
 mod event_cmd;
+mod external_cmd;
 mod favorites_plugin;
 mod federation;
 mod feedback_cmd;
@@ -230,6 +231,8 @@ enum CliCommand {
     },
     /// Run one non-interactive coding-agent turn.
     Run(RunArgs),
+    /// Inspect or explicitly invoke a supported external CLI.
+    External(external_cmd::ExternalArgs),
     /// Generate a completion script from the current command tree.
     Completions {
         #[arg(value_enum)]
@@ -727,6 +730,7 @@ async fn run() -> Result<()> {
     if let Some(command) = cli.command.clone() {
         return match command {
             CliCommand::Run(_) => unreachable!("run command is normalized above"),
+            CliCommand::External(args) => external_cmd::run(args, cli.workspace.as_deref()).await,
             CliCommand::Screenplay { action } => {
                 screenplay_cmd::run(action, &willdeep_home()?).await
             }
