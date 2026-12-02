@@ -1696,7 +1696,7 @@ fn normalize_html_breaks(value: &str) -> String {
 
 fn parse_table_row(value: &str) -> Option<Vec<String>> {
     let trimmed = value.trim();
-    if !trimmed.starts_with('|') || !trimmed.ends_with('|') {
+    if trimmed.len() < 2 || !trimmed.starts_with('|') || !trimmed.ends_with('|') {
         return None;
     }
     let cells = trimmed[1..trimmed.len() - 1]

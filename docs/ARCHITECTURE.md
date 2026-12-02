@@ -1,6 +1,6 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-02 | 当前版本：v0.172.0-rc1
+> 最后更新：2026-12-03 | 当前版本：v0.172.0-rc2
 
 MuseTerm 通过私有进程管道管理[同网网关](LAN_CHAT.md)。Android 连接该 TLS 网关，不接触 Unix socket 或 Daemon 控制凭据。网关只允许已配对设备访问获授权的会话，消息与工作区受 Daemon 现有权限约束；后台会话不需要 MuseTerm 终端标签。
 
