@@ -59,7 +59,7 @@ pub(super) fn render_attention_detail(f: &mut ratatui::Frame<'_>, app: &mut App)
     f.render_widget(Clear, popup);
     let title = if diff_review {
         app.language.text(
-            "Diff 审批 · D/Enter 查看 · Y 通过 · N 拒绝 · Esc 关闭",
+            "Diff 审阅 · D/Enter 查看 · Y 接受 · N 拒绝 · Esc 关闭",
             "Diff review · D/Enter view · Y accept · N reject · Esc closes",
             "Diff レビュー · D/Enter 表示 · Y 承認 · N 拒否 · Esc 閉じる",
         )

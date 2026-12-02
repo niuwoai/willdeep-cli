@@ -208,8 +208,9 @@ fn aggregate_attention(
             continue;
         }
         let status = match task.status {
-            TaskStatus::WaitingApproval => Some(AttentionStatus::WaitingApproval),
-            TaskStatus::WaitingAnswer => Some(AttentionStatus::WaitingAnswer),
+            // A waiting task without its pending gate cannot be resolved in the UI.
+            // The gate statuses are added below from the snapshot itself.
+            TaskStatus::WaitingApproval | TaskStatus::WaitingAnswer => None,
             TaskStatus::Failed => Some(AttentionStatus::Failed),
             TaskStatus::Interrupted => Some(AttentionStatus::Interrupted),
             TaskStatus::Partial => Some(AttentionStatus::Partial),

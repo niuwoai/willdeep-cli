@@ -83,11 +83,8 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
     let second = Uuid::new_v4();
     let digests = [digest(first, "/project"), digest(second, "/project")];
     let approval_task = task(Some(first), TaskStatus::WaitingApproval);
-    let mut data = snapshot(vec![
-        approval_task.clone(),
-        task(Some(first), TaskStatus::WaitingAnswer),
-        task(Some(second), TaskStatus::WaitingAnswer),
-    ]);
+    let answer_task = task(Some(second), TaskStatus::WaitingAnswer);
+    let mut data = snapshot(vec![approval_task.clone(), answer_task.clone()]);
     data.sessions
         .iter_mut()
         .find(|item| item.id == first)
@@ -101,15 +98,17 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
         always_allow_available: false,
         created_at: NOW,
     });
-    data.questions.push(PendingQuestion {
-        id: Uuid::new_v4(),
-        task_id: approval_task.id,
-        parked: false,
-        question: "private question is not projected".to_owned(),
-        options: vec![],
-        multi_select: false,
-        created_at: NOW,
-    });
+    for task_id in [approval_task.id, answer_task.id] {
+        data.questions.push(PendingQuestion {
+            id: Uuid::new_v4(),
+            task_id,
+            parked: false,
+            question: "private question is not projected".to_owned(),
+            options: vec![],
+            multi_select: false,
+            created_at: NOW,
+        });
+    }
     let result = aggregate_attention(&data, &project_visible(&digests), &HashMap::new(), NOW);
     assert_eq!(
         result.len(),
@@ -130,6 +129,25 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
     assert!(
         !json.contains("tui:other-client"),
         "origin does not limit navigation"
+    );
+}
+
+#[test]
+fn waiting_tasks_without_a_visible_gate_do_not_claim_an_approval_is_available() {
+    let id = Uuid::new_v4();
+    let digests = [digest(id, "/project")];
+    let waiting = [TaskStatus::WaitingApproval, TaskStatus::WaitingAnswer]
+        .into_iter()
+        .map(|status| task(Some(id), status))
+        .collect();
+    assert!(
+        aggregate_attention(
+            &snapshot(waiting),
+            &project_visible(&digests),
+            &HashMap::new(),
+            NOW
+        )
+        .is_empty()
     );
 }
 

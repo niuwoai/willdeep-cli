@@ -50,6 +50,16 @@ describe("连续工具调用", () => {
     expect(screen.getByTitle("command 0 argument 0")).toBeTruthy();
   });
 
+  it("完成的多工具卡片默认保留最近执行的命令摘要", () => {
+    const steps: RunStep[] = [
+      { id: "command", label: `${t.commandDone}: cargo test`, status: "done", startedAt: 0 },
+      { id: "read", label: `${t.toolDone} read_file`, status: "done", startedAt: 0 },
+    ];
+    const { container } = render(<RunCard steps={steps} messages={t} />);
+    expect(container.querySelectorAll(".run-step")).toHaveLength(2);
+    expect(screen.getByText(`${t.commandDone}: cargo test`)).toBeTruthy();
+  });
+
   it("后续实时更新不关闭展开状态，思考轮次不计入工具次数", () => {
     const steps: RunStep[] = [{ id: "turn-1", label: t.thinking, status: "done", startedAt: 0 }, tool(1)];
     const { rerender } = render(<RunCard steps={steps} messages={t} />);

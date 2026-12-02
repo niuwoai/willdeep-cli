@@ -38,7 +38,8 @@ export function RunCard({ steps, messages: t }: { steps: RunStep[]; messages: Me
   const failed = tools.filter(step => step.status === "failed");
   const active = [...steps].reverse().find(step => step.status === "active");
   const pending = [...steps].reverse().find(step => step.status === "pending");
-  const preview = active ?? pending ?? failed[failed.length - 1];
+  const lastCommand = [...tools].reverse().find(step => step.label.startsWith(t.commandDone));
+  const preview = active ?? pending ?? failed[failed.length - 1] ?? lastCommand;
   const status = active ? "active" : pending ? "pending" : failed.length ? "failed" : "done";
   const label = `${tools.length ? t.toolActivitySummary.replace("{count}", String(tools.length)) : t.foldedSteps.replace("{count}", String(steps.length))}${failed.length ? t.foldedFailed.replace("{count}", String(failed.length)) : ""}`;
   return <div className="run-card">

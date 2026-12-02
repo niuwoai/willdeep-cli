@@ -7,6 +7,7 @@ import { Box, Button, Container, Dialog, Flex, Heading, Input, Portal, Text, Tex
 import { detectLanguage, messages, type Language, type Messages } from "./i18n";
 import { loadIdentity, renameIdentity, type IdentityView } from "./identityApi";
 import type { RuntimeActivity } from "./RuntimeSidebar";
+import { attentionMessages } from "./attentionMessages";
 import { Markdown } from "./Markdown";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { UserMessage } from "./UserMessage";
@@ -61,7 +62,7 @@ import { FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, 
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { groupSessionsByLocalDay } from "./sessionDates";
-import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
+import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, NEW_SESSION_PROJECT_PREVIEW, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
 import "./chatWorkspace.css";
 import "./runCard.css";
 import { RuntimeQueue, IndependentTasks } from "./RuntimeQueue";
@@ -131,8 +132,8 @@ function sessionChat(detail: SessionDetail, t: Messages): ChatMessage[] {
       const now = Date.now();
       chat.push({ id: `${id}-tools`, role: "activity", content: "", steps: message.tools.map((tool, order) => ({
         id: `${id}-tool-${order}`,
-        ...replayToolState(tool.completed, tool.name, t),
-        detail: tool.detail,
+        ...replayToolState(tool.completed, tool.name, t, tool.detail),
+        detail: tool.name === "run_command" ? undefined : tool.detail,
         startedAt: now,
       })) });
     }
@@ -352,6 +353,8 @@ export function App() {
   const [searchSelection, setSearchSelection] = useState(0);
   // 新会话先开一张空白聊天，项目在聊天区中间选，而不是先在侧栏里点项目。
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [showAllPickerProjects, setShowAllPickerProjects] = useState(false);
+  const [attentionOpen, setAttentionOpen] = useState(false);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
   const [skillSearch, setSkillSearch] = useState("");
   const [version, setVersion] = useState("");
@@ -1571,7 +1574,18 @@ export function App() {
       else if (isDesktop) pickDesktopWorkspace();
       return;
     }
+    setShowAllPickerProjects(false);
     setProjectPickerOpen(true);
+  }
+
+  function addProjectFromPicker() {
+    setProjectPickerOpen(false);
+    if (isDesktop) pickDesktopWorkspace();
+    else {
+      setNewWorkspacePath("");
+      setWorkspaceError("");
+      setAddingWorkspace(true);
+    }
   }
 
   // ⌘K 始终打开会话搜索。有插件命令时再在搜索弹窗里给一处入口去命令面板，
@@ -2280,13 +2294,43 @@ export function App() {
           <Dialog.Positioner>
             <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
               <Dialog.Header><Dialog.Title fontSize="md">{t.newSessionButton}</Dialog.Title></Dialog.Header>
-              <Dialog.Body><div className="project-picker" role="listbox" aria-label={t.workspace}>
-                {orderedProjects.map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
-                  <FolderGit2 size={15} aria-hidden="true" />
-                  <span className="project-picker-name">{project.name}</span>
-                  <span className="project-picker-path">{project.path}</span>
-                </button>)}
-              </div></Dialog.Body>
+              <Dialog.Body>
+                <div className="project-picker" role="listbox" aria-label={t.workspace}>
+                  {(showAllPickerProjects ? orderedProjects : orderedProjects.slice(0, NEW_SESSION_PROJECT_PREVIEW)).map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
+                    <FolderGit2 size={15} aria-hidden="true" />
+                    <span className="project-picker-name">{project.name}</span>
+                    <span className="project-picker-path">{project.path}</span>
+                  </button>)}
+                </div>
+                <div className="project-picker-actions">
+                  {!showAllPickerProjects && orderedProjects.length > NEW_SESSION_PROJECT_PREVIEW && <button type="button" onClick={() => setShowAllPickerProjects(true)}>{t.showAllProjects}</button>}
+                  <button type="button" onClick={addProjectFromPicker}><FolderPlus size={15} aria-hidden="true" />{t.newProject}</button>
+                </div>
+              </Dialog.Body>
+            </Dialog.Content>
+          </Dialog.Positioner>
+        </Portal>
+      </Dialog.Root>
+      <Dialog.Root open={attentionOpen} onOpenChange={({ open }) => setAttentionOpen(open)}>
+        <Portal>
+          <Dialog.Backdrop bg="var(--shadow)" />
+          <Dialog.Positioner>
+            <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
+              <Dialog.Header><Dialog.Title fontSize="md">{attentionMessages[language].sessions}</Dialog.Title></Dialog.Header>
+              <Dialog.Body>
+                <div className="attention-session-list">
+                  {(runtimeActivity.attention_sessions ?? []).map((item) => <button key={item.session_id} type="button" onClick={() => {
+                    setAttentionOpen(false);
+                    if (item.session_id === sessionIdRef.current) {
+                      void refreshRuntimeActivity().then(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(".human-gate")?.scrollIntoView({ block: "center" })));
+                    } else openRelatedSession(item.session_id, item.active_turn_id);
+                  }}>
+                    <span>{item.title?.trim() || attentionMessages[language].untitled.replace("{id}", item.session_id.slice(0, 8))}</span>
+                    <small>{item.reasons.map((reason) => attentionMessages[language][reason.status]).join(" · ")}</small>
+                  </button>)}
+                  {!runtimeActivity.attention_sessions?.length && <p>{attentionMessages[language].empty}</p>}
+                </div>
+              </Dialog.Body>
             </Dialog.Content>
           </Dialog.Positioner>
         </Portal>
@@ -2421,6 +2465,9 @@ export function App() {
         <h1>{selectedSession?.title || t.newSession}</h1>
       </div>
       <div className="conversation-tools">
+      {workspace && runtimeActivity.attention_count > 0 && <button type="button" className="conversation-attention" aria-label={`${t.needsAttention} ${runtimeActivity.attention_count}`} onClick={() => setAttentionOpen(true)}>
+        {t.needsAttention} <span>{runtimeActivity.attention_count}</span>
+      </button>}
       {workspace && <DesktopChangesToggle language={language} count={desktopChanges.data?.snapshot?.files.length ?? 0}
         open={changesOpen} onToggle={() => setChangesOpen((open) => !open)} />}
       {sessionId && <SessionCollaboration key={`peers-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={(id) => void loadSession(id)} />}

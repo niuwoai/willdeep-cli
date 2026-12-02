@@ -293,6 +293,22 @@ it("opens recent projects from the new-session icon while a conversation is visi
   await waitFor(() => expect(state().sessionId).toBeNull());
 });
 
+it("shows recent projects first and opens the project flow from the new-session picker", async () => {
+  const projects = Array.from({ length: 7 }, (_, index) => ({
+    ...first, id: `project-${index}`, path: `/project-${index}`, name: `Project ${index}`, active: index === 0,
+  }));
+  const { container } = mount({ workspaces: projects }); await ready(projects[0].path);
+  fireEvent.change(container.querySelector("textarea")!, { target: { value: "Keep this draft" } });
+  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  const picker = within(await screen.findByRole("dialog", { name: t.newSessionButton }));
+  expect(picker.getAllByRole("option")).toHaveLength(5);
+  fireEvent.click(picker.getByRole("button", { name: t.showAllProjects }));
+  expect(picker.getAllByRole("option")).toHaveLength(7);
+  fireEvent.click(picker.getByRole("button", { name: t.newProject }));
+  expect(await screen.findByRole("dialog", { name: t.newProject })).toBeTruthy();
+  expect(container.querySelector("textarea")?.value).toBe("Keep this draft");
+});
+
 it("puts a newly selected empty project first in the recent-project chooser", async () => {
   mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored] });
   await ready("/other");
@@ -500,6 +516,24 @@ const runningActivity: RuntimeActivity = {
   artifacts: [], agents: [], tasks: [{ id: "task", session_id: "restored", turn_id: "turn", agent_id: "agent", status: "running", profile: null, elapsed_seconds: 3, exit_code: null, failure_domain: null }],
   gates: [], attention_count: 0,
 };
+
+it("opens the affected session from the attention count and describes its pending approval", async () => {
+  localStorage.setItem("willdeep.web.last-session./other", "restored");
+  const pending = { ...restored, id: "needs-review", title: "Needs review" };
+  const activity: RuntimeActivity = {
+    ...runningActivity,
+    attention_count: 1,
+    attention_sessions: [{ session_id: pending.id, title: pending.title, active_turn_id: pending.active_turn_id, reasons: [{ status: "waiting_approval", failure_domain: null, exit_code: null }] }],
+  };
+  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [restored, pending], activity });
+  await ready("/other");
+  const button = await screen.findByRole("button", { name: `${t.needsAttention} 1` });
+  fireEvent.click(button);
+  const dialog = await screen.findByRole("dialog", { name: "待处理会话" });
+  expect(within(dialog).getByText("等待你审批")).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: /Needs review/ }));
+  await waitFor(() => expect(state().sessionId).toBe(pending.id));
+});
 
 async function mountRunning(activity = runningActivity, queueFailures = 0) {
   localStorage.setItem("willdeep.web.last-session./other", "restored");

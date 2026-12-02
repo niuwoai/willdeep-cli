@@ -66,6 +66,25 @@ pub(super) fn client_event(
             language.text("正在思考 · 第", "Thinking · turn", "思考中 · ターン"),
             value.get("turn").and_then(|v| v.as_u64()).unwrap_or(1)
         ),
+        "tool_requested" | "tool_completed"
+            if value.get("name").and_then(|v| v.as_str()) == Some("run_command") =>
+        {
+            let action = if kind == "tool_requested" {
+                language.text("正在执行命令", "Running command", "コマンド実行中")
+            } else if value.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
+                language.text("命令失败", "Command failed", "コマンド失敗")
+            } else {
+                language.text("已执行命令", "Ran command", "コマンド実行済み")
+            };
+            match value
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                Some(detail) => format!("{action}: {detail}"),
+                None => action.to_owned(),
+            }
+        }
         "tool_requested" => format!(
             "{} {}",
             language.text("正在使用", "Using", "使用中"),
@@ -133,7 +152,8 @@ pub(super) fn client_event(
         "label":label,
         // 这一步具体在干什么。摘要在 `tool_detail` 那边就收敛并打码过了，这里
         // 只负责原样带出去——界面把它显示成一行淡色小字。
-        "detail":value.get("detail").and_then(|item| item.as_str()),
+        "detail":(value.get("name").and_then(|item| item.as_str()) != Some("run_command"))
+            .then(|| value.get("detail").and_then(|item| item.as_str())).flatten(),
         "id":value.get("id").and_then(|item| item.as_str()),
         "name":value.get("name").and_then(|item| item.as_str()),
         "is_error":value.get("is_error").and_then(|item| item.as_bool()),
