@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[] } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[] } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let queueFailures = options.queueFailures ?? 0;
@@ -66,6 +66,13 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
       if (/^\/api\/plugins\/[^/]+\/host\/chatSend$/.test(url)) return Response.json({ text: body.text });
+      const projectGroup = /^\/api\/sessions\/([^/]+)\/project-group$/.exec(url);
+      if (projectGroup) {
+        posts.push({ url, body });
+        if (options.sessionActionFailure) return Response.json({ error: "session store unavailable" }, { status: 503 });
+        sessions = sessions.map((item) => item.id === projectGroup[1] ? { ...item, project_workspace: body.workspace === item.workspace ? undefined : String(body.workspace) } : item);
+        return new Response(null, { status: 204 });
+      }
       const sessionAction = /^\/api\/sessions\/([^/]+)\/(rename|pin|unpin|archive|unarchive)$/.exec(url);
       if (sessionAction) {
         posts.push({ url, body });
@@ -121,11 +128,36 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
   const view = render(<QueryClientProvider client={client}><ChakraProvider value={defaultSystem}><App /></ChakraProvider></QueryClientProvider>);
-  return { ...view, posts, deletes, requests };
+  return { ...view, posts, deletes, requests, replaceSessions: (next: typeof sessions) => { sessions = next; } };
 }
 
 function state() { return JSON.parse(screen.getByTestId("approval-state").textContent ?? "{}") as { override: WorkspaceAccess | null; workspaceAccess: WorkspaceAccess; sessionId: string | null }; }
 async function ready(path = "/first") { await waitFor(() => expect(document.querySelector(".project-head.current .project-toggle")?.getAttribute("title")).toBe(path)); }
+it("opens the newest date when the previous date disappears while project view is active", async () => {
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+  const original = { ...restored, workspace: first.path, updated_at: yesterday.getTime() / 1000 };
+  const { replaceSessions } = mount({ workspaces: [first], sessions: [original] });
+  const toggle = (name: string) => fireEvent.click(screen.getByRole("button", { name, hidden: true }));
+  await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", original.title), hidden: true });
+  toggle(t.groupByDate);
+  expect(rowActions(original.title)).toBeTruthy();
+  toggle(t.groupByProject);
+
+  const updated = { ...original, title: "Updated conversation", updated_at: Math.floor(now.getTime() / 1000) };
+  replaceSessions([updated]);
+  await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", updated.title), hidden: true }, { timeout: 3500 });
+  toggle(t.groupByDate);
+  expect(rowActions(updated.title)).toBeTruthy();
+}, 15_000);
+
+it("shows an empty state instead of a blank date sidebar", async () => {
+  const { container } = mount();
+  await ready();
+  fireEvent.click(screen.getByRole("button", { name: t.groupByDate, hidden: true }));
+  expect(within(container.querySelector<HTMLElement>(".session-list")!).getByText("还没有会话")).toBeTruthy();
+});
+
 function newIn(name: string) {
   const group = screen.getByText(name).closest(".project-group")!;
   fireEvent.click(within(group as HTMLElement).getByRole("button", { name: t.newSessionIn, hidden: true }));
@@ -182,7 +214,7 @@ it("keeps session search only in the dialog and uses compact sidebar actions", a
   const { container } = mount({ workspaces: [first] }); await ready();
   const sidebar = container.querySelector(".chat-sidebar")!;
   expect(sidebar.querySelector(".session-search")).toBeNull();
-  expect(sidebar.querySelectorAll(".session-quick-actions button")).toHaveLength(3);
+  expect(sidebar.querySelectorAll(".session-quick-actions button")).toHaveLength(4);
   fireEvent.click(screen.getByRole("button", { name: t.searchDialogTitle, hidden: true }));
   expect(await screen.findByRole("dialog", { name: t.searchDialogTitle })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: t.searchSessions })).toBeTruthy();
@@ -196,8 +228,8 @@ it("adding a directory waits for the same guide and cancellation preserves both 
   const path = within(projectDialog).getByRole("textbox", { name: t.addWorkspace }) as HTMLInputElement;
   fireEvent.change(path, { target: { value: "/other" } });
   fireEvent.keyDown(path, { key: "Enter" });
-  await screen.findByRole("dialog");
-  fireEvent.click(screen.getByRole("button", { name: t.cancel }));
+  await screen.findByRole("button", { name: "保存并打开" });
+  fireEvent.click(screen.getAllByRole("button", { name: t.cancel }).at(-1)!);
   await ready();
   expect(path.value).toBe("/other");
   expect(container.querySelector("textarea")?.value).toBe("Keep conversation draft");
@@ -247,6 +279,29 @@ it("shows saved conversation messages when a session is selected", async () => {
   fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
   await waitFor(() => expect(state().sessionId).toBe(restored.id));
   expect(within(view.container.querySelector(".chat-viewport") as HTMLElement).getByText("已保存的对话正文")).toBeTruthy();
+});
+
+it("opens recent projects from the new-session icon while a conversation is visible", async () => {
+  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored], history: [{ role: "user", content: "Existing message", attachment_count: 0 }] });
+  await ready("/other");
+  fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
+  await screen.findByText("Existing message");
+  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  const picker = await screen.findByRole("dialog", { name: t.newSessionButton });
+  expect(within(picker).getAllByRole("option")[0].textContent).toContain(other.name);
+  fireEvent.click(within(picker).getAllByRole("option")[0]);
+  await waitFor(() => expect(state().sessionId).toBeNull());
+});
+
+it("puts a newly selected empty project first in the recent-project chooser", async () => {
+  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored] });
+  await ready("/other");
+  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  const picker = within(await screen.findByRole("dialog", { name: t.newSessionButton }));
+  fireEvent.click(picker.getAllByRole("option").find((option) => option.textContent?.includes(first.name))!);
+  await ready("/first");
+  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  expect(within(await screen.findByRole("dialog", { name: t.newSessionButton })).getAllByRole("option")[0].textContent).toContain(first.name);
 });
 
 it("cross-directory session navigation guides first and preserves the session override", async () => {
@@ -328,6 +383,37 @@ async function openRowActions(title: string) {
   }));
   return (name: string) => menu.getByText(name).closest('[role="menuitem"]')!;
 }
+
+it("moves a session between sidebar project groups without changing its execution directory", async () => {
+  const { posts, container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, first], sessions: [restored] });
+  await ready("/other");
+  fireEvent.click((await openRowActions(restored.title))(t.moveSession));
+  const dialog = within(await screen.findByRole("dialog", { name: t.moveSessionTitle }));
+  expect(dialog.getByText(t.moveSessionHint)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("option", { name: first.name }));
+  await waitFor(() => expect(rowActions(restored.title).closest(".project-group")?.querySelector(".project-name")?.textContent).toBe(first.name));
+  expect(container.querySelector(".project-head.current .project-toggle")?.getAttribute("title")).toBe(other.path);
+  expect(posts).toEqual([{ url: `/api/sessions/${restored.id}/project-group`, body: { workspace: first.path } }]);
+  expect(localStorage.getItem("willdeep-session-project-groups")).toBeNull();
+});
+
+it("shows a project-move failure inside the chooser and keeps the session in place", async () => {
+  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, first], sessions: [restored], sessionActionFailure: true });
+  await ready("/other");
+  fireEvent.click((await openRowActions(restored.title))(t.moveSession));
+  const dialog = within(await screen.findByRole("dialog", { name: t.moveSessionTitle }));
+  fireEvent.click(dialog.getByRole("option", { name: first.name }));
+  expect((await dialog.findByRole("alert")).textContent).toContain(t.sessionActionFailed);
+  expect(rowActions(restored.title).closest(".project-group")?.querySelector(".project-name")?.textContent).toBe(other.name);
+});
+
+it("keeps relocated sessions visible past the target project's row limit", async () => {
+  const native = Array.from({ length: 25 }, (_, index) => ({ ...restored, id: `native-${index}`, title: `Native ${index}`, workspace: first.path, updated_at: 100 + index }));
+  const moved = { ...restored, project_workspace: first.path };
+  mount({ workspaces: [{ ...first, active: true }, other], sessions: [...native, moved] });
+  await ready(first.path);
+  expect(rowActions(restored.title).closest(".project-group")?.querySelector(".project-name")?.textContent).toBe(first.name);
+});
 
 it("routes actions to a nested row and requires confirmation to delete it", async () => {
   const child = { ...restored, id: "child", title: "Nested conversation", workspace: "/first", parent_session_id: "root" };

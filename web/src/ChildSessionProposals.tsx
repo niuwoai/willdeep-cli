@@ -9,10 +9,11 @@ import { childFailureText } from "./childSessionsPresentation";
 import { childTasksKey } from "./childSessionsQueries";
 import { ChildSessionFailure, dismissChildProposal, startChildProposal, type ChildProposal, type ChildProposalPage, type ChildTask, type ChildTaskPage } from "./childSessionsApi";
 
-type Action = { proposal: string; kind: "start" | "dismiss" };
+type Action = { proposal: string; kind: "start" | "dismiss" | "continue" };
 
-export function ChildSessionProposals({ sessionId, proposals, tasks, language }: {
+export function ChildSessionProposals({ sessionId, proposals, tasks, language, onContinueHere }: {
   sessionId: string; proposals: ChildProposal[]; tasks: ChildTask[]; language: Language;
+  onContinueHere?: (proposal: ChildProposal) => void;
 }) {
   const t = childSessionsText(language);
   const p = childProposalText(language);
@@ -27,7 +28,7 @@ export function ChildSessionProposals({ sessionId, proposals, tasks, language }:
       const key = `${action.kind}:${action.proposal}`;
       let requestId = identities.current.get(key);
       if (!requestId) { requestId = createRequestId(); identities.current.set(key, requestId); }
-      if (action.kind === "dismiss") {
+      if (action.kind === "dismiss" || action.kind === "continue") {
         await dismissChildProposal(sessionId, action.proposal, requestId);
         return null;
       }
@@ -59,6 +60,11 @@ export function ChildSessionProposals({ sessionId, proposals, tasks, language }:
     // A synchronous guard also covers clicks before React paints the disabled state.
     if (inFlight.current) return;
     inFlight.current = true;
+    if (action.kind === "continue") {
+      const proposal = proposals.find((item) => item.id === action.proposal);
+      // Keep the task in the parent draft before closing its durable proposal.
+      if (proposal) onContinueHere?.(proposal);
+    }
     setNotice(false);
     mutation.mutate(action);
   };
@@ -87,6 +93,7 @@ export function ChildSessionProposals({ sessionId, proposals, tasks, language }:
           : proposal.error && <p className="child-session-error" role="alert">{proposal.error}</p>}
         <footer>
           <button type="button" disabled={mutation.isPending} onClick={() => act({ proposal: proposal.id, kind: "dismiss" })}>{active && mutation.isPending && mutation.variables?.kind === "dismiss" ? p.dismissing : p.dismiss}</button>
+          {onContinueHere && <button type="button" disabled={mutation.isPending} onClick={() => act({ proposal: proposal.id, kind: "continue" })}>{p.continueHere}</button>}
           <button type="button" className="child-proposal-start" disabled={mutation.isPending} onClick={() => act({ proposal: proposal.id, kind: "start" })}>{active && mutation.isPending && mutation.variables?.kind === "start" ? p.starting : p.start}</button>
         </footer>
       </li>;

@@ -192,6 +192,14 @@ pub struct CreateSessionParams {
     pub title: Option<String>,
 }
 
+/// Create a standalone session without registering or accepting a workspace path.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRegisteredSessionParams {
+    pub id: uuid::Uuid,
+    pub workspace_id: uuid::Uuid,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct IdParams {
@@ -1461,6 +1469,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "workspace.activate",
     "workspace.remove",
     "session.create",
+    "session.create_registered",
     "session.list",
     "session.peers",
     "session.peer.send",
