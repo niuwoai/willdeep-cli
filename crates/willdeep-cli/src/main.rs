@@ -42,6 +42,7 @@ mod identity;
 mod identity_cmd;
 mod integrations;
 mod job_cmd;
+mod lan_chat;
 mod local_provider_discovery;
 mod magpie_integration;
 mod mcp_cmd;
@@ -259,6 +260,12 @@ enum CliCommand {
     Daemon {
         #[command(subcommand)]
         action: daemon::DaemonAction,
+    },
+    /// Serve a scoped, per-session LAN gateway toward the WillDeep Android app.
+    MobileLan {
+        /// Private IPv4 address and port to bind, e.g. 192.168.1.42:0.
+        #[arg(long, value_name = "ADDR")]
+        bind: std::net::SocketAddrV4,
     },
     /// Invoke one stable Runtime operation with a JSON request envelope.
     Api {
@@ -777,6 +784,7 @@ async fn run() -> Result<()> {
             }
             CliCommand::Usage { action } => usage_cmd::run(action, &willdeep_home()?),
             CliCommand::Web => open_web_app(&cli).await,
+            CliCommand::MobileLan { bind } => lan_chat::serve(bind).await,
             CliCommand::DesktopServe => web::serve_desktop(cli.config.as_deref()).await,
             CliCommand::Identity { action } => {
                 identity_cmd::identity_command(action, &willdeep_home()?)
