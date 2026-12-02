@@ -7,7 +7,7 @@ import { childSessionsText } from "./childSessionsMessages";
 import { childProposalText } from "./childProposalMessages";
 import { useChildProposals } from "./childProposalQueries";
 import { ChildSessionProposals } from "./ChildSessionProposals";
-import { ChildSessionFailure, childTaskControlled, childTaskRetryable, childTaskTerminal, continueChildTask, getChildLink, listChildTasks, retryChildTask, stopChildTask, type ChildControlState, type ChildLink, type ChildTask, type ChildTaskOptions } from "./childSessionsApi";
+import { ChildSessionFailure, childTaskControlled, childTaskRetryable, childTaskTerminal, continueChildTask, getChildLink, listChildTasks, retryChildTask, stopChildTask, type ChildControlState, type ChildLink, type ChildProposal, type ChildTask, type ChildTaskOptions } from "./childSessionsApi";
 import { ChildSessionControl } from "./ChildSessionControl";
 import { ChildTaskOptionsFields, ChildTaskSubscription } from "./ChildTaskOptions";
 import { childFailureText, childNotificationLabel, emptyTaskOptions, invalidDependencies, type TaskOptionsDraft } from "./childSessionsPresentation";
@@ -17,8 +17,9 @@ import "./childSessions.css";
 const BRIEF_LIMIT = 16_000;
 type Action = { kind: "continue"; child: string; prompt: string; options: ChildTaskOptions } | { kind: "retry"; task: ChildTask } | { kind: "stop"; task: ChildTask };
 
-export function ChildSessions({ sessionId, language, onOpenSession, onRelationshipChanged }: {
+export function ChildSessions({ sessionId, language, onOpenSession, onRelationshipChanged, onContinueHere }: {
   sessionId: string; language: Language; onOpenSession: (id: string) => void; onRelationshipChanged?: (link: ChildLink) => void;
+  onContinueHere?: (proposal: ChildProposal) => void;
 }) {
   const t = childSessionsText(language);
   const p = childProposalText(language);
@@ -76,7 +77,7 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
     {failure && <p className="child-session-error" role="alert">{proposals.error === failure && !(failure instanceof ChildSessionFailure) ? p.error : errorMessage}</p>}
     {capabilities.error && !failure && <p className="child-session-error" role="alert">{childFailureText(capabilities.error, language)}</p>}
     {(tasks.error || proposals.error || capabilities.error) && <button type="button" disabled={refreshing} onClick={refresh}>{p.retry}</button>}
-    <ChildSessionProposals key={sessionId} sessionId={sessionId} proposals={pendingProposals} tasks={uniqueTasks} language={language} />
+    <ChildSessionProposals key={sessionId} sessionId={sessionId} proposals={pendingProposals} tasks={uniqueTasks} language={language} onContinueHere={onContinueHere} />
     <ol className="child-task-list">{uniqueTasks.map((task) => {
       const terminal = childTaskTerminal(task.status);
       const controlled = childTaskControlled(task);

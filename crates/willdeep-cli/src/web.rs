@@ -41,6 +41,7 @@ mod reasoning;
 mod runtime_chat;
 mod schedules;
 mod session_access;
+mod session_project_groups;
 mod setup;
 mod shares;
 mod turn_queue;
@@ -167,6 +168,9 @@ struct SessionSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<String>,
     workspace: String,
+    /// Only changes sidebar placement; execution remains in `workspace`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_workspace: Option<String>,
     /// 创建时间。谱系行按它算「多久前分凉出来的」，不用 `updated_at`。
     created_at: u64,
     updated_at: u64,
@@ -534,6 +538,10 @@ async fn serve_internal(
         .route(
             "/api/sessions/{id}/tasks/{task_id}/diagnostics",
             get(task_diagnostics),
+        )
+        .route(
+            "/api/sessions/{id}/project-group",
+            post(session_project_groups::move_to_project),
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
         .route(
@@ -1417,6 +1425,10 @@ async fn sessions(
         .iter()
         .map(|session| (session.id, session.workspace.clone()))
         .collect::<HashMap<_, _>>();
+    let project_groups = session_project_groups::load(&state.home).unwrap_or_else(|error| {
+        eprintln!("{}", serde_json::json!({"level":"warn","event":"session_project_groups_read_failed","reason":error.to_string()}));
+        Default::default()
+    });
     let values = digests
         .into_iter()
         .filter(|session| {
@@ -1461,6 +1473,10 @@ async fn sessions(
                 title: session.title,
                 preview,
                 workspace: workspace.display().to_string(),
+                project_workspace: project_groups
+                    .get(&session.id)
+                    .filter(|path| allowed.contains(path))
+                    .map(|path| path.display().to_string()),
                 created_at: session.created_at,
                 updated_at: session.updated_at,
                 started_by: session.started_by.map(|id| id.to_string()),

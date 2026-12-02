@@ -6,7 +6,7 @@ import { useComposerReferences, type Reference } from "./useComposerReferences";
 import { Box, Button, Container, Dialog, Flex, Heading, Input, Portal, Text, Textarea, VStack } from "@chakra-ui/react";
 import { detectLanguage, messages, type Language, type Messages } from "./i18n";
 import { loadIdentity, renameIdentity, type IdentityView } from "./identityApi";
-import { RuntimeSidebar, type AgentSpawnProfile, type RuntimeActivity, type RuntimeEvent } from "./RuntimeSidebar";
+import type { RuntimeActivity } from "./RuntimeSidebar";
 import { Markdown } from "./Markdown";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { UserMessage } from "./UserMessage";
@@ -30,7 +30,8 @@ import { McpServers } from "./McpServers";
 import { ConversationSchedules } from "./ConversationSchedules";
 import { SessionCollaboration } from "./SessionCollaboration";
 import { ChildSessions, ChildSessionOrigin } from "./ChildSessions";
-import type { ChildLink } from "./childSessionsApi";
+import type { ChildLink, ChildProposal } from "./childSessionsApi";
+import { childProposalText } from "./childProposalMessages";
 import { childSessionsText } from "./childSessionsMessages";
 import { PermissionsPanel } from "./PermissionsPanel";
 import { WorkspaceApprovalGuide } from "./WorkspaceApprovalGuide";
@@ -56,9 +57,10 @@ import chatScrollRocket from "./assets/chat-scroll-rocket.png";
 import { SfIcon } from "./sfSymbols";
 import { replayToolState } from "./replayTools";
 import { enqueueButtonState, queueText, runningInputFeedback } from "./queueMessages";
-import { FolderGit2, FolderPlus, ListPlus, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, SquarePen } from "lucide-react";
+import { FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, SquarePen } from "lucide-react";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
+import { groupSessionsByLocalDay } from "./sessionDates";
 import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
 import "./chatWorkspace.css";
 import "./runCard.css";
@@ -80,10 +82,10 @@ import { agentText } from "./agentLibraryMessages";
 import { RuntimeFailureDetails } from "./RuntimeFailureDetails";
 import { runtimeFailureMessage, runtimeFailureReference, type RuntimeFailure } from "./runtimeErrors";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { WorkflowSidebar } from "./WorkflowSidebar";
 import { WorkflowCard } from "./WorkflowCard";
 import { cacheWorkflow, workflowFromEvent, type WorkflowRun } from "./workflowApi";
 import { DesktopChangesPanel, DesktopChangesToggle, DesktopVersions } from "./DesktopChanges";
+import { DesktopMobilePairing } from "./DesktopMobilePairing";
 import { useDesktopChanges } from "./useDesktopChanges";
 import { desktopDraftId, desktopLocation, isDesktop, pickDesktopWorkspace, saveDesktopSelection } from "./desktopHost";
 import { desktopText } from "./desktopMessages";
@@ -92,7 +94,7 @@ const DESKTOP_PLUGIN_REFRESH_MS = 15_000;
 const EMPTY_PLUGINS: PluginView[] = [];
 const EMPTY_PLUGIN_FAILURES: PluginFailureView[] = [];
 
-type Session = { id: string; title: string; preview?: string; workspace: string; created_at: number; updated_at: number; pinned_at: number | null; started_by?: string | null; parent_session_id?: string | null; delegation_read_only?: boolean; delegation_detached?: boolean; archived: boolean; active: boolean; active_turn_id: string | null };
+type Session = { id: string; title: string; preview?: string; workspace: string; project_workspace?: string; created_at: number; updated_at: number; pinned_at: number | null; started_by?: string | null; parent_session_id?: string | null; delegation_read_only?: boolean; delegation_detached?: boolean; archived: boolean; active: boolean; active_turn_id: string | null };
 
 /** 谱系行的时间按子会话的创建时间算，不用最后更新时间。 */
 function lineageTime(createdAt: number, t: Messages): string {
@@ -325,9 +327,19 @@ export function App() {
   const startupSessions = useQuery({ queryKey: ["sessions", "workspace-entry"], queryFn: () => json<Session[]>("/api/sessions"), enabled: Boolean(deepLinkSession.current) && !initialWorkspaceRequested.current });
   // 项目树的展开与每个项目已加载的条数。默认只展开最近更新的项目，其余收起。
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
+  const [moveTarget, setMoveTarget] = useState<Session | null>(null);
+  const [moveFailure, setMoveFailure] = useState("");
+  const [recentProjects, setRecentProjects] = useState<Record<string, number>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem("willdeep-recent-projects") ?? "{}");
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+      return Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])));
+    } catch { return {}; }
+  });
+  const [sessionGrouping, setSessionGrouping] = useState<"project" | "date">(() => localStorage.getItem("willdeep-session-grouping") === "date" ? "date" : "project");
+  const [expandedDays, setExpandedDays] = useState<Set<number>>(new Set());
   const [projectShown, setProjectShown] = useState<Record<string, number>>({});
   const treeInitialized = useRef(false);
-  const [runtimeEvents, setRuntimeEvents] = useState<RuntimeEvent[]>([]);
   // 轮询闭包里读得到当前会话，而不必把 sessionId 放进依赖数组重开定时器。
   const sessionIdRef = useRef(sessionId);
   const pendingWorkspaceSession = useRef<{ id: string; workspace: string; turnId: string | null } | null>(null);
@@ -852,15 +864,10 @@ export function App() {
       if (inFlight) return Promise.resolve();
       inFlight = true;
       const requestedSession = sessionIdRef.current;
-      // 事件按会话取，且只在选中会话时取：浏览器端没有应用层鉴权，跨会话
-      // 列表没有归属可校验。
-      const eventsRequest = sessionIdRef.current
-        ? json<RuntimeEvent[]>(`/api/runtime/events?session=${encodeURIComponent(sessionIdRef.current)}`).catch(() => [] as RuntimeEvent[])
-        : Promise.resolve([] as RuntimeEvent[]);
-      return Promise.all([json<RuntimeActivity>(`/api/runtime/activity?workspace=${encodeURIComponent(workspace)}${sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : ""}`), json<Session[]>("/api/sessions"), eventsRequest])
-        .then(async ([runtime, currentSessions, events]) => {
+      return Promise.all([json<RuntimeActivity>(`/api/runtime/activity?workspace=${encodeURIComponent(workspace)}${sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : ""}`), json<Session[]>("/api/sessions")])
+        .then(async ([runtime, currentSessions]) => {
           if (!active || requestedSession !== sessionIdRef.current) return;
-          setRuntimeActivity(runtime); setSessions(currentSessions); setRuntimeEvents(events);
+          setRuntimeActivity(runtime); setSessions(currentSessions);
           const visible = currentSessions.find((item) => item.id === sessionIdRef.current);
           const revision = visible ? `${visible.id}:${visible.updated_at}:${t.attachmentCount}` : "";
           if (!visible || activeRunRef.current || displayRevisionRef.current === revision) return;
@@ -909,22 +916,41 @@ export function App() {
     const grouped = new Map<string, Session[]>();
     for (const item of sessions) {
       if (item.archived) continue;
-      const group = grouped.get(item.workspace) ?? [];
+      const destination = item.project_workspace;
+      const groupPath = typeof destination === "string" && workspaces.some((project) => project.path === destination) ? destination : item.workspace;
+      const group = grouped.get(groupPath) ?? [];
       group.push(item);
-      grouped.set(item.workspace, group);
+      grouped.set(groupPath, group);
     }
     for (const group of grouped.values()) group.sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at);
     return grouped;
-  }, [sessions]);
+  }, [sessions, workspaces]);
   const projectLatest = useMemo(() => {
     const latest = new Map<string, number>();
-    for (const item of sessions) latest.set(item.workspace, Math.max(latest.get(item.workspace) ?? 0, item.updated_at));
+    for (const item of sessions) {
+      const destination = item.project_workspace;
+      const groupPath = typeof destination === "string" && workspaces.some((project) => project.path === destination) ? destination : item.workspace;
+      latest.set(groupPath, Math.max(latest.get(groupPath) ?? 0, item.updated_at * 1000));
+    }
+    for (const [path, visited] of Object.entries(recentProjects)) {
+      if (workspaces.some((project) => project.path === path)) latest.set(path, Math.max(latest.get(path) ?? 0, visited));
+    }
     return latest;
-  }, [sessions]);
+  }, [sessions, workspaces, recentProjects]);
   const orderedProjects = useMemo(
     () => orderWorkspaces(workspaces.map((item) => ({ ...item, latest: projectLatest.get(item.path) ?? 0 }))),
     [workspaces, projectLatest],
   );
+  const datedSessions = useMemo(() => groupSessionsByLocalDay(sessions), [sessions]);
+  useEffect(() => {
+    if (!datedSessions.length) return;
+    setExpandedDays((current) => current.size ? current : new Set([datedSessions[0].day]));
+  }, [datedSessions]);
+  function toggleSessionGrouping() {
+    const next = sessionGrouping === "project" ? "date" : "project";
+    localStorage.setItem("willdeep-session-grouping", next);
+    setSessionGrouping(next);
+  }
   // 第一次拿到项目名单时只展开最近更新的那个。之后新加进来的项目保持收起。
   useEffect(() => {
     if (treeInitialized.current || !orderedProjects.length) return;
@@ -1324,6 +1350,11 @@ export function App() {
     if (entry.fresh) saveDesktopSelection(target.path, null);
     if (isDesktop) setError("");
     workspaceRef.current = target.path;
+    setRecentProjects((current) => {
+      const next = { ...current, [target.path]: Object.values(current).reduce((latest, value) => Math.max(latest, value + 1), Date.now()) };
+      localStorage.setItem("willdeep-recent-projects", JSON.stringify(next));
+      return next;
+    });
     workspaceDefaultRef.current = target.access;
     // 引导选择写入工作区默认；这里只恢复入口携带的会话覆盖值。
     workspaceDraftApprovalRef.current = target.access === "read_only" ? null : entry.approvalMode ?? null;
@@ -1438,16 +1469,6 @@ export function App() {
     } catch { /* 读不到就保留现值；真正的切换失败会在面板里报出来 */ }
   }
 
-  async function ignoreRuntimeEvent(id: string) {
-    if (!sessionId) return;
-    await fetch(`/api/runtime/events/${encodeURIComponent(id)}/ignore`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ session: sessionId }),
-    });
-    setRuntimeEvents((current) => current.filter((event) => event.id !== id));
-  }
-
   async function refreshRuntimeActivity() {
     if (!workspace) return;
     setRuntimeActivity(await json<RuntimeActivity>(`/api/runtime/activity?workspace=${encodeURIComponent(workspace)}${sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : ""}`));
@@ -1476,35 +1497,17 @@ export function App() {
     card.focus({ preventScroll: true });
   }
 
-  async function runAgentAction(id: string, action: "stop" | "retry" | "retry_model" | "prompt" | "continue", currentModel?: string | null) {
-    const needsMessage = action === "prompt" || action === "continue";
-    const message = needsMessage ? window.prompt(action === "continue" ? t.agentContinuePrompt : t.agentPrompt)?.trim() : undefined;
-    if (needsMessage && !message) return;
-    const model = action === "retry_model" ? window.prompt(t.agentModelPrompt, currentModel ?? "")?.trim() : undefined;
-    if (action === "retry_model" && !model) return;
-    const endpointAction = action === "retry_model" ? "retry" : action;
-    try {
-      await mutate(`/api/runtime/agents/${encodeURIComponent(id)}/${endpointAction}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace, ...(message ? { message } : {}), ...(model ? { model } : {}) }) });
-      await refreshRuntimeActivity();
-    } catch (reason) { setError(`${t.runtimeActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); }
-  }
-
-  async function spawnRuntimeAgent(profile: AgentSpawnProfile, task: string): Promise<boolean> {
-    const targetSessionId = sessionId;
-    const isActive = Boolean(targetSessionId) && (selectedSession?.active === true || activeRuntimeSessionId === targetSessionId);
-    if (!isActive) { setError(`${t.runtimeActionFailed}: ${t.activeSessionRequired}`); return false; }
-    try {
-      setError("");
-      await mutate("/api/runtime/agents/spawn", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace, session_id: targetSessionId, profile, prompt: task }) });
-      await refreshRuntimeActivity();
-      return true;
-    } catch (reason) {
-      setError(`${t.runtimeActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
-      return false;
-    }
-  }
-
   const [sessionActionError, setSessionActionError] = useState("");
+  async function moveSessionToProject(target: string) {
+    if (!moveTarget || !workspaces.some((project) => project.path === target)) return;
+    try {
+      await mutate(`/api/sessions/${encodeURIComponent(moveTarget.id)}/project-group`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace: target }) });
+      const id = moveTarget.id;
+      setSessions((current) => current.map((item) => item.id === id ? { ...item, project_workspace: target === item.workspace ? undefined : target } : item));
+      setExpandedProjects((current) => new Set([...current, target]));
+      setMoveTarget(null);
+    } catch (reason) { setMoveFailure(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); }
+  }
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const [forkTarget, setForkTarget] = useState<Session | null>(null);
@@ -1536,7 +1539,11 @@ export function App() {
         else enter();
       }
     } catch (reason) {
-      if (revision === workspaceEntryRevision.current) setWorkspaceError(reason instanceof Error ? reason.message : String(reason));
+      if (revision === workspaceEntryRevision.current) {
+        const message = reason instanceof Error ? reason.message : String(reason);
+        setWorkspaceError(message);
+        if (isDesktop) setSessionActionError(`${t.sessionActionFailed}: ${message}`);
+      }
     }
   }
 
@@ -1645,6 +1652,7 @@ export function App() {
             case "pin": void togglePinSession(item); break;
             case "rename": void renameSession(item); break;
             case "fork": openForkDialog(item); break;
+            case "move": setMoveFailure(""); setMoveTarget(item); break;
             case "archive": void toggleArchiveSession(item); break;
             case "delete": setDeleteTarget(item); break;
           }
@@ -2131,7 +2139,7 @@ export function App() {
           </Flex>
           <Text color="var(--text-faint)" fontSize="xs">{t.conversation}</Text>
         </Box>
-        <SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} />
+        {!isDesktop && <SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} />}
       </Flex>
       {/* 项目是一棵树，不再用下拉框切换。加号贴在树的右上角。 */}
       <Flex className="session-quick-actions" gap="1" align="center">
@@ -2141,25 +2149,42 @@ export function App() {
         <button type="button" className="session-quick" title={t.searchShortcut} aria-label={t.searchDialogTitle} onClick={() => setSearchOpen(true)}>
           <Search size={16} aria-hidden="true" />
         </button>
-        <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={() => { setNewWorkspacePath(""); setAddingWorkspace(true); setWorkspaceError(""); }}>
+        <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={() => { if (isDesktop) pickDesktopWorkspace(); else { setNewWorkspacePath(""); setAddingWorkspace(true); setWorkspaceError(""); } }}>
           <FolderPlus size={17} aria-hidden="true" />
         </button>
+        <button type="button" className="session-quick" aria-label={sessionGrouping === "project" ? t.groupByDate : t.groupByProject} title={sessionGrouping === "project" ? t.groupByDate : t.groupByProject} onClick={toggleSessionGrouping}>
+          {sessionGrouping === "project" ? <FolderGit2 size={16} aria-hidden="true" /> : <CalendarDays size={16} aria-hidden="true" />}
+        </button>
       </Flex>
-      <RuntimeSidebar language={language} onOpenSession={openRelatedSession} workflowPanel={<WorkflowSidebar key={sessionId} parentSessionId={sessionId} language={language} messages={t} canControl={identity !== null && workspacePolicy !== "read_only"} />} onLoadRuns={(id, after) => json(`/api/runtime/agents/${encodeURIComponent(id)}/runs?workspace=${encodeURIComponent(workspace)}${after === undefined ? "" : `&after=${after}`}`)} activity={{ ...runtimeActivity, gates: visibleHumanGates }} events={runtimeEvents} onIgnoreEvent={ignoreRuntimeEvent} messages={t} onOpenGate={openRuntimeGate} onAgentAction={runAgentAction} canSpawnAgent={Boolean(sessionId) && !childReadOnly && (selectedSession?.active === true || activeRuntimeSessionId === sessionId)} onSpawnAgent={spawnRuntimeAgent} />
       {/* 会话区吃掉剩余高度。minH=0 是必须的：没有它，flex 子项的最小高度是
           内容高度，列表撑破容器而不是内部滚动。 */}
       <Flex direction="column" flex="1" minH="0" mt="4">
         {sessionActionError && <Text role="alert" className="session-action-error">{sessionActionError}</Text>}
         <Box className="session-list" flex="1" minH="0">
+          {sessionGrouping === "date" ? datedSessions.map(({ day, sessions: items }) => {
+            const open = expandedDays.has(day);
+            const now = new Date();
+            const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+            const previous = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+            const label = day === today ? t.today : day === previous ? t.yesterday : new Intl.DateTimeFormat(language, { year: "numeric", month: "short", day: "numeric" }).format(day);
+            return <Box key={day} className="project-group">
+              <div className="project-head"><button type="button" className="project-toggle" aria-expanded={open} onClick={() => setExpandedDays((current) => { const next = new Set(current); if (next.has(day)) next.delete(day); else next.add(day); return next; })}>
+                <span className={`archived-caret${open ? " open" : ""}`}>▸</span><CalendarDays size={13} /><span className="project-name">{label}</span><span className="project-count">{items.length}</span>
+              </button></div>
+              {open && <VStack align="stretch" gap="1" className="project-sessions">{sessionTree(items).map((entry) => sessionRow(entry.session, entry.depth))}</VStack>}
+            </Box>;
+          }) : <>
           {!orderedProjects.length && <Text color="var(--text-faint)" fontSize="sm">{t.noSessions}</Text>}
           {orderedProjects.map((project) => {
             const matched = projectSessions.get(project.path) ?? [];
             const open = expandedProjects.has(project.path);
             const shown = listedSessionCount(matched.length, projectShown[project.path] ?? PROJECT_PREVIEW, false);
-            const rows = sessionTree(matched.slice(0, shown));
+            // A newly reassigned session must remain visible even below the normal row cap.
+            const movedBeyondLimit = matched.slice(shown).filter((item) => item.project_workspace === project.path && item.workspace !== project.path);
+            const rows = sessionTree([...matched.slice(0, shown), ...movedBeyondLimit]);
             const canShowMore = shown < Math.min(matched.length, PROJECT_CAP);
             const canCollapse = shown > PROJECT_PREVIEW;
-            const capped = shown >= PROJECT_CAP && matched.length > PROJECT_CAP;
+            const capped = shown >= PROJECT_CAP && matched.length > PROJECT_CAP && movedBeyondLimit.length === 0;
             return <Box key={project.id} className="project-group">
               <div className={`project-head${project.path === workspace ? " current" : ""}`}>
                 <button type="button" className="project-toggle" aria-expanded={open} title={project.path} onClick={() => setExpandedProjects((current) => { const next = new Set(current); if (next.has(project.path)) next.delete(project.path); else next.add(project.path); return next; })}>
@@ -2180,7 +2205,7 @@ export function App() {
                 {capped && <Text color="var(--text-ghost)" fontSize="2xs" pl="5">{t.sessionLimit.replace("{count}", String(PROJECT_CAP))}</Text>}
               </VStack>}
             </Box>;
-          })}
+          })}</>}
         </Box>
         {/* 已归档会话固定在列表下方，不跟着滚动。会话多的项目会把滚动区顶得很长，
             收在滚动区底部就等于藏起来了——用户看不到这个入口。展开后的归档列表
@@ -2194,7 +2219,7 @@ export function App() {
         {selectedSession && <Flex mt="2" gap="1" wrap="wrap" flex="0 0 auto"><Button size="xs" variant="ghost" title={t.forkSession} aria-label={t.forkSession} disabled={cannotForkSession(selectedSession)} onClick={() => openForkDialog(selectedSession)}><GitFork size={15} /></Button><Button size="xs" variant="ghost" title={t.rewindSession} aria-label={t.rewindSession} disabled={busy || selectedSession.active} onClick={() => void openRewindDialog()}><History size={15} /></Button><Button size="xs" variant="ghost" title={t.exportSession} aria-label={t.exportSession} disabled={busy} onClick={() => void exportSelectedSession()}><Download size={15} /></Button></Flex>}
         {rewindNotice && <Text mt="1" fontSize="xs" color="var(--text-dim)">{rewindNotice}</Text>}
       </Flex>
-      {isDesktop ? <DesktopVersions language={language} version={version} /> : <Text as="footer" mt="5" pt="3" borderTop="1px solid" borderColor="var(--bg-panel-hover)" color="var(--text-ghost)" fontSize="2xs" textAlign="right">{t.version}: {version ? `v${version}` : "—"}</Text>}
+      {isDesktop ? <div className="desktop-sidebar-footer"><div className="desktop-sidebar-settings"><SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} /><DesktopMobilePairing language={language} /></div><DesktopVersions language={language} version={version} /></div> : <Text as="footer" mt="5" pt="3" borderTop="1px solid" borderColor="var(--bg-panel-hover)" color="var(--text-ghost)" fontSize="2xs" textAlign="right">{t.version}: {version ? `v${version}` : "—"}</Text>}
       {/* closeOnInteractOutside 必须显式写：zag 对 role="alertdialog" 默认关掉外部点击，
           于是这个框只认 Esc，点旁边的输入框什么也不发生。删除仍要点「删除」才发生，
           点外面等同取消，没有误删风险。 */}
@@ -2212,6 +2237,43 @@ export function App() {
                 </>}
               </Dialog.Body>
               {!isDesktop && <Dialog.Footer><Button variant="ghost" onClick={() => setAddingWorkspace(false)}>{t.cancel}</Button><Button disabled={!newWorkspacePath.trim()} onClick={() => void addWorkspace()}>{t.addWorkspace}</Button></Dialog.Footer>}
+            </Dialog.Content>
+          </Dialog.Positioner>
+        </Portal>
+      </Dialog.Root>
+      <Dialog.Root open={moveTarget !== null} onOpenChange={({ open }) => { if (!open) setMoveTarget(null); }}>
+        <Portal>
+          <Dialog.Backdrop bg="var(--shadow)" />
+          <Dialog.Positioner>
+            <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
+              <Dialog.Header><Dialog.Title fontSize="md">{t.moveSessionTitle}</Dialog.Title></Dialog.Header>
+              <Dialog.Body>
+                <Text fontSize="sm" color="var(--text-dim)">{t.moveSessionHint}</Text>
+                {moveFailure && <Text role="alert" color="var(--danger-text)">{moveFailure}</Text>}
+                <div className="project-picker" role="listbox" aria-label={t.moveSessionTitle}>
+                  {orderedProjects.map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === (moveTarget?.project_workspace ?? moveTarget?.workspace)} onClick={() => moveSessionToProject(project.path)}>
+                    <FolderGit2 size={15} aria-hidden="true" /><span className="project-picker-name">{project.name}</span>
+                    {project.path === moveTarget?.workspace && <span className="project-picker-path">{t.moveSessionCurrent}</span>}
+                  </button>)}
+                </div>
+              </Dialog.Body>
+            </Dialog.Content>
+          </Dialog.Positioner>
+        </Portal>
+      </Dialog.Root>
+      <Dialog.Root open={projectPickerOpen} onOpenChange={({ open }) => setProjectPickerOpen(open)}>
+        <Portal>
+          <Dialog.Backdrop bg="var(--shadow)" />
+          <Dialog.Positioner>
+            <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
+              <Dialog.Header><Dialog.Title fontSize="md">{t.newSessionButton}</Dialog.Title></Dialog.Header>
+              <Dialog.Body><div className="project-picker" role="listbox" aria-label={t.workspace}>
+                {orderedProjects.map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
+                  <FolderGit2 size={15} aria-hidden="true" />
+                  <span className="project-picker-name">{project.name}</span>
+                  <span className="project-picker-path">{project.path}</span>
+                </button>)}
+              </div></Dialog.Body>
             </Dialog.Content>
           </Dialog.Positioner>
         </Portal>
@@ -2359,13 +2421,6 @@ export function App() {
         flex="1" minH="0" overflowY="auto" pb="10" onScroll={handleChatScroll}>
         {loadingSessionId && <Text role="status" color="var(--text-dim)" py="12" textAlign="center">{t.sessionLoading}</Text>}
         {!chat.length && !loadingSessionId && <Box className="chat-welcome" py="24"><span className="welcome-icon"><MessageSquare size={25} /></span><Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>{!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
-          {projectPickerOpen && <div className="project-picker" role="listbox" aria-label={t.workspace}>
-            {workspaces.map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
-              <FolderGit2 size={15} aria-hidden="true" />
-              <span className="project-picker-name">{project.name}</span>
-              <span className="project-picker-path">{project.path}</span>
-            </button>)}
-          </div>}
           {isDesktop && !workspace && <Button mt="5" variant="outline" onClick={pickDesktopWorkspace}><FolderGit2 size={15} />{t.addWorkspace}</Button>}
         </Box>}
         <div ref={chatContentRef}>
@@ -2395,7 +2450,11 @@ export function App() {
         </VStack>
         <RuntimeHumanGates gates={visibleHumanGates} messages={t} language={language} onApproval={resolveRuntimeApproval} onAnswer={answerRuntimeQuestion} />
         <IndependentTasks sessionId={sessionId || null} language={language} />
-        {sessionId && !childParentId && !childReadOnly && <ChildSessions key={`children-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} />}
+        {sessionId && !childParentId && !childReadOnly && <ChildSessions key={`children-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} onContinueHere={(proposal: ChildProposal) => {
+          if (sessionIdRef.current !== proposal.params.parent_session_id) return;
+          const text = childProposalText(language).continuePrompt.replace("{title}", proposal.params.title).replace("{prompt}", proposal.params.prompt);
+          setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));
+        }} />}
         {error && <Box className="request-error"><Text role="alert">{error}</Text>{runtimeFailure && <RuntimeFailureDetails key={`${runtimeFailure.sessionId}:${runtimeFailure.taskId}`} sessionId={runtimeFailure.sessionId} taskId={runtimeFailure.taskId} messages={t} />}</Box>}
         </div>
       </Box>

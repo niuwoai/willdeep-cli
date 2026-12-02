@@ -78,6 +78,39 @@ fn only_failed_tools_carry_their_command_and_output() {
     assert_eq!(failure_excerpt("short"), "short");
 }
 
+#[test]
+fn external_command_requires_explicit_run_flag_and_rejects_unknown_arguments() {
+    let inspect = Cli::try_parse_from(["willdeep", "external", "hermes"]).unwrap();
+    assert!(matches!(
+        inspect.command,
+        Some(CliCommand::External(external_cmd::ExternalArgs { .. }))
+    ));
+    let run = Cli::try_parse_from([
+        "willdeep",
+        "external",
+        "codex",
+        "--run",
+        "--timeout",
+        "5",
+        "-w",
+        "/tmp",
+    ]);
+    assert!(run.is_ok());
+    assert!(
+        Cli::try_parse_from([
+            "willdeep",
+            "external",
+            "claude",
+            "--run",
+            "--dangerously-skip-permissions"
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from(["willdeep", "external", "pi", "--run", "--timeout", "0"]).is_err()
+    );
+}
+
 /// `-w` is the short form of `--workspace`, and stays global: it must
 /// work before a subcommand, after one, and in the bare TUI form.
 #[test]

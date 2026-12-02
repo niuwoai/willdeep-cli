@@ -86,10 +86,22 @@ pub(super) async fn handle_key(
             return true;
         }
         (KeyCode::Char('y'), KeyModifiers::CONTROL) => "session.child.proposal.start",
-        (KeyCode::Char('n'), KeyModifiers::CONTROL) => "session.child.proposal.dismiss",
+        (KeyCode::Char('h'), KeyModifiers::CONTROL)
+        | (KeyCode::Backspace, KeyModifiers::CONTROL)
+        | (KeyCode::Backspace, KeyModifiers::NONE)
+        | (KeyCode::Char('n'), KeyModifiers::CONTROL) => "session.child.proposal.dismiss",
         _ => return true,
     };
     let started = key.code == KeyCode::Char('y');
+    let continue_here = key.code == KeyCode::Char('h') || key.code == KeyCode::Backspace;
+    let brief = if continue_here {
+        Some((
+            proposal.params.title.clone(),
+            proposal.params.prompt.clone(),
+        ))
+    } else {
+        None
+    };
     let result = crate::daemon::child_operation_in_language(
         &runtime.home,
         operation,
@@ -102,12 +114,32 @@ pub(super) async fn handle_key(
         Ok(_) => {
             panel.pending.remove(0);
             panel.scroll = 0;
+            if let Some((title, prompt)) = brief {
+                let continuation = match app.language {
+                    crate::i18n::Language::ZhCn => {
+                        format!("请在当前会话继续处理：{title}。任务说明：{prompt}")
+                    }
+                    crate::i18n::Language::Ja => {
+                        format!("この会話で次のタスクを続けてください：{title}。内容：{prompt}")
+                    }
+                    _ => format!(
+                        "Continue this task in the current session: {title}. Brief: {prompt}"
+                    ),
+                };
+                append_to_draft(&mut app.input, &continuation);
+            }
             app.notice = Some(
                 if started {
                     app.language.text(
                         "已提交子会话",
                         "Child conversation submitted",
                         "子セッションを送信しました",
+                    )
+                } else if continue_here {
+                    app.language.text(
+                        "任务已填入输入框，按 Enter 在这里继续",
+                        "The task is in the composer; press Enter to continue here",
+                        "タスクを入力欄に入れました。Enter でここから続けます",
                     )
                 } else {
                     app.language
@@ -119,6 +151,16 @@ pub(super) async fn handle_key(
         Err(error) => panel.pending[0].error = Some(error.to_string()),
     }
     true
+}
+
+fn append_to_draft(editor: &mut crate::editor::PromptEditor, continuation: &str) {
+    let existing = editor.text().trim_end();
+    let draft = if existing.is_empty() {
+        continuation.to_owned()
+    } else {
+        format!("{existing}\n\n{continuation}")
+    };
+    *editor = crate::editor::PromptEditor::with_existing_text(draft);
 }
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
@@ -156,9 +198,9 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
             "子セッションの提案",
         ))
         .title_bottom(lang.text(
-            " Ctrl+Y 开始 · Ctrl+N 拒绝 · Esc 稍后 · ↑↓ 滚动 ",
-            " Ctrl+Y Start · Ctrl+N Decline · Esc Later · ↑↓ Scroll ",
-            " Ctrl+Y 開始 · Ctrl+N 拒否 · Esc 後で · ↑↓ スクロール ",
+            " Ctrl+Y 新会话 · Ctrl+H 在这里继续 · Ctrl+N 拒绝 · Esc 稍后 · ↑↓ 滚动 ",
+            " Ctrl+Y New session · Ctrl+H Continue here · Ctrl+N Decline · Esc Later · ↑↓ Scroll ",
+            " Ctrl+Y 新セッション · Ctrl+H ここで続ける · Ctrl+N 拒否 · Esc 後で · ↑↓ スクロール ",
         ))
         .style(MODAL_PANEL);
     let body = Paragraph::new(text).wrap(Wrap { trim: false });
@@ -170,4 +212,19 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         .scroll
         .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
     frame.render_widget(body.block(block).scroll((scroll, 0)), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continues_after_existing_draft_without_splicing_at_cursor() {
+        let mut editor = crate::editor::PromptEditor::with_existing_text("调查日志".into());
+        editor.left();
+        append_to_draft(&mut editor, "继续处理任务");
+        assert_eq!(editor.text(), "调查日志\n\n继续处理任务");
+        editor.insert("！");
+        assert_eq!(editor.text(), "调查日志\n\n继续处理任务！");
+    }
 }

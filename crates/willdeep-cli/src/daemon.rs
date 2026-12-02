@@ -106,7 +106,7 @@ pub(crate) use headless::{
 use local_transport::LocalTransportState;
 pub use mobile_cli::MobileAction;
 use mobile_cli::mobile_cli;
-pub(crate) use mobile_cli::{mobile_disable, mobile_enable};
+pub(crate) use mobile_cli::{mobile_disable, mobile_enable, mobile_status};
 pub(crate) use tui_bridge::{
     RemoteGate, RemoteRuntimeEvent, RewindPoint, RuntimeSnapshot, answer_remote_question,
     cancel_remote_task, continue_remote_agent, delete_remote_session, ensure_runtime_session,

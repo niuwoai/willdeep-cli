@@ -1,11 +1,11 @@
 import { Fragment, useRef } from "react";
 import { Menu, Portal, useMenu } from "@chakra-ui/react";
-import { Archive, ArchiveRestore, Ellipsis, GitFork, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Ellipsis, FolderInput, GitFork, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import type { Messages } from "./i18n";
 import "./sessionActionMenu.css";
 
-type SessionAction = "pin" | "rename" | "fork" | "archive" | "delete";
-const shortcuts = { pin: "P", rename: "R", fork: "F", archive: "A", delete: "D" } satisfies Record<SessionAction, string>;
+type SessionAction = "pin" | "rename" | "fork" | "move" | "archive" | "delete";
+const shortcuts = { pin: "P", rename: "R", fork: "F", move: "M", archive: "A", delete: "D" } satisfies Record<SessionAction, string>;
 
 export function SessionActionMenu({ title, messages, pinned, archived, busy, active, forkDisabled, onAction }: {
   title: string;
@@ -32,6 +32,7 @@ export function SessionActionMenu({ title, messages, pinned, archived, busy, act
     { value: "pin", label: pinned ? messages.unpinSession : messages.pinSession, icon: pinned ? PinOff : Pin, disabled: busy },
     { value: "rename", label: messages.renameSession, icon: Pencil, disabled: editDisabled },
     { value: "fork", label: messages.forkSession, icon: GitFork, disabled: editDisabled || forkDisabled },
+    { value: "move", label: messages.moveSession, icon: FolderInput, disabled: busy || archived },
     { value: "archive", label: archived ? messages.unarchiveSession : messages.archiveSession, icon: archived ? ArchiveRestore : Archive, disabled: editDisabled, separate: true },
     { value: "delete", label: messages.deleteSession, icon: Trash2, disabled: editDisabled, separate: true },
   ] as const;
