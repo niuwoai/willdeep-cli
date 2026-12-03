@@ -117,6 +117,102 @@ fn row(ts: &str, kind: UsageKind) -> UsageLedgerRecord {
 }
 
 #[test]
+fn executions_are_counted_by_run_and_finish_date_not_model_calls() {
+    let fixture = Fixture::new();
+    let done = parse_ts("2026-10-01T00:05:00Z").unwrap();
+    let alpha = Uuid::new_v4();
+    let legacy = Uuid::new_v4();
+    let parent = Uuid::new_v4();
+    let execution = |id,
+                     label: &str,
+                     status: &str,
+                     turns,
+                     compressions,
+                     elapsed_ms,
+                     client: &str| {
+        json!({
+            "id": id, "agent_id": id, "label": label, "model": "model-a", "client": client,
+            "status": status, "turns": turns, "compressions": compressions, "elapsed_ms": elapsed_ms,
+            "finished_at_ms": done,
+        })
+    };
+    let first = execution(alpha, "Inspect records", "completed", 2, 1, 1_500, "cli");
+    let second = execution(
+        Uuid::new_v4(),
+        "Read usage",
+        "completed",
+        5,
+        0,
+        3_000,
+        "cli",
+    );
+    let failed = execution(
+        Uuid::new_v4(),
+        "Cancelled lookup",
+        "cancelled",
+        9,
+        2,
+        500,
+        "tui",
+    );
+    fs::create_dir_all(fixture.ledger.join("subagents")).unwrap();
+    fixture.raw(
+        "subagents/2026-10.jsonl",
+        format!("{first}\n{first}\n{second}\n{failed}\n").as_bytes(),
+    );
+    let team = fixture
+        .home
+        .join("workers/team-runs")
+        .join(parent.to_string());
+    fs::create_dir_all(&team).unwrap();
+    for id in [alpha, legacy] {
+        fs::write(team.join(format!("{id}.json")), json!({
+            "version": 1, "dispatch": {"prompt": "not part of report"}, "record": {
+                "id": id, "request_id": id, "agent_id": id, "parent_session_id": parent,
+                "sequence": 1, "reason": "spawn", "status": "completed", "label": "Legacy worker",
+                "model": "model-a", "queued_at_ms": done - 90_000, "started_at_ms": done - 10_000,
+                "finished_at_ms": done, "current_turn": 12, "report": "not part of report"
+            }
+        }).to_string()).unwrap();
+    }
+    for model in ["model-a", "compressor-b"] {
+        let mut call = row("2026-09-30T23:59:00Z", UsageKind::Subagent);
+        call.run_id = Some(alpha);
+        call.model = Some(model.into());
+        fixture.add(&call);
+    }
+    let report = fixture.report(
+        "2026-09-30",
+        "2026-09-30",
+        "America/Los_Angeles",
+        "all",
+        "day",
+    );
+    let stats = &report["executions"];
+    let summary = &stats["summary"];
+    assert_eq!(stats["runs"].as_array().unwrap().len(), 4);
+    assert_eq!(summary["completed"], 3);
+    assert_eq!(summary["median_turns"], 3.5);
+    assert_eq!(summary["turn_samples"], 2);
+    assert_eq!(summary["compressions"], 3);
+    assert_eq!(summary["compression_samples"], 3);
+    assert_eq!(summary["elapsed_ms"], 15_000);
+    let old = stats["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["label"] == "Legacy worker")
+        .unwrap();
+    assert!(old["turns"].is_null() && old["compressions"].is_null());
+    assert!(!report.to_string().contains("not part of report"));
+    let cli = fixture.report("2026-10-01", "2026-10-01", "UTC", "cli", "agents");
+    assert_eq!(cli["executions"]["summary"]["completed"], 2);
+    assert_eq!(cli["totals"]["calls"], 0);
+    let none = fixture.report("2026-09-30", "2026-09-30", "UTC", "all", "agents");
+    assert!(none["executions"]["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn rejects_invalid_queries_before_reading() {
     for (start, end, timezone, source, detail) in [
         ("2024-01-01", "2025-01-01", "UTC", "all", "summary"),

@@ -1,15 +1,39 @@
 (() => {
   const { locale, SOURCES, WEEK, today, monthOf, changeMonth, weekOffset, datesBetween,
-    requestRange, fullDate, monthDate, weekday, query } = tokenStats;
-  const number = new Intl.NumberFormat(locale);
-  const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 0 });
-  const compactActivity = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
+    requestRange, fullDate, monthDate, weekday, query, formatNumber } = tokenStats;
+  const finishedDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  const MS_PER_SECOND = 1000;
+  const SECONDS_PER_MINUTE = 60;
+  const MINUTES_PER_HOUR = 60;
+  const EXECUTION_STATUSES = new Set(['completed', 'partial', 'blocked', 'cancelled', 'failed', 'timed_out', 'interrupted']);
   const shortDate = new Intl.DateTimeFormat(locale, { month: 'long', day: 'numeric', timeZone: 'UTC' });
   const HEAT_LEVELS = 4;
   const TOOLTIP_GAP = 8;
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
   const t = (key, values = {}) => strings[key].replace(/\{(\w+)\}/g, (_, name) => values[name]);
-  const num = (value) => Number.isFinite(value) ? number.format(value) : t('dash');
+  const num = (value, exact = false) => Number.isFinite(value) ? formatNumber(value, exact) : t('dash');
+  function amount(value) {
+    const visible = num(value);
+    const exact = num(value, true);
+    if (visible === exact) return visible;
+    const short = node('span', '', visible);
+    short.setAttribute('aria-hidden', 'true');
+    const display = node('span', '', short, node('span', 'sr-only', exact));
+    display.title = exact;
+    return display;
+  }
+
+  function duration(ms) {
+    if (!Number.isFinite(ms)) return t('dash');
+    if (ms > 0 && ms < MS_PER_SECOND) return t('subsecond');
+    const seconds = Math.floor(ms / MS_PER_SECOND);
+    const minutes = Math.floor(seconds / SECONDS_PER_MINUTE);
+    const hours = Math.floor(minutes / MINUTES_PER_HOUR);
+    const value = hours ? t('hoursMinutes', { hours: num(hours), minutes: num(minutes % MINUTES_PER_HOUR) })
+      : minutes ? t('minutesSeconds', { minutes: num(minutes), seconds: num(seconds % SECONDS_PER_MINUTE) })
+      : t('seconds', { seconds: num(seconds) });
+    return Object.assign(node('span', 'execution-value', value), { title: t('milliseconds', { ms: num(ms, true) }) });
+  }
   const rate = (value) => Number.isFinite(value) ? percent.format(value) : t('dash');
   const cost = (totals) => totals?.calls > 0 ? t('unpriced') : t('dash');
   const byId = (id) => document.getElementById(id);
@@ -69,8 +93,8 @@
   function dayReadout(date, totals) {
     if (!totals?.calls && totals?.tokens == null) return t('missingReadout', { date: fullDate(date), state: t('none') });
     if (totals?.tokens == null) return t('missingReadout', { date: fullDate(date), state: t('unknownUsage') }) +
-      '，' + t('readoutTail', { sessions: num(totals.sessions), cost: cost(totals) });
-    return t('readout', { date: fullDate(date), tokens: num(totals.tokens), sessions: num(totals.sessions), cost: cost(totals) });
+      '，' + t('readoutTail', { sessions: num(totals.sessions, true), cost: cost(totals) });
+    return t('readout', { date: fullDate(date), tokens: num(totals.tokens, true), sessions: num(totals.sessions, true), cost: cost(totals) });
   }
 
   function openDay(date) {
@@ -82,8 +106,8 @@
   function dayList(response, days) {
     return table(t('activity'), ['date', 'tokens', 'sessions', 'cost'], days.map((date) => {
       const totals = response.get(date);
-      const tokens = totals?.tokens == null ? t(totals?.calls ? 'unknownUsage' : 'none') : num(totals.tokens);
-      return [button(fullDate(date), () => openDay(date)), tokens, num(totals?.sessions), cost(totals)];
+      const tokens = totals?.tokens == null ? t(totals?.calls ? 'unknownUsage' : 'none') : amount(totals.tokens);
+      return [button(fullDate(date), () => openDay(date)), tokens, amount(totals?.sessions), cost(totals)];
     }));
   }
 
@@ -113,14 +137,14 @@
   function activityFacts(day, exact = false) {
     const totals = day?.totals;
     if (!totals?.calls) return [t('none')];
-    const facts = [t('hoverCalls', { count: num(totals.calls) })];
+    const facts = [t('hoverCalls', { count: num(totals.calls, exact) })];
     facts.push(totals.tokens == null ? t('unknownUsage') : t('hoverTokens', {
-      count: exact ? num(totals.tokens) : compactActivity.format(totals.tokens),
+      count: num(totals.tokens, exact),
     }));
     if (state.source === 'all') {
       for (const source of SOURCES.slice(1)) {
         const count = day.source_calls?.[source];
-        if (count > 0) facts.push(t('hoverSource', { source: t(source), count: num(count) }));
+        if (count > 0) facts.push(t('hoverSource', { source: t(source), count: num(count, exact) }));
       }
     }
     if (totals.cache_rate != null) facts.push(t('hoverCache', { rate: rate(totals.cache_rate) }));
@@ -223,7 +247,7 @@
       for (let level = 1; (level - 1) * step < max; level++) {
         const mark = node('span', 'mark');
         mark.dataset.level = level;
-        mark.title = t('band', { start: num((level - 1) * step + 1), end: num(Math.min(level * step, max)) });
+        mark.title = t('band', { start: num((level - 1) * step + 1, true), end: num(Math.min(level * step, max), true) });
         ramp.append(mark);
       }
       ramp.append(t('high'));
@@ -272,8 +296,8 @@
     chart.append(state.mode === 'table' ? node('div', 'panel', dayList(indexed, days))
       : heatmap(activityDays, days, peak?.totals.tokens ?? 0));
     const totals = response.totals;
-    return [metrics(metric('tokens', num(totals.tokens)), metric('peak', num(peak?.totals.tokens), peak && fullDate(peak.date)),
-      metric('active_days', num(totals.active_days)), metric('sessions', num(totals.sessions))), chart];
+    return [metrics(metric('tokens', amount(totals.tokens)), metric('peak', amount(peak?.totals.tokens), peak && fullDate(peak.date)),
+      metric('active_days', amount(totals.active_days)), metric('sessions', amount(totals.sessions))), chart];
   }
 
   function calendar(response, range) {
@@ -318,11 +342,11 @@
             control.classList.add('today');
             control.setAttribute('aria-current', 'date');
           }
-          const fullTokens = totals?.tokens == null ? t('dash') : t('tokenAmount', { value: num(totals.tokens) });
-          const compactTokens = totals?.tokens == null ? t('dash') : compact.format(totals.tokens);
+          const tokens = totals?.tokens == null ? t('dash') : t('tokenAmount', { value: num(totals.tokens) });
           const sessionCount = !totals?.calls ? t('dash') : t('sessionAmount', { value: num(totals.sessions) });
-          control.append(node('strong', '', dayNumber), node('span', 'month-tokens full', fullTokens),
-            node('span', 'month-tokens compact', compactTokens), node('span', '', sessionCount), node('span', '', cost(totals)));
+          control.title = dayReadout(date, totals);
+          control.append(node('strong', '', dayNumber), node('span', 'month-tokens', tokens),
+            node('span', '', sessionCount), node('span', '', cost(totals)));
           cell.append(control);
         }
         row.append(cell);
@@ -334,41 +358,57 @@
     wireDateKeys(grid, WEEK, false);
     section.append(node('div', 'panel', grid));
     const totals = response.totals;
-    return [metrics(metric('monthly', num(totals.tokens)), metric('sessions', num(totals.sessions)),
-      metric('calls', num(totals.calls)), metric('cost', cost(totals))), section];
+    return [metrics(metric('monthly', amount(totals.tokens)), metric('sessions', amount(totals.sessions)),
+      metric('calls', amount(totals.calls)), metric('cost', cost(totals))), section];
   }
 
   const groupName = (group) => node('span', 'identity', group.model || t('modelUnknown'),
     node('small', 'muted identity', group.provider || t('providerUnknown')));
 
-  // The ledger keeps no sub-agent name, so the model a run called is its label.
-  const agentName = (group) => node('span', 'identity', group.agent || group.model || t('agentUnknown'),
-    node('small', 'muted identity', group.provider || t('providerUnknown')));
-
-  function agentTable(rows, label) {
-    const columns = ['agent', 'calls', 'worker_runs', 'sessions', 'unknown_run_calls', 'errors', 'cancelled'];
-    return table(label, columns, rows.map((row) => [
-      agentName(row), ...columns.slice(1).map((key) => num(row.totals[key])),
-    ]));
-  }
-
-  function agents(response) {
-    const rows = [...response.agents].sort((a, b) => b.totals.worker_runs - a.totals.worker_runs
-      || b.totals.calls - a.totals.calls);
-    const section = region(t('agents'));
-    if (!rows.length) {
-      section.append(node('div', 'panel', notice(t('noAgents'))));
-      return [section];
+  function executionSection(response) {
+    const section = region(t('subagents'));
+    const report = response.executions;
+    if (!report) {
+      section.append(node('div', 'panel', notice(t('executionUnavailable'))));
+      return section;
     }
-    const missing = rows.reduce((sum, row) => sum + (row.totals.unknown_run_calls ?? 0), 0);
-    if (missing) section.append(notice(t('runCoverage', { count: num(missing) })));
-    section.append(notice(t('runOutcome')), node('div', 'panel', agentTable(rows, t('agents'))));
-    return [section];
+    const { summary, runs } = report;
+    if (!runs.length) {
+      section.append(node('div', 'panel', notice(t('noAgents'))));
+      if (response.agents.length) section.append(notice(t('legacyExecutionHelp')));
+      return section;
+    }
+    const samples = (count, total) => count < total
+      ? t('executionCoverage', { count: num(count), total: num(total) }) : null;
+    section.append(metrics(
+      metric('completedRuns', amount(summary.completed)),
+      metric('medianTurns', amount(summary.median_turns), samples(summary.turn_samples, summary.completed)),
+      metric('compressionCount', amount(summary.compressions), samples(summary.compression_samples, runs.length)),
+      metric('elapsedTotal', duration(summary.elapsed_ms), samples(summary.elapsed_samples, runs.length)),
+    ), notice(t('executionHelp')));
+    const rows = runs.map((run) => {
+      const title = run.label || t('temporaryAgentName', { id: run.agent_id.slice(0, 8) });
+      const date = new Date(run.finished_at_ms);
+      const finished = node('time', '', finishedDate.format(date));
+      finished.dateTime = date.toISOString();
+      const identity = node('span', 'execution-identity', title, node('small', 'muted', finished));
+      const context = [run.profile, run.model].filter(Boolean);
+      if (context.length) identity.append(node('small', 'muted', context.join(t('hoverJoin'))));
+      const outcome = EXECUTION_STATUSES.has(run.status) ? run.status : 'dash';
+      return [identity, node('span', 'execution-value', t(outcome)), amount(run.turns),
+        amount(run.compressions), duration(run.elapsed_ms)];
+    });
+    const details = table(t('subagents'), ['agentTask', 'executionStatus', 'executionTurns', 'compressionCount', 'executionElapsed'], rows);
+    details.classList.add('execution-table');
+    section.append(node('div', 'panel', details));
+    return section;
   }
+
+  const agents = (response) => [executionSection(response)];
 
   function skillTable(rows) {
     return table(t('skills'), ['skill', 'executions'], rows.map((row) => [
-      row.name || t('skillUnknown'), num(row.executions),
+      row.name || t('skillUnknown'), amount(row.executions),
     ]));
   }
 
@@ -431,23 +471,17 @@
     share.disabled = !totals.calls;
     section.firstElementChild.append(share);
     const pricing = totals.unpriced_calls > 0 ? t('unpricedCount', { count: num(totals.unpriced_calls) }) : null;
-    section.append(metrics(metric('tokens', num(totals.tokens)), metric('sessions', num(totals.sessions)),
-      metric('calls', num(totals.calls)), metric('cost', cost(totals), pricing)), sharePanel);
+    section.append(metrics(metric('tokens', amount(totals.tokens)), metric('sessions', amount(totals.sessions)),
+      metric('calls', amount(totals.calls)), metric('cost', cost(totals), pricing)), sharePanel);
     const parts = [section];
     const columns = ['model', 'input', 'output', 'cache_read', 'cache_rate', 'calls', 'cost'];
     if (response.models.length) {
       const rows = [...response.models].sort((a, b) => (b.totals.tokens ?? -1) - (a.totals.tokens ?? -1))
-        .map((row) => [groupName(row), num(row.totals.input), num(row.totals.output), num(row.totals.cache_read),
-          rate(row.totals.cache_rate), num(row.totals.calls), cost(row.totals)]);
+        .map((row) => [groupName(row), amount(row.totals.input), amount(row.totals.output), amount(row.totals.cache_read),
+          rate(row.totals.cache_rate), amount(row.totals.calls), cost(row.totals)]);
       parts.push(region(t('modelDetails'), node('div', 'panel', table(t('modelDetails'), columns, rows)), notice(t('cacheHelp'))));
     }
-    const agentRows = [...response.agents].sort((a, b) => b.totals.worker_runs - a.totals.worker_runs
-      || b.totals.calls - a.totals.calls);
-    const agentsSection = region(t('subagents'));
-    agentsSection.append(agentRows.length
-      ? node('div', 'panel', agentTable(agentRows, t('subagents')))
-      : node('div', 'panel', notice(t('noSubagents'))));
-    parts.push(agentsSection);
+    parts.push(executionSection(response));
     const skillRows = [...response.skills].sort((a, b) => b.executions - a.executions);
     const skillsSection = region(t('skills'), notice(t('skillHelp')));
     skillsSection.append(skillRows.length
@@ -464,7 +498,7 @@
     const notices = [];
     if (response.skipped_rows > 0) notices.push(notice(t('skipped', { count: num(response.skipped_rows) })));
     const totals = response.totals;
-    if (!totals.calls) notices.push(notice(emptyText()));
+    if (!totals.calls && state.view !== 'agents' && !response.executions?.runs.length) notices.push(notice(emptyText()));
     else if (state.view !== 'agents' && totals.known_usage_calls < totals.calls) {
       notices.push(notice(t('coverage', { known: num(totals.known_usage_calls), calls: num(totals.calls) })));
     }

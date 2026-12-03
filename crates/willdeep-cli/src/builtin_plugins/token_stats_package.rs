@@ -11,9 +11,9 @@ pub(super) const PACKAGE: BuiltinPackage = BuiltinPackage {
     id: "willdeep-token-stats",
     short: "token-stats",
     server: "token_stats",
-    version: "0.1.0-rc3",
+    version: "0.2.0-rc1",
     display_name: "用量统计",
-    description: "查看本机 Token 活动、子代理用量、费用日历和单日明细。",
+    description: "查看本机 Token 活动、子代理执行、费用日历和单日明细。",
     permissions: &["process.execute"],
     timeout_seconds: 30,
 };

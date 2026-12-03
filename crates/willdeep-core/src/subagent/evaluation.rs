@@ -288,6 +288,7 @@ pub(super) async fn run_isolated_configured(
         feedback: Some(feedback),
         board: None,
         goal: None,
+        execution_metrics: None,
     };
     let result = {
         let worker_run = super::runner::run_subagent(run, events.clone(), worker, None);

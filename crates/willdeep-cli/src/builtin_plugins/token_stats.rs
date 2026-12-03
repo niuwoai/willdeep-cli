@@ -2,6 +2,8 @@
 
 #[path = "token_stats/aggregate.rs"]
 mod aggregate;
+#[path = "token_stats/executions.rs"]
+mod executions;
 #[path = "token_stats/shards.rs"]
 mod shards;
 #[path = "token_stats/skills.rs"]
@@ -172,7 +174,12 @@ fn parse_date(raw: &str, field: &str) -> Result<NaiveDate, String> {
 
 fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> {
     let mut report = ReportBuilder::new(query.start, query.end, query.detail);
+    let execution_detail = matches!(query.detail, Detail::Agents | Detail::Day);
+    let mut sources = std::collections::HashMap::new();
     let skipped_rows = shards::visit(dir, query.start, query.end, |record, ts| {
+        if execution_detail && let Some(id) = record.run_id {
+            executions::note_source(&mut sources, id, record.client);
+        }
         let local_date = ts.with_timezone(&query.timezone).date_naive();
         if (query.start..=query.end).contains(&local_date) && query.source.includes(record.client) {
             report.record(local_date, record);
@@ -185,5 +192,12 @@ fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> 
     } else {
         SkillActivity::default()
     };
-    Ok(report.finish(skipped_rows, skills))
+    let (executions, skipped_executions) = if execution_detail {
+        executions::read(dir, home, &query, &sources)?
+    } else {
+        (executions::Executions::default(), 0)
+    };
+    let mut report = report.finish(skipped_rows + skipped_executions, skills);
+    report.executions = executions;
+    Ok(report)
 }

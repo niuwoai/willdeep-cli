@@ -89,6 +89,10 @@ impl UsageLedgerScope {
         }
     }
 
+    pub(crate) fn directory(&self) -> &std::path::Path {
+        self.sink.dir()
+    }
+
     pub fn context(&self) -> &UsageLedgerContext {
         &self.context
     }

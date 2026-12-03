@@ -13,7 +13,9 @@ use super::{DATE_FORMAT, Detail};
 pub(super) struct Report {
     days: Vec<Day>,
     totals: Totals,
+    // Retained for older installed versions of the plugin UI.
     agents: Vec<AgentGroup>,
+    pub(super) executions: super::executions::Executions,
     models: Vec<Group>,
     skills: Vec<SkillCount>,
     skipped_rows: u64,
@@ -269,6 +271,7 @@ impl ReportBuilder {
                 .collect(),
             totals: self.period.finish(),
             agents,
+            executions: Default::default(),
             models,
             skills,
             skipped_rows,

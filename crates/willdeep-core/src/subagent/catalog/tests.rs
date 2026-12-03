@@ -11,6 +11,110 @@ use crate::subagent::test_support::{
 use crate::subagent::types::TaskPacket;
 use crate::types::{Completion, Message, ToolDefinition};
 
+#[tokio::test]
+async fn execution_statistics_follow_foreground_and_scheduled_workers() {
+    use crate::subagent::execution_stats::{
+        EXECUTION_STATS_DIR, ExecutionStatus, SubagentExecution,
+    };
+    use crate::usage_ledger::{
+        ClientKind, Execution, UsageLedgerContext, UsageLedgerScope, UsageLedgerSink,
+    };
+
+    let (_, root) = fixture();
+    let store = super::super::AgentRunStore::new(&root, uuid::Uuid::new_v4());
+    let background = Arc::new(BackgroundTaskRegistry::default().with_agent_run_store(store));
+    let ledger = root.join("usage");
+    let scope = UsageLedgerScope::new(
+        UsageLedgerSink::spawn(&ledger),
+        UsageLedgerContext::new(ClientKind::Cli, Execution::InProcess),
+    );
+    let events = Arc::new(CaptureSink::default());
+    let catalog = SubagentCatalog::new(
+        &root,
+        builtin_profiles(Arc::new(ReportProvider)),
+        background.clone(),
+    )
+    .with_usage_ledger(scope)
+    .with_event_sink(events.clone());
+    for in_background in [false, true] {
+        catalog
+            .run(
+                SpawnAgentArgs {
+                    prompt: "Inspect and report".into(),
+                    profile: Some("generalist".into()),
+                    label: Some(
+                        if in_background {
+                            "Scheduled check"
+                        } else {
+                            "Foreground check"
+                        }
+                        .into(),
+                    ),
+                    run_in_background: Some(in_background),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let done = events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| {
+                    let event = match event {
+                        AgentEvent::RunScoped { event, .. } => event.as_ref(),
+                        event => event,
+                    };
+                    match event {
+                        AgentEvent::SubagentCompleted { status, report, .. } => {
+                            assert_eq!(*status, SubagentLifecycleStatus::Completed, "{report:?}");
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+                .count();
+            if done == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut rows: Vec<SubagentExecution> = std::fs::read_dir(ledger.join(EXECUTION_STATS_DIR))
+        .unwrap()
+        .flat_map(|file| {
+            std::fs::read_to_string(file.unwrap().path())
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    rows.sort_unstable_by(|a, b| a.label.cmp(&b.label));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].label, "Foreground check");
+    assert_eq!(rows[1].label, "Scheduled check");
+    assert_eq!(
+        background.task_for_agent(rows[1].agent_id).unwrap().run_id,
+        Some(rows[1].id)
+    );
+    for row in rows {
+        assert_eq!(row.status, ExecutionStatus::Completed);
+        assert_eq!(row.turns, Some(1));
+        assert_eq!(row.compressions, Some(0));
+        assert!(row.elapsed_ms.is_some());
+    }
+    drop(catalog);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 struct EditingThenWaitingProvider(std::sync::atomic::AtomicUsize);
 #[async_trait]
 impl Provider for EditingThenWaitingProvider {

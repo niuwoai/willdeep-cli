@@ -44,8 +44,25 @@ pub(super) fn visit(
     end: NaiveDate,
     mut accept: impl FnMut(Row, DateTime<Utc>),
 ) -> Result<u64, String> {
+    visit_months(dir, start, end, |line| {
+        let record: Row = serde_json::from_slice(line).ok()?;
+        let ts = record.utc_timestamp()?;
+        if record.schema != SCHEMA {
+            return None;
+        }
+        accept(record, ts);
+        Some(())
+    })
+}
+
+pub(super) fn visit_months(
+    dir: &Path,
+    start: NaiveDate,
+    end: NaiveDate,
+    mut accept: impl FnMut(&[u8]) -> Option<()>,
+) -> Result<u64, String> {
     // All IANA UTC offsets are smaller than a day. Pad in calendar dates, then
-    // filter each call by its own local date to handle folds, gaps and skipped days.
+    // filter each record by its own local date to handle folds and gaps.
     let mut month = month_start(start.pred_opt().unwrap_or(start));
     let last = month_start(end.succ_opt().unwrap_or(end));
     let mut skipped = 0;
@@ -74,7 +91,7 @@ fn month_start(date: NaiveDate) -> NaiveDate {
 
 fn visit_file(
     mut reader: impl BufRead,
-    accept: &mut impl FnMut(Row, DateTime<Utc>),
+    accept: &mut impl FnMut(&[u8]) -> Option<()>,
 ) -> io::Result<u64> {
     let mut line = Vec::with_capacity(MAX_LINE_BYTES);
     let mut skipped = 0;
@@ -95,12 +112,7 @@ fn visit_file(
             // EOF or an unfinished append. A subsequent query will retry the row.
             return Ok(skipped);
         }
-        if let Ok(record) = serde_json::from_slice::<Row>(&line)
-            && record.schema == SCHEMA
-            && let Some(ts) = record.utc_timestamp()
-        {
-            accept(record, ts);
-        } else {
+        if accept(&line).is_none() {
             skipped += 1;
         }
     }

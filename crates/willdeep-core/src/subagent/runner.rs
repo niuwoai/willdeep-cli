@@ -34,6 +34,7 @@ struct VerifierOutcome {
 struct ChildEventSink {
     id: uuid::Uuid,
     parent: Arc<dyn EventSink>,
+    execution_metrics: Option<Arc<super::execution_stats::ExecutionMetrics>>,
     /// 父会话的目标：Worker 的用量同样计入目标的 token 预算（RA3）。
     goal: Option<Arc<crate::goal::GoalContinuation>>,
 }
@@ -47,6 +48,9 @@ impl EventSink for ChildEventSink {
     /// 子 Agent 的 usage 以 `SubagentUsage` 进父级宿主；宿主给的事件序号原样
     /// 带回，子 Agent 的账本行据此与 daemon 事件日志对上。
     async fn emit_sequenced(&self, event: AgentEvent) -> Option<u64> {
+        if let Some(metrics) = &self.execution_metrics {
+            metrics.observe(&event);
+        }
         let event = match event {
             AgentEvent::TurnStarted { turn } => {
                 Some(AgentEvent::SubagentTurnStarted { id: self.id, turn })
@@ -386,6 +390,7 @@ pub(super) struct SubagentRun {
     pub(super) board: Option<Arc<crate::board::Board>>,
     /// 父会话的目标；Worker 的用量计入它的 token 预算。
     pub(super) goal: Option<Arc<crate::goal::GoalContinuation>>,
+    pub(super) execution_metrics: Option<Arc<super::execution_stats::ExecutionMetrics>>,
 }
 
 /// Run a worker to a verdict.
@@ -404,12 +409,19 @@ pub(super) async fn run_subagent(
     instruction_inbox: Option<Arc<AgentInstructionInbox>>,
 ) -> Result<String, AgentError> {
     let deadline = run.execution_deadline;
+    let metrics = run.execution_metrics.clone();
     if deadline.is_some_and(|d| d <= tokio::time::Instant::now()) {
+        if let Some(metrics) = &metrics {
+            metrics.mark_timeout();
+        }
         return Err(AgentError::Subagent("Parent integration deadline reached before worker execution; no new worker attempt was started.".into()));
     }
     let future = run_subagent_inner(run, lifecycle_sink, agent_id, instruction_inbox);
     if let Some(deadline) = deadline {
-        tokio::time::timeout_at(deadline, future).await.map_err(|_| AgentError::Subagent("Parent integration deadline reached; worker stopped with retained partial changes.".into()))?
+        tokio::time::timeout_at(deadline, future).await.map_err(|_| {
+            if let Some(metrics) = &metrics { metrics.mark_timeout(); }
+            AgentError::Subagent("Parent integration deadline reached; worker stopped with retained partial changes.".into())
+        })?
     } else {
         future.await
     }
@@ -447,6 +459,7 @@ async fn run_subagent_inner(
         feedback,
         board,
         goal,
+        execution_metrics,
     } = run;
     let usage_ledger = usage_ledger.map(|scope| scope.for_subagent(agent_id));
     let feedback = feedback.map(|recorder| {
@@ -554,6 +567,7 @@ async fn run_subagent_inner(
                 .as_ref()
                 .map(|board| (board.clone(), board_author.clone())),
             goal.clone(),
+            execution_metrics.clone(),
             execution_deadline,
             attempt,
             isolated_evaluation,
@@ -686,6 +700,7 @@ async fn run_once(
     feedback: Option<&crate::feedback::FeedbackRecorder>,
     board: Option<(Arc<crate::board::Board>, String)>,
     goal: Option<Arc<crate::goal::GoalContinuation>>,
+    execution_metrics: Option<Arc<super::execution_stats::ExecutionMetrics>>,
     execution_deadline: Option<tokio::time::Instant>,
     attempt: usize,
     isolated_evaluation: bool,
@@ -835,6 +850,7 @@ async fn run_once(
     .with_event_sink(Arc::new(ChildEventSink {
         id: agent_id,
         parent: lifecycle_sink,
+        execution_metrics: execution_metrics.clone(),
         goal,
     }));
     if let Some(inbox) = instruction_inbox {
@@ -859,6 +875,9 @@ async fn run_once(
             .map_err(|_| {
                 if let Some(feedback) = &feedback {
                     feedback.record_worker_failure(crate::feedback::Signal::WorkerTimedOut, None);
+                }
+                if let Some(metrics) = &execution_metrics {
+                    metrics.mark_timeout();
                 }
                 AgentError::Subagent(format!("subagent timed out after {seconds} seconds"))
             })??
@@ -1165,6 +1184,7 @@ mod tests {
             feedback: None,
             board: None,
             goal: None,
+            execution_metrics: None,
         };
         let report = run_subagent(
             run,
@@ -1201,6 +1221,7 @@ mod tests {
             id,
             parent: parent.clone(),
             goal: None,
+            execution_metrics: None,
         };
         sink.emit(AgentEvent::ProviderProgress(
             crate::provider::ProviderEvent::TextDelta("private child text".into()),
