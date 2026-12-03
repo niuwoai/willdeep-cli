@@ -113,11 +113,14 @@ section + section, .metrics + section { margin-top: 20px; }
 .table-box tbody tr:last-child > * { border-bottom: 0; }
 .table-box button { white-space: nowrap; }
 .identity { display: block; max-width: 26ch; overflow-wrap: anywhere; }
+.execution-table { position: relative; }
 .execution-table th { white-space: nowrap; }
 .execution-table th[scope='row'] { min-width: 12em; white-space: normal; }
 .execution-identity { display: block; overflow-wrap: anywhere; }
 .execution-identity small { display: block; font-weight: 400; }
-.execution-value { white-space: nowrap; }
+.execution-value, .execution-metric { white-space: nowrap; }
+.execution-metric small { display: block; }
+.execution-table td { vertical-align: middle; }
 .metric .execution-value { white-space: normal; }
 
 .month-grid { width: 100%; table-layout: fixed; border-spacing: 4px; }

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::usage_ledger::{ClientKind, UsageLedgerScope, now_millis};
-use crate::{AgentEvent, SubagentLifecycleStatus};
+use crate::{AgentError, AgentEvent, SubagentLifecycleStatus};
+
+pub use super::execution_failure::FailureReason;
 
 pub const EXECUTION_STATS_DIR: &str = "subagents";
 const MAX_LABEL_CHARS: usize = 80;
@@ -48,6 +50,8 @@ pub struct SubagentExecution {
     pub model: Option<String>,
     pub client: ClientKind,
     pub status: ExecutionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<FailureReason>,
     pub finished_at_ms: u64,
     pub turns: Option<u64>,
     pub compressions: Option<u64>,
@@ -71,6 +75,7 @@ pub(super) struct ExecutionMetrics {
     turns: AtomicU64,
     compressions: AtomicU64,
     timed_out: AtomicBool,
+    failure_reason: Mutex<Option<FailureReason>>,
     model: Mutex<Option<String>>,
 }
 
@@ -97,6 +102,13 @@ impl ExecutionMetrics {
 
     pub(super) fn mark_timeout(&self) {
         self.timed_out.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_failure(&self, error: &AgentError) {
+        *self
+            .failure_reason
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = FailureReason::from_error(error);
     }
 }
 
@@ -140,6 +152,7 @@ impl ExecutionObservation {
                 model,
                 client: scope.context().client,
                 status: ExecutionStatus::Cancelled,
+                failure_reason: None,
                 finished_at_ms: 0,
                 turns: None,
                 compressions: None,
@@ -154,8 +167,10 @@ impl ExecutionObservation {
         status: ExecutionStatus,
         elapsed_ms: Option<u64>,
         finished_at_ms: Option<u64>,
+        failure_reason: Option<FailureReason>,
     ) {
         self.row.status = status;
+        self.row.failure_reason = failure_reason;
         self.row.elapsed_ms = elapsed_ms;
         self.persist(finished_at_ms);
     }
@@ -171,6 +186,13 @@ impl ExecutionObservation {
             {
                 self.row.status = ExecutionStatus::TimedOut;
             }
+            if self.row.status == ExecutionStatus::Failed && self.row.failure_reason.is_none() {
+                self.row.failure_reason = *timer
+                    .metrics
+                    .failure_reason
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+            }
             if let Some(model) = timer
                 .metrics
                 .model
@@ -185,6 +207,9 @@ impl ExecutionObservation {
             self.row
                 .elapsed_ms
                 .get_or_insert_with(|| timer.started.elapsed().as_millis() as u64);
+        }
+        if self.row.status == ExecutionStatus::TimedOut {
+            self.row.failure_reason = Some(FailureReason::ExecutionTimeout);
         }
         if let Err(error) = append_execution(self.scope.directory(), &self.row) {
             eprintln!(
@@ -272,7 +297,7 @@ mod tests {
             None,
             Some(timer),
         );
-        observation.settle(ExecutionStatus::Completed, Some(4200), None);
+        observation.settle(ExecutionStatus::Completed, Some(4200), None, None);
         drop(observation);
         drop(ExecutionObservation::new(
             &scope,

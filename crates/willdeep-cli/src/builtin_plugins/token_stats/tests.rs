@@ -213,6 +213,113 @@ fn executions_are_counted_by_run_and_finish_date_not_model_calls() {
 }
 
 #[test]
+fn joins_execution_usage_across_months_without_leaking_legacy_reports() {
+    let fixture = Fixture::new();
+    let completed = Uuid::new_v4();
+    let failed = Uuid::new_v4();
+    let timed_out = Uuid::new_v4();
+    let parent = Uuid::new_v4();
+    let start = parse_ts("2026-11-29T03:00:00Z").unwrap();
+    let finish = parse_ts("2026-12-01T06:12:00Z").unwrap();
+    let runs = fixture
+        .home
+        .join("workers/team-runs")
+        .join(parent.to_string());
+    fs::create_dir_all(&runs).unwrap();
+    for (id, status, report) in [
+        (completed, "completed", "private completed report"),
+        (
+            failed,
+            "failed",
+            "provider stream interrupted: invalid provider response: provider stream error: internal_error: private diagnostic",
+        ),
+        (
+            timed_out,
+            "failed",
+            "Agent run reached its execution timeout; existing changes were preserved.",
+        ),
+    ] {
+        fs::write(
+            runs.join(format!("{id}.json")),
+            json!({
+                "version": 1, "dispatch": null, "record": {
+                    "id": id, "request_id": id, "agent_id": completed, "parent_session_id": parent,
+                    "sequence": 1, "reason": "spawn", "status": status, "label": status,
+                    "queued_at_ms": start, "started_at_ms": start, "finished_at_ms": finish,
+                    "current_turn": 1, "report": report,
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(fixture.ledger.join("subagents")).unwrap();
+    let observation = json!({
+        "id": failed, "agent_id": completed, "label": "Observed failure", "client": "cli",
+        "status": "failed", "finished_at_ms": finish, "turns": 1, "compressions": 0,
+    });
+    fixture.raw(
+        "subagents/2026-12.jsonl",
+        format!("{observation}\n").as_bytes(),
+    );
+    let mut primary = row("2026-11-29T03:01:00Z", UsageKind::Subagent);
+    primary.run_id = Some(completed);
+    primary.client = ClientKind::Cli;
+    primary.model = Some("deepseek-v4-flash".into());
+    primary.usage.input_tokens = Some(1_000_000);
+    primary.usage.cache_read_tokens = Some(500_000);
+    primary.usage.output_tokens = Some(50_000);
+    fixture.add(&primary);
+    fixture.add(&primary); // Duplicate storage must not double either total.
+    let mut compression = row("2026-12-01T06:10:00Z", UsageKind::Compression);
+    compression.run_id = primary.run_id;
+    compression.client = primary.client;
+    compression.usage.total_tokens = Some(20_000);
+    fixture.add(&compression); // Metered but the compression model is unpriced.
+    let mut error = row("2026-12-01T06:11:00Z", UsageKind::Subagent);
+    error.run_id = Some(failed);
+    error.client = primary.client;
+    error.outcome = Outcome::Error;
+    fixture.add(&error);
+    let report = fixture.report("2026-12-01", "2026-12-01", "UTC", "cli", "day");
+    let by_status = |status| {
+        report["executions"]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["status"] == status)
+            .unwrap()
+    };
+    let done = by_status("completed");
+    assert_eq!(report["totals"]["calls"], 2);
+    assert_eq!(
+        done["usage"],
+        json!({
+            "total_tokens": 1_070_000, "estimated_usd": 0.1065, "calls": 2, "token_calls": 2,
+            "priced_calls": 1,
+        })
+    );
+    assert!(done["failure_reason"].is_null());
+    let error = by_status("failed");
+    assert_eq!(error["failure_reason"], "model_internal");
+    assert_eq!(error["label"], "Observed failure");
+    assert_eq!(error["turns"], 1);
+    assert_eq!(error["usage"]["calls"], 1);
+    assert!(error["usage"]["total_tokens"].is_null());
+    assert!(error["usage"]["estimated_usd"].is_null());
+    assert!(!report.to_string().contains("private"));
+    let all = fixture.report("2026-12-01", "2026-12-01", "UTC", "all", "agents");
+    let timeout = all["executions"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["status"] == "timed_out")
+        .unwrap();
+    assert_eq!(timeout["id"], timed_out.to_string());
+    assert_eq!(timeout["failure_reason"], "execution_timeout");
+}
+
+#[test]
 fn rejects_invalid_queries_before_reading() {
     for (start, end, timezone, source, detail) in [
         ("2024-01-01", "2025-01-01", "UTC", "all", "summary"),

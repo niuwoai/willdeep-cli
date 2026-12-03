@@ -24,8 +24,9 @@ async fn execution_statistics_follow_foreground_and_scheduled_workers() {
     let store = super::super::AgentRunStore::new(&root, uuid::Uuid::new_v4());
     let background = Arc::new(BackgroundTaskRegistry::default().with_agent_run_store(store));
     let ledger = root.join("usage");
+    let usage_sink = UsageLedgerSink::spawn(&ledger);
     let scope = UsageLedgerScope::new(
-        UsageLedgerSink::spawn(&ledger),
+        usage_sink.clone(),
         UsageLedgerContext::new(ClientKind::Cli, Execution::InProcess),
     );
     let events = Arc::new(CaptureSink::default());
@@ -105,12 +106,35 @@ async fn execution_statistics_follow_foreground_and_scheduled_workers() {
         background.task_for_agent(rows[1].agent_id).unwrap().run_id,
         Some(rows[1].id)
     );
+    assert!(usage_sink.flush(Duration::from_secs(3)));
+    let mut calls: Vec<crate::usage_ledger::UsageLedgerRecord> = std::fs::read_dir(&ledger)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+                .then(|| std::fs::read_to_string(path).unwrap())
+        })
+        .flat_map(|body| {
+            body.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect();
     for row in rows {
         assert_eq!(row.status, ExecutionStatus::Completed);
         assert_eq!(row.turns, Some(1));
         assert_eq!(row.compressions, Some(0));
         assert!(row.elapsed_ms.is_some());
+        let call = calls
+            .iter()
+            .position(|call| call.run_id == Some(row.id))
+            .unwrap();
+        assert_eq!(
+            calls.swap_remove(call).agent_id,
+            Some(row.agent_id.to_string())
+        );
     }
+    assert!(calls.is_empty());
     drop(catalog);
     std::fs::remove_dir_all(root).unwrap();
 }

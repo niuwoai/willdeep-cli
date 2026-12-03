@@ -5,7 +5,11 @@
   const MS_PER_SECOND = 1000;
   const SECONDS_PER_MINUTE = 60;
   const MINUTES_PER_HOUR = 60;
+  const COST_FRACTION_DIGITS = 6;
+  const MIN_VISIBLE_COST_USD = 10 ** -COST_FRACTION_DIGITS;
+  const usd = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'code', maximumFractionDigits: COST_FRACTION_DIGITS });
   const EXECUTION_STATUSES = new Set(['completed', 'partial', 'blocked', 'cancelled', 'failed', 'timed_out', 'interrupted']);
+  const EXECUTION_FAILURES = new Set(['execution_timeout', 'model_timeout', 'model_internal', 'model_rate_limit', 'model_auth', 'model_network', 'model_response', 'model_configuration', 'tool_failure', 'local_state', 'verification_failed']);
   const shortDate = new Intl.DateTimeFormat(locale, { month: 'long', day: 'numeric', timeZone: 'UTC' });
   const HEAT_LEVELS = 4;
   const TOOLTIP_GAP = 8;
@@ -36,6 +40,29 @@
   }
   const rate = (value) => Number.isFinite(value) ? percent.format(value) : t('dash');
   const cost = (totals) => totals?.calls > 0 ? t('unpriced') : t('dash');
+  function executionCoverage(value, count, calls) {
+    if (!(count < calls)) return value;
+    const label = t('executionCallCoverage', { known: num(count, true), total: num(calls, true) });
+    const marker = node('small', 'muted', t('executionPartial'));
+    marker.title = label;
+    marker.setAttribute('aria-label', label);
+    return node('span', 'execution-metric', value, marker);
+  }
+
+  function executionCost(usage) {
+    const value = usage?.estimated_usd;
+    if (!Number.isFinite(value)) return t(usage?.token_calls > 0 ? 'unpriced' : 'dash');
+    const text = value > 0 && value < MIN_VISIBLE_COST_USD
+      ? t('executionTinyCost', { amount: usd.format(MIN_VISIBLE_COST_USD) }) : usd.format(value);
+    return executionCoverage(text, usage.priced_calls, usage.calls);
+  }
+
+  function executionFailure(run) {
+    if (run.status === 'timed_out') return t('execution_timeout');
+    if (run.status !== 'failed') return t('dash');
+    return t(EXECUTION_FAILURES.has(run.failure_reason) ? run.failure_reason : 'executionReasonUnavailable');
+  }
+
   const byId = (id) => document.getElementById(id);
   const content = byId('content');
   const status = byId('status');
@@ -385,7 +412,7 @@
       metric('medianTurns', amount(summary.median_turns), samples(summary.turn_samples, summary.completed)),
       metric('compressionCount', amount(summary.compressions), samples(summary.compression_samples, runs.length)),
       metric('elapsedTotal', duration(summary.elapsed_ms), samples(summary.elapsed_samples, runs.length)),
-    ), notice(t('executionHelp')));
+    ), notice(t('executionHelp')), notice(t('executionCostHelp')));
     const rows = runs.map((run) => {
       const title = run.label || t('temporaryAgentName', { id: run.agent_id.slice(0, 8) });
       const date = new Date(run.finished_at_ms);
@@ -395,10 +422,14 @@
       const context = [run.profile, run.model].filter(Boolean);
       if (context.length) identity.append(node('small', 'muted', context.join(t('hoverJoin'))));
       const outcome = EXECUTION_STATUSES.has(run.status) ? run.status : 'dash';
-      return [identity, node('span', 'execution-value', t(outcome)), amount(run.turns),
-        amount(run.compressions), duration(run.elapsed_ms)];
+      const usage = run.usage;
+      const tokens = Number.isFinite(usage?.total_tokens)
+        ? executionCoverage(amount(usage.total_tokens), usage.token_calls, usage.calls) : t('dash');
+      return [identity, node('span', 'execution-value', t(outcome)), executionFailure(run), amount(run.turns),
+        amount(run.compressions), duration(run.elapsed_ms), tokens, executionCost(usage)];
     });
-    const details = table(t('subagents'), ['agentTask', 'executionStatus', 'executionTurns', 'compressionCount', 'executionElapsed'], rows);
+    const details = table(t('subagents'), ['agentTask', 'executionStatus', 'executionFailure', 'executionTurns',
+      'compressionCount', 'executionElapsed', 'executionTokens', 'executionCost'], rows);
     details.classList.add('execution-table');
     section.append(node('div', 'panel', details));
     return section;

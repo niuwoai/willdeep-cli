@@ -23,6 +23,8 @@ pub(super) struct Row {
     pub agent_id: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
+    #[serde(default)]
+    pub local: bool,
     #[serde(flatten)]
     pub usage: Usage,
 }

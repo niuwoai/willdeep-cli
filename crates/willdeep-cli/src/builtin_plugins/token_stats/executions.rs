@@ -6,17 +6,19 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 use willdeep_core::subagent::AgentRunStore;
 use willdeep_core::subagent::execution_stats::{
-    EXECUTION_STATS_DIR, ExecutionStatus, SubagentExecution, execution_label,
+    EXECUTION_STATS_DIR, ExecutionStatus, FailureReason, SubagentExecution, execution_label,
 };
 use willdeep_core::usage_ledger::ClientKind;
 use willdeep_runtime_protocol::AgentStatus;
 
-use super::{Query, shards};
+use super::run_usage::{RunUsage, RunUsageTotals};
+use super::shards::{self, Row};
+use super::{Query, Source};
 
 #[derive(Default, Serialize)]
 pub(super) struct ExecutionSummary {
@@ -32,15 +34,22 @@ pub(super) struct ExecutionSummary {
 #[derive(Default, Serialize)]
 pub(super) struct Executions {
     pub summary: ExecutionSummary,
-    pub runs: Vec<SubagentExecution>,
+    runs: Vec<ExecutionRow>,
+}
+
+#[derive(Serialize)]
+struct ExecutionRow {
+    #[serde(flatten)]
+    run: SubagentExecution,
+    usage: RunUsageTotals,
 }
 
 impl Executions {
-    fn from_rows(mut runs: Vec<SubagentExecution>) -> Self {
-        runs.sort_unstable_by_key(|run| (std::cmp::Reverse(run.finished_at_ms), run.id));
+    fn from_rows(mut runs: Vec<ExecutionRow>) -> Self {
+        runs.sort_unstable_by_key(|row| (std::cmp::Reverse(row.run.finished_at_ms), row.run.id));
         let mut summary = ExecutionSummary::default();
         let mut turns = Vec::new();
-        for run in &runs {
+        for ExecutionRow { run, .. } in &runs {
             if run.status == ExecutionStatus::Completed {
                 summary.completed += 1;
                 turns.extend(run.turns);
@@ -64,27 +73,78 @@ impl Executions {
     }
 }
 
-pub(super) fn note_source(
-    sources: &mut HashMap<Uuid, Option<ClientKind>>,
-    run_id: Uuid,
-    client: ClientKind,
-) {
-    sources
-        .entry(run_id)
-        .and_modify(|known| {
-            if known.is_some_and(|previous| previous != client) {
-                *known = None;
-            }
-        })
-        .or_insert(Some(client));
+struct Candidate {
+    run: SubagentExecution,
+    legacy: bool,
+    usage: RunUsage,
 }
 
-pub(super) fn read(
-    dir: &Path,
-    home: &Path,
-    query: &Query,
-    sources: &HashMap<Uuid, Option<ClientKind>>,
-) -> Result<(Executions, u64), String> {
+pub(super) struct RunIndex {
+    rows: HashMap<Uuid, Candidate>,
+    seen_calls: std::collections::HashSet<Uuid>,
+    first_usage_date: NaiveDate,
+}
+
+impl RunIndex {
+    pub(super) fn new(start: NaiveDate) -> Self {
+        Self {
+            rows: HashMap::new(),
+            seen_calls: Default::default(),
+            first_usage_date: start,
+        }
+    }
+
+    pub(super) fn first_usage_date(&self) -> NaiveDate {
+        self.first_usage_date
+    }
+
+    fn insert(&mut self, run: SubagentExecution, legacy: bool, started_at_ms: Option<u64>) {
+        if let Some(started) = started_at_ms.and_then(timestamp) {
+            self.first_usage_date = self.first_usage_date.min(started.date_naive());
+        }
+        self.rows.insert(
+            run.id,
+            Candidate {
+                run,
+                legacy,
+                usage: RunUsage::default(),
+            },
+        );
+    }
+
+    pub(super) fn record_call(&mut self, row: &Row, completed_at: DateTime<Utc>) {
+        if let Some(candidate) = row.run_id.and_then(|id| self.rows.get_mut(&id))
+            && self.seen_calls.insert(row.id)
+        {
+            candidate.usage.record(row, completed_at);
+        }
+    }
+
+    pub(super) fn finish(self, source: Source) -> Executions {
+        let runs = self
+            .rows
+            .into_values()
+            .filter_map(
+                |Candidate {
+                     mut run,
+                     legacy,
+                     usage,
+                 }| {
+                    if legacy {
+                        run.client = usage.source();
+                    }
+                    source.includes(run.client).then(|| ExecutionRow {
+                        run,
+                        usage: usage.totals(),
+                    })
+                },
+            )
+            .collect();
+        Executions::from_rows(runs)
+    }
+}
+
+pub(super) fn read(dir: &Path, home: &Path, query: &Query) -> Result<(RunIndex, u64), String> {
     let mut rows = HashMap::<Uuid, SubagentExecution>::new();
     let skipped = shards::visit_months(
         &dir.join(EXECUTION_STATS_DIR),
@@ -102,12 +162,20 @@ pub(super) fn read(
             Some(())
         },
     )?;
-    let skipped_legacy = read_legacy(home, query, sources, &mut rows)?;
-    let runs = rows
-        .into_values()
-        .filter(|row| in_range(query, row.finished_at_ms) && query.source.includes(row.client))
-        .collect();
-    Ok((Executions::from_rows(runs), skipped + skipped_legacy))
+    // Preserve precedence over older durable history, including a later observation
+    // for the same ID that puts it outside the selected range or client.
+    let mut index = RunIndex::new(query.start);
+    let observed_ids = rows.keys().copied().collect();
+    for row in rows.into_values() {
+        if in_range(query, row.finished_at_ms) && query.source.includes(row.client) {
+            let started = row
+                .elapsed_ms
+                .and_then(|ms| row.finished_at_ms.checked_sub(ms));
+            index.insert(row, false, started);
+        }
+    }
+    let skipped_legacy = read_legacy(home, query, &observed_ids, &mut index)?;
+    Ok((index, skipped + skipped_legacy))
 }
 
 fn timestamp(ms: u64) -> Option<DateTime<Utc>> {
@@ -123,8 +191,8 @@ fn in_range(query: &Query, ms: u64) -> bool {
 fn read_legacy(
     home: &Path,
     query: &Query,
-    sources: &HashMap<Uuid, Option<ClientKind>>,
-    rows: &mut HashMap<Uuid, SubagentExecution>,
+    observed_ids: &std::collections::HashSet<Uuid>,
+    index: &mut RunIndex,
 ) -> Result<u64, String> {
     let workers = home.join("workers");
     let teams = match fs::read_dir(workers.join("team-runs")) {
@@ -166,15 +234,12 @@ fn read_legacy(
             else {
                 continue;
             };
-            if rows.contains_key(&id) {
-                continue;
-            }
-            let client = sources
-                .get(&id)
-                .copied()
-                .flatten()
-                .unwrap_or(ClientKind::Unknown);
-            if !query.source.includes(client) {
+            let needs_reason = index.rows.get(&id).is_some_and(|candidate| {
+                !candidate.legacy
+                    && candidate.run.status == ExecutionStatus::Failed
+                    && candidate.run.failure_reason.is_none()
+            });
+            if !needs_reason && (observed_ids.contains(&id) || index.rows.contains_key(&id)) {
                 continue;
             }
             if !file.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -200,16 +265,34 @@ fn read_legacy(
                 AgentStatus::Interrupted => ExecutionStatus::Interrupted,
                 _ => continue,
             };
-            rows.insert(
-                id,
+            let reason = (status == ExecutionStatus::Failed)
+                .then(|| run.report.as_deref().and_then(FailureReason::from_report))
+                .flatten();
+            let status = if reason == Some(FailureReason::ExecutionTimeout) {
+                ExecutionStatus::TimedOut
+            } else {
+                status
+            };
+            if needs_reason {
+                let candidate = index.rows.get_mut(&id).expect("observed execution exists");
+                if candidate.run.finished_at_ms == finished && reason.is_some() {
+                    candidate.run.failure_reason = reason;
+                    if status == ExecutionStatus::TimedOut {
+                        candidate.run.status = status;
+                    }
+                }
+                continue;
+            }
+            index.insert(
                 SubagentExecution {
                     id,
                     agent_id: run.agent_id,
                     label: execution_label(&run.label),
                     profile: None,
                     model: run.model,
-                    client,
+                    client: ClientKind::Unknown,
                     status,
+                    failure_reason: reason,
                     finished_at_ms: finished,
                     // The last loop index and compression model-call counts are not
                     // the exact execution counts (retries and chunked summaries).
@@ -222,6 +305,8 @@ fn read_legacy(
                             .and_then(|started| finished.checked_sub(started))
                     },
                 },
+                true,
+                run.started_at_ms,
             );
         }
     }
