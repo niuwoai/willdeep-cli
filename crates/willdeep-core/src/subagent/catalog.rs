@@ -1013,6 +1013,7 @@ impl SubagentCatalog {
             feedback: self.feedback.clone(),
             board: self.board.clone(),
             goal: self.goal.clone(),
+            execution_metrics: None,
         };
         if background {
             let (request_id, reason) =
@@ -1067,6 +1068,12 @@ impl SubagentCatalog {
             let runner_background = Arc::downgrade(&self.background);
             let runner_worktrees = self.worktrees.clone();
             let runner_root = self.workspace.clone();
+            let lifecycle_usage = self.usage_ledger.clone();
+            let lifecycle_observations = Arc::new(Mutex::new(BTreeMap::<
+                String,
+                super::execution_stats::ExecutionTimer,
+            >::new()));
+            let runner_observations = lifecycle_observations.clone();
             self.owned_background_agents
                 .lock()
                 .expect("owned background agents")
@@ -1089,15 +1096,19 @@ impl SubagentCatalog {
                         let worktrees = runner_worktrees.clone();
                         let root_workspace = runner_root.clone();
                         let model_overrides = runner_model_overrides.clone();
+                        let observations = runner_observations.clone();
                         async move {
                             let Some(background) = background.upgrade() else {
                                 return subagent_task_result(Err(AgentError::Subagent(
                                     "parent execution host is unavailable".into(),
                                 )));
                             };
-                            let run_id = background
-                                .task_for_agent(agent_id)
-                                .and_then(|snapshot| snapshot.run_id);
+                            let snapshot = background.task_for_agent(agent_id);
+                            let run_id = snapshot.as_ref().and_then(|snapshot| snapshot.run_id);
+                            run.execution_metrics = snapshot.as_ref().and_then(|snapshot| {
+                                observations.lock().unwrap_or_else(|e| e.into_inner())
+                                    .get(&snapshot.id).map(|timer| timer.metrics.clone())
+                            });
                             let sink: Arc<dyn EventSink> = if let (Some(store), Some(run_id)) =
                                 (background.agent_run_store(), run_id)
                             {
@@ -1222,6 +1233,8 @@ impl SubagentCatalog {
                         let workspace = lifecycle_workspace.clone();
                         let root_workspace = lifecycle_root_workspace.clone();
                         let worktree_branch = lifecycle_worktree_branch.clone();
+                        let usage = lifecycle_usage.clone();
+                        let observations = lifecycle_observations.clone();
                         async move {
                             if snapshot.status == BackgroundTaskStatus::Queued {
                                 sink.emit(AgentEvent::SubagentQueued {
@@ -1232,6 +1245,10 @@ impl SubagentCatalog {
                                 })
                                 .await;
                             } else if snapshot.status == BackgroundTaskStatus::Running {
+                                if usage.is_some() {
+                                    observations.lock().unwrap_or_else(|e| e.into_inner())
+                                        .insert(snapshot.id.clone(), Default::default());
+                                }
                                 sink.emit(AgentEvent::SubagentStarted {
                                     id: agent_id,
                                     profile,
@@ -1248,6 +1265,31 @@ impl SubagentCatalog {
                                 })
                                 .await;
                             } else {
+                                if let Some(scope) = &usage {
+                                    use super::execution_stats::{ExecutionObservation, ExecutionStatus};
+                                    let timer = observations.lock().unwrap_or_else(|e| e.into_inner())
+                                        .remove(&snapshot.id);
+                                    let elapsed = timer.as_ref().map(|_| snapshot.elapsed_millis);
+                                    let status = if snapshot.status == BackgroundTaskStatus::TimedOut {
+                                        ExecutionStatus::TimedOut
+                                    } else {
+                                        background_lifecycle_status(&snapshot.status).into()
+                                    };
+                                    let saved_run = snapshot.run_id.and_then(|id| {
+                                        let registry = background.upgrade()?;
+                                        match registry.agent_run_store()?.get(id) {
+                                            Ok(run) => run,
+                                            Err(error) => {
+                                                eprintln!("warning: subagent_execution_finish_lookup_failed run_id={id} error={error}");
+                                                None
+                                            }
+                                        }
+                                    });
+                                    let finished_at = saved_run.as_ref().and_then(|run| run.finished_at_ms);
+                                    let model = saved_run.and_then(|run| run.model).or(model);
+                                    ExecutionObservation::new(scope, snapshot.run_id.unwrap_or_else(uuid::Uuid::new_v4),
+                                        agent_id, &label, &profile, model, timer).settle(status, elapsed, finished_at);
+                                }
                                 if lifecycle_dedicated_worktree && workspace.exists() && matches!(snapshot.status, BackgroundTaskStatus::Killed | BackgroundTaskStatus::TimedOut) {
                                     let prepared = PreparedSubagentWorkspace { workspace, root_workspace, branch: worktree_branch, dedicated: true };
                                     let note = match worktree_result_note(&prepared).await {
@@ -1286,6 +1328,24 @@ impl SubagentCatalog {
                 None
             };
             let recovered_report = cached_report.is_some();
+            let mut run = run;
+            let mut observation = self
+                .usage_ledger
+                .as_ref()
+                .filter(|_| !recovered_report)
+                .map(|scope| {
+                    let timer = super::execution_stats::ExecutionTimer::default();
+                    run.execution_metrics = Some(timer.metrics.clone());
+                    super::execution_stats::ExecutionObservation::new(
+                        scope,
+                        uuid::Uuid::new_v4(),
+                        agent_id,
+                        &label,
+                        &profile_id,
+                        profile.model.clone(),
+                        Some(timer),
+                    )
+                });
             self.sink
                 .emit(AgentEvent::SubagentStarted {
                     id: agent_id,
@@ -1317,13 +1377,17 @@ impl SubagentCatalog {
             {
                 result = Err(error);
             }
+            let status = subagent_lifecycle_status(&result);
+            if let Some(observation) = &mut observation {
+                observation.settle(status.into(), None, None);
+            }
             if !recovered_report {
                 record_profile_result(&self.failures, &profile_id, &result);
             }
             self.sink
                 .emit(AgentEvent::SubagentCompleted {
                     id: agent_id,
-                    status: subagent_lifecycle_status(&result),
+                    status,
                     report: result
                         .as_ref()
                         .ok()

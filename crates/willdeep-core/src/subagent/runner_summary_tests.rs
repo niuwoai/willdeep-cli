@@ -162,6 +162,7 @@ async fn verifier_failure_retries_the_same_worker_with_its_persisted_summary() {
             feedback: None,
             board: None,
             goal: None,
+            execution_metrics: None,
         },
         sink.clone(),
         id,

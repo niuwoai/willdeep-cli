@@ -1,6 +1,11 @@
 const tokenStats = (() => {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const locale = 'zh-CN';
+  const exactNumber = new Intl.NumberFormat(locale);
+  // Keep the same K/M/B units across locales; compact zh-CN uses 万/亿.
+  const compactNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+  const formatNumber = (value, exact = false) =>
+    (exact ? exactNumber : compactNumber).format(value);
   const dateParts = new Intl.DateTimeFormat('en-CA', {
     year: 'numeric', month: '2-digit', day: '2-digit', timeZone,
   });
@@ -84,7 +89,7 @@ const tokenStats = (() => {
   }
 
   return {
-    locale, SOURCES, WEEK, today, addDays, monthOf, changeMonth, weekOffset, datesBetween, requestRange, query, decode,
+    locale, SOURCES, WEEK, today, addDays, monthOf, changeMonth, weekOffset, datesBetween, requestRange, query, decode, formatNumber,
     fullDate: (date) => fullDate.format(parseDate(date)),
     monthDate: (date) => monthDate.format(parseDate(date)),
     weekday: (date) => weekday.format(parseDate(date)),

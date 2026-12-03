@@ -113,6 +113,12 @@ section + section, .metrics + section { margin-top: 20px; }
 .table-box tbody tr:last-child > * { border-bottom: 0; }
 .table-box button { white-space: nowrap; }
 .identity { display: block; max-width: 26ch; overflow-wrap: anywhere; }
+.execution-table th { white-space: nowrap; }
+.execution-table th[scope='row'] { min-width: 12em; white-space: normal; }
+.execution-identity { display: block; overflow-wrap: anywhere; }
+.execution-identity small { display: block; font-weight: 400; }
+.execution-value { white-space: nowrap; }
+.metric .execution-value { white-space: normal; }
 
 .month-grid { width: 100%; table-layout: fixed; border-spacing: 4px; }
 .month-grid th { color: var(--muted); font-weight: 500; padding-block: 2px; }
@@ -128,7 +134,6 @@ section + section, .metrics + section { margin-top: 20px; }
 .month-day .month-tokens { color: var(--ink); }
 .month-day strong { font-size: 14px; }
 .month-day:disabled { border-style: dashed; }
-.month-day .compact { display: none; }
 
 .image-panel img { display: block; width: min(100%, 600px); height: auto; margin-block: 12px; border-radius: var(--day-radius); }
 .download { display: inline-flex; align-items: center; margin-inline-end: 8px; }
@@ -139,8 +144,6 @@ section + section, .metrics + section { margin-top: 20px; }
   .metric:nth-child(n+3) { border-top: 1px solid var(--border); }
   .month-grid { border-spacing: 2px; }
   .month-day { padding: 3px; min-height: 72px; }
-  .month-day .compact { display: inline; }
-  .month-day .full { display: none; }
   .table-box :is(td, th) { padding: 6px 8px; }
 }
 
