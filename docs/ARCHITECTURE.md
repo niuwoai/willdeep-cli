@@ -2,6 +2,8 @@
 
 > 最后更新：2026-12-03 | 当前版本：v0.173.0-rc1
 
+Agent 的验证记录在当前工作区快照上跟踪必需检查和实际执行结果。缺少 pytest 时按解释器和规范化工作目录归并启动失败；原命令仍是待执行检查，其他测试入口的成功不自动替代它。重复失败阻断保持到有效的修复或成功检查，目标证据回执只用于核验来源，不改写测试退出状态。
+
 MuseTerm 通过私有进程管道管理[同网网关](LAN_CHAT.md)。Android 连接该 TLS 网关，不接触 Unix socket 或 Daemon 控制凭据。网关只允许已配对设备访问获授权的会话，消息与工作区受 Daemon 现有权限约束；后台会话不需要 MuseTerm 终端标签。
 
 Web 与 Desktop 会话列表可按项目或本地日期分组。`/api/sessions/{id}/project-group` 在跨进程文件锁保护下将展示用项目路径写入 `$WILLDEEP_HOME/session-project-groups.json`；文件损坏时会记告警并继续列出原项目的会话，列表仅向已授权项目返回展示路径；会话真实 `workspace` 仍控制执行、文件访问和恢复。Web 对话工具栏的待处理数来自 `/api/runtime/activity` 的项目范围会话聚合；等待回答或审批必须存在对应待处理 gate 才进入列表，普通 Diff 审阅属于 TUI 最近事项。命令事件使用核心层生成的脱敏 `tool_detail` 作为展示摘要，历史回放复用这一摘要，不透传原始工具参数。Desktop 手机绑定接口只挂在桌面专用路由中，复用其来源校验；启用响应只返回二维码矩阵且禁止缓存，关闭弹窗清除页面内矩阵。隔离的真实 Desktop HTTP 验收夹具采用私有 Runtime 和仅指向回环地址的中继配置，检查一次性启动入口、启用、二维码矩阵与停用，不发模型请求。`willdeep external` 是用户显式调用的独立 CLI，不走内部 `agent.spawn`；目前仅对已核实 stdin 提示词契约与受限参数的 Codex、Claude、Pi 开放执行；单有 stdin 契约不足以启用 Cline 或 OpenCode。Codex 外部 MCP 工具不一定受只读沙箱约束，接口不会把这些调用伪装为 Runtime 审批。子进程有超时、输出限额和凭据脱敏。

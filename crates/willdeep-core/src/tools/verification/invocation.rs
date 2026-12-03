@@ -1,16 +1,33 @@
-//! A rejected Cargo package selector is an unsuccessful attempt, not a test failure.
-//! Keep recognition narrow: exit 101 alone also covers real compiler/test failures.
+//! A rejected Cargo package selector or missing Python test runner is an unsuccessful
+//! invocation, not a test failure. Keep recognition narrow so real failures still block.
 use super::*;
 
 const CARGO_INVOCATION_EXIT: i32 = 101;
 const CARGO_NON_ROOT_PROFILES_WARNING: &str = "warning: profiles for the non root package will be ignored, specify profiles at the workspace root:";
 
 impl ToolRegistry {
+    pub(crate) fn missing_pytest_interpreter(command: &str) -> Option<String> {
+        let words = verification_words(command)?;
+        match words.as_slice() {
+            [interpreter, flag, module, ..]
+                if python_interpreter(interpreter).is_some()
+                    && flag == "-m"
+                    && module == "pytest" =>
+            {
+                Some(interpreter.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_verification_invocation_error(
         command: &str,
         exit_code: Option<i32>,
         output: &str,
     ) -> bool {
+        if missing_python_pytest(command, exit_code, output) {
+            return true;
+        }
         if exit_code != Some(CARGO_INVOCATION_EXIT) {
             return false;
         }
@@ -63,6 +80,55 @@ impl ToolRegistry {
         }
         false
     }
+}
+
+/// Only Python's one-line missing-module diagnostic proves that pytest did not
+/// start. A collection error, a test failure, or any mixed output remains a failure.
+fn missing_python_pytest(command: &str, exit_code: Option<i32>, output: &str) -> bool {
+    if exit_code != Some(1) {
+        return false;
+    }
+    let command = if command.starts_with("[cwd:") {
+        let Some((_, command)) = command.split_once("] ") else {
+            return false;
+        };
+        command
+    } else {
+        command
+    };
+    if ToolRegistry::missing_pytest_interpreter(command).is_none() {
+        return false;
+    }
+    // Goal evidence is appended after the command output. The evidence store
+    // records a failed command as `failed` before invocation diagnostics are
+    // classified; older records can already contain `invocation_error`.
+    let output = if let Some((original, receipt)) = output.rsplit_once("\n[goal-evidence] ") {
+        match serde_json::from_str::<serde_json::Value>(receipt) {
+            Ok(value)
+                if value.get("command").and_then(serde_json::Value::as_str) == Some(command)
+                    && value.get("exit_code").and_then(serde_json::Value::as_i64) == Some(1)
+                    && matches!(
+                        value.get("status").and_then(serde_json::Value::as_str),
+                        Some("failed" | "invocation_error")
+                    ) =>
+            {
+                original
+            }
+            _ => output,
+        }
+    } else {
+        output
+    };
+    let hint = delegation_hint("test_fixer", command);
+    let output = output.strip_suffix(&hint).unwrap_or(output);
+    let diagnostic = output
+        .strip_prefix("exit_code: 1\nstdout:\n\nstderr:\n")
+        .unwrap_or(output);
+    let diagnostic = diagnostic.strip_suffix('\n').unwrap_or(diagnostic);
+    let Some((interpreter, message)) = diagnostic.split_once(": ") else {
+        return false;
+    };
+    python_interpreter(interpreter).is_some() && message == "No module named pytest"
 }
 
 /// Cargo's explicit --color always uses SGR. Strip only those color sequences;
@@ -177,6 +243,133 @@ mod tests {
             output,
             Some("current".into()),
         );
+    }
+
+    #[test]
+    fn missing_pytest_is_only_an_invocation_error_when_tests_never_started() {
+        let command = "python -m pytest sympy/core/tests/test_basic.py";
+        for output in [
+            "python: No module named pytest\n".to_owned(),
+            "exit_code: 1\nstdout:\n\nstderr:\n/usr/bin/python3: No module named pytest\n"
+                .to_owned(),
+            format!(
+                "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n{}",
+                delegation_hint("test_fixer", command)
+            ),
+            format!(
+                "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n{}\n[goal-evidence] {}",
+                delegation_hint("test_fixer", command),
+                serde_json::json!({"command": command, "exit_code": 1, "status": "invocation_error"})
+            ),
+            format!(
+                "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n[goal-evidence] {}",
+                serde_json::json!({"command": command, "exit_code": 1, "status": "failed"})
+            ),
+        ] {
+            assert!(ToolRegistry::is_verification_invocation_error(
+                command,
+                Some(1),
+                &output
+            ));
+        }
+        for (candidate, code, output) in [
+            (command, Some(2), "python: No module named pytest\n"),
+            (
+                command,
+                Some(1),
+                "collected 2 items\npython: No module named pytest\n",
+            ),
+            (
+                command,
+                Some(1),
+                "python: No module named pytest\ntest failed\n",
+            ),
+            (command, Some(1), "ImportError: No module named pytest\n"),
+            (
+                "python -m unittest",
+                Some(1),
+                "python: No module named pytest\n",
+            ),
+            (
+                "python -m pytest | tail",
+                Some(1),
+                "python: No module named pytest\n",
+            ),
+            (
+                command,
+                Some(1),
+                "exit_code: 1\nstdout:\ntest failed\nstderr:\npython: No module named pytest\n",
+            ),
+            (
+                command,
+                Some(1),
+                "python: No module named pytest\n[goal-evidence] {\"command\":\"python -m pytest other.py\",\"exit_code\":1,\"status\":\"invocation_error\"}",
+            ),
+        ] {
+            assert!(!ToolRegistry::is_verification_invocation_error(
+                candidate, code, output
+            ));
+        }
+    }
+
+    #[test]
+    fn native_python_runner_does_not_prove_missing_pytest_was_corrected() {
+        let rejected = "python -m pytest sympy/core/tests/test_basic.py";
+        let passed = "python bin/test sympy/core/tests/test_basic.py";
+        let (tools, root) = registry();
+        report_verification(
+            tools.verification_reporter.as_ref(),
+            rejected,
+            Some(1),
+            VerificationStatus::Failed,
+            "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n",
+            Some("current".into()),
+        );
+        assert_eq!(tools.verification_count(), 0);
+        assert_eq!(
+            tools.verification_records.lock().unwrap().recent[0].status,
+            VerificationStatus::InvocationError
+        );
+        for replacement in [
+            "python bin/test sympy/core/tests/test_other.py",
+            "python3 bin/test sympy/core/tests/test_basic.py",
+            "[cwd:child] python bin/test sympy/core/tests/test_basic.py",
+            "python bin/test sympy/core/tests/test_basic.py -k basic",
+        ] {
+            assert!(!corrects_invocation_error(rejected, replacement));
+        }
+        for rejected in [
+            "python -m pytest -q",
+            "python -m pytest sympy/core/tests/test_basic.py::test_one",
+            "python -m pytest /tmp/test_basic.py",
+        ] {
+            assert!(!corrects_invocation_error(rejected, passed));
+        }
+        // A successful native script could skip the requested tests entirely.
+        assert!(!corrects_invocation_error(rejected, passed));
+        attempt(&tools, passed, VerificationStatus::Passed, "1 passed");
+        assert_eq!(
+            tools.run_verification(Some("current"), 0).0,
+            RunVerification::Stale
+        );
+        assert!(tools.verification_evidence().iter().any(|evidence| {
+            evidence.command == rejected && evidence.status == VerificationStatus::InvocationError
+        }));
+        std::fs::remove_dir_all(root).unwrap();
+
+        let (tools, root) = registry();
+        tools.require_verifications(&[rejected.into()]).unwrap();
+        report_verification(
+            tools.verification_reporter.as_ref(),
+            rejected,
+            Some(1),
+            VerificationStatus::Failed,
+            "python: No module named pytest\n",
+            Some("current".into()),
+        );
+        attempt(&tools, passed, VerificationStatus::Passed, "1 passed");
+        assert!(!tools.completion_has_current_evidence(Some("current")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -458,7 +651,7 @@ mod tests {
         let feedback = tools
             .completion_verification_feedback(Some("current"))
             .unwrap();
-        assert!(feedback.contains("correct only the invalid package selector"));
+        assert!(feedback.contains("correct only an invalid Cargo package selector"));
         attempt(
             &tools,
             "cargo test --package=willdeep tui::tests::viewport",
