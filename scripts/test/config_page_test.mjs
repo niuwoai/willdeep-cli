@@ -2,11 +2,10 @@
 import { readFileSync } from 'node:fs';
 import { JSDOM } from '../../web/node_modules/jsdom/lib/api.js';
 
-const { window } = new JSDOM('<!doctype html><body><main id="main"></main><div id="savebar"></div>' +
-  '<div id="toasts"></div><div id="dialog-root"></div><nav id="toc"></nav><div id="banner"></div>' +
-  '<div id="meta"></div><div id="toolbar"></div><input id="search"></body>', { runScripts: 'outside-only' });
-const { document } = window;
 const page = readFileSync(new URL('../../crates/willdeep-cli/assets/willdeep-config/ui/index.html', import.meta.url), 'utf8');
+const body = page.match(/<body>([\s\S]*?)<script>/)[1];
+const { window } = new JSDOM('<!doctype html><body>' + body + '</body>', { runScripts: 'outside-only' });
+const { document } = window;
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const startup = script.lastIndexOf("\nif (typeof document !== 'undefined' && document.readyState");
 if (startup < 0) throw new Error('Config page startup boundary not found');
@@ -250,6 +249,28 @@ tester.editable = false;
 renderAll();
 check('read-only model controls and actions stay disabled', Array.from(modelRow('subagents.tester').querySelectorAll('select, button')).every(control => control.disabled));
 check('unknown model names outside supported settings remain ordinary fields', modelProviderSection({ groupID: 'other' }, stringField('model')) === null);
+
+const nav = document.getElementById('toc');
+const links = [...nav.querySelectorAll('[data-target]')];
+check('configuration navigation has an accessible label and decorative icons',
+  !!nav.getAttribute('aria-label') && !!links[0].querySelector('svg[aria-hidden="true"]'));
+check('configuration page has a localized title', document.querySelector('h1').textContent === document.title);
+const destination = document.getElementById(links[1].dataset.target);
+let scrolled = false;
+destination.scrollIntoView = () => { scrolled = true; };
+links[1].click();
+check('category jump moves focus to its heading and marks a single current location',
+  scrolled && destination.contains(document.activeElement) && links[1].getAttribute('aria-current') === 'location' &&
+  nav.querySelectorAll('[aria-current]').length === 1);
+const search = document.getElementById('search');
+search.value = 'no-match-in-the-fixture';
+search.dispatchEvent(new window.Event('input', { bubbles: true }));
+check('search empty state is visible and unavailable categories do not remain interactive',
+  !document.querySelector('[data-filter-empty]').hidden && links.every(link => link.hidden));
+search.value = '';
+search.dispatchEvent(new window.Event('input', { bubbles: true }));
+check('clearing search restores category navigation and removes the empty state',
+  document.querySelector('[data-filter-empty]').hidden && links.some(link => !link.hidden));
 
 if (failed) {
   console.error(failed + ' page check(s) failed');
