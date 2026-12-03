@@ -60,6 +60,7 @@ impl UsageLedgerContext {
 #[derive(Clone)]
 pub struct UsageLedgerScope {
     run_id: Option<Uuid>,
+    ledger_run_id: Option<Uuid>,
     run_store: Option<crate::subagent::AgentRunStore>,
     sink: Arc<UsageLedgerSink>,
     context: Arc<UsageLedgerContext>,
@@ -81,6 +82,7 @@ impl UsageLedgerScope {
     pub fn new(sink: Arc<UsageLedgerSink>, context: UsageLedgerContext) -> Self {
         Self {
             run_id: None,
+            ledger_run_id: None,
             run_store: None,
             sink,
             context: Arc::new(context),
@@ -101,6 +103,7 @@ impl UsageLedgerScope {
     pub fn for_subagent(&self, agent_id: Uuid) -> Self {
         Self {
             run_id: self.run_id,
+            ledger_run_id: self.ledger_run_id,
             run_store: self.run_store.clone(),
             sink: self.sink.clone(),
             context: self.context.clone(),
@@ -109,8 +112,15 @@ impl UsageLedgerScope {
         }
     }
 
-    pub fn with_agent_run(&self, store: crate::subagent::AgentRunStore, run_id: Uuid) -> Self {
+    /// Associate calls with a statistics row without changing budget ownership.
+    pub(crate) fn with_execution_id(&self, id: Uuid) -> Self {
         let mut scope = self.clone();
+        scope.ledger_run_id = Some(id);
+        scope
+    }
+
+    pub fn with_agent_run(&self, store: crate::subagent::AgentRunStore, run_id: Uuid) -> Self {
+        let mut scope = self.with_execution_id(run_id);
         scope.run_id = Some(run_id);
         scope.run_store = Some(store);
         scope
@@ -198,7 +208,7 @@ impl UsageLedgerScope {
         record.turn_id = self.context.turn_id.clone();
         record.task_id = self.context.task_id.clone();
         record.agent_id = self.agent_id.clone();
-        record.run_id = self.run_id;
+        record.run_id = self.ledger_run_id;
         record.workspace = self.context.workspace.clone();
         if let Some(identity) = call.identity {
             record.provider = Some(identity.provider);

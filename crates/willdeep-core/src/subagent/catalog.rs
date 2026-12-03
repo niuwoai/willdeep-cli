@@ -1109,6 +1109,13 @@ impl SubagentCatalog {
                                 observations.lock().unwrap_or_else(|e| e.into_inner())
                                     .get(&snapshot.id).map(|timer| timer.metrics.clone())
                             });
+                            let execution_metrics = run.execution_metrics.clone();
+                            let finish = |result: Result<String, AgentError>| {
+                                if let (Some(metrics), Err(error)) = (&execution_metrics, &result) {
+                                    metrics.record_failure(error);
+                                }
+                                subagent_task_result(result)
+                            };
                             let sink: Arc<dyn EventSink> = if let (Some(store), Some(run_id)) =
                                 (background.agent_run_store(), run_id)
                             {
@@ -1120,11 +1127,11 @@ impl SubagentCatalog {
                             } else {
                                 sink
                             };
-                            if let (Some(scope), Some(store), Some(run_id)) =
-                                (&run.usage_ledger, background.agent_run_store(), run_id)
-                            {
-                                run.usage_ledger =
-                                    Some(scope.with_agent_run(store.clone(), run_id));
+                            if let (Some(scope), Some(run_id)) = (&run.usage_ledger, run_id) {
+                                run.usage_ledger = Some(match background.agent_run_store() {
+                                    Some(store) => scope.with_agent_run(store.clone(), run_id),
+                                    None => scope.with_execution_id(run_id),
+                                });
                             }
                             if let Some(scope) = &run.usage_ledger
                                 && let Err(error) = scope.check_budget()
@@ -1141,12 +1148,12 @@ impl SubagentCatalog {
                                 if let (Some(store), Some(run_id)) = (background.agent_run_store(), run_id) {
                                     match store.workspace_was_used(agent_id, run_id) {
                                         Ok(true) => return subagent_task_result(Err(AgentError::SubagentBlocked("The original worker worktree is missing; inspect or restore it before continuing.".into()))),
-                                        Err(error) => return subagent_task_result(Err(AgentError::Checkpoint(error))),
+                                        Err(error) => return finish(Err(AgentError::Checkpoint(error))),
                                         Ok(false) => {},
                                     }
                                 }
                                 let Some(manager) = &worktrees else {
-                                    return subagent_task_result(Err(AgentError::Subagent(
+                                    return finish(Err(AgentError::Subagent(
                                         "worker worktree manager is unavailable".into(),
                                     )));
                                 };
@@ -1155,7 +1162,7 @@ impl SubagentCatalog {
                                     .await
                                 {
                                     Ok(prepared) => prepared,
-                                    Err(error) => return subagent_task_result(Err(error)),
+                                    Err(error) => return finish(Err(error)),
                                 }
                             } else {
                                 prepared
@@ -1171,9 +1178,7 @@ impl SubagentCatalog {
                                     run.profile.provider =
                                         match run.profile.provider.with_model(&model) {
                                             Ok(provider) => provider,
-                                            Err(error) => {
-                                                return subagent_task_result(Err(error.into()));
-                                            }
+                                            Err(error) => return finish(Err(error.into())),
                                         };
                                 }
                                 run.profile.model = Some(model);
@@ -1205,7 +1210,7 @@ impl SubagentCatalog {
                             }
                             let result = attach_worktree_report(result, &prepared).await;
                             record_profile_result(&failures, &profile_id, &result);
-                            subagent_task_result(result)
+                            finish(result)
                         }
                     },
                     move |snapshot| {
@@ -1288,7 +1293,7 @@ impl SubagentCatalog {
                                     let finished_at = saved_run.as_ref().and_then(|run| run.finished_at_ms);
                                     let model = saved_run.and_then(|run| run.model).or(model);
                                     ExecutionObservation::new(scope, snapshot.run_id.unwrap_or_else(uuid::Uuid::new_v4),
-                                        agent_id, &label, &profile, model, timer).settle(status, elapsed, finished_at);
+                                        agent_id, &label, &profile, model, timer).settle(status, elapsed, finished_at, None);
                                 }
                                 if lifecycle_dedicated_worktree && workspace.exists() && matches!(snapshot.status, BackgroundTaskStatus::Killed | BackgroundTaskStatus::TimedOut) {
                                     let prepared = PreparedSubagentWorkspace { workspace, root_workspace, branch: worktree_branch, dedicated: true };
@@ -1336,9 +1341,11 @@ impl SubagentCatalog {
                 .map(|scope| {
                     let timer = super::execution_stats::ExecutionTimer::default();
                     run.execution_metrics = Some(timer.metrics.clone());
+                    let id = uuid::Uuid::new_v4();
+                    run.usage_ledger = Some(scope.with_execution_id(id));
                     super::execution_stats::ExecutionObservation::new(
                         scope,
-                        uuid::Uuid::new_v4(),
+                        id,
                         agent_id,
                         &label,
                         &profile_id,
@@ -1379,7 +1386,15 @@ impl SubagentCatalog {
             }
             let status = subagent_lifecycle_status(&result);
             if let Some(observation) = &mut observation {
-                observation.settle(status.into(), None, None);
+                let reason = if status == SubagentLifecycleStatus::Failed {
+                    result
+                        .as_ref()
+                        .err()
+                        .and_then(super::execution_stats::FailureReason::from_error)
+                } else {
+                    None
+                };
+                observation.settle(status.into(), None, None, reason);
             }
             if !recovered_report {
                 record_profile_result(&self.failures, &profile_id, &result);
