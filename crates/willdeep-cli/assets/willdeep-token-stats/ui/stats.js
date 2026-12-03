@@ -1,6 +1,6 @@
 (() => {
-  const { locale, SOURCES, WEEK, today, monthOf, changeMonth, weekOffset, datesBetween,
-    requestRange, fullDate, monthDate, weekday, query, formatNumber } = tokenStats;
+  const { locale, SOURCES, WEEK, AGENT_PERIODS, DEFAULT_AGENT_PERIOD, today, monthOf, changeMonth, weekOffset,
+    datesBetween, requestRange, fullDate, monthDate, weekday, query, formatNumber } = tokenStats;
   const finishedDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const MS_PER_SECOND = 1000;
   const SECONDS_PER_MINUTE = 60;
@@ -68,7 +68,7 @@
   const status = byId('status');
   let currentDay = today();
   const state = { view: 'overview', source: 'all', month: monthOf(currentDay), date: currentDay,
-    mode: 'heat', texture: false, sequence: 0, result: null };
+    agentRange: DEFAULT_AGENT_PERIOD, mode: 'heat', texture: false, sequence: 0, result: null };
 
   function node(tag, className, ...children) {
     const element = document.createElement(tag);
@@ -392,6 +392,25 @@
   const groupName = (group) => node('span', 'identity', group.model || t('modelUnknown'),
     node('small', 'muted identity', group.provider || t('providerUnknown')));
 
+  function profileAverage(value, samples, total, format) {
+    if (!Number.isFinite(value)) return t('dash');
+    const formatted = format(value);
+    return samples < total ? node('span', '', formatted, node('small', 'muted profile-samples',
+      t('executionCoverage', { count: num(samples), total: num(total) }))) : formatted;
+  }
+
+  function profileReport(profiles) {
+    const rows = profiles.map((row) => [
+      node('span', 'profile-id', row.profile || t('unknownProfile')), amount(row.runs), amount(row.completed),
+      rate(row.completion_rate), profileAverage(row.average_elapsed_ms, row.elapsed_samples, row.runs, duration),
+      profileAverage(row.average_tokens, row.token_samples, row.runs, (value) => amount(Math.round(value))),
+    ]);
+    const report = table(t('profileReport'), ['agentProfile', 'executionCount', 'profileCompleted', 'completionRate',
+      'averageElapsed', 'averageTokens'], rows);
+    report.classList.add('execution-table', 'profile-table');
+    return [node('h3', 'execution-subheading', t('profileReport')), notice(t('profileHelp')), node('div', 'panel', report)];
+  }
+
   function executionSection(response) {
     const section = region(t('subagents'));
     const report = response.executions;
@@ -412,25 +431,27 @@
       metric('medianTurns', amount(summary.median_turns), samples(summary.turn_samples, summary.completed)),
       metric('compressionCount', amount(summary.compressions), samples(summary.compression_samples, runs.length)),
       metric('elapsedTotal', duration(summary.elapsed_ms), samples(summary.elapsed_samples, runs.length)),
-    ), notice(t('executionHelp')), notice(t('executionCostHelp')));
+    ), notice(t('executionHelp')));
+    if (report.profiles?.length) section.append(...profileReport(report.profiles));
+    section.append(node('h3', 'execution-subheading', t('executionDetails')), notice(t('executionCostHelp')));
     const rows = runs.map((run) => {
       const title = run.label || t('temporaryAgentName', { id: run.agent_id.slice(0, 8) });
       const date = new Date(run.finished_at_ms);
       const finished = node('time', '', finishedDate.format(date));
       finished.dateTime = date.toISOString();
       const identity = node('span', 'execution-identity', title, node('small', 'muted', finished));
-      const context = [run.profile, run.model].filter(Boolean);
-      if (context.length) identity.append(node('small', 'muted', context.join(t('hoverJoin'))));
+      if (run.model) identity.append(node('small', 'muted', run.model));
+      const profile = node('span', 'profile-id', run.profile || t('unknownProfile'));
       const outcome = EXECUTION_STATUSES.has(run.status) ? run.status : 'dash';
       const usage = run.usage;
       const tokens = Number.isFinite(usage?.total_tokens)
         ? executionCoverage(amount(usage.total_tokens), usage.token_calls, usage.calls) : t('dash');
-      return [identity, node('span', 'execution-value', t(outcome)), executionFailure(run), amount(run.turns),
+      return [identity, profile, node('span', 'execution-value', t(outcome)), executionFailure(run), amount(run.turns),
         amount(run.compressions), duration(run.elapsed_ms), tokens, executionCost(usage)];
     });
-    const details = table(t('subagents'), ['agentTask', 'executionStatus', 'executionFailure', 'executionTurns',
-      'compressionCount', 'executionElapsed', 'executionTokens', 'executionCost'], rows);
-    details.classList.add('execution-table');
+    const details = table(t('executionDetails'), ['agentTask', 'agentProfile', 'executionStatus', 'executionFailure',
+      'executionTurns', 'compressionCount', 'executionElapsed', 'executionTokens', 'executionCost'], rows);
+    details.classList.add('execution-table', 'execution-details');
     section.append(node('div', 'panel', details));
     return section;
   }
@@ -542,8 +563,11 @@
       else control.removeAttribute('aria-current');
     }
     const rangeLabel = state.view === 'day' ? fullDate(range.start) : state.view === 'calendar' ? monthDate(range.start)
-      : t('range', { start: fullDate(range.start), end: fullDate(range.end) });
-    byId('range').textContent = state.view === 'agents' ? `${t('recent')} (${rangeLabel})` : rangeLabel;
+      : t('range', range.window ? { start: finishedDate.format(range.window.start_ms), end: finishedDate.format(range.window.end_ms) }
+        : { start: fullDate(range.start), end: fullDate(range.end) });
+    byId('range').textContent = rangeLabel;
+    byId('agent-range-filter').hidden = state.view !== 'agents';
+    byId('agent-range-select').value = state.agentRange;
     byId('source-filter').hidden = state.view === 'overview';
     byId('source-select').value = state.source;
     byId('back').hidden = state.view !== 'day';
@@ -558,8 +582,9 @@
   }
 
   async function load({ focus, refresh = false } = {}) {
-    currentDay = today();
-    const range = requestRange(state.view, currentDay, state.month, state.date);
+    const now = Date.now();
+    currentDay = today(now);
+    const range = requestRange(state.view, currentDay, state.month, state.date, state.agentRange, now);
     const view = state.view;
     const source = state.source;
     const sequence = ++state.sequence;
@@ -620,6 +645,16 @@
   select.id = 'source-select';
   const sourceFilter = node('label', '', t('source'), select);
   sourceFilter.id = 'source-filter';
-  byId('filters').append(back, range, sourceFilter, button(t('refresh'), () => load({ refresh: true })));
+  const rangeSelect = node('select');
+  rangeSelect.id = 'agent-range-select';
+  for (const key of Object.keys(AGENT_PERIODS)) {
+    const option = node('option', '', t(key));
+    option.value = key;
+    rangeSelect.append(option);
+  }
+  rangeSelect.addEventListener('change', () => { state.agentRange = rangeSelect.value; load(); });
+  const rangeFilter = node('label', '', t('agentRange'), rangeSelect);
+  rangeFilter.id = 'agent-range-filter';
+  byId('filters').append(back, range, rangeFilter, sourceFilter, button(t('refresh'), () => load({ refresh: true })));
   load();
 })();

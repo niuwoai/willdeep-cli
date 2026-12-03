@@ -239,10 +239,17 @@ fn joins_execution_usage_across_months_without_leaking_legacy_reports() {
             "Agent run reached its execution timeout; existing changes were preserved.",
         ),
     ] {
+        let dispatch = if id == completed {
+            json!({"execution":{"id":"generalist"},"args":{"profile":"reviewer","prompt":"private dispatch"}})
+        } else if id == failed {
+            json!({"args":{"profile":"reviewer","prompt":"private dispatch"}})
+        } else {
+            Value::Null
+        };
         fs::write(
             runs.join(format!("{id}.json")),
             json!({
-                "version": 1, "dispatch": null, "record": {
+                "version": 1, "dispatch": dispatch, "record": {
                     "id": id, "request_id": id, "agent_id": completed, "parent_session_id": parent,
                     "sequence": 1, "reason": "spawn", "status": status, "label": status,
                     "queued_at_ms": start, "started_at_ms": start, "finished_at_ms": finish,
@@ -300,7 +307,9 @@ fn joins_execution_usage_across_months_without_leaking_legacy_reports() {
         })
     );
     assert!(done["failure_reason"].is_null());
+    assert_eq!(done["profile"], "generalist");
     let error = by_status("failed");
+    assert_eq!(error["profile"], "reviewer");
     assert_eq!(error["failure_reason"], "model_internal");
     assert_eq!(error["label"], "Observed failure");
     assert_eq!(error["turns"], 1);
@@ -317,6 +326,90 @@ fn joins_execution_usage_across_months_without_leaking_legacy_reports() {
         .unwrap();
     assert_eq!(timeout["id"], timed_out.to_string());
     assert_eq!(timeout["failure_reason"], "execution_timeout");
+}
+
+#[test]
+fn rolling_window_and_profile_averages_use_the_same_execution_set() {
+    let fixture = Fixture::new();
+    let start = parse_ts("2026-10-31T18:00:00Z").unwrap();
+    let end = parse_ts("2026-11-01T18:00:00Z").unwrap();
+    let known = Uuid::new_v4();
+    let partial = Uuid::new_v4();
+    fs::create_dir_all(fixture.ledger.join("subagents")).unwrap();
+    for (id, finished, profile, status, elapsed) in [
+        (
+            Uuid::new_v4(),
+            start - 1,
+            Some("generalist"),
+            "completed",
+            Some(1000),
+        ),
+        (known, start, Some("generalist"), "completed", Some(1000)),
+        (Uuid::new_v4(), start + 20, None, "cancelled", None),
+        (partial, end, Some("generalist"), "failed", Some(3000)),
+        (
+            Uuid::new_v4(),
+            end + 1,
+            Some("generalist"),
+            "completed",
+            Some(1000),
+        ),
+    ] {
+        let value = json!({
+            "id": id, "agent_id": id, "label": "example", "profile": profile, "status": status,
+            "client": "cli", "finished_at_ms": finished, "elapsed_ms": elapsed,
+        });
+        let date = willdeep_core::usage_ledger::format_ts(finished);
+        fixture.raw(
+            &format!("subagents/{}.jsonl", &date[..7]),
+            format!("{value}\n").as_bytes(),
+        );
+    }
+    let mut before = row("2026-10-31T17:59:59.500Z", UsageKind::Subagent);
+    before.client = ClientKind::Cli;
+    before.run_id = Some(known);
+    before.usage.total_tokens = Some(0);
+    fixture.add(&before); // keep whole-run usage even when the call precedes the rolling window.
+    let mut metered = row("2026-11-01T17:59:00Z", UsageKind::Subagent);
+    metered.client = ClientKind::Cli;
+    metered.run_id = Some(partial);
+    metered.usage.total_tokens = Some(500);
+    fixture.add(&metered);
+    let mut unmetered = row("2026-11-01T17:59:01Z", UsageKind::Compression);
+    unmetered.client = ClientKind::Cli;
+    unmetered.run_id = Some(partial);
+    fixture.add(&unmetered);
+    let arguments = args(
+        "2026-10-31",
+        "2026-11-01",
+        "America/New_York",
+        "cli",
+        "agents",
+    );
+    let mut exact = arguments.clone();
+    exact["window"] = json!({"start_ms": start, "end_ms": end});
+    let query = Query::parse(exact.clone()).unwrap();
+    let report =
+        serde_json::to_value(read_report(&fixture.ledger, &fixture.home, query).unwrap()).unwrap();
+    let executions = &report["executions"];
+    assert_eq!(executions["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(report["totals"]["calls"], 2);
+    assert_eq!(
+        executions["profiles"][0],
+        json!({
+            "profile":"generalist", "runs":2, "completed":1, "completion_rate":0.5,
+            "average_elapsed_ms":2000.0, "elapsed_samples":2, "average_tokens":0.0, "token_samples":1,
+        })
+    );
+    assert_eq!(executions["profiles"][1]["runs"], 1);
+    assert!(executions["profiles"][1]["profile"].is_null());
+    assert!(executions["profiles"][1]["average_tokens"].is_null());
+    assert!(executions["profiles"][1]["average_elapsed_ms"].is_null());
+    exact["detail"] = json!("summary");
+    assert!(Query::parse(exact).is_err());
+    let mut mismatched_days = arguments;
+    mismatched_days["window"] = json!({"start_ms": end, "end_ms": end});
+    assert!(Query::parse(mismatched_days).is_err());
 }
 
 #[test]

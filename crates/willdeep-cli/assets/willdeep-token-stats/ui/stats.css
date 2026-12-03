@@ -113,7 +113,10 @@ section + section, .metrics + section { margin-top: 20px; }
 .table-box tbody tr:last-child > * { border-bottom: 0; }
 .table-box button { white-space: nowrap; }
 .identity { display: block; max-width: 26ch; overflow-wrap: anywhere; }
+.execution-subheading { font-size: 15px; margin: 16px 0 8px; }
 .execution-table { position: relative; }
+.execution-table .profile-id { display: inline-block; min-width: 8ch; overflow-wrap: anywhere; white-space: normal; }
+.profile-samples { display: block; }
 .execution-table th { white-space: nowrap; }
 .execution-table th[scope='row'] { min-width: 12em; white-space: normal; }
 .execution-identity { display: block; overflow-wrap: anywhere; }

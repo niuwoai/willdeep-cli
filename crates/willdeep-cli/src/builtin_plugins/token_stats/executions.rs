@@ -1,7 +1,7 @@
 //! Task execution is a different unit from model usage. Use exact observations
 //! first and fall back to the older durable background run's known fields.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,6 +12,7 @@ use uuid::Uuid;
 use willdeep_core::subagent::AgentRunStore;
 use willdeep_core::subagent::execution_stats::{
     EXECUTION_STATS_DIR, ExecutionStatus, FailureReason, SubagentExecution, execution_label,
+    execution_profile,
 };
 use willdeep_core::usage_ledger::ClientKind;
 use willdeep_runtime_protocol::AgentStatus;
@@ -34,6 +35,7 @@ pub(super) struct ExecutionSummary {
 #[derive(Default, Serialize)]
 pub(super) struct Executions {
     pub summary: ExecutionSummary,
+    profiles: Vec<ProfileSummary>,
     runs: Vec<ExecutionRow>,
 }
 
@@ -44,12 +46,69 @@ struct ExecutionRow {
     usage: RunUsageTotals,
 }
 
+#[derive(Default)]
+struct ProfileBucket {
+    runs: usize,
+    completed: usize,
+    elapsed_ms: u128,
+    elapsed_samples: usize,
+    tokens: u128,
+    token_samples: usize,
+}
+
+#[derive(Serialize)]
+struct ProfileSummary {
+    profile: Option<String>,
+    runs: usize,
+    completed: usize,
+    completion_rate: f64,
+    average_elapsed_ms: Option<f64>,
+    elapsed_samples: usize,
+    average_tokens: Option<f64>,
+    token_samples: usize,
+}
+
+impl ProfileBucket {
+    fn record(&mut self, row: &ExecutionRow) {
+        self.runs += 1;
+        self.completed += usize::from(row.run.status == ExecutionStatus::Completed);
+        if let Some(ms) = row.run.elapsed_ms {
+            self.elapsed_ms += u128::from(ms);
+            self.elapsed_samples += 1;
+        }
+        if let Some(tokens) = row.usage.complete_tokens() {
+            self.tokens += tokens;
+            self.token_samples += 1;
+        }
+    }
+
+    fn finish(self, profile: Option<&str>) -> ProfileSummary {
+        let average = |sum, count| (count != 0).then(|| sum as f64 / count as f64);
+        ProfileSummary {
+            profile: profile.map(str::to_owned),
+            runs: self.runs,
+            completed: self.completed,
+            completion_rate: self.completed as f64 / self.runs as f64,
+            average_elapsed_ms: average(self.elapsed_ms, self.elapsed_samples),
+            elapsed_samples: self.elapsed_samples,
+            average_tokens: average(self.tokens, self.token_samples),
+            token_samples: self.token_samples,
+        }
+    }
+}
+
 impl Executions {
     fn from_rows(mut runs: Vec<ExecutionRow>) -> Self {
         runs.sort_unstable_by_key(|row| (std::cmp::Reverse(row.run.finished_at_ms), row.run.id));
         let mut summary = ExecutionSummary::default();
         let mut turns = Vec::new();
-        for ExecutionRow { run, .. } in &runs {
+        let mut groups = BTreeMap::<Option<&str>, ProfileBucket>::new();
+        for row in &runs {
+            let run = &row.run;
+            groups
+                .entry(run.profile.as_deref())
+                .or_default()
+                .record(row);
             if run.status == ExecutionStatus::Completed {
                 summary.completed += 1;
                 turns.extend(run.turns);
@@ -69,7 +128,22 @@ impl Executions {
             summary.median_turns =
                 Some((turns[(turns.len() - 1) / 2] as f64 + turns[turns.len() / 2] as f64) / 2.0);
         }
-        Self { summary, runs }
+        let mut profiles: Vec<_> = groups
+            .into_iter()
+            .map(|(profile, group)| group.finish(profile))
+            .collect();
+        profiles.sort_by(|a, b| {
+            a.profile
+                .is_none()
+                .cmp(&b.profile.is_none())
+                .then_with(|| b.runs.cmp(&a.runs))
+                .then_with(|| a.profile.cmp(&b.profile))
+        });
+        Self {
+            summary,
+            profiles,
+            runs,
+        }
     }
 }
 
@@ -151,8 +225,9 @@ pub(super) fn read(dir: &Path, home: &Path, query: &Query) -> Result<(RunIndex, 
         query.start,
         query.end,
         |line| {
-            let row: SubagentExecution = serde_json::from_slice(line).ok()?;
+            let mut row: SubagentExecution = serde_json::from_slice(line).ok()?;
             timestamp(row.finished_at_ms)?;
+            row.profile = row.profile.as_deref().and_then(execution_profile);
             if rows
                 .get(&row.id)
                 .is_none_or(|entry| row.finished_at_ms >= entry.finished_at_ms)
@@ -183,9 +258,7 @@ fn timestamp(ms: u64) -> Option<DateTime<Utc>> {
 }
 
 fn in_range(query: &Query, ms: u64) -> bool {
-    timestamp(ms).is_some_and(|ts| {
-        (query.start..=query.end).contains(&ts.with_timezone(&query.timezone).date_naive())
-    })
+    timestamp(ms).is_some_and(|ts| query.includes_timestamp(ts))
 }
 
 fn read_legacy(
@@ -234,19 +307,20 @@ fn read_legacy(
             else {
                 continue;
             };
-            let needs_reason = index.rows.get(&id).is_some_and(|candidate| {
+            let needs_backfill = index.rows.get(&id).is_some_and(|candidate| {
                 !candidate.legacy
-                    && candidate.run.status == ExecutionStatus::Failed
-                    && candidate.run.failure_reason.is_none()
+                    && (candidate.run.profile.is_none()
+                        || (candidate.run.status == ExecutionStatus::Failed
+                            && candidate.run.failure_reason.is_none()))
             });
-            if !needs_reason && (observed_ids.contains(&id) || index.rows.contains_key(&id)) {
+            if !needs_backfill && (observed_ids.contains(&id) || index.rows.contains_key(&id)) {
                 continue;
             }
             if !file.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
             }
-            let run = match store.get(id) {
-                Ok(Some(run)) => run,
+            let (run, profile) = match store.get_for_execution_stats(id) {
+                Ok(Some(pair)) => pair,
                 Ok(None) => continue,
                 Err(_) => {
                     skipped += 1;
@@ -273,12 +347,22 @@ fn read_legacy(
             } else {
                 status
             };
-            if needs_reason {
+            if needs_backfill {
                 let candidate = index.rows.get_mut(&id).expect("observed execution exists");
-                if candidate.run.finished_at_ms == finished && reason.is_some() {
-                    candidate.run.failure_reason = reason;
-                    if status == ExecutionStatus::TimedOut {
-                        candidate.run.status = status;
+                if candidate.run.agent_id == run.agent_id
+                    && candidate.run.finished_at_ms == finished
+                {
+                    if candidate.run.profile.is_none() {
+                        candidate.run.profile = profile;
+                    }
+                    if candidate.run.status == ExecutionStatus::Failed
+                        && candidate.run.failure_reason.is_none()
+                        && reason.is_some()
+                    {
+                        candidate.run.failure_reason = reason;
+                        if status == ExecutionStatus::TimedOut {
+                            candidate.run.status = status;
+                        }
                     }
                 }
                 continue;
@@ -288,7 +372,7 @@ fn read_legacy(
                     id,
                     agent_id: run.agent_id,
                     label: execution_label(&run.label),
-                    profile: None,
+                    profile,
                     model: run.model,
                     client: ClientKind::Unknown,
                     status,
