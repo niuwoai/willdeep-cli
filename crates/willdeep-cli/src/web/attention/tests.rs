@@ -83,11 +83,8 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
     let second = Uuid::new_v4();
     let digests = [digest(first, "/project"), digest(second, "/project")];
     let approval_task = task(Some(first), TaskStatus::WaitingApproval);
-    let mut data = snapshot(vec![
-        approval_task.clone(),
-        task(Some(first), TaskStatus::WaitingAnswer),
-        task(Some(second), TaskStatus::WaitingAnswer),
-    ]);
+    let answer_task = task(Some(second), TaskStatus::WaitingAnswer);
+    let mut data = snapshot(vec![approval_task.clone(), answer_task.clone()]);
     data.sessions
         .iter_mut()
         .find(|item| item.id == first)
@@ -101,15 +98,17 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
         always_allow_available: false,
         created_at: NOW,
     });
-    data.questions.push(PendingQuestion {
-        id: Uuid::new_v4(),
-        task_id: approval_task.id,
-        parked: false,
-        question: "private question is not projected".to_owned(),
-        options: vec![],
-        multi_select: false,
-        created_at: NOW,
-    });
+    for task_id in [approval_task.id, answer_task.id] {
+        data.questions.push(PendingQuestion {
+            id: Uuid::new_v4(),
+            task_id,
+            parked: false,
+            question: "private question is not projected".to_owned(),
+            options: vec![],
+            multi_select: false,
+            created_at: NOW,
+        });
+    }
     let result = aggregate_attention(&data, &project_visible(&digests), &HashMap::new(), NOW);
     assert_eq!(
         result.len(),
@@ -130,6 +129,25 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
     assert!(
         !json.contains("tui:other-client"),
         "origin does not limit navigation"
+    );
+}
+
+#[test]
+fn waiting_tasks_without_a_visible_gate_do_not_claim_an_approval_is_available() {
+    let id = Uuid::new_v4();
+    let digests = [digest(id, "/project")];
+    let waiting = [TaskStatus::WaitingApproval, TaskStatus::WaitingAnswer]
+        .into_iter()
+        .map(|status| task(Some(id), status))
+        .collect();
+    assert!(
+        aggregate_attention(
+            &snapshot(waiting),
+            &project_visible(&digests),
+            &HashMap::new(),
+            NOW
+        )
+        .is_empty()
     );
 }
 
@@ -248,12 +266,17 @@ fn old_waiting_gates_remain_actionable_when_an_independent_turn_is_newer() {
     let mut newer = task(Some(id), TaskStatus::Completed);
     newer.created_at += 1;
     let latest = HashMap::from([(id, Some(turn(&newer, TurnStatus::Completed)))]);
-    let result = aggregate_attention(
-        &snapshot(vec![waiting, newer]),
-        &project_visible(&digests),
-        &latest,
-        NOW,
-    );
+    let mut data = snapshot(vec![waiting.clone(), newer]);
+    data.questions.push(PendingQuestion {
+        id: Uuid::new_v4(),
+        task_id: waiting.id,
+        parked: true,
+        question: "older pending question".to_owned(),
+        options: vec![],
+        multi_select: false,
+        created_at: NOW,
+    });
+    let result = aggregate_attention(&data, &project_visible(&digests), &latest, NOW);
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].reasons[0].status, AttentionStatus::WaitingAnswer);
 }
@@ -324,12 +347,25 @@ fn complete_list_has_no_preview_limit() {
     let digests = (0..8)
         .map(|_| digest(Uuid::new_v4(), "/project"))
         .collect::<Vec<_>>();
-    let data = snapshot(
+    let mut data = snapshot(
         digests
             .iter()
             .map(|item| task(Some(item.id), TaskStatus::WaitingAnswer))
             .collect(),
     );
+    data.questions = data
+        .tasks
+        .iter()
+        .map(|task| PendingQuestion {
+            id: Uuid::new_v4(),
+            task_id: task.id,
+            parked: false,
+            question: "pending question".to_owned(),
+            options: vec![],
+            multi_select: false,
+            created_at: NOW,
+        })
+        .collect();
     assert_eq!(
         aggregate_attention(&data, &project_visible(&digests), &HashMap::new(), NOW).len(),
         8

@@ -1262,7 +1262,7 @@ fn workspace_attention_opens_exact_detail_and_can_be_marked_read() {
         source: AttentionSource::DiffReview,
         title: "2 changed files ready for review".to_owned(),
         detail: "M src/a.rs · ?? docs/b.md".to_owned(),
-        status: RuntimeStatus::WaitingApproval,
+        status: RuntimeStatus::Done,
         elapsed_millis: None,
     });
 

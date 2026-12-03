@@ -52,7 +52,8 @@ fn workspace_attention_from_porcelain_with_signature(
             source: AttentionSource::DiffReview,
             title: format!("{} changed file(s) ready for review", reviewable.len()),
             detail: summarize(&reviewable),
-            status: RuntimeStatus::WaitingApproval,
+            // Diff review is optional workspace feedback, not a runtime tool approval.
+            status: RuntimeStatus::Done,
             elapsed_millis: None,
         });
     }
@@ -134,7 +135,11 @@ mod tests {
         assert_eq!(items[0].source, AttentionSource::Worktree);
         assert_eq!(items[0].status, RuntimeStatus::Blocked);
         assert_eq!(items[1].source, AttentionSource::DiffReview);
-        assert_eq!(items[1].status, RuntimeStatus::WaitingApproval);
+        assert_eq!(items[1].status, RuntimeStatus::Done);
+        assert_eq!(
+            items[1].status.section(),
+            Some(willdeep_core::AttentionSection::Recent)
+        );
     }
 
     #[test]

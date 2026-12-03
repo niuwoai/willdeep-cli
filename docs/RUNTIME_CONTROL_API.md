@@ -112,6 +112,7 @@ workspace.set_approval_mode
 workspace.activate
 workspace.remove
 session.create
+session.create_registered
 session.list
 session.search
 session.rename
@@ -149,6 +150,8 @@ diff.content
 diff.review
 diff.revert
 ```
+
+`session.create_registered` 从 0.171.0-rc1 起声明。参数只允许 `{ id, workspace_id }`（均为 UUID），返回 `RuntimeSession`。仅在已注册工作区以宿主默认配置创建独立后台会话；不接受路径、Provider、模型或权限覆盖，不自动登记工作区。仍走控制面幂等和排空闸门。观察创建结果使用原会话 ID 查询 `session.get`，不依赖再提交一次创建操作。
 
 `workspace.set_approval_mode` 持久化用户选择的工作区审批档位，参数为 `root`、`approval_mode` 与可选 `confirm_full_access`（缺省为 `false`）。档位为 `strict` / `smart` / `workspace_write` / `full_access`；`read_only` 是管理员设置的工作区策略，不在可选枚举中。Runtime 在 WorkspaceStore 同一互斥区读取当前记录、拒绝 `read_only`、检查 Full Access 二次确认，并且只更新 `access`、`approval_mode_configured` 与 `updated_at`。只读冲突返回 `ErrorCode::Conflict` 和 HTTP 409。管理员仍可通过 `workspace.register` 显式更改档位及其他注册字段。
 

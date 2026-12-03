@@ -875,6 +875,24 @@ fn waiting_ticks_layout_and_fold_changes_do_not_count_as_new_body() {
 }
 
 #[test]
+fn lone_pipe_in_assistant_message_does_not_crash_table_parser() {
+    for mode in MODES {
+        for body in ["|\nAnother line", "| a | b |\n|\nAnother line"] {
+            let (mut app, mut terminal) =
+                fixture(mode, vec![format!("{ASSISTANT_ROW_PREFIX}{body}")]);
+            paint(&mut app, &mut terminal);
+            assert!(
+                app.viewport
+                    .frame
+                    .rows
+                    .iter()
+                    .any(|row| { row.cells.iter().any(|cell| cell.character == '|') })
+            );
+        }
+    }
+}
+
+#[test]
 fn markdown_table_cells_keep_raw_offsets_without_selecting_box_drawing() {
     for mode in MODES {
         let body = "| **same** | `same` |\n| --- | --- |\n| same<br>again | 中文 |";

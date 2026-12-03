@@ -305,6 +305,36 @@ fn tool_events_are_redacted_for_sse() {
 }
 
 #[test]
+fn command_events_show_redacted_action_instead_of_tool_name() {
+    for (kind, is_error, prefix) in [
+        ("tool_requested", false, "Running command"),
+        ("tool_completed", false, "Ran command"),
+        ("tool_completed", true, "Command failed"),
+    ] {
+        let event = client_event(
+            serde_json::json!({
+                "type": kind,
+                "name": "run_command",
+                "detail": "git status …",
+                "is_error": is_error,
+                "arguments": "private arguments",
+            }),
+            Language::En,
+        )
+        .unwrap();
+        assert_eq!(event["label"], format!("{prefix}: git status …"));
+        assert!(event["detail"].is_null());
+        assert!(event.get("arguments").is_none());
+    }
+    let old = client_event(
+        serde_json::json!({"type":"tool_requested","name":"run_command"}),
+        Language::En,
+    )
+    .unwrap();
+    assert_eq!(old["label"], "Running command");
+}
+
+#[test]
 fn successful_plan_receipts_reach_sse_without_raw_tool_payloads() {
     let plan: willdeep_core::conversation::Plan = serde_json::from_value(serde_json::json!({
         "summary":"", "steps":[
