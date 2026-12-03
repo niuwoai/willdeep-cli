@@ -5,29 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WillDeep Config</title>
 <style>
-/*
- * 颜色一律从宿主变量派生：WillDeep mac 在文档头部注入 --willdeep-*（随浅/深色切换），
- * willdeep-rs 不注入，只在上下文里给 colorScheme。所以这里**不能**在 :root 上定义
- * --willdeep-* 本身（会盖掉 mac 注入的值），只定义兜底色，按 data-scheme 切换。
- */
+/* 宿主仍提供中性色、字号和深浅状态；蓝紫色只用于本工作台的导航与操作。 */
 :root {
-  --fb-bg: #1c1c1e; --fb-fg: #f2f2f4; --fb-secondary: #a1a1a6; --fb-accent: #f2f2f4;
+  --fb-bg: #1b2030; --fb-fg: #edf0fa; --fb-secondary: #aebad2;
+  --accent: #b9aeff; --on-accent: #21184f;
+  --canvas-tone: #131827;
   color-scheme: dark;
 }
 :root[data-scheme="light"] {
-  --fb-bg: #ffffff; --fb-fg: #1a1a1c; --fb-secondary: #6c6c70; --fb-accent: #111111;
+  --fb-bg: #ffffff; --fb-fg: #202941; --fb-secondary: #53617b;
+  --accent: #5145b5; --on-accent: #ffffff;
+  --canvas-tone: #f0f2fb;
   color-scheme: light;
 }
 :root {
   --bg: var(--willdeep-bg, var(--fb-bg));
   --fg: var(--willdeep-fg, var(--fb-fg));
   --secondary: var(--willdeep-secondary, var(--fb-secondary));
-  --accent: var(--willdeep-accent, var(--fb-accent));
-  --on-accent: var(--bg);
-  --surface: color-mix(in srgb, var(--bg) 96%, var(--fg));
-  --surface-2: color-mix(in srgb, var(--bg) 91%, var(--fg));
-  --line: color-mix(in srgb, var(--bg) 84%, var(--fg));
-  --line-strong: color-mix(in srgb, var(--bg) 70%, var(--fg));
+  --canvas: color-mix(in srgb, var(--canvas-tone) 62%, var(--bg));
+  --accent-wash: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  --surface: var(--bg);
+  --surface-2: color-mix(in srgb, var(--bg) 94%, var(--fg));
+  --line: color-mix(in srgb, var(--bg) 88%, var(--fg));
+  --line-strong: color-mix(in srgb, var(--bg) 71%, var(--fg));
   /* 语义色：只用于错误/警告/成功三种状态，与宿主前景色混合，随主题变深变浅 */
   --danger: color-mix(in srgb, #e5484d 78%, var(--fg));
   --warn: color-mix(in srgb, #d99a1e 78%, var(--fg));
@@ -36,7 +36,13 @@
   --warn-soft: color-mix(in srgb, #d99a1e 14%, var(--bg));
   --ok-soft: color-mix(in srgb, #3e9b5b 14%, var(--bg));
   --radius: 8px;
-  --topbar-h: 52px;
+  --radius-panel: 14px;
+  --page-gutter: clamp(14px, 3vw, 32px);
+  --page-max: 1320px;
+  --topbar-h: 76px;
+  --savebar-h: 0px;
+  --toc-h: 0px;
+  --jump-top: var(--topbar-h);
 }
 * { box-sizing: border-box; }
 html { font-size: var(--willdeep-body-font-size, 13px); }
@@ -44,43 +50,53 @@ body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 1rem;
-  background: var(--bg);
+  background: var(--canvas);
   color: var(--fg);
   line-height: 1.5;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
 [hidden] { display: none !important; }
 
 /* ---------- 顶栏 ---------- */
-.topbar {
-  position: sticky; top: 0; z-index: 20;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  min-height: var(--topbar-h);
-  padding: 10px 16px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
+.topbar { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); }
+.topbar-inner {
+  max-width: var(--page-max); margin-inline: auto; padding: 12px var(--page-gutter);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
 }
-.meta { flex: 1 1 260px; min-width: 0; font-size: 0.85rem; color: var(--secondary); }
+.workspace-identity { flex: 1 1 230px; min-width: 0; display: flex; align-items: center; gap: 12px; }
+.workspace-copy { min-width: 0; }
+.workspace-copy h1 { margin: 0 0 2px; font-size: 1.34rem; font-weight: 680; line-height: 1.3; }
+.meta { font-size: 0.8rem; color: var(--secondary); }
 .meta .path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.search-wrap { position: relative; flex: 1 1 174px; min-width: 0; }
+.search-wrap .icon { position: absolute; inset-inline-start: 10px; top: 50%; translate: 0 -50%; color: var(--secondary); pointer-events: none; }
 .search {
-  flex: 0 1 240px; min-width: 160px;
-  padding: 5px 10px; border-radius: 999px;
-  border: 1px solid var(--line-strong); background: var(--bg);
+  width: 100%; min-height: 34px; padding: 6px 11px; padding-inline-start: 32px;
+  border-radius: var(--radius); border: 1px solid var(--line); background: var(--canvas);
 }
-.toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 5px; }
+.icon { width: 16px; height: 16px; flex: none; }
+.icon-tile { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius); color: var(--accent); background: var(--accent-wash); }
+.workspace-identity .icon-tile { width: 40px; height: 40px; border-radius: 12px; }
+.workspace-identity .icon { width: 21px; height: 21px; }
 
 /* ---------- 按钮 ---------- */
 .btn {
-  padding: 5px 11px; border-radius: 6px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 33px;
+  padding: 5px 10px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--surface);
   cursor: pointer; font-size: 0.92rem; white-space: nowrap;
 }
-.btn:hover:not(:disabled) { background: color-mix(in srgb, var(--bg) 84%, var(--fg)); }
+.btn:hover:not(:disabled) { background: var(--surface-2); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, var(--bg)); }
+.btn-accent { background: var(--accent-wash); color: var(--accent); border-color: transparent; font-weight: 620; }
+.btn-accent:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
+.btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 620; }
+.btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 91%, var(--on-accent)); }
+.btn .icon { width: 14px; height: 14px; }
 .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
 .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 85%, var(--bg)); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--secondary); }
@@ -94,8 +110,9 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .icon-btn:hover { background: var(--surface-2); color: var(--fg); }
 
 /* ---------- 横幅 ---------- */
+#banner { max-width: var(--page-max); margin-inline: auto; padding-inline: var(--page-gutter); }
 .banner {
-  margin: 12px 16px 0; padding: 10px 12px; border-radius: var(--radius);
+  margin: 12px 0 0; padding: 10px 12px; border-radius: var(--radius);
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   font-size: 0.92rem;
 }
@@ -104,39 +121,43 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .banner .grow { flex: 1 1 240px; }
 
 /* ---------- 主体布局 ---------- */
-.layout { display: flex; gap: 20px; padding: 16px 16px 96px; align-items: flex-start; }
+.layout {
+  max-width: var(--page-max); margin-inline: auto; display: flex; align-items: flex-start; gap: clamp(16px, 2.4vw, 32px);
+  padding: 20px var(--page-gutter) calc(var(--savebar-h) + 48px);
+}
 .toc {
-  position: sticky; top: calc(var(--topbar-h) + 16px);
-  flex: 0 0 180px; max-height: calc(100vh - var(--topbar-h) - 40px); overflow: auto;
-  font-size: 0.9rem;
+  position: sticky; top: calc(var(--topbar-h) + 20px); flex: 0 0 clamp(160px, 20vw, 200px);
+  max-height: calc(100vh - var(--topbar-h) - var(--savebar-h) - 40px); overflow: auto;
+  padding: 5px; font-size: 0.92rem; scrollbar-width: thin;
 }
 .toc button {
-  display: flex; justify-content: space-between; gap: 6px; width: 100%;
-  padding: 4px 8px; border: none; border-radius: 6px; background: transparent;
-  color: var(--secondary); text-align: left; cursor: pointer; font-size: inherit;
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 33px;
+  padding: 5px 8px; border: 0; border-inline-start: 2px solid transparent; border-radius: var(--radius);
+  background: transparent; color: var(--secondary); text-align: start; cursor: pointer; font-size: inherit;
 }
-.toc button:hover, .toc button:focus-visible { background: var(--surface-2); color: var(--fg); }
-.toc button.sub { padding-left: 20px; font-size: 0.86rem; }
-.toc button.dim { opacity: 0.4; }
-.toc .dot { flex: none; min-width: 18px; text-align: center; border-radius: 999px;
+.toc .toc-label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.toc button:hover { background: var(--surface-2); color: var(--fg); }
+.toc button[aria-current] { background: var(--accent-wash); border-inline-start-color: var(--accent); color: var(--accent); font-weight: 650; }
+.toc button.sub { min-height: 29px; padding-inline-start: 28px; font-size: 0.86rem; }
+.toc .dot { flex: none; min-width: 18px; padding-inline: 3px; text-align: center; border-radius: 999px;
   background: var(--accent); color: var(--on-accent); font-size: 0.75rem; }
 main { flex: 1 1 auto; min-width: 0; }
-.empty { color: var(--secondary); padding: 40px 0; text-align: center; }
+.empty { color: var(--secondary); padding: 40px 12px; text-align: center; }
+.filter-empty { margin: 0; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: var(--radius-panel); }
 
 /* ---------- 卡片 ---------- */
-.group-head { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 8px; }
-.group-head h2 { font-size: 1.05rem; margin: 0; }
-.group-head .desc { color: var(--secondary); font-size: 0.86rem; flex: 1; }
+.group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: 24px 0 10px; }
+.group-head h2 { font-size: 1.08rem; margin: 0; }
+.group-head .desc { color: var(--secondary); font-size: 0.86rem; flex: 1 1 160px; }
+.card, .group-head { scroll-margin-top: calc(var(--jump-top) + 14px); }
 .card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 12px 14px 6px;
-  margin-bottom: 12px;
-  scroll-margin-top: calc(var(--topbar-h) + 12px);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-panel);
+  padding: 14px clamp(12px, 2vw, 22px) 8px; margin-bottom: 14px;
 }
-.card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-.card-title { font-weight: 600; font-size: 1rem; }
+.card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 9px; margin-bottom: 6px; }
+.card-title { margin: 0; font-weight: 650; font-size: 1.04rem; overflow-wrap: anywhere; }
+.card-intro { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 0 1 auto; }
+.card-intro .card-desc { margin: 1px 0 0; }
 .card-desc { color: var(--secondary); font-size: 0.86rem; margin-bottom: 6px; }
 .card-head .spacer { flex: 1; }
 .card.removed .row { opacity: 0.45; }
@@ -153,34 +174,32 @@ main { flex: 1 1 auto; min-width: 0; }
 
 /* ---------- 字段行 ---------- */
 .row {
-  display: grid; grid-template-columns: 210px minmax(0, 1fr); column-gap: 14px;
-  padding: 7px 0 7px 10px; margin-left: -10px;
-  border-left: 3px solid transparent;
-  border-top: 1px solid var(--line);
-  scroll-margin-top: calc(var(--topbar-h) + 24px);
+  display: grid; grid-template-columns: minmax(132px, 25%) minmax(0, 1fr); column-gap: clamp(10px, 2vw, 22px);
+  padding: 8px 0 9px 7px; margin-inline-start: -9px;
+  border-inline-start: 2px solid transparent;
+  scroll-margin-top: calc(var(--jump-top) + 20px);
 }
-.card-head + .row, .card-desc + .row, .card-note + .row { border-top: none; }
-.row.dirty { border-left-color: var(--accent); }
-.row.invalid { border-left-color: var(--danger); }
+.row.dirty { border-inline-start-color: var(--accent); }
+.row.invalid { border-inline-start-color: var(--danger); }
 .row.flash { animation: flash 1.6s ease-out; }
 @keyframes flash { from { background: color-mix(in srgb, var(--accent) 22%, transparent); } to { background: transparent; } }
-.row-label { padding-top: 4px; font-size: 0.93rem; overflow-wrap: anywhere; }
-.row-label code { display: block; color: var(--secondary); font-size: 0.78rem; }
+.row-label { padding-top: 4px; font-size: 0.94rem; font-weight: 590; overflow-wrap: anywhere; }
+.row-label code { display: block; color: var(--secondary); font-size: 0.78rem; font-weight: 400; }
 .row-control { display: flex; gap: 6px; align-items: flex-start; min-width: 0; }
 .row-control > .grow { flex: 1 1 auto; min-width: 0; }
 .row-help { grid-column: 2; font-size: 0.8rem; color: var(--secondary); margin-top: 3px; }
 .row-help.error { color: var(--danger); }
 .row-help.warn { color: var(--warn); }
 input[type="text"], input[type="password"], select, textarea {
-  width: 100%; padding: 5px 8px; border-radius: 6px;
-  border: 1px solid var(--line-strong); background: var(--bg);
+  width: 100%; min-height: 33px; padding: 5px 9px; border-radius: var(--radius);
+  border: 1px solid var(--line-strong); background: var(--surface);
   font-size: 0.93rem;
 }
 textarea { resize: vertical; min-height: 54px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86rem; }
 input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--secondary) 80%, var(--bg)); }
 .row.invalid input, .row.invalid textarea { border-color: var(--danger); }
-input:focus, select:focus, textarea:focus, .search:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 0;
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid var(--accent); outline-offset: 1px;
 }
 :disabled { cursor: not-allowed; }
 input:disabled, select:disabled, textarea:disabled { opacity: 0.55; }
@@ -207,11 +226,12 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.55; }
 
 /* ---------- 底部保存栏 ---------- */
 .savebar {
-  position: fixed; left: 16px; right: 16px; bottom: 14px; z-index: 30;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-  padding: 10px 14px; border-radius: 12px;
-  background: var(--surface-2); border: 1px solid var(--line-strong);
-  box-shadow: 0 6px 24px color-mix(in srgb, #000 28%, transparent);
+  position: fixed; inset-inline: var(--page-gutter); bottom: 14px; z-index: 30;
+  max-width: calc(var(--page-max) - 2 * var(--page-gutter)); margin-inline: auto;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 14px; border-radius: var(--radius-panel);
+  background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--fg) 13%, transparent);
 }
 .savebar .grow { flex: 1 1 200px; font-size: 0.93rem; }
 .savebar .error { color: var(--danger); }
@@ -278,19 +298,42 @@ textarea.editor { min-height: 280px; box-sizing: border-box; }
 .issue:hover .grow { text-decoration: underline; }
 
 @media (max-width: 760px) {
-  .toc { display: none; }
-  .row { grid-template-columns: minmax(0, 1fr); }
+  :root { --jump-top: calc(var(--topbar-h) + var(--toc-h)); }
+  .layout { display: block; padding-top: 0; }
+  .topbar-inner { padding-block: 9px; }
+  .top-actions { flex: 1 1 100%; }
+  .toc {
+    top: var(--topbar-h); z-index: 15; display: flex; gap: 4px;
+    margin: 0 calc(-1 * var(--page-gutter)) 12px; padding: 6px var(--page-gutter);
+    max-height: none; background: var(--canvas); border-bottom: 1px solid var(--line);
+  }
+  .toc:not(:has([data-target]:not([hidden]))) { display: none; }
+  .toc button, .toc button.sub { flex: none; width: auto; min-height: 32px; padding-inline: 8px; white-space: nowrap; }
+  .toc button.sub { background: var(--surface); }
+  .toc button.sub[aria-current] { background: var(--accent-wash); }
+  .row { grid-template-columns: minmax(0, 1fr); row-gap: 3px; }
   .row-help { grid-column: 1; }
-  .search { flex: 1 1 100%; }
 }
+@media (max-width: 500px) {
+  .top-actions { gap: 7px; }
+  .search-wrap, .toolbar { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .row.flash { animation: none; background: var(--accent-wash); } }
 </style>
 </head>
 <body>
-<div class="topbar">
-  <div class="meta" id="meta"></div>
-  <input type="search" class="search" id="search" autocomplete="off">
-  <div class="toolbar" id="toolbar"></div>
-</div>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="workspace-identity">
+      <span class="icon-tile" id="workspace-icon" aria-hidden="true"></span>
+      <div class="workspace-copy"><h1 id="workspace-title"></h1><div class="meta" id="meta"></div></div>
+    </div>
+    <div class="top-actions">
+      <div class="search-wrap"><span id="search-icon" aria-hidden="true"></span><input type="search" class="search" id="search" autocomplete="off"></div>
+      <div class="toolbar" id="toolbar"></div>
+    </div>
+  </div>
+</header>
 <div id="banner"></div>
 <div class="layout">
   <nav class="toc" id="toc"></nav>
@@ -327,7 +370,8 @@ const I18N = {
     'meta.missing': '配置文件还不存在，保存时会新建',
     'meta.modified': '修改于 {time}',
     'meta.size': '{size}',
-    'search.placeholder': '搜索配置项…',
+    'search.placeholder': '搜索配置项…', 'search.empty': '没有匹配的配置项。试试其他名称或配置键。',
+    'nav.sections': '配置分类',
     'btn.validate': '校验', 'btn.backups': '备份', 'btn.template': '模板', 'btn.raw': '原文',
     'btn.reload': '重新读取', 'btn.cancel': '取消', 'btn.close': '关闭', 'btn.continue': '继续',
     'btn.preview': '预览并保存', 'btn.discardAll': '全部撤销', 'btn.confirmWrite': '确认写入',
@@ -457,7 +501,8 @@ const I18N = {
     'meta.missing': 'The config file does not exist yet; saving will create it',
     'meta.modified': 'Modified {time}',
     'meta.size': '{size}',
-    'search.placeholder': 'Search settings…',
+    'search.placeholder': 'Search settings…', 'search.empty': 'No matching settings. Try a different name or configuration key.',
+    'nav.sections': 'Configuration sections',
     'btn.validate': 'Validate', 'btn.backups': 'Backups', 'btn.template': 'Template', 'btn.raw': 'Source',
     'btn.reload': 'Reload', 'btn.cancel': 'Cancel', 'btn.close': 'Close', 'btn.continue': 'Continue',
     'btn.preview': 'Review & save', 'btn.discardAll': 'Discard all', 'btn.confirmWrite': 'Write changes',
@@ -1011,8 +1056,39 @@ function domId(prefix, text) {
 // 渲染：顶栏、横幅、目录
 // ======================================================================
 
+const ICON_PATHS = Object.freeze({
+  root: 'M4 7h5m5 0h6M4 17h8m5 0h3M9 4v6m5 4v6',
+  ui: 'M4 5h16v14H4z M8 9l3 3-3 3m5 0h3',
+  agent: 'M12 3v3m-7 2h14v11H5z M9 12h.01m6 0h.01M9 16h6',
+  local_model: 'M8 8h8v8H8z M5 9H3m2 6H3m16-6h2m-2 6h2M9 5V3m6 2V3m-6 16v2m6-2v2',
+  skills: 'M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z',
+  rules: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z M9 12l2 2 4-4',
+  notifications: 'M5 16h14l-2-3V9a5 5 0 0 0-10 0v4z M10 20h4',
+  web: 'M4 5h16v14H4z M4 9h16m-12-2h.01m3 0h.01',
+  intake: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18z',
+  providers: 'M4 5h16v6H4z M4 14h16v5H4z M8 8h.01m0 8.5h.01',
+  mcp_servers: 'M8 4v5m8-5v5M6 9h12v2a6 6 0 0 1-12 0z M12 17v3',
+  subagents: 'M12 9H8a3 3 0 0 0 0 6h4m0-6h4a3 3 0 0 1 0 6h-4m-3-3h6',
+  worker_tiers: 'M4 9l8-5 8 5-8 5z M4 13l8 5 8-5m-16 4 8 5 8-5',
+  unknown: 'M5 5h14v14H5z M9 9a3 3 0 1 1 4 3v1m0 3h.01',
+  search: 'M10 16a6 6 0 1 0 0-12 6 6 0 0 0 0 12zm5-1 5 5',
+  check: 'M5 12l4 4L19 6',
+});
+
+function configIcon(key) {
+  const path = Object.hasOwn(ICON_PATHS, key) ? ICON_PATHS[key] : ICON_PATHS.root;
+  return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"></path></svg>';
+}
+
+function iconTile(key) {
+  return '<span class="icon-tile" aria-hidden="true">' + configIcon(key) + '</span>';
+}
+
 function renderChrome() {
   document.title = t('page.title');
+  const title = document.getElementById('workspace-title');
+  if (title) title.textContent = document.title;
+  document.getElementById('toc').setAttribute('aria-label', t('nav.sections'));
   const search = document.getElementById('search');
   search.placeholder = t('search.placeholder');
   search.setAttribute('aria-label', t('search.placeholder'));
@@ -1039,7 +1115,7 @@ function renderToolbar() {
   const busy = S.busy || S.loading;
   const dis = busy ? ' disabled' : '';
   document.getElementById('toolbar').innerHTML =
-    '<button class="btn" data-act="validate"' + dis + '>' + esc(t('btn.validate')) + '</button>' +
+    '<button class="btn btn-accent" data-act="validate"' + dis + '>' + configIcon('check') + esc(t('btn.validate')) + '</button>' +
     '<button class="btn" data-act="backups"' + dis + '>' + esc(t('btn.backups')) + '</button>' +
     '<button class="btn" data-act="template"' + dis + '>' + esc(t('btn.template')) + '</button>' +
     '<button class="btn" data-act="raw"' + (S.snapshot && S.snapshot.exists ? dis : ' disabled') + '>' + esc(t('btn.raw')) + '</button>' +
@@ -1067,23 +1143,64 @@ function renderToc() {
   const el = document.getElementById('toc');
   if (!S.snapshot) { el.innerHTML = ''; return; }
   let html = '';
-  const link = (target, label, count, sub) =>
-    '<button type="button" class="' + (sub ? 'sub' : '') + '" data-act="jump" data-target="' + esc(target) + '"><span>' + esc(label) + '</span>' +
-    (count ? '<span class="dot">' + count + '</span>' : '') + '</button>';
+  const active = el.querySelector('[aria-current]')?.dataset.target;
+  const link = (target, label, count, icon) =>
+    '<button type="button" class="' + (icon ? '' : 'sub') + '" data-act="jump" data-target="' + esc(target) + '"' +
+    (target === active ? ' aria-current="location"' : '') + '>' + (icon ? configIcon(icon) : '') +
+    '<span class="toc-label">' + esc(label) + '</span>' + (count ? '<span class="dot">' + count + '</span>' : '') + '</button>';
   for (const sec of S.snapshot.sections || []) {
-    if (sec.kind === 'static') html += link(domId('card', sec.name), sectionTitle(sec), sectionDirtyCount(sec.name));
+    if (sec.kind === 'static') html += link(domId('card', sec.name), sectionTitle(sec), sectionDirtyCount(sec.name), sec.groupID || 'root');
   }
   for (const meta of S.snapshot.collections || []) {
     const title = schemaText('section.' + meta.id, 0, meta.title);
-    html += link(domId('group', meta.id), title, 0);
+    html += link(domId('group', meta.id), title, 0, meta.id);
     for (const sec of orderedInstances(meta.id)) {
-      html += link(domId('card', sec.name), sec.instance, sectionDirtyCount(sec.name), true);
+      html += link(domId('card', sec.name), sec.instance, sectionDirtyCount(sec.name), null);
     }
   }
   if (unknownSections().length || (S.snapshot.unknownKeys || []).length) {
-    html += link('card-unknown', t('unknown.title'), 0);
+    html += link('card-unknown', t('unknown.title'), 0, 'unknown');
   }
   el.innerHTML = html;
+  updateTocVisibility();
+}
+
+function updateTocVisibility() {
+  for (const link of document.querySelectorAll('#toc [data-target]')) {
+    const target = document.getElementById(link.dataset.target);
+    link.hidden = !!target?.hidden;
+  }
+}
+
+function setCurrentToc(next) {
+  const toc = document.getElementById('toc');
+  const current = toc.querySelector('[aria-current]');
+  if (current === next) return;
+  if (current) current.removeAttribute('aria-current');
+  if (!next) return;
+  next.setAttribute('aria-current', 'location');
+  if (toc.scrollWidth > toc.clientWidth) {
+    const rail = toc.getBoundingClientRect();
+    const item = next.getBoundingClientRect();
+    if (item.left < rail.left) toc.scrollLeft += item.left - rail.left;
+    else if (item.right > rail.right) toc.scrollLeft += item.right - rail.right;
+  }
+}
+
+function syncCurrentToc() {
+  const topbar = document.querySelector('.topbar');
+  if (!topbar) return; // The host-less DOM fixture may omit the header.
+  const toc = document.getElementById('toc');
+  const bounds = topbar.getBoundingClientRect();
+  const railHeight = window.matchMedia?.('(max-width: 760px)').matches ? toc.offsetHeight : 0;
+  let current = null;
+  for (const link of toc.querySelectorAll('[data-target]:not([hidden])')) {
+    const target = document.getElementById(link.dataset.target);
+    if (!target || target.hidden) continue;
+    if (!current || target.getBoundingClientRect().top <= bounds.bottom + railHeight + 16) current = link;
+    else break;
+  }
+  setCurrentToc(current);
 }
 
 // ======================================================================
@@ -1410,7 +1527,12 @@ function unknownSections() {
 function renderCard(sec) {
   const removing = S.removed.has(sec.name);
   const cls = 'card' + (removing ? ' removed' : '');
-  let head = '<span class="card-title">' + esc(sectionTitle(sec)) + '</span>';
+  const stat = sec.kind === 'static';
+  const level = stat ? 'h2' : 'h3';
+  const desc = stat ? sectionDesc(sec) : '';
+  const title = '<' + level + ' class="card-title" tabindex="-1">' + esc(sectionTitle(sec)) + '</' + level + '>';
+  let head = stat ? '<div class="card-intro">' + iconTile(sec.groupID || 'root') + '<div>' + title +
+    (desc ? '<p class="card-desc">' + esc(desc) + '</p>' : '') + '</div></div>' : title;
   if (sec.isNew) head += '<span class="tag tag-strong">' + esc(t('tag.new')) + '</span>';
   if (removing) head += '<span class="tag tag-danger">' + esc(t('tag.removing')) + '</span>';
   if (!sec.editable && sec.kind !== 'unknown') head += '<span class="tag">' + esc(t('tag.readonly')) + '</span>';
@@ -1428,9 +1550,6 @@ function renderCard(sec) {
   }
   let html = '<section class="' + cls + '" id="' + domId('card', sec.name) + '" data-card="' + esc(sec.name) + '">' +
     '<div class="card-head">' + head + '</div>';
-  // 集合实例与未收录节的说明已经写在分组标题上，卡片里不再重复
-  const desc = sec.kind === 'static' ? sectionDesc(sec) : '';
-  if (desc) html += '<div class="card-desc">' + esc(desc) + '</div>';
   if (sec.isNew && addedWithoutFields().indexOf(sec.name) >= 0) html += '<div class="card-note">' + esc(t('card.emptyNew')) + '</div>';
   if (sec.kind === 'collection' && !sec.editable) html += '<div class="card-note">' + esc(t('card.readonlyName')) + '</div>';
   if (window.willdeep?.builtinSettings && sec.kind === 'static' && sec.name === '') {
@@ -1463,8 +1582,8 @@ function renderMain() {
     const title = schemaText('section.' + meta.id, 0, meta.title);
     const desc = schemaText('section.' + meta.id, 1, meta.description);
     const addDis = (parseLocked() || S.busy) ? ' disabled' : '';
-    html += '<div class="group-head" id="' + domId('group', meta.id) + '" data-group="' + esc(meta.id) + '" style="scroll-margin-top: calc(var(--topbar-h) + 12px)">' +
-      '<h2>' + esc(title) + '</h2><span class="desc">' + esc(desc) + '</span>' +
+    html += '<div class="group-head" id="' + domId('group', meta.id) + '" data-group="' + esc(meta.id) + '">' +
+      iconTile(meta.id) + '<h2 tabindex="-1">' + esc(title) + '</h2><span class="desc">' + esc(desc) + '</span>' +
       '<button class="btn btn-sm" data-act="add-instance" data-group="' + esc(meta.id) + '"' + addDis + '>＋ ' + esc(t('btn.add')) + '</button></div>';
     const list = orderedInstances(meta.id);
     if (!list.length) html += '<div class="card-desc" data-group-empty="' + esc(meta.id) + '">' + esc(t('group.addHint')) + '</div>';
@@ -1474,7 +1593,7 @@ function renderMain() {
   const keys = S.snapshot.unknownKeys || [];
   const unknownInKnown = keys.filter(k => !unknown.some(s => s.name === k.section));
   if (unknown.length || unknownInKnown.length) {
-    html += '<div class="group-head" id="card-unknown" data-unknown-head><h2>' + esc(t('unknown.title')) + '</h2><span class="desc">' + esc(t('unknown.desc')) + '</span></div>';
+    html += '<div class="group-head" id="card-unknown" data-unknown-head>' + iconTile('unknown') + '<h2 tabindex="-1">' + esc(t('unknown.title')) + '</h2><span class="desc">' + esc(t('unknown.desc')) + '</span></div>';
     for (const sec of unknown) html += renderCard(sec);
     if (unknownInKnown.length) {
       html += '<section class="card" data-unknown-list><ul class="list">';
@@ -1484,6 +1603,7 @@ function renderMain() {
       html += '</ul></section>';
     }
   }
+  html += '<p class="empty filter-empty" data-filter-empty role="status" hidden>' + esc(t('search.empty')) + '</p>';
   html += '<div id="libraries">' + renderLibraries() + '</div>';
   main.innerHTML = html;
   applyFilter();
@@ -1572,13 +1692,15 @@ function applyFilter() {
   const unknownHead = main.querySelector('[data-unknown-head]');
   if (unknownHead) {
     let any = false;
-    for (let el = unknownHead.nextElementSibling; el; el = el.nextElementSibling) if (!el.hidden) { any = true; break; }
+    for (let el = unknownHead.nextElementSibling; el?.matches('section.card'); el = el.nextElementSibling) {
+      if (!el.hidden) { any = true; break; }
+    }
     unknownHead.hidden = q !== '' && !any;
   }
-  for (const a of document.querySelectorAll('#toc button')) {
-    const target = document.getElementById(a.getAttribute('data-target'));
-    a.classList.toggle('dim', !!(q && target && target.hidden));
-  }
+  const empty = main.querySelector('[data-filter-empty]');
+  if (empty) empty.hidden = !q || !!main.querySelector('section.card:not([hidden]) .row:not([hidden])');
+  updateTocVisibility();
+  syncCurrentToc();
 }
 
 // ======================================================================
@@ -2258,7 +2380,12 @@ function onClick(event) {
     case 'undo-remove': if (card) undoRemove(card.getAttribute('data-card')); break;
     case 'jump': {
       const target = document.getElementById(el.getAttribute('data-target'));
-      if (target) target.scrollIntoView({ block: 'start' });
+      if (target && !target.hidden) {
+        const heading = target.querySelector('h2, h3');
+        if (heading) heading.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'start' });
+        setCurrentToc(el);
+      }
       break;
     }
     case 'skill-view': openSkill(el.getAttribute('data-dir'), false); break;
@@ -2324,7 +2451,32 @@ function onKeydown(event) {
   }
 }
 
+function observeWorkspaceLayout() {
+  const layout = ['.topbar', '#toc', '#savebar'].map(selector => document.querySelector(selector));
+  const keys = ['--topbar-h', '--toc-h', '--savebar-h'];
+  const measure = () => {
+    layout.forEach((el, i) => document.documentElement.style.setProperty(keys[i], el.offsetHeight + 'px'));
+    syncCurrentToc();
+  };
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(measure);
+    layout.forEach(el => observer.observe(el));
+  } else {
+    window.addEventListener('resize', measure);
+  }
+  let framePending = false;
+  window.addEventListener('scroll', () => {
+    if (framePending) return;
+    framePending = true;
+    requestAnimationFrame(() => { framePending = false; syncCurrentToc(); });
+  }, { passive: true });
+  measure();
+}
+
 function init() {
+  document.getElementById('workspace-icon').innerHTML = configIcon('root');
+  document.getElementById('search-icon').innerHTML = configIcon('search');
+  observeWorkspaceLayout();
   document.addEventListener('willdeep:reasoning-saved', () => {
     if (!S.busy && !S.loading && !hasUnsaved()) void loadSnapshot();
   });
