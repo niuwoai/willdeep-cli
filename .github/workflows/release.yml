@@ -173,6 +173,8 @@ jobs:
   npm:
     name: Publish npm package
     needs: publish
+    # Override implicit success() so skipped RC desktop jobs don't block npm.
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: willdeep-cli-npm-dist-tags
