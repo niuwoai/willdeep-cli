@@ -251,20 +251,25 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
     };
     let mut first = completion("");
     first.tool_calls.push(call.clone());
-    let mut error = interrupted();
-    if let ProviderError::StreamInterrupted { partial, .. } = &mut error {
-        partial.tool_calls.push(ToolCall {
-            id: "incomplete".into(),
-            name: "create_file".into(),
-            arguments: r#"{"path":"forbidden.txt","content":"must not execute"}"#.into(),
-        });
-    }
+    let mut partial = completion("");
+    partial.tool_calls.push(ToolCall {
+        id: "incomplete".into(),
+        name: "create_file".into(),
+        arguments: r#"{"path":"forbidden.txt","content":"must not execute"}"#.into(),
+    });
+    let error = ProviderError::StreamInterrupted {
+        source: Box::new(ProviderError::InvalidResponse(
+            r#"provider emitted a stream error: api_error: niuwoai: Post "[address]": EOF (502: you can retry your request)"#.into(),
+        )),
+        partial: Box::new(partial),
+    };
     let (agent, provider) = fixture.agent(
         vec![Ok(first), Err(error), Ok(completion("finished"))],
         3,
         None,
     );
     let outcome = agent.run("create once.txt and report").await.unwrap();
+    assert_eq!(outcome.final_text, "finished");
     assert_eq!(
         std::fs::read_to_string(fixture.0.join("once.txt")).unwrap(),
         "saved"
