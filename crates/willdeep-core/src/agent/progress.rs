@@ -1,6 +1,7 @@
 use crate::types::ToolCall;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 const REPEATED_FAILURE_LIMIT: usize = 3;
 
@@ -20,14 +21,52 @@ impl BlockedToolTracker {
         )
     }
 
+    /// A missing pytest module fails before any selector can run. Group only
+    /// that proven failure, retaining the interpreter and cwd as part of the key.
+    fn missing_pytest_key(call: &ToolCall) -> Option<String> {
+        if call.name != "run_command" {
+            return None;
+        }
+        let arguments = call.parsed_arguments().ok()?;
+        let command = arguments.get("command")?.as_str()?;
+        let interpreter = crate::ToolRegistry::missing_pytest_interpreter(command)?;
+        let cwd = arguments
+            .get("cwd")
+            .and_then(|cwd| cwd.as_str())
+            .unwrap_or("");
+        // Remove lexical `.` components without resolving symlinks or treating
+        // distinct parent traversals as equivalent.
+        let cwd = Path::new(cwd)
+            .components()
+            .filter(|component| !matches!(component, Component::CurDir))
+            .collect::<PathBuf>();
+        Some(format!("missing-pytest:{}:{interpreter}", cwd.display()))
+    }
+
     pub fn refuses(&self, call: &ToolCall) -> bool {
-        self.blocked
-            .as_ref()
-            .is_some_and(|(key, count)| *count >= REPEATED_FAILURE_LIMIT && *key == Self::key(call))
+        self.blocked.as_ref().is_some_and(|(key, count)| {
+            *count >= REPEATED_FAILURE_LIMIT
+                && if key.starts_with("missing-pytest:") {
+                    Self::missing_pytest_key(call).as_ref() == Some(key)
+                } else {
+                    *key == Self::key(call)
+                }
+        })
     }
 
     pub fn observe(&mut self, call: &ToolCall, output: &str, is_error: bool, novel_progress: bool) {
-        if novel_progress {
+        // A rejected call was not executed. Preserve the failure group it hit;
+        // otherwise its HookDenied output replaces a missing-pytest group.
+        if is_error && self.refuses(call) {
+            return;
+        }
+        // New search results do not repair a deterministic command failure.
+        // Only a successful write or command can change the relevant state.
+        if novel_progress
+            && !is_error
+            && (matches!(call.name.as_str(), "create_file" | "edit_file")
+                || (call.name == "run_command" && output.starts_with("exit_code: 0\n")))
+        {
             self.blocked = None;
             return;
         }
@@ -38,7 +77,16 @@ impl BlockedToolTracker {
         if !failed {
             return;
         }
-        let key = Self::key(call);
+        let missing_pytest = Self::missing_pytest_key(call).filter(|_| {
+            let command = call
+                .parsed_arguments()
+                .ok()
+                .and_then(|args| args.get("command")?.as_str().map(str::to_owned));
+            command.is_some_and(|command| {
+                crate::ToolRegistry::is_verification_invocation_error(&command, Some(1), output)
+            })
+        });
+        let key = missing_pytest.unwrap_or_else(|| Self::key(call));
         match &mut self.blocked {
             Some((previous, count)) if *previous == key => *count = count.saturating_add(1),
             _ => self.blocked = Some((key, 1)),
@@ -297,12 +345,195 @@ mod tests {
         assert!(tracker.refuses(&repeated));
         tracker.observe(&call, "unchanged read", false, false);
         assert!(tracker.refuses(&call));
-        tracker.observe(&call, "new fix", false, true);
+        let fix = ToolCall {
+            id: "fix".into(),
+            name: "edit_file".into(),
+            arguments: r#"{"path":"src/fix.py"}"#.into(),
+        };
+        tracker.observe(&fix, "applied fix", false, true);
         assert!(!tracker.refuses(&call));
         for _ in 0..3 {
             tracker.observe(&call, "exit_code: 1\nassertion failed", false, false);
         }
         assert!(tracker.refuses(&call));
+    }
+
+    #[test]
+    fn missing_pytest_retries_cannot_evade_block_by_changing_selectors() {
+        let mut tracker = BlockedToolTracker::default();
+        for selector in ["one.py", "two.py", "three.py"] {
+            let call = ToolCall {
+                id: selector.into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({
+                    "command": format!("python -m pytest {selector}"),
+                    "cwd": "/project",
+                    "timeout_seconds": 60
+                })
+                .to_string(),
+            };
+            tracker.observe(
+                &call,
+                "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n",
+                false,
+                false,
+            );
+        }
+        let same_environment = ToolCall {
+            id: "new".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({
+                "command": "python -m pytest four.py",
+                "cwd": "/project",
+                "timeout_seconds": 120
+            })
+            .to_string(),
+        };
+        assert!(tracker.refuses(&same_environment));
+        tracker.observe(
+            &same_environment,
+            "tool error: This unchanged action failed three times. It was not executed again.",
+            true,
+            false,
+        );
+        let fifth_selector = ToolCall {
+            arguments: r#"{"command":"python -m pytest five.py","cwd":"/project"}"#.into(),
+            ..same_environment.clone()
+        };
+        assert!(tracker.refuses(&fifth_selector));
+        let other_cwd = ToolCall {
+            arguments: serde_json::json!({
+                "command": "python -m pytest four.py", "cwd": "/other"
+            })
+            .to_string(),
+            ..same_environment.clone()
+        };
+        assert!(!tracker.refuses(&other_cwd));
+        let other_interpreter = ToolCall {
+            arguments: serde_json::json!({
+                "command": "python3 -m pytest four.py", "cwd": "/project"
+            })
+            .to_string(),
+            ..same_environment.clone()
+        };
+        assert!(!tracker.refuses(&other_interpreter));
+        let read = ToolCall {
+            id: "read".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"README.md"}"#.into(),
+        };
+        tracker.observe(&read, "new read", false, true);
+        assert!(tracker.refuses(&same_environment));
+        for name in [
+            "grep_files",
+            "search_files",
+            "list_directory",
+            "read_tool_output",
+        ] {
+            tracker.observe(
+                &ToolCall {
+                    name: name.into(),
+                    ..read.clone()
+                },
+                "new results",
+                false,
+                true,
+            );
+            assert!(
+                tracker.refuses(&same_environment),
+                "{name} must not clear the block"
+            );
+        }
+        tracker.observe(&same_environment, "exit_code: 0\n1 passed", false, true);
+        assert!(!tracker.refuses(&same_environment));
+    }
+
+    #[test]
+    fn missing_pytest_groups_virtualenv_interpreter_and_default_cwd() {
+        let call = |command: &str, cwd: Option<&str>| ToolCall {
+            id: "test".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({"command": command, "cwd": cwd}).to_string(),
+        };
+        let mut tracker = BlockedToolTracker::default();
+        let output = "exit_code: 1\nstdout:\n\nstderr:\n.venv/bin/python: No module named pytest\n";
+        for selector in ["one.py", "two.py", "three.py"] {
+            tracker.observe(
+                &call(&format!(".venv/bin/python -m pytest {selector}"), None),
+                output,
+                false,
+                false,
+            );
+        }
+        assert!(tracker.refuses(&call(".venv/bin/python -m pytest four.py", Some("."))));
+        assert!(tracker.refuses(&call(".venv/bin/python -m pytest four.py", Some("./"))));
+        assert!(!tracker.refuses(&call("other/bin/python -m pytest four.py", None)));
+
+        let mut nested = BlockedToolTracker::default();
+        for selector in ["one.py", "two.py", "three.py"] {
+            nested.observe(
+                &call(
+                    &format!(".venv/bin/python -m pytest {selector}"),
+                    Some("child"),
+                ),
+                output,
+                false,
+                false,
+            );
+        }
+        assert!(nested.refuses(&call(".venv/bin/python -m pytest four.py", Some("child/."))));
+        assert!(!nested.refuses(&call(".venv/bin/python -m pytest four.py", Some("other"))));
+    }
+
+    #[test]
+    fn quoted_pytest_selectors_share_missing_module_block() {
+        let mut tracker = BlockedToolTracker::default();
+        for selector in ["one", "two", "three"] {
+            let call = ToolCall {
+                id: selector.into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({
+                    "command": format!("python -m pytest 'tests/{selector} case.py'")
+                })
+                .to_string(),
+            };
+            tracker.observe(
+                &call,
+                "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n",
+                false,
+                false,
+            );
+        }
+        let next = ToolCall {
+            id: "next".into(),
+            name: "run_command".into(),
+            arguments: r#"{"command":"python -m pytest 'tests/four case.py'"}"#.into(),
+        };
+        assert!(tracker.refuses(&next));
+    }
+
+    #[test]
+    fn missing_pytest_goal_receipts_still_block_new_selectors() {
+        let mut tracker = BlockedToolTracker::default();
+        for selector in ["one.py", "two.py", "three.py"] {
+            let command = format!("python -m pytest {selector}");
+            let call = ToolCall {
+                id: selector.into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": command}).to_string(),
+            };
+            let output = format!(
+                "exit_code: 1\nstdout:\n\nstderr:\npython: No module named pytest\n[goal-evidence] {}",
+                serde_json::json!({"command": command, "exit_code": 1, "status": "failed"})
+            );
+            tracker.observe(&call, &output, false, false);
+        }
+        let next = ToolCall {
+            id: "four".into(),
+            name: "run_command".into(),
+            arguments: r#"{"command":"python -m pytest four.py"}"#.into(),
+        };
+        assert!(tracker.refuses(&next));
     }
 
     struct RepeatingProvider {
