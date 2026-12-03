@@ -235,6 +235,23 @@ impl AgentRunStore {
         Ok(self.load(id)?.map(|entry| entry.record))
     }
 
+    /// Project a historical run and its resolved profile without exposing the private dispatch.
+    pub fn get_for_execution_stats(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(AgentRun, Option<String>)>, String> {
+        Ok(self.load(id)?.map(|entry| {
+            let dispatch = &entry.dispatch;
+            let execution = &dispatch["execution"];
+            let profile = execution["id"]
+                .as_str()
+                .or_else(|| dispatch["definition"]["definition_id"].as_str())
+                .or_else(|| dispatch["args"]["profile"].as_str())
+                .and_then(super::execution_stats::execution_profile);
+            (entry.record, profile)
+        }))
+    }
+
     /// A workflow leaf commits its result separately from the bounded human report.
     pub(crate) fn record_structured_output(
         &self,

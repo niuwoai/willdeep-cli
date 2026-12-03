@@ -19,7 +19,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,7 +62,10 @@ impl BuiltinPlugin for TokenStats {
                     "end": {"type": "string", "format": "date"},
                     "timezone": {"type": "string", "description": "IANA timezone name"},
                     "source": {"enum": ["all", "cli", "tui", "mobile", "unknown"]},
-                    "detail": {"enum": ["summary", "day", "agents"]}
+                    "detail": {"enum": ["summary", "day", "agents"]},
+                    "window": {"type": "object", "description": "Exact epoch-millisecond window (agents only)",
+                        "additionalProperties": false, "required": ["start_ms", "end_ms"],
+                        "properties": {"start_ms": {"type": "integer", "minimum": 0}, "end_ms": {"type": "integer", "minimum": 0}}}
                 }
             }
         })]
@@ -128,6 +131,14 @@ struct Args {
     timezone: String,
     source: Source,
     detail: Detail,
+    window: Option<AgentWindow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentWindow {
+    start_ms: i64,
+    end_ms: i64,
 }
 
 struct Query {
@@ -136,6 +147,7 @@ struct Query {
     timezone: Tz,
     source: Source,
     detail: Detail,
+    window: Option<std::ops::RangeInclusive<i64>>,
 }
 
 impl Query {
@@ -157,15 +169,42 @@ impl Query {
         }
         let timezone = args
             .timezone
-            .parse()
+            .parse::<Tz>()
             .map_err(|_| "Expected an IANA timezone name".to_owned())?;
+        let window = if let Some(window) = args.window {
+            let local_day = |ms| {
+                DateTime::from_timestamp_millis(ms)
+                    .map(|ts| ts.with_timezone(&timezone).date_naive())
+            };
+            if args.detail != Detail::Agents
+                || window.start_ms < 0
+                || window.start_ms > window.end_ms
+                || local_day(window.start_ms) != Some(start)
+                || local_day(window.end_ms) != Some(end)
+            {
+                return Err("An exact window requires agents detail and ordered timestamps matching start and end in the query timezone".into());
+            }
+            Some(window.start_ms..=window.end_ms)
+        } else {
+            None
+        };
         Ok(Self {
             start,
             end,
             timezone,
             source: args.source,
             detail: args.detail,
+            window,
         })
+    }
+
+    fn includes_timestamp(&self, ts: DateTime<Utc>) -> bool {
+        let local_date = ts.with_timezone(&self.timezone).date_naive();
+        (self.start..=self.end).contains(&local_date)
+            && self
+                .window
+                .as_ref()
+                .is_none_or(|window| window.contains(&ts.timestamp_millis()))
     }
 }
 
@@ -186,7 +225,7 @@ fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> 
     let skipped_rows = shards::visit(dir, runs.first_usage_date(), query.end, |record, ts| {
         runs.record_call(&record, ts);
         let local_date = ts.with_timezone(&query.timezone).date_naive();
-        if (query.start..=query.end).contains(&local_date) && query.source.includes(record.client) {
+        if query.includes_timestamp(ts) && query.source.includes(record.client) {
             report.record(local_date, record);
         }
     })?;

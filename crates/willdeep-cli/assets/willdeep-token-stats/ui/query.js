@@ -14,7 +14,9 @@ const tokenStats = (() => {
   const weekday = new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' });
   const WEEK = 7;
   const OVERVIEW_MONTHS = 8;
-  const AGENT_DAYS = 90;
+  const AGENT_PERIODS = Object.freeze({ hours24: null, days7: 7, days30: 30, days90: 90 });
+  const DEFAULT_AGENT_PERIOD = 'days30';
+  const DAY_MS = 24 * 60 * 60 * 1000;
   const SOURCES = ['all', 'cli', 'tui', 'mobile', 'unknown'];
   const DENIED = /permission|authoriz|approv|forbidden|disabled|denied|not enabled|权限|授权|禁用|停用|未启用/i;
 
@@ -25,8 +27,8 @@ const tokenStats = (() => {
     }
   }
 
-  function today() {
-    const parts = Object.fromEntries(dateParts.formatToParts().map(({ type, value }) => [type, value]));
+  function today(at = Date.now()) {
+    const parts = Object.fromEntries(dateParts.formatToParts(at).map(({ type, value }) => [type, value]));
     return `${parts.year}-${parts.month}-${parts.day}`;
   }
 
@@ -52,10 +54,16 @@ const tokenStats = (() => {
     return dates;
   };
 
-  function requestRange(view, currentDay, month, date) {
+  function requestRange(view, currentDay, month, date, agentRange = DEFAULT_AGENT_PERIOD, now = Date.now()) {
     if (view === 'day') return { start: date, end: date, detail: 'day' };
     if (view === 'calendar') return { start: month, end: monthEnd(month), detail: 'summary' };
-    if (view === 'agents') return { start: addDays(currentDay, 1 - AGENT_DAYS), end: currentDay, detail: 'agents' };
+    if (view === 'agents') {
+      if (agentRange === 'hours24') {
+        const from = now - DAY_MS;
+        return { start: today(from), end: today(now), detail: 'agents', window: { start_ms: from, end_ms: now } };
+      }
+      return { start: addDays(currentDay, 1 - AGENT_PERIODS[agentRange]), end: currentDay, detail: 'agents' };
+    }
     return { start: changeMonth(monthOf(currentDay), 1 - OVERVIEW_MONTHS), end: currentDay, detail: 'summary' };
   }
 
@@ -89,7 +97,8 @@ const tokenStats = (() => {
   }
 
   return {
-    locale, SOURCES, WEEK, today, addDays, monthOf, changeMonth, weekOffset, datesBetween, requestRange, query, decode, formatNumber,
+    locale, SOURCES, WEEK, AGENT_PERIODS, DEFAULT_AGENT_PERIOD, today, addDays, monthOf, changeMonth, weekOffset,
+    datesBetween, requestRange, query, decode, formatNumber,
     fullDate: (date) => fullDate.format(parseDate(date)),
     monthDate: (date) => monthDate.format(parseDate(date)),
     weekday: (date) => weekday.format(parseDate(date)),

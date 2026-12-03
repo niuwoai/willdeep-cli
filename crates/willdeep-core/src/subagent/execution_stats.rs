@@ -58,6 +58,11 @@ pub struct SubagentExecution {
     pub elapsed_ms: Option<u64>,
 }
 
+/// Validate only the recorded ID; older specialized profiles are distinct roles.
+pub fn execution_profile(id: &str) -> Option<String> {
+    crate::agent_definition::valid_id(id).then(|| id.to_owned())
+}
+
 pub fn execution_label(label: &str) -> String {
     // The task label may have been derived from a prompt. Keep only a short,
     // single-line, redacted label; never copy the full dispatch or report.
