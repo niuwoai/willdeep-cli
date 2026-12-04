@@ -7,7 +7,7 @@ pub(super) fn list(state: &ServerState, request: &ApiRequest) -> ApiResult {
 
 pub(super) async fn update(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let params = params::<willdeep_runtime_protocol::UpdateTurnQueueParams>(request)?;
-    let active = state
+    state
         .sessions
         .update_turn_queue(&params)
         .map_err(|error| ApiFailure::invalid(format!("cannot update queue: {error}")))?;
@@ -18,23 +18,7 @@ pub(super) async fn update(state: &ServerState, request: &ApiRequest) -> ApiResu
             format!("session_id={}", params.session_id),
         )
         .map_err(ApiFailure::internal)?;
-    if let Some(id) = active {
-        let waiting = state
-            .sessions
-            .get_turn(id)
-            .map_err(ApiFailure::internal)?
-            .is_some_and(|turn| {
-                matches!(
-                    turn.status,
-                    session_store::RuntimeTurnStatus::WaitingApproval
-                        | session_store::RuntimeTurnStatus::WaitingAnswer
-                )
-            });
-        if !waiting && params.action == willdeep_runtime_protocol::QueueAction::SendNow {
-            let stop = ApiRequest::new("turn.stop", serde_json::json!({ "id": id }));
-            super::turn_stop(state, &stop).await?;
-        }
-    }
+    // Prioritizing a persistent message is not a request to interrupt the active turn.
     if matches!(
         params.action,
         willdeep_runtime_protocol::QueueAction::SendNow

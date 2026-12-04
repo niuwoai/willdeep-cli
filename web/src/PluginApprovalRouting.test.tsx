@@ -31,6 +31,22 @@ it.each(menuLocations)("only shows commands for runnable plugins in %s", (locati
   expect(menuEntries([upgraded, disabled, runnable], location).map(({ pluginId }) => pluginId)).toEqual([runnable.id]);
 });
 
+it("keeps opening Video Studio out of the composer but in the command palette", () => {
+  const openStudio = { ...command, id: "video.open" };
+  const studio: PluginView = {
+    ...plugin,
+    id: "willdeep-video-studio",
+    commands: [openStudio, command],
+    menus: { "composer.more": [openStudio.id, command.id], commandPalette: [openStudio.id] },
+  };
+  const other = { ...studio, id: "another-video-plugin" };
+
+  expect(menuEntries([studio, other], "composer.more").map(({ pluginId, commandId }) => [pluginId, commandId])).toEqual([
+    [studio.id, command.id], [other.id, openStudio.id], [other.id, command.id],
+  ]);
+  expect(menuEntries([studio], "commandPalette").map(({ commandId }) => commandId)).toEqual([openStudio.id]);
+});
+
 afterEach(() => {
   cleanup();
   window.history.replaceState(null, "", "/");

@@ -35,7 +35,7 @@ willdeep daemon upgrade
 willdeep daemon upgrade --timeout 600
 ```
 
-旧进程进入 `draining` 状态：拒绝新的 Turn / Spawn / Retry / 补充 Prompt，等待已运行的任务收尾。等待审批或回答的任务不阻塞交接，旧人工交互会在重启后失效；命令会列出这些任务，但不会再次等待确认。需要保留审批时应先处理，再升级。排空后释放租约，由执行 `upgrade` 的二进制接管；普通持久化排队 Turn 可继续，不能将所有独立分支和活动轮次概括为无损恢复。
+旧进程进入 `draining` 状态：拒绝新的 Turn / Spawn / Retry / 补充 Prompt，等待已运行的任务收尾。等待审批或回答的任务会阻止或中止交接，旧 Runtime 保持可用。终端在能读取任务列表时显示阻塞任务及所属会话的 ID；用 `willdeep daemon pending` 按任务 ID 找到待处理项，处理后再升级。排空后释放租约，由执行 `upgrade` 的二进制接管；普通持久化排队 Turn 可继续，不能将所有独立分支和活动轮次概括为无损恢复。
 
 默认等待 300 秒。同版本之间的测试交接需要显式 `--force`。
 

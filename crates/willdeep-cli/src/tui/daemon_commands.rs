@@ -64,7 +64,7 @@ pub(super) fn dispatch(
         let report = move |line: String| {
             let _ = progress_ui.send(UiMessage::RuntimeResult(format!("System: {line}")));
         };
-        let result = run(command, &home, &report).await;
+        let result = run(command, &home, language, &report).await;
         let message = match result {
             Ok(message) => format!("System: {message}"),
             Err(error) => format!(
@@ -91,7 +91,7 @@ pub(super) fn auto_upgrade(
         let message = match crate::daemon::runtime_unfinished_task_count(&home).await {
             Ok(0) => {
                 let report = |_line: String| {};
-                match crate::daemon::runtime_upgrade(&home, UPGRADE_TIMEOUT_SECONDS, &report).await {
+                match crate::daemon::runtime_upgrade(&home, UPGRADE_TIMEOUT_SECONDS, language, &report).await {
                     Ok(_) => format!(
                         "System: {}",
                         language
@@ -116,9 +116,9 @@ pub(super) fn auto_upgrade(
                 "System: {}",
                 language
                     .text(
-                        "Runtime 里还有 {n} 个任务在进行或等你处理，未自动升级（升级会丢掉等人的任务）。处理完后 `/daemon upgrade`。",
-                        "{n} Runtime task(s) are still running or waiting on you, so no automatic upgrade (it would drop waiting tasks). Run `/daemon upgrade` once they finish.",
-                        "Runtime に進行中または確認待ちのタスクが {n} 件あるため自動アップグレードしません。完了後に `/daemon upgrade` を実行してください。",
+                        "Runtime 里还有 {n} 个任务在进行或等你处理，未自动升级。可在终端用 `willdeep daemon pending` 查看待处理项；处理完后运行 `/daemon upgrade`。",
+                        "{n} Runtime task(s) are still running or waiting on you, so no automatic upgrade. Check pending items with `willdeep daemon pending` in a terminal, then run `/daemon upgrade` once the tasks finish.",
+                        "Runtime に進行中または確認待ちのタスクが {n} 件あるため自動更新しません。端末で `willdeep daemon pending` を実行して確認し、完了後に `/daemon upgrade` を実行してください。",
                     )
                     .replace("{n}", &count.to_string())
             ),
@@ -138,6 +138,7 @@ pub(super) fn auto_upgrade(
 async fn run(
     command: DaemonCommand,
     home: &Path,
+    language: Language,
     report: crate::daemon::DaemonProgress<'_>,
 ) -> anyhow::Result<String> {
     match command {
@@ -145,7 +146,7 @@ async fn run(
         DaemonCommand::Start => crate::daemon::runtime_start(home, report).await,
         DaemonCommand::Stop => crate::daemon::runtime_stop(home).await,
         DaemonCommand::Upgrade => {
-            crate::daemon::runtime_upgrade(home, UPGRADE_TIMEOUT_SECONDS, report).await
+            crate::daemon::runtime_upgrade(home, UPGRADE_TIMEOUT_SECONDS, language, report).await
         }
     }
 }

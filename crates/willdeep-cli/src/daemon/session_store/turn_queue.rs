@@ -20,10 +20,7 @@ impl RuntimeSessionStore {
 
     /// Use the same lock order as claim_next. Persist a copy before publishing it,
     /// so a failed write cannot remove or edit a pending message in memory.
-    pub(crate) fn update_turn_queue(
-        &self,
-        params: &UpdateTurnQueueParams,
-    ) -> Result<Option<uuid::Uuid>> {
+    pub(crate) fn update_turn_queue(&self, params: &UpdateTurnQueueParams) -> Result<()> {
         let sessions = self.lock()?;
         let session = sessions
             .get(&params.session_id)
@@ -122,16 +119,7 @@ impl RuntimeSessionStore {
         }
         persist_turns(&self.turns_path, &updated)?;
         *turns = updated;
-        Ok(
-            if matches!(
-                params.action,
-                QueueAction::SendNow | QueueAction::RunIndependently
-            ) {
-                session.active_turn_id
-            } else {
-                None
-            },
-        )
+        Ok(())
     }
 }
 

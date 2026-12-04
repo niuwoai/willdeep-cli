@@ -484,9 +484,9 @@ fn send_now_label(app: &App) -> &'static str {
     }
     if app.running && app.runtime_turn {
         return app.language.text(
-            "S 停止当前并优先发送",
-            "S Stop current & send first",
-            "S 現在の処理を停止して優先送信",
+            "S 下一轮优先发送",
+            "S Send first next turn",
+            "S 次のターンで優先送信",
         );
     }
     app.language
