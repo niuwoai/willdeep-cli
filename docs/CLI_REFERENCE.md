@@ -185,13 +185,22 @@ willdeep run --local "显式使用进程内兼容 Harness"
 
 ## `willdeep external` — 显式调用外部 CLI
 
-`willdeep external <executor>` 只返回 JSON 支持状态，不运行模型。支持查询 `hermes`、`cline`、`codex`、`claude`、`opencode`、`pi`。`codex`、`claude`、`pi` 提供已核实的非交互 stdin 调用；`hermes`、`cline`、`opencode` 返回 `unsupported`，`--run` 会明确报错。命令不走内部 `agent.spawn`，也不继承当前会话的审批。
+`willdeep external <executor>` 只返回 JSON 支持状态，不运行模型。支持查询 `hermes`、`cline`、`codex`、`claude`、`opencode`、`pi`。`codex`、`claude`、`pi` 提供非交互 stdin 调用；`opencode` 仅支持下述 macOS 沙箱模式，其他平台返回 `unsupported`。`hermes`、`cline` 不支持 `--run`。命令不走内部 `agent.spawn`，也不继承当前会话的审批。
 
 ```bash
 printf '%s' '检查当前项目的目录结构' | willdeep external codex --run --workspace .
 ```
 
-任务必须由 UTF-8 标准输入提供，上限 64 KiB；`--run` 必须显式传入。默认超时 120 秒，`--timeout` 允许 1–600 秒。输出为限量 JSON 回执，含状态、退出码和脱敏后的输出；若输出含无法识别的私密内容，仍可能出现在本机回执中，请不要将回执公开。Codex 使用只读沙箱，但外部 MCP 工具未必受它约束；Claude 禁用内建工具及 MCP；Pi 用 `--offline --no-tools --no-mcp --no-extensions --no-context-files --no-approve --no-session --print` 从 stdin 接收任务，其中 `--offline` 仅阻止启动阶段自动联网，不阻止按任务请求已配置的模型。Hermes 的一次性模式会自动跳过审批，提示词只能放进进程参数；`--safe-mode` 在此路径仍可能加载用户配置与额外工具。Cline 的 stdin 契约已核实，但本机缺少平台二进制；即使关闭自动审批，继承的 Desktop 审批 IPC、插件或启动钩子仍可能绕过无 TTY 拒绝。OpenCode `run --pure` 能从 stdin 接收提示词并拒绝待审批调用，但自定义工具的动态导入和 MCP 连接可能在模型权限过滤前发生，因此三者保持禁用。实际调用仍依赖用户本机安装和配置的外部 CLI。
+任务必须由 UTF-8 标准输入提供，上限 64 KiB；`--run` 必须显式传入。默认超时 120 秒，`--timeout` 允许 1–600 秒。输出为限量 JSON 回执，含状态、退出码和脱敏后的输出；若输出含无法识别的私密内容，仍可能出现在本机回执中，请不要将回执公开。Codex 使用只读沙箱，但外部 MCP 工具未必受它约束；Claude 禁用内建工具及 MCP；Pi 用 `--offline --no-tools --no-mcp --no-extensions --no-context-files --no-approve --no-session --print` 从 stdin 接收任务，其中 `--offline` 仅阻止启动阶段自动联网，不阻止按任务请求已配置的模型。Hermes 的一次性模式会自动跳过审批，提示词只能放进进程参数；`--safe-mode` 在此路径仍可能加载用户配置与额外工具。Cline 的 stdin 契约已核实，但本机缺少平台二进制；即使关闭自动审批，继承的 Desktop 审批 IPC、插件或启动钩子仍可能绕过无 TTY 拒绝。实际调用仍依赖用户本机安装的外部 CLI。
+
+OpenCode 支持 Apple 芯片 Mac、OpenCode **1.19.6** 和系统 `sandbox-exec`。以下命令要求在指定端口先启动自己信任的、无需真实凭据的 OpenAI 兼容服务（`http://127.0.0.1:<端口>/v1`），并把模型名替换为该服务提供的名称。无 `--run` 时只检查二进制是否在 PATH，不执行版本预检。
+
+```bash
+printf '%s' '用一句话解释什么是哈希表' |
+  willdeep external opencode --run --opencode-port 11434 --opencode-model local-model
+```
+
+此模式只处理文本，不访问 `--workspace` 或用户的 OpenCode 配置，不加载项目工具、插件或 MCP。正常结束、超时或取消后会清理临时配置、会话、缓存和工作目录；若进程被系统强制终止，私有临时文件可能残留。沙箱不可用或版本不匹配时拒绝执行，不降级。系统沙箱拒绝子进程执行，网络只放行指定的回环端口；回环服务不在沙箱内，仍可读取提示词或自行转发。不要将提示词交给不可信的本机服务。
 
 ## `willdeep session` — 会话查询与停止
 

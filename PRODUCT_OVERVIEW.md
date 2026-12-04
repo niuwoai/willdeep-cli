@@ -1,8 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-05 | 当前版本：v0.178.0-rc3
+> 最后更新：2026-12-05 | 当前版本：v0.179.0-rc1
 
-0.178.0-rc3 的 `willdeep external <执行器>` 将本机是否找到可执行文件与是否支持调用分开报告：`executable_present` 是静态探测，`execution_supported` 是已开放的调用能力。查询不运行外部程序，不返回文件路径；Hermes、Cline、OpenCode 仍仅支持状态查询。
+0.179.0-rc1 在 Apple 芯片 Mac 上增加 [OpenCode 本机纯文本调用](docs/CLI_REFERENCE.md#willdeep-external--显式调用外部-cli)。显式指定回环模型端口和模型名称；不会读取项目文件、继承用户配置或连接外网。`willdeep external <执行器>` 同时把本机是否找到可执行文件与是否支持调用分开报告：`executable_present` 是静态探测，`execution_supported` 是已开放的调用能力。查询不运行外部程序，不返回文件路径；Hermes、Cline 仍仅支持状态查询。
 
 0.178.0-rc1 为 MuseTerm 增加公网专属控制空间。配对后自动进入独立对话，可从手机新建聊天、查看和绑定 MuseTerm 标签，不向终端写入输入。普通 WillDeep 会话和工具配置保持隔离。
 
