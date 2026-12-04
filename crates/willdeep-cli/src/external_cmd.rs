@@ -186,7 +186,10 @@ pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
         println!(
             "{}",
             serde_json::json!({
-                "executor": executor, "status": if supported.is_none() { "unsupported" } else if binary.is_none() { "unavailable" } else { "ready" },
+                "executor": executor,
+                "status": if supported.is_none() { "unsupported" } else if binary.is_none() { "unavailable" } else { "ready" },
+                "executable_present": binary.is_some(),
+                "execution_supported": supported.is_some(),
                 "detail": executor.limitation()
             })
         );

@@ -40,6 +40,41 @@ fn invoke(dir: &std::path::Path, executor: &str, timeout: &str) -> std::process:
 }
 
 #[test]
+fn unsupported_status_reports_presence_without_launching_or_enabling_the_binary() {
+    for name in ["hermes", "cline", "opencode"] {
+        let dir = fixture(name, "#!/bin/sh\nprintf started > launched\n");
+        let status = |path: &std::path::Path| {
+            let output = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+                .args(["external", name])
+                .current_dir(&dir)
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        let present = status(&dir);
+        assert_eq!(present["status"], "unsupported");
+        assert_eq!(present["executable_present"], true);
+        assert_eq!(present["execution_supported"], false);
+        assert!(!present.to_string().contains(dir.to_str().unwrap()));
+        let relative = status(std::path::Path::new("."));
+        assert_eq!(relative["status"], "unsupported");
+        assert_eq!(relative["executable_present"], false);
+        let output = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+            .args(["external", name, "--run"])
+            .current_dir(&dir)
+            .env("PATH", &dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!dir.join("launched").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn executes_with_fixed_flags_and_redacts_output() {
     let dir = fixture(
         "claude",
