@@ -321,6 +321,31 @@ fn daemon_upgrade_accepts_bounded_wait_and_force_handoff() {
 }
 
 #[test]
+fn daemon_restart_accepts_a_bounded_wait_without_a_force_option() {
+    for (flags, expected) in [
+        (&[][..], daemon::DEFAULT_HANDOFF_TIMEOUT_SECONDS),
+        (&["--timeout", "45"][..], 45),
+    ] {
+        let cli = Cli::try_parse_from(
+            ["willdeep", "daemon", "restart"]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        )
+        .unwrap();
+        assert!(
+            matches!(cli.command, Some(CliCommand::Daemon { action: daemon::DaemonAction::Restart { timeout } }) if timeout == expected)
+        );
+    }
+    for flags in [["--timeout", "0"], ["--timeout", "86401"]] {
+        assert!(
+            Cli::try_parse_from(["willdeep", "daemon", "restart"].into_iter().chain(flags))
+                .is_err()
+        );
+    }
+    assert!(Cli::try_parse_from(["willdeep", "daemon", "restart", "--force"]).is_err());
+}
+
+#[test]
 fn provider_leaf_commands_parse() {
     let add = Cli::try_parse_from([
         "willdeep",

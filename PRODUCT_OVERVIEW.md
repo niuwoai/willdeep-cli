@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-04 | 当前版本：v0.177.0-rc2
+> 最后更新：2026-12-05 | 当前版本：v0.178.0-rc1
+
+0.178.0-rc1 提供 `/daemon restart` 和 `willdeep daemon restart`，无需先停止进程即可安全重启同版本 Runtime。
 
 0.177.0-rc2 修复 [MuseTerm 同网后台聊天](docs/LAN_CHAT.md)：一台手机的慢连接不会阻塞其他设备或 Mac 撤销授权；新建被明确拒绝时可以结束对账，复连保留自动切换后的会话。
 

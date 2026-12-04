@@ -382,7 +382,7 @@ tmux set -g mouse on
 | `/routing` | 持久配置 Root、Worker、Deep 的 Provider、模型、上下文窗口和路由预算 |
 | `/mobile` | `show`（缺省）/ `hide` / `off`：打开 Runtime 托管的手机中继并出二维码，关终端不断，`off` 才关；详见 [手机中继](MOBILE.md) |
 | `/webapp` | `start`（缺省）/ `stop` / `status` / `127.0.0.1:PORT`，启停或查看本地 Web App |
-| `/daemon` | `status`（缺省）/ `start` / `stop` / `upgrade`，管理真正执行命令的 Runtime。TUI 检测到 Runtime 不可用时会自动尝试启动一次；`/version` 会显示连接诊断和恢复命令。`upgrade` 会排空在途工作再交接，耗时较长但不阻塞界面 |
+| `/daemon` | `status`（缺省）/ `start` / `stop` / `restart` / `upgrade`。`restart` 安全重启同版本 Runtime，`upgrade` 用当前客户端版本交接；两者先等在途任务收尾，不阻塞界面 |
 | `/version` | 查看 CLI 与 Runtime 版本；Runtime 不可用时显示探测错误、PID/地址（若有）及恢复建议 |
 | `/runtime <任务>` | 提交可分离的 Runtime 任务 |
 | `/local <任务>` | 仅本轮使用进程内 Harness |
@@ -413,7 +413,7 @@ TUI 只是前端，命令实际由 Runtime Daemon 执行。一个几天前启动
 工具按旧版策略执行 · 请运行 willdeep daemon upgrade
 ```
 
-在 TUI 里直接 `/daemon upgrade` 即可，无需另开终端。**正在等你审批或回答的任务不会拦住升级，但会随这次交接丢掉**：旧 Runtime 只等排队、执行中、取消中的任务收尾就退出；新 Runtime 启动时把等人的任务标成 `Interrupted`（「Runtime restarted while task was active」），那条待处理的审批按拒绝作废、提问按未回答作废。会话里已完成的部分都在，但那一轮不会自动续上，要在该会话里重新发话。所以升级前先把待审批处理掉；升级命令会先在对话里列出将被丢掉的任务。
+版本不一致时，可以用 `/daemon upgrade` 更新 Runtime；只想重启当前版本时，用 `/daemon restart`。待你审批或回答的任务会阻止或中止交接，不会被取消。用 `willdeep daemon pending` 查看待处理项，处理后再重试。若等待超时，旧 Runtime 会继续排空并退出，之后用 `/daemon start` 启动。
 
 **自动升级**：Runtime 比客户端**旧**、当前 TUI 没有在跑的轮次、且 Runtime 里**所有工作区**都没有未终结的任务（含等人审批、等人回答的）时，TUI 会自动升级一次，并在对话里写一行结果。有任务在进行或等你处理时不动它，说明原因、保留上面的警告；Runtime 比客户端**新**时只警告、绝不降级；每个 TUI 进程只尝试一次。`/daemon upgrade` 的最终结果现在也写进对话，而不只是一闪而过的状态行。
 
