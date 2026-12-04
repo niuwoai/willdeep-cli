@@ -2,7 +2,7 @@
 
 > 状态：实施中  
 > 协议版本：1.0  
-> 当前实现版本：v0.178.0-rc3
+> 当前实现版本：v0.179.0-rc1
 >
 > 最后更新：2026-12-05
 
@@ -10,7 +10,7 @@
 
 - `turn.queue.list`：参数 `session_id`，返回未认领的用户消息，含稳定的 `id`、`session_id`、完整 `text`、`text_preview`、`image_count`、`text_attachment_count`、`can_edit`、`delivery_uncertain`。内部团队控制、会话唤醒和目标恢复消息不对手机暴露。
 - `turn.queue.update`：参数 `session_id`、`action`。`edit` 需要 `message_id`、新 `text`、快照 `expected_text`，原位保留附件、来源、顺序和宿主上下文；`remove` / `send_now` 需要 `message_id`；`clear` 只清除该会话未认领的用户消息。
-- 自 v0.178.0-rc3 起，`send_now` 解除目标项的暂缓并排到该会话所有未认领轮次之前。空闲时可立即认领，活动轮继续执行，目标项优先进入下一次串行认领。根会话中的纯文本优先项还会在当前轮下一次模型请求前送达：Runtime 先把队列项标为提交中，经 Agent 检查点以带队列 ID 的用户消息写入 Core，保存成功后才出队；检查点失败或重启对账不确定时保留队列项并返回 `delivery_uncertain: true`，客户端应提示检查后再发送。人工等待仍遵循独立任务的依赖检查，原审批或问题由用户继续处理。响应确认队列操作，模型处理状态以轮次事件为准。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。队列更新与调度认领共享锁，写入失败保留内存原状，过期和跨会话操作被拒绝。
+- 自 v0.179.0-rc1 起，`send_now` 解除目标项的暂缓并排到该会话所有未认领轮次之前。空闲时可立即认领，活动轮继续执行，目标项优先进入下一次串行认领。根会话中的纯文本优先项还会在当前轮下一次模型请求前送达：Runtime 先把队列项标为提交中，经 Agent 检查点以带队列 ID 的用户消息写入 Core，保存成功后才出队；检查点失败或重启对账不确定时保留队列项并返回 `delivery_uncertain: true`，客户端应提示检查后再发送。人工等待仍遵循独立任务的依赖检查，原审批或问题由用户继续处理。响应确认队列操作，模型处理状态以轮次事件为准。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。队列更新与调度认领共享锁，写入失败保留内存原状，过期和跨会话操作被拒绝。
 - 修改操作继续经过幂等和 Drain 闸门，手机网关的 Runtime 字面量白名单新增上述两个操作。
 
 ## 1. 目标
@@ -44,7 +44,7 @@ X-WillDeep-Request-Id: <optional UUID>
 
 私有生命周期端点 `POST /v1/internal/drain` 自 rc54 起仅供 `willdeep daemon upgrade` 使用。它将健康状态切换为 `draining`，原子阻止新的工作生产请求，同时允许停止、审批、回答和只读观察继续；活跃任务归零后旧进程自行退出。替换进程使用新的本地 Token/传输身份接管，长时间观察客户端只有确认身份已更替后才能重连并沿原事件游标续传。rc54 客户端仅为 rc53 保留一次 `POST /v1/drain` 兼容桥；更早且不支持安全 Drain 的 Runtime 必须保持任务原样并要求首次手动迁移，不能悄悄退化为会取消任务的 Shutdown。普通 `POST /v1/internal/shutdown` 仍会取消活跃任务，不能用于版本交接。等待审批或回答的任务会阻止或中止 drain，旧 Runtime 保持可用。升级命令尽可能报告对应任务和会话 ID；可用 `willdeep daemon pending` 按任务 ID 找到待处理项。
 
-### 当前会话维护提议（0.178.0-rc1）
+### 当前会话维护提议（0.179.0-rc1）
 
 - `session.maintenance.propose` 绑定 `session_id`、`source_turn_id` 和 `action`（`compress` 或 `archive`），只接受当前运行中的 TUI 主会话轮次；不会执行维护。模型工具仅提供动作，身份及幂等键由宿主填写。
 - `session.maintenance.list` 按 `session_id` 返回待确认和结果不确定的提议。操作员用 `session.maintenance.confirm` 或 `session.maintenance.dismiss`，参数为 `session_id` 与精确的 `proposal_id`。
