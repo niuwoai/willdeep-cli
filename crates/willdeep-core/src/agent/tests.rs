@@ -1312,6 +1312,115 @@ async fn goal_envelope_activates_continuation_in_the_core_runtime() {
 }
 
 #[tokio::test]
+async fn model_spawn_defaults_to_background_and_returns_before_worker_finishes() {
+    struct GatedWorker {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Semaphore,
+    }
+
+    #[async_trait]
+    impl Provider for GatedWorker {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+        ) -> Result<Completion, ProviderError> {
+            self.entered.notify_one();
+            self.release.acquire().await.unwrap().forget();
+            Ok(Completion {
+                content: "verified fixture worker result".to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                ..Completion::default()
+            })
+        }
+    }
+
+    let root =
+        std::env::temp_dir().join(format!("willdeep-default-spawn-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let provider = Arc::new(GatedWorker {
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let background = Arc::new(BackgroundTaskRegistry::default());
+    let mut completion = background.subscribe();
+    let sink = Arc::new(RecordingSink::default());
+    let catalog = SubagentCatalog::new(
+        &root,
+        crate::subagent::builtin_profiles(provider.clone()),
+        background.clone(),
+    )
+    .with_event_sink(sink.clone());
+    let agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(&root, ApprovalMode::Strict).unwrap(),
+        AgentConfig {
+            max_turns: 2,
+            system_prompt: "system".to_owned(),
+            context_window: 128_000,
+            token_budget: None,
+        },
+    )
+    .with_subagents(Arc::new(catalog));
+    let call = ToolCall {
+        id: "default-worker".to_owned(),
+        name: "spawn_agent".to_owned(),
+        arguments: serde_json::json!({"profile":"scout","prompt":"Inspect the fixture"})
+            .to_string(),
+    };
+    let timeout = std::time::Duration::from_secs(5);
+    let receipt = tokio::time::timeout(timeout, agent.execute_tool(&call))
+        .await
+        .expect("the spawn call must return before the worker is released")
+        .unwrap();
+    assert!(receipt.contains("background_task="), "{receipt}");
+    tokio::time::timeout(timeout, provider.entered.notified())
+        .await
+        .expect("worker started in the background");
+    {
+        let events = sink.events.lock().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SubagentStarted {
+                background: true,
+                ..
+            }
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SubagentTurnStarted { turn: 1, .. }))
+        );
+    }
+    assert!(background.has_pending_tasks());
+    assert!(background.drain_pending().is_empty());
+    provider.release.add_permits(1);
+    tokio::time::timeout(timeout, completion.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let reports = background.drain_pending();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].notice.contains("verified fixture worker result"));
+    assert!(background.drain_pending().is_empty());
+
+    provider.release.add_permits(1);
+    let blocking = ToolCall {
+        id: "explicit-foreground".to_owned(),
+        arguments: serde_json::json!({"profile":"scout","prompt":"Inspect again","run_in_background":false}).to_string(),
+        ..call
+    };
+    let report = tokio::time::timeout(timeout, agent.execute_tool(&blocking))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(report.contains("verified fixture worker result"));
+    assert!(!report.contains("background_task="));
+    assert!(background.drain_pending().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn deep_spawn_is_refused_before_provider_work_without_a_ticket() {
     let provider = RecordingProvider::new(&["unused"]);
     let root = std::env::temp_dir().join(format!("willdeep-deep-gate-{}", uuid::Uuid::new_v4()));

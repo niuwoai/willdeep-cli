@@ -973,17 +973,26 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
             // 同一行整行换成「上下文已压缩」；正文或工具一开始就撤掉。
             app.note_compression_completed();
         }
-        Some("subagent_started") => {
+        Some("subagent_queued" | "subagent_started") => {
             let id = short_event_agent(&value);
             let profile = value
                 .get("profile")
                 .and_then(|value| value.as_str())
                 .unwrap_or("agent");
-            app.record_progress(format!(
-                "Runtime · {} {id} · {profile}",
+            let status = if output_type == Some("subagent_queued") {
+                app.language
+                    .text("子 Agent 已排队", "subagent queued", "サブエージェント待機")
+            } else if value.get("background").and_then(|item| item.as_bool()) == Some(true) {
+                app.language.text(
+                    "子 Agent 后台运行",
+                    "subagent running in background",
+                    "サブエージェントがバックグラウンドで実行中",
+                )
+            } else {
                 app.language
                     .text("子 Agent 启动", "subagent started", "サブエージェント開始")
-            ));
+            };
+            app.record_worker_progress(format!("{status} {id} · {profile}"));
         }
         Some("subagent_turn_started") => {
             let id = short_event_agent(&value);
@@ -991,8 +1000,8 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                 .get("turn")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0);
-            app.record_progress(format!(
-                "Runtime · {} {id} · {} {turn}",
+            app.record_worker_progress(format!(
+                "{} {id} · {} {turn}",
                 app.language
                     .text("子 Agent", "subagent", "サブエージェント"),
                 app.language.text("轮次", "turn", "ターン")
@@ -1002,8 +1011,8 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
             let id = short_event_agent(&value);
             if let Some(name) = value.get("name").and_then(|value| value.as_str()) {
                 app.tools.requested(name);
-                app.record_progress(format!(
-                    "Runtime · {id} · {} {name}",
+                app.record_worker_progress(format!(
+                    "{id} · {} {name}",
                     app.language.text("正在使用", "using", "使用中")
                 ));
             }
@@ -1054,8 +1063,8 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
                 app.tools.completed(name, is_error);
-                app.record_progress(format!(
-                    "Runtime · {id} · {} {name}",
+                app.record_worker_progress(format!(
+                    "{id} · {} {name}",
                     if is_error {
                         app.language.text("失败", "failed", "失敗")
                     } else {
@@ -1070,8 +1079,8 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                 .get("status")
                 .and_then(|value| value.as_str())
                 .unwrap_or("unknown");
-            app.record_progress(format!(
-                "Runtime · {} {id} · {status}",
+            app.record_worker_progress(format!(
+                "{} {id} · {status}",
                 app.language
                     .text("子 Agent 结束", "subagent finished", "サブエージェント完了")
             ));

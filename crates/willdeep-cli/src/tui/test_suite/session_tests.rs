@@ -877,39 +877,56 @@ fn runtime_events_render_child_agent_activity() {
     let mut app = App::new(Vec::new(), Language::En);
     let task = "12345678-0000-0000-0000-000000000000";
     let child = "87654321-0000-0000-0000-000000000000";
+    let session_id = session.id;
     let event = |sequence, payload: serde_json::Value| crate::daemon::RemoteRuntimeEvent {
         timestamp: 0,
         sequence,
         kind: "task.output".to_owned(),
         message: format!("task_id={task} {payload}"),
         visible: true,
-        session_id: Some(session.id),
+        session_id: Some(session_id),
     };
+    runtime_ui::apply_runtime_events(
+        &mut app,
+        vec![event(
+            1,
+            serde_json::json!({"type":"subagent_queued","id":child,"profile":"scout"}),
+        )],
+        &mut session,
+        &store,
+    )
+    .unwrap();
+    app.waiting_background = true;
+    assert!(
+        app.essential_turn_status()
+            .unwrap()
+            .contains("subagent queued 87654321 · scout")
+    );
     runtime_ui::apply_runtime_events(
         &mut app,
         vec![
             event(
-                1,
-                serde_json::json!({"type":"subagent_started","id":child,"profile":"scout"}),
-            ),
-            event(
                 2,
-                serde_json::json!({"type":"subagent_turn_started","id":child,"turn":1}),
+                serde_json::json!({"type":"subagent_started","id":child,"profile":"scout","background":true}),
             ),
             event(
                 3,
-                serde_json::json!({"type":"subagent_tool_requested","id":child,"name":"read_file"}),
+                serde_json::json!({"type":"subagent_turn_started","id":child,"turn":1}),
             ),
             event(
                 4,
-                serde_json::json!({"type":"subagent_tool_completed","id":child,"name":"read_file","is_error":false}),
+                serde_json::json!({"type":"subagent_tool_requested","id":child,"name":"read_file"}),
             ),
             event(
                 5,
-                serde_json::json!({"type":"subagent_retry_wait","id":child,"attempt":2,"delay_ms":1500}),
+                serde_json::json!({"type":"subagent_tool_completed","id":child,"name":"read_file","is_error":false}),
             ),
             event(
                 6,
+                serde_json::json!({"type":"subagent_retry_wait","id":child,"attempt":2,"delay_ms":1500}),
+            ),
+            event(
+                7,
                 serde_json::json!({"type":"subagent_completed","id":child,"status":"completed"}),
             ),
         ],
@@ -917,7 +934,12 @@ fn runtime_events_render_child_agent_activity() {
         &store,
     )
     .unwrap();
-    assert_eq!(app.runtime_event_cursor, 6);
+    assert_eq!(app.runtime_event_cursor, 7);
+    assert!(
+        app.essential_turn_status()
+            .unwrap()
+            .contains("subagent finished 87654321 · completed")
+    );
     assert!(
         app.progress_log
             .iter()

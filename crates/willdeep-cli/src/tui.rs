@@ -485,6 +485,7 @@ struct App {
     context_window: u64,
     context_tokens: u64,
     activity_line: String,
+    worker_progress: Option<String>,
     background_tasks: Vec<BackgroundTaskSnapshot>,
     workspace_attention: Vec<AttentionItem>,
     runtime_attention: Vec<AttentionItem>,

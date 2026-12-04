@@ -191,7 +191,11 @@ impl App {
         } else if self.compression_in_progress() {
             TurnPhase::Compressing.label(self.language)
         } else if self.waiting_background {
-            TurnPhase::Background.label(self.language)
+            let label = TurnPhase::Background.label(self.language);
+            match &self.worker_progress {
+                Some(progress) => format!("{label} · {progress}"),
+                None => label,
+            }
         } else {
             self.turn_phase.label(self.language)
         };
