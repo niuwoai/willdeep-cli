@@ -1,0 +1,32 @@
+// Copy into cmd/museterm-relay-fixture/main.go of an isolated cdnproxy checkout.
+// This test mounts only cdnproxy's actual broadcast handler, on IPv4 loopback.
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"time"
+
+	"cdnproxy/internal/broadcast"
+	"cdnproxy/internal/config"
+)
+
+func main() {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+	mux := http.NewServeMux()
+	broadcast.NewServer(config.Config{
+		BroadcastEnabled:         true,
+		BroadcastAllowPairTokens: true,
+		MaxWebSocketConns:        16,
+		TunnelIdleTimeoutSec:    30,
+	}).RegisterRoutes(mux)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+	fmt.Printf("ready %s\n", listener.Addr())
+	log.Fatal(server.Serve(listener))
+}

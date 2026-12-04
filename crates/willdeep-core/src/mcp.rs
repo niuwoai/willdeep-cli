@@ -16,6 +16,7 @@
 
 mod http;
 pub mod oauth;
+mod scoped;
 mod status;
 mod stdio;
 #[cfg(test)]
@@ -33,6 +34,7 @@ use tokio::sync::Mutex;
 
 use crate::types::ToolDefinition;
 
+pub use scoped::ScopedStdioTools;
 pub use stdio::HOST_REQUEST_MAX_SECONDS;
 
 /// 我们向服务端声明的协议版本。服务端可以回一个更旧的；HTTP 传输之后的请求按它

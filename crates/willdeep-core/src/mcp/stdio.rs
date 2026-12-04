@@ -89,9 +89,33 @@ impl StdioConnection {
         command
             .args(&config.args)
             .envs(&config.env)
+            .stderr(Stdio::inherit());
+        Self::spawn_command(server, command, handler)
+    }
+
+    pub(super) fn spawn_scoped(
+        server: &str,
+        executable: &std::path::Path,
+        directory: &std::path::Path,
+        environment: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, McpError> {
+        let mut command = Command::new(executable);
+        command
+            .current_dir(directory)
+            .env_clear()
+            .envs(environment)
+            .stderr(Stdio::null());
+        Self::spawn_command(server, command, None)
+    }
+
+    fn spawn_command(
+        server: &str,
+        mut command: Command,
+        handler: Option<Arc<dyn HostRequestHandler>>,
+    ) -> Result<Self, McpError> {
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
             .kill_on_drop(true);
         let mut child = command.spawn().map_err(|error| {
             McpError::from(error).during_startup(

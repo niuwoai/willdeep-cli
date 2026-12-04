@@ -2,6 +2,7 @@
 """Loopback wire fixture: isolated Daemon, fake provider, no terminal clients."""
 
 import base64
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -202,6 +203,18 @@ def run(tmp: Path, steps: list[str]) -> None:
         assert admin("workspaces")["workspaces"] == [{"id":wid,"name":"Fixture"}]
         sid = admin("create", workspace_id=wid)["session_id"]
         assert admin("sessions")["sessions"][0]["id"] == sid
+        before_issue = int(time.time())
+        old_pairing = admin("pair")
+        after_issue = int(time.time())
+        expiry = int(datetime.fromisoformat(old_pairing["expires_at"].replace("Z", "+00:00")).timestamp())
+        assert before_issue + 300 <= expiry <= after_issue + 300
+        old_der = base64.b64decode(old_pairing["certificate_der"])
+        old_context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(old_der))
+        admin("pair")
+        assert https(origin, old_context, "/mobile/pair/claim", {
+            "pairing_token": old_pairing["pairing_token"], "device_name": "Replaced code",
+        })[0] == 401
+        passed("five-minute deadline and old code rejected after explicit refresh")
         device, bearer, context = pair("First")
         other, other_bearer, other_context = pair("Second")
         phone = connect(bearer, context)
