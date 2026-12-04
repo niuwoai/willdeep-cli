@@ -1041,8 +1041,10 @@ impl ToolRegistry {
         tools.extend(agent_control::definitions());
         tools.extend(self.host_definitions());
         tools.extend(self.group_conversation_definitions());
-        if self.session_collaboration.is_some() {
-            tools.extend(peer_sessions::definitions());
+        if let Some(client) = &self.session_collaboration {
+            if client.allows_peer_operations() {
+                tools.extend(peer_sessions::definitions());
+            }
             tools.extend(child_sessions::definitions());
         }
         if !self.mcp.is_empty() {

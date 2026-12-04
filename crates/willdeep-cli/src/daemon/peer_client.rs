@@ -77,16 +77,23 @@ pub(crate) struct PeerSessionClient {
     pub home: PathBuf,
     pub session_id: uuid::Uuid,
     pub turn_id: Option<uuid::Uuid>,
+    pub delegation_only: bool,
 }
 
 #[async_trait]
 impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
+    fn allows_peer_operations(&self) -> bool {
+        !self.delegation_only
+    }
     fn pending(
         &self,
     ) -> std::result::Result<
         Vec<willdeep_core::peer_sessions::PeerMessage>,
         willdeep_core::tools::ToolError,
     > {
+        if self.delegation_only {
+            return Ok(Vec::new());
+        }
         let session = willdeep_core::SessionStore::new(&self.home)
             .load(self.session_id)
             .map_err(|error| willdeep_core::tools::ToolError::Network(error.to_string()))?;
@@ -191,6 +198,11 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
         name: &str,
         arguments: serde_json::Value,
     ) -> std::result::Result<String, willdeep_core::tools::ToolError> {
+        if self.delegation_only {
+            return Err(willdeep_core::tools::ToolError::UnknownTool(
+                name.to_owned(),
+            ));
+        }
         if name == "rename_instance" {
             let args: RenameInstanceArgs = serde_json::from_value(arguments).map_err(|source| {
                 willdeep_core::tools::ToolError::InvalidArguments {
@@ -343,6 +355,7 @@ mod tests {
             home: home.clone(),
             session_id: uuid::Uuid::new_v4(),
             turn_id: None,
+            delegation_only: false,
         };
         let response = client
             .execute("rename_instance", serde_json::json!({"name": "滚小滚"}))

@@ -977,6 +977,8 @@ export function App() {
   const childParentId = selectedSession?.parent_session_id ?? (sessionRelation?.id === sessionId ? sessionRelation.parent : null);
   const childReadOnly = selectedSession?.delegation_read_only ?? (sessionRelation?.id === sessionId && sessionRelation.readOnly);
   const childDetached = selectedSession?.delegation_detached ?? (sessionRelation?.id === sessionId && sessionRelation.detached);
+  const listedParent = childParentId ? sessions.find((item) => item.id === childParentId) : null;
+  const canDisplayOutgoingChildren = !childParentId || (!childDetached && listedParent != null && !listedParent.parent_session_id);
   const hasComposerDraft = Boolean(prompt.trim() || attachments.length || draftReferences.length);
   const ghostSuggestion = inputSuggestion.suggestion && inputSuggestion.suggestion.sessionId === sessionId && !hasComposerDraft && !busy ? inputSuggestion.suggestion.text : null;
   const enqueueButton = enqueueButtonState({ hasDraft: hasComposerDraft, hasSession: Boolean(sessionId) });
@@ -1643,7 +1645,7 @@ export function App() {
 
   function sessionRow(item: Session, depth: number) {
     const selected = sessionId === item.id;
-    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
+    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${depth === 2 ? " grandchild" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
       onContextMenu={(event) => {
         // 没有插件贡献这个位置时不劫持右键——浏览器自带的菜单仍然该能用。
         if (!sessionContextEntries.length) return;
@@ -2510,7 +2512,7 @@ export function App() {
         </VStack>
         <RuntimeHumanGates gates={visibleHumanGates} messages={t} language={language} onApproval={resolveRuntimeApproval} onAnswer={answerRuntimeQuestion} />
         <IndependentTasks sessionId={sessionId || null} language={language} />
-        {sessionId && !childParentId && !childReadOnly && <ChildSessions key={`children-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} onContinueHere={(proposal: ChildProposal) => {
+        {sessionId && canDisplayOutgoingChildren && !childReadOnly && <ChildSessions key={`children-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} onContinueHere={(proposal: ChildProposal) => {
           if (sessionIdRef.current !== proposal.params.parent_session_id) return;
           const text = childProposalText(language).continuePrompt.replace("{title}", proposal.params.title).replace("{prompt}", proposal.params.prompt);
           setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));

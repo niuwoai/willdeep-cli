@@ -116,8 +116,11 @@ impl RuntimeSessionStore {
         session: uuid::Uuid,
         turn: uuid::Uuid,
     ) -> Result<bool> {
+        let nested_source = self
+            .get(session)?
+            .is_some_and(|item| item.parent_session_id.is_some());
         let turns = self.turns_lock()?;
-        confirmation_for_turn(&turns, session, turn)
+        Ok(confirmation_for_turn(&turns, session, turn)? || nested_source)
     }
 
     /// Called only under the child control lock. Fresh starts an empty Core;

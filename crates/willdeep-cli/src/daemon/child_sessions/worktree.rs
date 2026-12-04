@@ -128,9 +128,14 @@ fn user_owned_link(
     anyhow::ensure!(
         child != parent
             && target.parent_session_id == Some(parent)
-            && source.as_ref().is_none_or(
-                |source| source.parent_session_id.is_none() && !source.delegation_read_only
-            )
+            && source.as_ref().is_none_or(|source| {
+                !source.delegation_read_only
+                    && (source.parent_session_id.is_none()
+                        || (read_only
+                            && ledger
+                                .lineage(source.id)
+                                .is_ok_and(|lineage| lineage.depth == 1)))
+            })
             && target.delegation_read_only == read_only
             && target.workspace == workspace
             && Path::new(&link.workspace) == workspace,
@@ -561,6 +566,92 @@ mod tests {
             .trim()
             .to_owned();
         (root.join("home"), repo, head)
+    }
+
+    #[tokio::test]
+    async fn worktree_child_can_propose_one_read_only_generation_and_no_more() {
+        use willdeep_runtime_protocol::ApiRequest;
+        let (home, repo, _) = repository();
+        let home = home.canonicalize().unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let sessions = crate::daemon::tests::test_runtime_session_store(&home);
+        let root = sessions
+            .create(session_store::CreateRuntimeSession {
+                id: None,
+                workspace: repo,
+                profile: None,
+                model: None,
+                config: None,
+                title: None,
+            })
+            .unwrap()
+            .id;
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let state = crate::daemon::tests::test_server_state_with_scheduler(&home, sessions, sender);
+        let start = |parent, mode| {
+            ApiRequest::new(
+                "session.child.start",
+                serde_json::json!({
+                    "parent_session_id": parent, "title": "Inspect", "prompt": "Read evidence", "workspace_mode": mode,
+                }),
+            )
+        };
+        let first: ChildSessionTask =
+            serde_json::from_value(dispatch_for_test(&state, &start(root, "worktree")).unwrap())
+                .unwrap();
+        let direct = first.child_session_id;
+        assert!(
+            dispatch_for_test(&state, &start(direct, "shared_read_only")).is_err(),
+            "an unprepared worktree cannot authorize a descendant"
+        );
+        let mut claimed = state.sessions.claim_next(direct).unwrap().unwrap();
+        ensure_for_claim(&state, &mut claimed.request)
+            .await
+            .unwrap();
+        let task_id = Uuid::new_v4();
+        assert!(
+            state
+                .sessions
+                .bind_task(claimed.metadata.id, task_id)
+                .unwrap()
+        );
+        assert!(dispatch_for_test(&state, &start(direct, "worktree")).is_err());
+        let mut proposed = start(direct, "shared_read_only");
+        proposed.params["created_from_turn_id"] = serde_json::json!(claimed.metadata.id);
+        let proposal = dispatch_for_test(&state, &proposed).unwrap();
+        assert_eq!(proposal["status"], "awaiting_user_start");
+        let confirm = ApiRequest::new(
+            "session.child.proposal.start",
+            serde_json::json!({"parent_session_id": direct, "proposal_id": proposal["proposal_id"]}),
+        );
+        let leaf: ChildSessionTask =
+            serde_json::from_value(dispatch_for_test(&state, &confirm).unwrap()).unwrap();
+        assert_eq!(leaf.parent_session_id, direct);
+        let leaf_session = state.sessions.get(leaf.child_session_id).unwrap().unwrap();
+        assert_eq!(leaf_session.workspace, claimed.request.workspace);
+        assert!(leaf_session.delegation_read_only);
+        assert!(
+            dispatch_for_test(&state, &start(leaf.child_session_id, "shared_read_only")).is_err()
+        );
+        let leaf_claim = state
+            .sessions
+            .claim_next(leaf.child_session_id)
+            .unwrap()
+            .unwrap();
+        let lineage = persisted_lineage(&home, leaf.child_session_id, direct).unwrap();
+        assert_eq!(
+            (lineage.depth, lineage.root, lineage.may_delegate),
+            (2, root, false)
+        );
+        state
+            .sessions
+            .children
+            .transaction(|ledger| {
+                assert_eq!(ledger.slots.get(&leaf_claim.metadata.id), Some(&root));
+                Ok(())
+            })
+            .unwrap();
+        std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
     }
 
     fn spec(repo: &Path, root: &Path, base: ChildSessionWorktreeBase) -> ChildSessionWorktree {

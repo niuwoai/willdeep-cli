@@ -291,7 +291,8 @@ fn oldest_claimable_child(
         .values()
         .filter_map(|turn| {
             let session = sessions.get(&turn.metadata.session_id)?;
-            let parent = session.parent_session_id?;
+            let direct_parent = session.parent_session_id?;
+            let parent = ledger.lineage(direct_parent).ok()?.root;
             let reserved = ledger.slots.get(&turn.metadata.id) == Some(&parent);
             let has_capacity = ledger.slots.len() < CHILD_SESSION_RUNNING_LIMIT
                 && ledger.slots.values().filter(|id| **id == parent).count()

@@ -127,12 +127,13 @@ pub(super) fn create(
         );
         return Ok(reply(ledger, existing));
     }
-    parent(
+    let source = parent(
         &state.sessions,
         ledger,
         params.parent_session_id,
         params.created_from_turn_id,
     )?;
+    ensure_child_workspace_mode(&source, params.workspace_mode)?;
     anyhow::ensure!(
         ledger
             .proposals
