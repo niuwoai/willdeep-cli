@@ -29,7 +29,8 @@
 - `session.select` 只接受已授权会话，各连接独立选择。恢复连接时保留该设备当前那一条会话，历史与状态来自 Daemon 权威投影。
 - `message.send` 必须带稳定的 UUID 请求 ID 和明确的会话 ID，payload 只有 `{text}`。正文原样提交，只依据宿主既有的目标约定执行；附件、配置、审批和队列编辑都不接受。
 - 宿主受理后在 `ack` 里回 `status:"accepted"`、`request_id`、`turn_id` 与 `turn_status`。WebSocket 发送成功不代表受理。结果未知或断线后，手机只查询 `request.status {request_id, operation?}`：`accepted` 表示已受理（可带会话、Turn 和状态），`unknown` 表示无法确认，`rejected` 表示拒绝。不会用同一或新的 ID 自动重送，也不会自动再次新建。
-- `session.create` 没有会话 ID，也不接受 payload。网关按设备、工作区与请求 UUID 派生固定的托管会话 ID，交由 Runtime 的 `session.create_registered` 执行。ACK 丢失时重连后用 `request.status {request_id, operation:"session.create"}` 对账，返回已提交的会话重新选择；不重复创建。新会话默认只读，发送需另行授权；Mac 收回新建权后，新请求与迟到的请求都会被拒绝。
+- `session.create` 没有会话 ID，也不接受 payload。网关按设备与请求 UUID 派生固定的托管会话 ID，交由 Runtime 的 `session.create_registered` 在获准工作区执行。ACK 丢失时重连后用 `request.status {request_id, operation:"session.create"}` 对账，返回已提交的会话重新选择；不重复创建。新会话默认只读，发送需另行授权；Mac 收回新建权后，未完成对账的旧请求也不会因为重新授权而恢复分享。
+- 明确拒绝或已撤销分享的请求会释放新建名额，但同一配对内仍保留该请求 ID，防止重放。单台设备最多保留 64 条活跃新建记录、4,096 个已受理请求 ID（含历史记录）；达到限额时快照的 `can_create` 为 `false`，配对历史上限需重新配对才能重置。
 - 不支持的手机命令（含审批、停止、配置、附件、队列）返回 `unsupported_command`。审批与提问留在 Mac 原界面。
 
 ## 安全边界

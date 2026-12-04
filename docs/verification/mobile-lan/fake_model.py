@@ -5,10 +5,13 @@ Serves SSE streaming and non-streaming responses. Echoes a fixed assistant reply
 test can assert on a deterministic message. No network beyond localhost; no credentials.
 """
 import json
+import logging
 import sys
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPLY = "pong-from-fake-model"
+LOGGER = logging.getLogger(__name__)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -17,13 +20,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # silence
         pass
 
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length) if length else b"{}"
+    def do_POST(self) -> None:
         try:
-            body = json.loads(raw or b"{}")
-        except Exception:
-            body = {}
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0:
+                raise ValueError("negative content length")
+            raw = self.rfile.read(length) if length else b"{}"
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise ValueError("expected a JSON object")
+        except ValueError:
+            LOGGER.warning("Rejected malformed fake-model request")
+            self.send_error(HTTPStatus.BAD_REQUEST, "Invalid request body")
+            return
         if not self.path.endswith("/chat/completions"):
             self.send_response(404)
             self.send_header("Content-Length", "0")

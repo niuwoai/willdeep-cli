@@ -3,7 +3,7 @@
 
 mod chat;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
@@ -41,6 +41,9 @@ const MAX_CONNECTIONS: usize = 16;
 const MAX_PHONE_FRAME: usize = 96 * 1024;
 const MAX_GRANTS: usize = 32;
 const MAX_CREATES: usize = 64;
+// Keep exact tombstones for the life of the pairing: evicting one would let
+// a retry of that opaque UUID enter Runtime again.
+const MAX_CREATE_HISTORY: usize = 4_096;
 const CREATE_REGISTERED: &str = "session.create_registered";
 
 #[derive(Clone, Copy, Default)]
@@ -65,7 +68,11 @@ impl Grant {
 enum CreateState {
     Pending { workspace: Uuid },
     Accepted,
-    Removed,
+}
+
+struct DeviceView {
+    grants: BTreeMap<Uuid, Grant>,
+    create_workspace: Option<Uuid>,
 }
 
 struct Device {
@@ -75,12 +82,75 @@ struct Device {
     grants: BTreeMap<Uuid, Grant>,
     create_workspace: Option<Uuid>,
     creates: BTreeMap<Uuid, CreateState>,
+    retired_creates: BTreeSet<Uuid>,
     last_selected: Option<Uuid>,
+    changes: watch::Sender<u64>,
 }
 
 impl Device {
+    fn new(name: String, token_hash: [u8; 32], expires: Instant) -> Self {
+        Self {
+            name,
+            token_hash,
+            expires,
+            grants: BTreeMap::new(),
+            create_workspace: None,
+            creates: BTreeMap::new(),
+            retired_creates: BTreeSet::new(),
+            last_selected: None,
+            changes: watch::channel(0).0,
+        }
+    }
+
     fn active(&self) -> bool {
         self.expires > Instant::now()
+    }
+
+    fn revision(&self) -> u64 {
+        *self.changes.borrow()
+    }
+
+    fn invalidate(&self) {
+        self.changes
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    fn can_start_create(&self) -> bool {
+        self.grants.len() < MAX_GRANTS
+            && self.creates.len() < MAX_CREATES
+            && self.creates.len() + self.retired_creates.len() < MAX_CREATE_HISTORY
+    }
+
+    fn view(&self) -> DeviceView {
+        DeviceView {
+            grants: self.grants.clone(),
+            create_workspace: self.create_workspace.filter(|_| self.can_start_create()),
+        }
+    }
+
+    fn retire_creates(&mut self, mut matches: impl FnMut(Uuid, CreateState) -> bool) {
+        self.creates.retain(|id, state| {
+            if matches(*id, *state) {
+                self.retired_creates.insert(*id);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn set_create_workspace(&mut self, workspace: Option<Uuid>) {
+        if self.create_workspace != workspace {
+            self.retire_creates(|_, state| matches!(state, CreateState::Pending { .. }));
+            self.create_workspace = workspace;
+        }
+    }
+
+    fn remember_snapshot_selection(&mut self, previous: Option<Uuid>, next: Option<Uuid>) {
+        // Don't overwrite a newer explicit selection on a different connection.
+        if self.last_selected.is_none() || self.last_selected == previous {
+            self.last_selected = next;
+        }
     }
 }
 
@@ -101,11 +171,29 @@ struct Gateway {
     base_url: String,
     certificate_der: String,
     registry: Mutex<Registry>,
-    changes: watch::Sender<()>,
     sockets: Arc<Semaphore>,
+    snapshot_projections: Arc<Semaphore>,
 }
 
 impl Gateway {
+    // This is the admission point for phone commands. Only synchronous state
+    // transitions belong in the closure; never wait on Runtime, disk or a peer.
+    async fn with_device<T>(&self, id: Uuid, f: impl FnOnce(&mut Device) -> T) -> Option<T> {
+        let mut registry = self.registry.lock().await;
+        registry.devices.get_mut(&id).filter(|d| d.active()).map(f)
+    }
+
+    async fn authorized<T>(
+        &self,
+        id: Uuid,
+        revision: u64,
+        f: impl FnOnce(&mut Device) -> T,
+    ) -> Option<T> {
+        self.with_device(id, |d| (d.revision() == revision).then(|| f(d)))
+            .await
+            .flatten()
+    }
+
     // Reopen the configured private transport, but do not transfer grants to a
     // replacement Daemon automatically, even if the home directory is unchanged.
     async fn client(&self) -> Result<RuntimeClient> {
@@ -180,21 +268,16 @@ async fn claim(State(gateway): State<Arc<Gateway>>, Json(claim): Json<Claim>) ->
     registry.pairing = None;
     registry.devices.insert(
         id,
-        Device {
-            name: if name.is_empty() {
+        Device::new(
+            if name.is_empty() {
                 "Android".into()
             } else {
                 name
             },
-            token_hash: hash(&device_token),
-            expires: Instant::now() + DEVICE_TTL,
-            grants: BTreeMap::new(),
-            create_workspace: None,
-            creates: BTreeMap::new(),
-            last_selected: None,
-        },
+            hash(&device_token),
+            Instant::now() + DEVICE_TTL,
+        ),
     );
-    gateway.changes.send_replace(());
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(
@@ -243,17 +326,30 @@ async fn websocket(
         })
 }
 
+async fn close_revoked(socket: &mut WebSocket) {
+    let close = Message::Close(Some(axum::extract::ws::CloseFrame {
+        code: 1008,
+        reason: "device revoked".into(),
+    }));
+    let _ = timeout(IO_DEADLINE, socket.send(close)).await;
+}
+
 async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
-    let mut changes = gateway.changes.subscribe();
+    let Some((mut changes, expires, mut selected)) = gateway
+        .with_device(id, |d| (d.changes.subscribe(), d.expires, d.last_selected))
+        .await
+    else {
+        close_revoked(&mut socket).await;
+        return;
+    };
     let mut refresh = time::interval(SNAPSHOT_INTERVAL);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut selected = None;
-    let mut restored_selection = false;
     let mut last_snapshot = None;
     loop {
         let request = tokio::select! {
+            _ = time::sleep_until(expires.into()) => break,
             _ = refresh.tick() => None,
-            changed = changes.changed() => if changed.is_ok() { None } else { return; },
+            changed = changes.changed() => if changed.is_ok() { None } else { break; },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<chat::PhoneRequest>(&text) {
                     Ok(request) => Some(request),
@@ -263,63 +359,127 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
                 _ => return,
             },
         };
-        // Serializes command admission and outgoing authorized data with local
-        // grant/revoke. Bounded Runtime RPC and socket writes ensure a slow peer
-        // cannot indefinitely hold a revocation. Work already admitted lives on.
-        let mut registry = gateway.registry.lock().await;
-        let Some(device) = registry.devices.get_mut(&id).filter(|d| d.active()) else {
-            drop(registry);
-            let close = Message::Close(Some(axum::extract::ws::CloseFrame {
-                code: 1008,
-                reason: "device revoked".into(),
-            }));
-            let _ = timeout(IO_DEADLINE, socket.send(close)).await;
-            return;
-        };
-        if !restored_selection {
-            selected = device.last_selected;
-            restored_selection = true;
-        }
         let snapshot_id = match request {
             Some(request) if request.kind == "session.list" => Some(request.id),
             Some(request) => {
-                let previous = selected;
-                let reply = chat::command(&gateway, id, device, &mut selected, request).await;
-                if previous != selected {
-                    device.last_selected = selected;
-                }
-                if !send(&mut socket, reply).await {
-                    return;
+                let Some(revision) = gateway.with_device(id, |d| d.revision()).await else {
+                    break;
+                };
+                let Some(reply) = while_authorized(
+                    &mut changes,
+                    revision,
+                    expires,
+                    chat::command(&gateway, id, revision, &mut selected, request),
+                )
+                .await
+                else {
+                    break;
+                };
+                match send_current(&mut socket, &mut changes, revision, expires, reply).await {
+                    FrameResult::Sent => {}
+                    FrameResult::Stale => break,
+                    FrameResult::Closed => return,
                 }
                 None
             }
             None => None,
         };
-        let snapshot = chat::snapshot(&gateway, device, &mut selected).await;
-        if snapshot_id.is_some() || last_snapshot.as_ref() != Some(&snapshot) {
-            let frame = chat::envelope(
-                "state.snapshot",
-                snapshot_id.unwrap_or_else(Uuid::new_v4),
-                selected,
-                snapshot.clone(),
-            );
-            if !send(&mut socket, frame).await {
+        // Retain an explicit list's correlation ID when authorization changes
+        // while its snapshot is being computed. Never send the obsolete view.
+        loop {
+            let Some((revision, view)) =
+                gateway.with_device(id, |d| (d.revision(), d.view())).await
+            else {
+                close_revoked(&mut socket).await;
                 return;
+            };
+            let mut next = selected;
+            let Some(snapshot) = while_authorized(
+                &mut changes,
+                revision,
+                expires,
+                chat::snapshot(&gateway, view, &mut next),
+            )
+            .await
+            else {
+                continue;
+            };
+            if gateway
+                .authorized(id, revision, |d| {
+                    d.remember_snapshot_selection(selected, next)
+                })
+                .await
+                .is_none()
+            {
+                continue;
             }
-            last_snapshot = Some(snapshot);
+            if snapshot_id.is_some() || last_snapshot.as_ref() != Some(&snapshot) {
+                let frame = chat::envelope(
+                    "state.snapshot",
+                    snapshot_id.unwrap_or_else(Uuid::new_v4),
+                    next,
+                    snapshot.clone(),
+                );
+                match send_current(&mut socket, &mut changes, revision, expires, frame).await {
+                    FrameResult::Sent => last_snapshot = Some(snapshot),
+                    FrameResult::Stale => continue,
+                    FrameResult::Closed => return,
+                }
+            }
+            selected = next;
+            break;
         }
+    }
+    if gateway.with_device(id, |_| ()).await.is_none() {
+        close_revoked(&mut socket).await;
     }
 }
 
-async fn send(socket: &mut WebSocket, frame: Value) -> bool {
-    matches!(
-        timeout(
-            IO_DEADLINE,
-            socket.send(Message::Text(frame.to_string().into()))
-        )
-        .await,
-        Ok(Ok(()))
+async fn while_authorized<T>(
+    changes: &mut watch::Receiver<u64>,
+    revision: u64,
+    expires: Instant,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = time::sleep_until(expires.into()) => None,
+        _ = changes.wait_for(|r| *r != revision) => None,
+        result = work => Some(result),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FrameResult {
+    Sent,
+    Stale,
+    Closed,
+}
+
+async fn send_current(
+    socket: &mut WebSocket,
+    changes: &mut watch::Receiver<u64>,
+    revision: u64,
+    expires: Instant,
+    frame: Value,
+) -> FrameResult {
+    let text = frame.to_string();
+    if expires <= Instant::now() || *changes.borrow() != revision {
+        return FrameResult::Stale;
+    }
+    // An already delivered frame can't be recalled. If a send is still in
+    // flight when rights change, drop the socket rather than flushing old data.
+    match while_authorized(
+        changes,
+        revision,
+        expires,
+        timeout(IO_DEADLINE, socket.send(Message::Text(text.into()))),
     )
+    .await
+    {
+        Some(Ok(Ok(()))) => FrameResult::Sent,
+        _ => FrameResult::Closed,
+    }
 }
 
 #[derive(Deserialize)]
@@ -345,6 +505,13 @@ async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static st
             return Ok(json!({"session_id":session}));
         }
         "stop" => return Ok(json!({"stopping":true})),
+        "grant" => {
+            chat::check_session(gateway, request.session_id.ok_or("session_required")?).await?
+        }
+        "grant_create" => {
+            chat::check_workspace(gateway, request.workspace_id.ok_or("workspace_required")?)
+                .await?
+        }
         _ => {}
     }
     let mut registry = gateway.registry.lock().await;
@@ -379,20 +546,21 @@ async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static st
         }
         "revoke" => {
             let id = request.device_id.ok_or("device_required")?;
-            registry.devices.remove(&id).ok_or("unknown_device")?;
+            registry
+                .devices
+                .remove(&id)
+                .ok_or("unknown_device")?
+                .invalidate();
         }
         "grant" | "unshare" | "grant_create" | "revoke_create" => {
-            let device = registry
-                .devices
-                .get_mut(&request.device_id.ok_or("device_required")?)
-                .ok_or("unknown_device")?;
+            let id = request.device_id.ok_or("device_required")?;
+            let device = registry.devices.get_mut(&id).ok_or("unknown_device")?;
             match request.action.as_str() {
                 "grant" => {
                     let session = request.session_id.ok_or("session_required")?;
                     if device.grants.len() >= MAX_GRANTS && !device.grants.contains_key(&session) {
                         return Err("grant_limit");
                     }
-                    chat::check_session(gateway, session).await?;
                     device.grants.insert(session, Grant::new(request.send));
                 }
                 "unshare" => {
@@ -401,26 +569,20 @@ async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static st
                     } else {
                         device.grants.clear();
                     }
-                    for (id, state) in &mut device.creates {
-                        if request.session_id.is_none_or(|session| {
-                            chat::derived_session(request.device_id.unwrap(), *id) == session
-                        }) {
-                            *state = CreateState::Removed;
-                        }
-                    }
+                    device.retire_creates(|request_id, _| {
+                        request
+                            .session_id
+                            .is_none_or(|session| chat::derived_session(id, request_id) == session)
+                    });
                 }
-                "grant_create" => {
-                    let workspace = request.workspace_id.ok_or("workspace_required")?;
-                    chat::check_workspace(gateway, workspace).await?;
-                    device.create_workspace = Some(workspace);
-                }
-                "revoke_create" => device.create_workspace = None,
+                "grant_create" => device.set_create_workspace(request.workspace_id),
+                "revoke_create" => device.set_create_workspace(None),
                 _ => unreachable!(),
             }
+            device.invalidate();
         }
         _ => return Err("unsupported_action"),
     }
-    gateway.changes.send_replace(());
     Ok(json!({}))
 }
 
@@ -502,15 +664,14 @@ pub(crate) async fn serve(bind: SocketAddrV4) -> Result<()> {
         .await
         .context("bind mobile LAN gateway")?;
     let base_url = format!("https://{}", listener.local_addr()?);
-    let (changes, _) = watch::channel(());
     let gateway = Arc::new(Gateway {
         home,
         daemon_pid: health.pid,
         base_url,
         certificate_der: b64::STANDARD.encode(cert.der()),
         registry: Mutex::new(Registry::default()),
-        changes,
         sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        snapshot_projections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
     });
     let app = Router::new()
         .route("/mobile/health", get(health_endpoint))
@@ -564,6 +725,88 @@ use health as health_endpoint;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn authorization_rechecks_expiry_and_ignores_unrelated_device_changes() {
+        let gateway = Gateway {
+            home: PathBuf::new(),
+            daemon_pid: 0,
+            base_url: String::new(),
+            certificate_der: String::new(),
+            registry: Mutex::new(Registry::default()),
+            sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            snapshot_projections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        };
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        {
+            let mut registry = gateway.registry.lock().await;
+            for id in [first, second] {
+                registry.devices.insert(
+                    id,
+                    Device::new(String::new(), [0; 32], Instant::now() + DEVICE_TTL),
+                );
+            }
+        }
+        let (revision, changes) = gateway
+            .with_device(first, |d| (d.revision(), d.changes.subscribe()))
+            .await
+            .unwrap();
+        gateway
+            .with_device(second, |d| d.invalidate())
+            .await
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(gateway.authorized(first, revision, |_| ()).await, Some(()));
+        gateway
+            .with_device(first, |d| d.invalidate())
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(gateway.authorized(first, revision, |_| ()).await, None);
+        let revision = gateway
+            .with_device(first, |d| {
+                d.expires = Instant::now();
+                d.revision()
+            })
+            .await
+            .unwrap();
+        assert_eq!(gateway.authorized(first, revision, |_| ()).await, None);
+    }
+
+    #[tokio::test]
+    async fn stalled_snapshot_is_cancelled_by_revocation_or_expiry() {
+        let (tx, mut rx) = watch::channel(0);
+        let deadline = Instant::now() + DEVICE_TTL;
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let waiting = tokio::spawn(async move {
+            while_authorized(&mut rx, 0, deadline, async {
+                let _ = started.send(());
+                std::future::pending::<()>().await;
+            })
+            .await
+        });
+        entered.await.unwrap();
+        tx.send_replace(1);
+        assert_eq!(timeout(IO_DEADLINE, waiting).await.unwrap().unwrap(), None);
+
+        let mut rx = tx.subscribe();
+        assert_eq!(
+            while_authorized(&mut rx, 1, Instant::now(), std::future::pending::<()>()).await,
+            None
+        );
+    }
+
+    #[test]
+    fn saves_automatic_selection_without_overwriting_another_connection() {
+        let mut device = Device::new(String::new(), [0; 32], Instant::now() + DEVICE_TTL);
+        let (original, fallback, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        device.last_selected = Some(original);
+        device.remember_snapshot_selection(Some(original), Some(fallback));
+        assert_eq!(device.last_selected, Some(fallback));
+        device.remember_snapshot_selection(Some(original), Some(other));
+        assert_eq!(device.last_selected, Some(fallback));
+    }
 
     #[test]
     fn lan_listener_rejects_other_networks() {

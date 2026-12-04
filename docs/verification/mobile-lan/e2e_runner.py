@@ -268,6 +268,17 @@ def run(tmp: Path, steps: list[str]) -> None:
         assert phone.snapshot()["active_session_id"] == sid2
         passed("independent histories and same selected session after reconnect")
 
+        admin("unshare", device_id=device, session_id=sid2)
+        fallback = phone.snapshot()["active_session_id"]
+        assert fallback in (sid, sid1)
+        admin("grant", device_id=device, session_id=sid2, send=True)
+        phone.close()
+        phone = connect(bearer, context)
+        assert phone.snapshot()["active_session_id"] == fallback
+        selected = phone.send("session.select", sid=sid2)
+        assert phone.event("ack", selected)["session_id"] == sid2
+        passed("reconnect retains the automatic fallback even after the old session is shared again")
+
         admin("revoke_create", device_id=device)
         fresh = phone.send("session.create")
         assert phone.event("ack", fresh)["payload"]["status"] == "rejected"
@@ -275,6 +286,12 @@ def run(tmp: Path, steps: list[str]) -> None:
         admin("unshare", device_id=device, session_id=sid1)
         bad = phone.send("session.select", sid=sid1)
         assert phone.event("error", bad)["payload"]["message"] == "unknown_session"
+        admin("grant_create", device_id=device, workspace_id=wid)
+        replay = phone.send("session.create", request=first)
+        assert phone.event("ack", replay)["payload"]["status"] == "rejected"
+        query = phone.send("request.status", {"request_id":first,"operation":"session.create"})
+        assert phone.event("request.status", query)["payload"]["status"] == "rejected"
+        assert len(api("session.list")["data"]) == 3
         unsupported = phone.send("tool.decide", {"approve":True}, sid=sid2)
         assert phone.event("error", unsupported)["payload"]["message"] == "unsupported_command"
         admin("revoke", device_id=device)
@@ -283,6 +300,19 @@ def run(tmp: Path, steps: list[str]) -> None:
         assert unrelated.snapshot()["sessions"] == []
         assert daemon_pid == cli("daemon", "status").stdout.split(b"pid=")[1].split()[0]
         passed("create and session revocation, device disconnect, approvals stay on Mac")
+
+        removed_workspace = tmp / "removed-workspace"
+        removed_workspace.mkdir()
+        removed = api("workspace.register", root=str(removed_workspace), name="Removed")
+        removed_id = removed["data"]["id"]
+        admin("grant_create", device_id=other, workspace_id=removed_id)
+        assert api("workspace.remove", id=removed_id)["status"] == "ok"
+        denied = unrelated.send("session.create")
+        assert unrelated.event("ack", denied)["payload"]["status"] == "rejected"
+        check = unrelated.send("request.status", {"request_id":denied,"operation":"session.create"})
+        assert unrelated.event("request.status", check)["payload"]["status"] == "rejected"
+        assert len(api("session.list")["data"]) == 3
+        passed("removed workspace creates a terminal rejection without creating or sharing a session")
         admin("stop")
         assert gateway.wait(timeout=DEADLINE) == 0
         assert "running" in cli("daemon", "status").stdout.decode()
