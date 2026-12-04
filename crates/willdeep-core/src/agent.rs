@@ -20,6 +20,8 @@ mod dispatch;
 mod guidance;
 mod instance_identity;
 mod messaging;
+mod operator_queue;
+pub use operator_queue::{MAX_QUEUED_STEER_BYTES, OperatorQueue, QueuedInputCommit};
 mod parallel;
 mod planning;
 mod progress;
@@ -46,6 +48,7 @@ pub struct AgentConfig {
 #[derive(Default)]
 pub struct AgentInstructionInbox {
     pending: Mutex<VecDeque<AgentInstruction>>,
+    operator_queue: std::sync::OnceLock<Arc<dyn OperatorQueue>>,
 }
 
 impl std::fmt::Debug for AgentInstructionInbox {
@@ -1448,6 +1451,11 @@ impl Agent {
             }
             let stable_system = messages[0].clone();
             self.append_pending_instructions(&mut messages);
+            if checkpoint.can_commit_queued_input() {
+                self.append_queued_operator_input(&mut messages, &mut |candidate| {
+                    checkpoint.record(candidate, turn, input_tokens, output_tokens)
+                })?;
+            }
             let workflow_reports = self.append_workflow_reports(&mut messages)?;
             if let Some(preparation) = preparation.as_mut() {
                 preparation.mark("rules_and_reports");
@@ -1838,7 +1846,13 @@ impl Agent {
                 }
                 messages
                     .push(Message::assistant(&content, Vec::new()).with_model(reply_model.clone()));
-                if self.append_pending_instructions(&mut messages)
+                let queued_input = turn < self.config.max_turns
+                    && checkpoint.can_commit_queued_input()
+                    && self.append_queued_operator_input(&mut messages, &mut |candidate| {
+                        checkpoint.record(candidate, turn, input_tokens, output_tokens)
+                    })?;
+                if queued_input
+                    || self.append_pending_instructions(&mut messages)
                     || self
                         .tools
                         .commit_new_peer_context(&mut messages, &mut |candidate| {

@@ -21,6 +21,7 @@ impl RuntimeSessionStore {
             return Ok(None);
         }
         let mut turns = self.turns_lock()?;
+        self.reconcile_queued_steer(session_id, &mut turns)?;
         let Some(turn) = turns
             .values()
             .filter(|turn| {

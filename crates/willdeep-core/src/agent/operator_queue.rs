@@ -1,0 +1,62 @@
+use super::*;
+use crate::types::Role;
+
+pub const MAX_QUEUED_STEER_BYTES: usize = 16 * 1024;
+pub type QueuedInputCommit<'a> = dyn FnMut(uuid::Uuid, &str) -> Result<(), AgentError> + 'a;
+
+impl AgentInstructionInbox {
+    pub fn with_operator_queue(&self, queue: Arc<dyn OperatorQueue>) -> Result<(), &'static str> {
+        self.operator_queue
+            .set(queue)
+            .map_err(|_| "operator queue already registered")
+    }
+
+    /// The durable queue provider is bound only after the Runtime task has an
+    /// active Turn/Task identity, so early model rounds must observe it is absent.
+    pub fn has_operator_queue(&self) -> bool {
+        self.operator_queue.get().is_some()
+    }
+}
+
+/// The Runtime owns the durable queue and must not acknowledge a message
+/// until the callback has saved it in the current conversation.
+pub trait OperatorQueue: Send + Sync {
+    fn deliver(&self, commit: &mut QueuedInputCommit<'_>) -> Result<(), AgentError>;
+}
+
+impl Agent {
+    pub(super) fn append_queued_operator_input(
+        &self,
+        messages: &mut Vec<Message>,
+        persist: &mut dyn FnMut(&[Message]) -> Result<(), AgentError>,
+    ) -> Result<bool, AgentError> {
+        let Some(queue) = self
+            .instruction_inbox
+            .as_ref()
+            .and_then(|inbox| inbox.operator_queue.get())
+        else {
+            return Ok(false);
+        };
+        let mut committed = None;
+        queue.deliver(&mut |id, text| {
+            let mut candidate = messages.clone();
+            if !candidate
+                .iter()
+                .any(|message| message.role == Role::User && message.runtime_turn_id == Some(id))
+            {
+                let mut input = Message::user(text);
+                input.runtime_turn_id = Some(id);
+                candidate.push(input);
+            }
+            persist(&candidate)?;
+            committed = Some(candidate);
+            Ok(())
+        })?;
+        if let Some(candidate) = committed {
+            *messages = candidate;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+}

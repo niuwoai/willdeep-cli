@@ -6,6 +6,7 @@ mod deferred;
 mod execution;
 mod maintenance;
 mod mobile_context;
+pub(super) mod queue_steer;
 mod turn_queue;
 
 const RUNTIME_SESSION_SCHEMA: u32 = 2;
@@ -209,6 +210,8 @@ struct StoredRuntimeTurn {
     /// Host-derived child confirmation policy. Never accepted from tool/request parameters.
     #[serde(default)]
     child_start_confirmation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued_steer: Option<queue_steer::QueuedSteer>,
 }
 
 /// 重启时历史有歧义、不能安全重放的在途轮次记的错误。`goal_resume` 只接这一种
@@ -1449,6 +1452,7 @@ impl RuntimeSessionStore {
                 replay_existing_user_message: false,
                 origin_client: request.origin_client,
                 child_start_confirmation,
+                queued_steer: None,
             },
         );
         persist_turns(&self.turns_path, &turns)?;
@@ -2957,11 +2961,7 @@ fn persist_sessions(path: &Path, sessions: &HashMap<uuid::Uuid, RuntimeSession>)
     write_json_atomic(path, &sessions)
 }
 
-fn persist_turns(path: &Path, turns: &HashMap<uuid::Uuid, StoredRuntimeTurn>) -> Result<()> {
-    let mut turns = turns.values().cloned().collect::<Vec<_>>();
-    turns.sort_by_key(|turn| turn.metadata.queue_sequence);
-    write_json_atomic(path, &turns)
-}
+use queue_steer::persist_turns;
 
 #[cfg(test)]
 mod completion_tests;

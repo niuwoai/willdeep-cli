@@ -10,6 +10,7 @@ fn remote(held: bool) -> willdeep_runtime_protocol::QueuedTurnMessage {
         image_count: 1,
         text_attachment_count: 1,
         held,
+        delivery_uncertain: false,
         priority_requested: true,
         independence_confirmed: true,
     }
@@ -29,9 +30,9 @@ fn send_now_labels_match_active_runtime_human_wait_idle_held_and_local_actions()
         assert_eq!(
             send_now_label(&app),
             language.text(
-                "S 下一轮优先发送",
-                "S Send first next turn",
-                "S 次のターンで優先送信",
+                "S 优先发送（不中断）",
+                "S Prioritize without stopping",
+                "S 中断せずに優先送信",
             )
         );
         app.runtime_gates.push(crate::daemon::RemoteGate::Question {

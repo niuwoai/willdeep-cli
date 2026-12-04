@@ -31,6 +31,7 @@ fn message(receipt: &RuntimeTurn, text: &str) -> QueuedTurnMessage {
         image_count: 1,
         text_attachment_count: 1,
         held: false,
+        delivery_uncertain: false,
         priority_requested: false,
         independence_confirmed: false,
     }

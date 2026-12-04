@@ -48,6 +48,8 @@ mod runtime_activity_plugin;
 mod runtime_parameters;
 #[path = "headless_runtime/runtime_titling.rs"]
 mod runtime_titling;
+#[path = "headless_runtime/turn_queue.rs"]
+mod turn_queue;
 #[path = "headless_runtime/worker_background.rs"]
 mod worker_background;
 

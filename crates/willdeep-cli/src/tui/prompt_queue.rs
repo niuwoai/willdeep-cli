@@ -484,9 +484,9 @@ fn send_now_label(app: &App) -> &'static str {
     }
     if app.running && app.runtime_turn {
         return app.language.text(
-            "S 下一轮优先发送",
-            "S Send first next turn",
-            "S 次のターンで優先送信",
+            "S 优先发送（不中断）",
+            "S Prioritize without stopping",
+            "S 中断せずに優先送信",
         );
     }
     app.language
@@ -506,6 +506,13 @@ fn remote_queue_status(
     } else {
         language.text("已接收·排队", "accepted · queued", "受信済み・順番待ち")
     }];
+    if remote.delivery_uncertain {
+        flags.push(language.text(
+            "送达未确认·检查后再发",
+            "delivery unconfirmed · check before resending",
+            "送達未確認・再送信前に確認",
+        ));
+    }
     if remote.priority_requested {
         flags.push(language.text("优先处理", "priority requested", "優先処理を要求済み"));
     }

@@ -5,7 +5,7 @@ pub(super) fn list(state: &ServerState, request: &ApiRequest) -> ApiResult {
     json_result(state.sessions.queued_messages(params.session_id))
 }
 
-pub(super) async fn update(state: &ServerState, request: &ApiRequest) -> ApiResult {
+pub(super) fn update(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let params = params::<willdeep_runtime_protocol::UpdateTurnQueueParams>(request)?;
     state
         .sessions
