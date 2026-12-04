@@ -61,7 +61,11 @@ fn daemon_restart_keeps_the_pending_question_and_old_process() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("waiting on a human gate"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("willdeep daemon pending"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let after = daemon_status(&home);
     assert!(after.starts_with("running\t"));
     assert_eq!(status_value(&before, "pid"), status_value(&after, "pid"));

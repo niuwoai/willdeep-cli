@@ -1625,7 +1625,7 @@ async fn upgrade(
     // so an ask_user prompt remains answerable in the current Runtime.
     let client = runtime_client(&state)?;
     if upgrade_diagnostics::report_waiting_tasks(&client, language, report).await {
-        bail!(upgrade_diagnostics::blocked_hint(language));
+        bail!(upgrade_diagnostics::blocked_hint(language, mode));
     }
     let internal_drain = internal_transport::InternalRuntimeClient::from_state(&state)?
         .post_empty("/v1/internal/drain")
@@ -1646,7 +1646,7 @@ async fn upgrade(
         }
         Err(error) if error.status_code() == Some(409) => {
             upgrade_diagnostics::report_waiting_tasks(&client, language, report).await;
-            bail!(upgrade_diagnostics::blocked_hint(language));
+            bail!(upgrade_diagnostics::blocked_hint(language, mode));
         }
         Err(error) => return Err(error).context("request Runtime Daemon drain"),
     }
@@ -1663,7 +1663,7 @@ async fn upgrade(
             && health.status != "draining"
         {
             upgrade_diagnostics::report_waiting_tasks(&client, language, report).await;
-            bail!(upgrade_diagnostics::blocked_hint(language));
+            bail!(upgrade_diagnostics::blocked_hint(language, mode));
         }
         match load_state(&paths.state) {
             Ok(candidate) if candidate.token != state.token => {

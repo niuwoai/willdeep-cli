@@ -1,15 +1,22 @@
 use willdeep_runtime_client::RuntimeClient;
 use willdeep_runtime_protocol::{RuntimeTask, TaskStatus};
 
-use super::DaemonProgress;
+use super::{DaemonProgress, HandoffMode};
 use crate::i18n::Language;
 
-pub(super) fn blocked_hint(language: Language) -> &'static str {
-    language.text(
-        "Runtime 升级已停止：还有待处理的审批或提问。请在终端运行 `willdeep daemon pending`，按任务 ID 找到对应项，处理后重试升级。",
-        "Runtime upgrade stopped: an approval or question is pending. Run `willdeep daemon pending` in a terminal, match the task ID, resolve the item, then retry the upgrade.",
-        "承認または質問への回答が必要なため、Runtime の更新を停止しました。端末で `willdeep daemon pending` を実行し、タスク ID が一致する項目を処理してから再試行してください。",
-    )
+pub(super) fn blocked_hint(language: Language, mode: HandoffMode) -> &'static str {
+    match mode {
+        HandoffMode::Upgrade { .. } => language.text(
+            "Runtime 升级已停止：还有待处理的审批或提问。请在终端运行 `willdeep daemon pending`，按任务 ID 找到对应项，处理后重试升级。",
+            "Runtime upgrade stopped: an approval or question is pending. Run `willdeep daemon pending` in a terminal, match the task ID, resolve the item, then retry the upgrade.",
+            "承認または質問への回答が必要なため、Runtime の更新を停止しました。端末で `willdeep daemon pending` を実行し、タスク ID が一致する項目を処理してから再試行してください。",
+        ),
+        HandoffMode::Restart => language.text(
+            "Runtime 重启已停止：还有待处理的审批或提问。请在终端运行 `willdeep daemon pending`，按任务 ID 找到对应项，处理后重试重启。",
+            "Runtime restart stopped: an approval or question is pending. Run `willdeep daemon pending` in a terminal, match the task ID, resolve the item, then retry the restart.",
+            "承認または質問への回答が必要なため、Runtime の再起動を停止しました。端末で `willdeep daemon pending` を実行し、タスク ID が一致する項目を処理してから再試行してください。",
+        ),
+    }
 }
 
 /// Older daemons may not expose the task list. The caller still handles the
@@ -177,7 +184,7 @@ mod tests {
             std::fs::remove_dir_all(&home).unwrap();
             assert_eq!(
                 result.unwrap().unwrap_err().to_string(),
-                blocked_hint(Language::En)
+                blocked_hint(Language::En, HandoffMode::Upgrade { force: false })
             );
             let lines = lines.into_inner().unwrap();
             assert_eq!(lines.len(), if drain_accepted { 2 } else { 1 });
@@ -195,7 +202,9 @@ mod tests {
     #[test]
     fn every_locale_gives_a_terminal_command_for_viewing_pending_items() {
         for language in [Language::ZhCn, Language::En, Language::Ja] {
-            assert!(blocked_hint(language).contains("`willdeep daemon pending`"));
+            for mode in [HandoffMode::Upgrade { force: false }, HandoffMode::Restart] {
+                assert!(blocked_hint(language, mode).contains("`willdeep daemon pending`"));
+            }
         }
     }
 }
