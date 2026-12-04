@@ -959,10 +959,12 @@ mod tests {
     #[tokio::test]
     async fn authorization_rechecks_expiry_and_ignores_unrelated_device_changes() {
         let gateway = Gateway {
+            control: None,
             home: PathBuf::new(),
             daemon_pid: 0,
             base_url: String::new(),
             certificate_der: String::new(),
+            relay_room: None,
             registry: Mutex::new(Registry::default()),
             sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             snapshot_projections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
@@ -1115,7 +1117,6 @@ done
                 .await
                 .unwrap(),
         );
-        let (changes, _) = watch::channel(());
         let gateway = Arc::new(Gateway {
             control: Some(runtime),
             home: root.join("state"),
@@ -1124,8 +1125,8 @@ done
             certificate_der: String::new(),
             relay_room: None,
             registry: Mutex::new(Registry::default()),
-            changes,
             sockets: Arc::new(Semaphore::new(1)),
+            snapshot_projections: Arc::new(Semaphore::new(1)),
         });
         (root, gateway)
     }
