@@ -2284,6 +2284,15 @@ pub(super) async fn event_loop(
             Some(message)=runtime.rx.recv()=>match message {
                 #[cfg(unix)]
                 UiMessage::Gallery(request)=>handle_gallery(&mut app, request, &mut io::stdout()),
+                #[cfg(unix)]
+                UiMessage::GalleryInputStopped(failure)=>{
+                    let message = app.language.text(
+                        "终端输入转发已停止。请退出并重新打开这个终端会话；已交给 Runtime 的任务仍在后台。",
+                        "Terminal input forwarding stopped. Exit and reopen this terminal session; work already handed to the Runtime stays in the background.",
+                        "端末入力の転送が停止しました。この端末セッションを開き直してください。Runtime に渡した作業はバックグラウンドに残ります。",
+                    );
+                    app.append_transcript(format!("Error: {message} [{}: {}]", failure.stage, failure.error));
+                },
                 UiMessage::Agent(AgentEvent::ProviderProgress(event))=>match event {
                     willdeep_core::provider::ProviderEvent::RetryStarted{attempt}=>{app.note_turn_phase(turn_status::TurnPhase::Retrying{attempt,delay:None});app.record_progress(format!("{} · {attempt}",language.text("正在重试","Retrying","再試行中")));},
                     willdeep_core::provider::ProviderEvent::TextDelta(text)=>app.stream_transient(StreamKind::Reply,&text),
