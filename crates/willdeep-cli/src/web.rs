@@ -37,6 +37,7 @@ mod identity;
 mod intake;
 mod mcp_tokens;
 mod peer_sessions;
+mod plugin_runtime_activity;
 mod reasoning;
 mod runtime_chat;
 mod schedules;
@@ -645,7 +646,9 @@ async fn serve_internal(
         state.workspaces.clone(),
         desktop_mode,
     ));
-    let app = app.merge(crate::plugin_web::router(plugins.clone()));
+    let app = app.merge(crate::plugin_web::router(plugins.clone())).merge(
+        plugin_runtime_activity::routes(state.clone(), plugins.clone()),
+    );
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("bind Web server at {}", config.listen))?;
@@ -918,13 +921,20 @@ async fn runtime_events(
     Query(query): Query<RuntimeEventsQuery>,
 ) -> Result<Json<Vec<WebKernelEvent>>, WebError> {
     authorized_event_session(&state, query.session).await?;
-    let store = willdeep_core::kernel_store::KernelStore::new(&state.home);
+    let events = read_runtime_events(&state.home, query.session)?;
+    Ok(Json(events.iter().take(50).map(web_kernel_event).collect()))
+}
+
+fn read_runtime_events(
+    home: &std::path::Path,
+    session: uuid::Uuid,
+) -> Result<Vec<willdeep_runtime_protocol::KernelEvent>, WebError> {
+    let store = willdeep_core::kernel_store::KernelStore::new(home);
     let mut events = store
-        .load_session(query.session)
+        .load_session(session)
         .map_err(|error| WebError::from_anyhow(anyhow::Error::msg(error)))?;
     events.sort_by(|left, right| right.created_at.cmp(&left.created_at));
-    events.truncate(50);
-    Ok(Json(events.iter().map(web_kernel_event).collect()))
+    Ok(events)
 }
 
 /// 把一条事件的**用户侧**标记掉。

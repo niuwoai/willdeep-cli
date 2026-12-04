@@ -24,7 +24,7 @@ pub(super) struct WebAttentionSession {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum AttentionStatus {
+pub(super) enum AttentionStatus {
     WaitingApproval,
     WaitingAnswer,
     Failed,
@@ -34,7 +34,7 @@ enum AttentionStatus {
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(super) struct WebAttentionReason {
-    status: AttentionStatus,
+    pub status: AttentionStatus,
     failure_domain: Option<&'static str>,
     exit_code: Option<i32>,
 }

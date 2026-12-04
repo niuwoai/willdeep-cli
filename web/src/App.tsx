@@ -1455,6 +1455,18 @@ export function App() {
     void loadSession(id, activeTurnId ?? sessions.find((item) => item.id === id)?.active_turn_id);
   }
 
+  function openAttentionSession(id: string, activeTurnId: string | null) {
+    setAttentionOpen(false);
+    setRail({ kind: "conversation" });
+    if (id === sessionIdRef.current) {
+      void refreshRuntimeActivity().then(() => requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(".human-gate")?.scrollIntoView({ block: "center" });
+      }));
+    } else {
+      openRelatedSession(id, activeTurnId);
+    }
+  }
+
   async function refreshSessions() {
     setSessions(await json<Session[]>("/api/sessions"));
   }
@@ -2138,7 +2150,7 @@ export function App() {
       <PluginPage plugin={plugin} destination={destination} messages={t} locale={language} colorScheme={colorScheme} workspace={workspace || null} sessionId={sessionId || null} selectedItemId={pluginSelectedItem} onSelectItem={setPluginSelectedItem} onNavigate={navigateToDestination} onOpenPluginCenter={() => setRail({ kind: "center" })} busy={busy} onChatText={(text, sendNow) => {
         setRail({ kind: "conversation" });
         if (sendNow) void send(text, "plugin"); else setPrompt(text);
-      }} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} />
+      }} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} onOpenAttentionSession={openAttentionSession} />
       {pluginOverlays}
     </Flex></Box>;
   }
@@ -2319,12 +2331,7 @@ export function App() {
               <Dialog.Header><Dialog.Title fontSize="md">{attentionMessages[language].sessions}</Dialog.Title></Dialog.Header>
               <Dialog.Body>
                 <div className="attention-session-list">
-                  {(runtimeActivity.attention_sessions ?? []).map((item) => <button key={item.session_id} type="button" onClick={() => {
-                    setAttentionOpen(false);
-                    if (item.session_id === sessionIdRef.current) {
-                      void refreshRuntimeActivity().then(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(".human-gate")?.scrollIntoView({ block: "center" })));
-                    } else openRelatedSession(item.session_id, item.active_turn_id);
-                  }}>
+                  {(runtimeActivity.attention_sessions ?? []).map((item) => <button key={item.session_id} type="button" onClick={() => openAttentionSession(item.session_id, item.active_turn_id ?? null)}>
                     <span>{item.title?.trim() || attentionMessages[language].untitled.replace("{id}", item.session_id.slice(0, 8))}</span>
                     <small>{item.reasons.map((reason) => attentionMessages[language][reason.status]).join(" · ")}</small>
                   </button>)}

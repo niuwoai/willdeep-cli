@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-05 | 当前版本：v0.178.0-rc2
+> 最后更新：2026-12-05 | 当前版本：v0.179.0-rc1
+
+Web 和 Desktop 的「Runtime 活动」随 CLI 内置。批准并启用后，可在活动页查看当前工作区的待处理会话及当前会话的任务、Agent、工具、产物与事件摘要，并跳回对话完成审批或回答问题。详见[内置插件](docs/BUILTIN_PLUGINS.md#runtime-活动-willdeep-runtime-activity)。
 
 0.178.0-rc1 为 MuseTerm 增加公网专属控制空间。配对后自动进入独立对话，可从手机新建聊天、查看和绑定 MuseTerm 标签，不向终端写入输入。普通 WillDeep 会话和工具配置保持隔离。
 
