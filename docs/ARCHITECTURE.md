@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-05 | 当前版本：v0.178.0-rc2
+> 最后更新：2026-12-05 | 当前版本：v0.178.0-rc3
+
+`turn.queue.update` 的 `send_now` 在会话与轮次锁下持久保存新顺序，活动任务继续持有原轮次执行权。随后由 Runtime 调度认领优先项。当前轮投递的检查点要求见[队列决策](decisions/2026-11-24-queue-send-now-claude-parity.md)。
 
 MuseTerm 公网移动接入使用 `mobile-control` 运行独立控制空间。内层 TLS 由 Mac 网关终止，外层复用现有 WSS 只转发密文。控制空间不连接普通 WillDeep Daemon；其私有存储和受限 MCP 工具与普通项目隔离。设备授权沿用逐连接重校验，撤销时丢弃旧快照并关闭连接。
 

@@ -986,6 +986,78 @@ async fn operator_steering_is_injected_as_a_user_message_before_the_next_call() 
     }));
 }
 
+struct QueuedOperatorInput {
+    id: uuid::Uuid,
+    text: &'static str,
+    saves: Arc<std::sync::atomic::AtomicUsize>,
+    saves_when_delivery_returns: Mutex<Option<usize>>,
+}
+
+impl OperatorQueue for QueuedOperatorInput {
+    fn deliver(&self, commit: &mut QueuedInputCommit<'_>) -> Result<(), AgentError> {
+        commit(self.id, self.text)?;
+        *self.saves_when_delivery_returns.lock().expect("ack") =
+            Some(self.saves.load(std::sync::atomic::Ordering::SeqCst));
+        Ok(())
+    }
+}
+
+/// The Runtime may only drop a durable queue row after the message is in the
+/// conversation checkpoint, so a crash between the two replays instead of losing it.
+#[test]
+fn queued_operator_input_is_saved_before_the_runtime_acknowledges_it() {
+    let id = uuid::Uuid::new_v4();
+    let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let queue = Arc::new(QueuedOperatorInput {
+        id,
+        text: "keep the handler",
+        saves: saves.clone(),
+        saves_when_delivery_returns: Mutex::new(None),
+    });
+    let agent = Agent::new(
+        RecordingProvider::new(&[]),
+        registry("queued-operator-input"),
+        AgentConfig {
+            max_turns: 2,
+            system_prompt: "system".to_owned(),
+            context_window: 128_000,
+            token_budget: None,
+        },
+    );
+    agent
+        .instruction_inbox()
+        .expect("root agents carry an inbox")
+        .with_operator_queue(queue.clone())
+        .expect("queue is bound once");
+    assert!(agent.instruction_inbox().unwrap().has_operator_queue());
+    let mut messages = vec![Message::user("original")];
+    let appended = agent
+        .append_queued_operator_input(&mut messages, &mut |candidate| {
+            saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                candidate.last().map(|message| message.content.as_str()),
+                Some("keep the handler")
+            );
+            Ok(())
+        })
+        .expect("queued input commits");
+    assert!(appended);
+    assert_eq!(*queue.saves_when_delivery_returns.lock().unwrap(), Some(1));
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].role, crate::types::Role::User);
+    assert_eq!(messages[1].content, "keep the handler");
+    assert_eq!(messages[1].runtime_turn_id, Some(id));
+
+    // A failed checkpoint write fails the delivery, so the Runtime keeps the row
+    // and reports it as uncertain instead of pretending the user was heard.
+    let mut unsaved = vec![Message::user("original")];
+    let rejected = agent.append_queued_operator_input(&mut unsaved, &mut |_| {
+        Err(AgentError::Checkpoint("disk full".to_owned()))
+    });
+    assert!(rejected.is_err());
+    assert_eq!(unsaved.len(), 1);
+}
+
 fn kernel_event(
     interrupt: crate::kernel::InterruptPolicy,
     title: &str,

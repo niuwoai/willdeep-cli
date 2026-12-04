@@ -434,7 +434,7 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
             Err(error) => Err(error),
         },
         "turn.queue.list" => turn_queue::list(state, &request),
-        "turn.queue.update" => turn_queue::update(state, &request).await,
+        "turn.queue.update" => turn_queue::update(state, &request),
         "turn.submit" => turn_submit(state, &request).await,
         "turn.stop" => turn_stop(state, &request).await,
         "tool.list" => match params::<willdeep_runtime_protocol::ListToolsParams>(&request) {

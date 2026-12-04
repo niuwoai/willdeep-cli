@@ -1,3 +1,4 @@
+use super::queue_steer::{QueuedSteer, eligible_text};
 use super::*;
 use willdeep_runtime_protocol::{QueueAction, QueuedTurnMessage, UpdateTurnQueueParams};
 
@@ -19,11 +20,8 @@ impl RuntimeSessionStore {
     }
 
     /// Use the same lock order as claim_next. Persist a copy before publishing it,
-    /// so a failed write cannot remove or edit a pending message in memory.
-    pub(crate) fn update_turn_queue(
-        &self,
-        params: &UpdateTurnQueueParams,
-    ) -> Result<Option<uuid::Uuid>> {
+    /// so a failed write leaves pending messages and their order intact in memory.
+    pub(crate) fn update_turn_queue(&self, params: &UpdateTurnQueueParams) -> Result<()> {
         let sessions = self.lock()?;
         let session = sessions
             .get(&params.session_id)
@@ -55,6 +53,13 @@ impl RuntimeSessionStore {
             }
             Some(id)
         };
+        anyhow::ensure!(
+            !pending.iter().any(|(_, key)| {
+                id.is_none_or(|id| id == *key)
+                    && updated[key].queued_steer == Some(QueuedSteer::Committing)
+            }),
+            "a queued message is awaiting its in-turn receipt"
+        );
         match params.action {
             QueueAction::Edit => {
                 let turn = updated.get_mut(&id.unwrap()).unwrap();
@@ -82,6 +87,9 @@ impl RuntimeSessionStore {
                     bail!("Turn prompt exceeds 1 MiB");
                 }
                 turn.prompt = replacement;
+                if matches!(turn.queued_steer, Some(QueuedSteer::Target(_))) {
+                    turn.queued_steer = None;
+                }
                 turn.metadata.independent_override = false;
             }
             QueueAction::Remove | QueueAction::Clear => {
@@ -96,6 +104,24 @@ impl RuntimeSessionStore {
             }
             QueueAction::SendNow | QueueAction::RunIndependently => {
                 let id = id.unwrap();
+                let target = if params.action == QueueAction::SendNow
+                    && eligible_text(&updated[&id]).is_some()
+                {
+                    queue_steer::active_steer_target(session, &updated)
+                } else {
+                    None
+                };
+                // Only the latest priority selection may be inserted into the
+                // active turn. Older selections remain normal queued input.
+                for turn in updated
+                    .values_mut()
+                    .filter(|turn| turn.metadata.session_id == session.id)
+                {
+                    if matches!(turn.queued_steer, Some(QueuedSteer::Target(_))) {
+                        turn.queued_steer = None;
+                    }
+                }
+                updated.get_mut(&id).unwrap().queued_steer = target.map(QueuedSteer::Target);
                 // 空闲时主动入队的消息到这里才参与调度；普通待发消息本来就没暂缓。
                 updated.get_mut(&id).unwrap().metadata.held = false;
                 updated.get_mut(&id).unwrap().metadata.independent_requested = true;
@@ -122,16 +148,7 @@ impl RuntimeSessionStore {
         }
         persist_turns(&self.turns_path, &updated)?;
         *turns = updated;
-        Ok(
-            if matches!(
-                params.action,
-                QueueAction::SendNow | QueueAction::RunIndependently
-            ) {
-                session.active_turn_id
-            } else {
-                None
-            },
-        )
+        Ok(())
     }
 }
 
@@ -144,7 +161,11 @@ pub(super) fn queued_message(turn: &StoredRuntimeTurn) -> QueuedTurnMessage {
         id: turn.metadata.id,
         session_id: turn.metadata.session_id,
         text: text.unwrap_or_default().to_owned(),
-        can_edit: text.is_some(),
+        can_edit: text.is_some() && turn.queued_steer != Some(QueuedSteer::Committing),
+        delivery_uncertain: matches!(
+            turn.queued_steer,
+            Some(QueuedSteer::Committing | QueuedSteer::Uncertain)
+        ),
         text_preview: text.unwrap_or_default().chars().take(240).collect(),
         image_count: turn
             .attachments

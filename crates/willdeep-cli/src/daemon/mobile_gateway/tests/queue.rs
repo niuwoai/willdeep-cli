@@ -222,8 +222,9 @@ async fn queue_remove_clear_and_send_now_preserve_other_sessions_and_order() {
             .unwrap()
             .unwrap()
             .status,
-        session_store::RuntimeTurnStatus::Cancelled
+        session_store::RuntimeTurnStatus::Queued
     );
+    assert!(h.state.sessions.claim_next(session).unwrap().is_none());
     one(
         &update(
             &mut gateway,
@@ -232,6 +233,20 @@ async fn queue_remove_clear_and_send_now_preserve_other_sessions_and_order() {
         )
         .await,
         "ack",
+    );
+    let task = uuid::Uuid::new_v4();
+    assert!(
+        h.state
+            .sessions
+            .bind_task(active.metadata.id, task)
+            .unwrap()
+    );
+    assert_eq!(
+        h.state
+            .sessions
+            .complete_task(task, RuntimeTaskStatus::Completed, None)
+            .unwrap(),
+        Some(session)
     );
     let claimed = h.state.sessions.claim_next(session).unwrap().unwrap();
     assert_eq!(claimed.request.prompt, "second");

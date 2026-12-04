@@ -576,6 +576,7 @@ mod tests {
             independence_confirmed: false,
             priority_requested: false,
             held: false,
+            delivery_uncertain: false,
             id: uuid::Uuid::new_v4(),
             session_id: uuid::Uuid::new_v4(),
             text: text.to_owned(),

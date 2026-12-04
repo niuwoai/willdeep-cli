@@ -2,15 +2,15 @@
 
 > 状态：实施中  
 > 协议版本：1.0  
-> 当前实现版本：v0.147.0-rc6
+> 当前实现版本：v0.178.0-rc3
 >
-> 最后更新：2026-11-07
+> 最后更新：2026-12-05
 
 ### 待发队列（0.115.0-rc3）
 
-- `turn.queue.list`：参数 `session_id`，返回未认领的用户消息，含稳定的 `id`、`session_id`、完整 `text`、`text_preview`、`image_count`、`text_attachment_count`、`can_edit`。内部团队控制、会话唤醒和目标恢复消息不对手机暴露。
+- `turn.queue.list`：参数 `session_id`，返回未认领的用户消息，含稳定的 `id`、`session_id`、完整 `text`、`text_preview`、`image_count`、`text_attachment_count`、`can_edit`、`delivery_uncertain`。内部团队控制、会话唤醒和目标恢复消息不对手机暴露。
 - `turn.queue.update`：参数 `session_id`、`action`。`edit` 需要 `message_id`、新 `text`、快照 `expected_text`，原位保留附件、来源、顺序和宿主上下文；`remove` / `send_now` 需要 `message_id`；`clear` 只清除该会话未认领的用户消息。
-- `send_now` 将目标排到所有待执行轮次之前，取消旧活动轮次并等待正常串行调度消费（审批/回答门控中的活动轮不 stop）。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。编辑、删除与调度认领共享锁，持久化失败保留内存状态，过期和跨会话操作被拒绝。
+- 自 v0.178.0-rc3 起，`send_now` 解除目标项的暂缓并排到该会话所有未认领轮次之前。空闲时可立即认领，活动轮继续执行，目标项优先进入下一次串行认领。根会话中的纯文本优先项还会在当前轮下一次模型请求前送达：Runtime 先把队列项标为提交中，经 Agent 检查点以带队列 ID 的用户消息写入 Core，保存成功后才出队；检查点失败或重启对账不确定时保留队列项并返回 `delivery_uncertain: true`，客户端应提示检查后再发送。人工等待仍遵循独立任务的依赖检查，原审批或问题由用户继续处理。响应确认队列操作，模型处理状态以轮次事件为准。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。队列更新与调度认领共享锁，写入失败保留内存原状，过期和跨会话操作被拒绝。
 - 修改操作继续经过幂等和 Drain 闸门，手机网关的 Runtime 字面量白名单新增上述两个操作。
 
 ## 1. 目标

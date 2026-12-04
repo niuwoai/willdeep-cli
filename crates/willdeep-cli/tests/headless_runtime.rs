@@ -44,6 +44,8 @@ mod retry_wait;
 mod runtime_parameters;
 #[path = "headless_runtime/runtime_titling.rs"]
 mod runtime_titling;
+#[path = "headless_runtime/turn_queue.rs"]
+mod turn_queue;
 
 const MOCK_REPLY: &str = "headless runtime reply";
 static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
