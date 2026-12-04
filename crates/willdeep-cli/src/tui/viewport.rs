@@ -488,6 +488,11 @@ impl App {
             .collect();
     }
 
+    pub(super) fn viewport_record_at(&mut self, index: usize) -> Option<SourceId> {
+        self.viewport.ensure_records(self.transcript.len());
+        self.viewport.records.get(index).copied()
+    }
+
     pub(super) fn viewport_record_sources(&self, sources: &mut SourceFrame) {
         let ids = self
             .viewport

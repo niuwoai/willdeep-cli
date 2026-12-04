@@ -2246,6 +2246,12 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                 value["edit_display"] = display;
             }
             if !is_error
+                && call.name == "start_session"
+                && let Some(id) = willdeep_core::conversation::child_proposal_id(&output)
+            {
+                value["child_proposal_id"] = serde_json::json!(id);
+            }
+            if !is_error
                 && call.name == "update_plan"
                 && let Some(mut receipt) = willdeep_core::planning::receipt(&output)
             {

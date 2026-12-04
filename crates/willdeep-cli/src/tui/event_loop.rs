@@ -1172,7 +1172,7 @@ pub(super) async fn event_loop(
                 });
                 runtime_ui::apply_runtime_events(&mut app,events,session,store)?;
                 if refresh_proposals
-                    && let Err(error) = child_session_proposals::open(&mut app, runtime, session.id).await
+                    && let Err(error) = child_session_proposals::refresh(&mut app, runtime, session.id, false).await
                 {
                     app.notice = Some(format!("{}: {error}", language.text(
                         "无法读取子会话提议", "Could not load child conversation proposals", "子セッションの提案を取得できません",
@@ -1200,7 +1200,6 @@ pub(super) async fn event_loop(
             // 晚一圈处理会让按键看起来像丢了。
             event=next_terminal_event(&mut events, &mut deferred_events)=>if let Some(event)=event { match event {
                 Event::Paste(value)=>{
-                    if app.child_proposals.is_open() { continue; }
                     if paste::route(&mut app, value) == paste::PasteAction::RefreshSessionPicker {
                         refresh_session_picker(&mut app,runtime,session).await;
                     }
@@ -1209,7 +1208,6 @@ pub(super) async fn event_loop(
                     app.prompt_history = None;
                     interrupt_esc_deadline = None;
                     if human_gate_ui::handle_mouse(&mut app, mouse) { continue; }
-                    if app.child_proposals.is_open() { continue; }
                     if app.permission_picker.is_some() { continue; }
                     if app.attachment_panel.is_some() { continue; }
                     if app.prompt_queue.is_some() {

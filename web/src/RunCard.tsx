@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 import type { Messages } from "./i18n";
 import { formatStepElapsed, type RunStep, type ThoughtRecord } from "./runActivity";
 
@@ -28,11 +28,13 @@ export function ThoughtCard({ thought, now = Date.now(), messages: t }: { though
 }
 
 /** 连续调用默认一行汇总；运行中或失败时最多再显示一行，展开后保留全部原始步骤。 */
-export function RunCard({ steps, messages: t }: { steps: RunStep[]; messages: Messages }) {
+export function RunCard({ steps, messages: t, afterStep }: { steps: RunStep[]; messages: Messages; afterStep?: (step: RunStep) => ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   if (steps.length === 0) return null;
-  if (steps.length === 1) return <div className="run-card"><StepRow step={steps[0]} /></div>;
+  const entries = steps.map(step => ({ step, after: afterStep?.(step) }));
+  const render = ({ step, after }: typeof entries[number]) => <Fragment key={step.id}><StepRow step={step} expanded={expanded} />{after}</Fragment>;
+  if (steps.length === 1) return <div className="run-card">{entries.map(render)}</div>;
 
   const tools = steps.filter(step => !step.id.startsWith("turn-"));
   const failed = tools.filter(step => step.status === "failed");
@@ -48,7 +50,8 @@ export function RunCard({ steps, messages: t }: { steps: RunStep[]; messages: Me
       <span className="run-summary-label">{label}</span>
       <button type="button" className="run-toggle" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(!expanded)}>{expanded ? t.collapse : t.expand}</button>
     </div>
-    {!expanded && preview && <StepRow step={preview} />}
-    {expanded && <div id={detailsId} className="run-details">{steps.map(step => <StepRow key={step.id} step={step} expanded />)}</div>}
+    <div id={detailsId} className={expanded ? "run-details" : undefined}>
+      {entries.filter(({ step, after }) => expanded || step === preview || after != null).map(render)}
+    </div>
   </div>;
 }

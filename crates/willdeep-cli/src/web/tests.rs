@@ -305,6 +305,29 @@ fn tool_events_are_redacted_for_sse() {
 }
 
 #[test]
+fn child_proposal_events_forward_only_a_valid_pending_proposal_identity() {
+    let id = uuid::Uuid::new_v4();
+    for (name, is_error, raw, expected) in [
+        ("start_session", false, id.to_string(), Some(id)),
+        ("start_session", true, id.to_string(), None),
+        ("other_tool", false, id.to_string(), None),
+        ("start_session", false, "bad UUID".into(), None),
+    ] {
+        let event = client_event(
+            serde_json::json!({"type":"tool_completed", "name": name, "is_error": is_error,
+            "child_proposal_id": raw, "output": "private fixture", "arguments": "private fixture"}),
+            Language::En,
+        )
+        .unwrap();
+        assert_eq!(
+            event["child_proposal_id"],
+            serde_json::to_value(expected).unwrap()
+        );
+        assert!(event.get("output").is_none() && event.get("arguments").is_none());
+    }
+}
+
+#[test]
 fn command_events_show_redacted_action_instead_of_tool_name() {
     for (kind, is_error, prefix) in [
         ("tool_requested", false, "Running command"),
