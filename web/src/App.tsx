@@ -983,7 +983,9 @@ export function App() {
   const childParentId = selectedSession?.parent_session_id ?? (sessionRelation?.id === sessionId ? sessionRelation.parent : null);
   const childReadOnly = selectedSession?.delegation_read_only ?? (sessionRelation?.id === sessionId && sessionRelation.readOnly);
   const childDetached = selectedSession?.delegation_detached ?? (sessionRelation?.id === sessionId && sessionRelation.detached);
-  const showChildProposals = Boolean(sessionId && !childParentId && !childReadOnly);
+  const listedParent = childParentId ? sessions.find((item) => item.id === childParentId) : null;
+  const canDisplayOutgoingChildren = !childParentId || (!childDetached && listedParent != null && !listedParent.parent_session_id);
+  const showChildProposals = Boolean(sessionId && !childReadOnly && canDisplayOutgoingChildren);
   const childProposals = useChildProposals(sessionId, showChildProposals);
   const proposalAnchors = useMemo(() => indexChildProposalAnchors(groupedChat, showChildProposals ? childProposals.data?.proposals ?? [] : [], sessionId), [groupedChat, childProposals.data, sessionId, showChildProposals]);
   const inlineProposalIds = useMemo(() => new Set(proposalAnchors.keys()), [proposalAnchors]);
@@ -991,7 +993,7 @@ export function App() {
   function continueChildProposalHere(proposal: ChildProposal) {
     if (sessionIdRef.current !== proposal.params.parent_session_id) return;
     const text = childProposalText(language).continuePrompt.replace("{title}", proposal.params.title).replace("{prompt}", proposal.params.prompt);
-    setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text}${draft.text ? "\n\n" : ""}${text}`));
+    setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));
   }
   const hasComposerDraft = Boolean(prompt.trim() || attachments.length || draftReferences.length);
   const ghostSuggestion = inputSuggestion.suggestion && inputSuggestion.suggestion.sessionId === sessionId && !hasComposerDraft && !busy ? inputSuggestion.suggestion.text : null;
@@ -1662,7 +1664,7 @@ export function App() {
 
   function sessionRow(item: Session, depth: number) {
     const selected = sessionId === item.id;
-    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
+    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${depth === 2 ? " grandchild" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
       onContextMenu={(event) => {
         // 没有插件贡献这个位置时不劫持右键——浏览器自带的菜单仍然该能用。
         if (!sessionContextEntries.length) return;

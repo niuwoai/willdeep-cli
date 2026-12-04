@@ -76,8 +76,11 @@ export function ChildSessionProposals({ sessionId, proposals, tasks, language, o
       const active = mutation.variables?.proposal === proposal.id;
       return <li key={proposal.id} className="child-proposal">
         <header><h3>{value.title}</h3><span>{p.proposed}</span></header>
-        <p className="child-proposal-brief">{value.prompt}</p>
-        <p className="child-session-scope">{value.workspace_mode === "worktree" ? t.worktree : t.readOnly} · {value.context === "fork" ? t.contextFork : t.contextFresh}</p>
+        <details className="child-task-brief" open>
+          <summary>{t.contextLabel} · {value.context === "fork" ? t.contextFork : t.contextFresh}</summary>
+          <p className="child-proposal-brief">{value.prompt}</p>
+        </details>
+        <p className="child-session-scope">{value.workspace_mode === "worktree" ? t.worktree : t.readOnly}</p>
         <details className="child-proposal-options"><summary>{p.options}</summary>
           <dl>
             <dt>{p.model}</dt><dd>{value.model || t.modelPlaceholder}</dd>

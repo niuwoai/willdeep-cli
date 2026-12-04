@@ -15,6 +15,10 @@ pub trait SessionCollaboration: Send + Sync {
     fn supports_session_maintenance(&self) -> bool {
         false
     }
+    /// Depth-limited delegated Sessions do not get peer tools.
+    fn allows_peer_operations(&self) -> bool {
+        true
+    }
     fn pending(&self) -> Result<Vec<crate::peer_sessions::PeerMessage>, ToolError> {
         Ok(Vec::new())
     }

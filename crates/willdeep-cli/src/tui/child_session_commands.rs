@@ -365,7 +365,17 @@ pub(super) async fn handle(
         );
         return session_commands::switch_related(app, session, store, runtime, rest).await;
     }
-    let parent = if session.delegation_detached {
+    let owns_children = if let Some(parent) = session.parent_session_id {
+        !session.delegation_read_only
+            && !session.delegation_detached
+            && crate::daemon::child_session_lineage(&runtime.home, session.id, parent)?.may_delegate
+    } else {
+        true
+    };
+    let parent = if action == "start"
+        || session.delegation_detached
+        || (owns_children && !matches!(action, "takeover" | "detach"))
+    {
         session.id
     } else {
         session.parent_session_id.unwrap_or(session.id)
@@ -375,12 +385,12 @@ pub(super) async fn handle(
     };
     if action == "start" {
         anyhow::ensure!(
-            session.parent_session_id.is_none() && !session.delegation_read_only,
+            owns_children && !session.delegation_read_only,
             "{}",
             language.text(
-                "子会话不能继续委派完整会话",
-                "Child conversations cannot delegate further conversations",
-                "子セッションからさらに会話を委任できません"
+                "只读或孙级会话不能继续委派",
+                "Read-only or grandchild sessions cannot delegate further",
+                "読み取り専用または孫セッションからは委任できません"
             )
         );
     }

@@ -315,6 +315,7 @@ async fn revocation_after_snapshot_before_checkpoint_never_reaches_history_or_mo
                     session_id: parent,
                     turn_id: runtime_task.map(|(turn, _)| turn),
                     maintenance_enabled: false,
+                    delegation_only: false,
                 },
                 snapshot_read: snapshot_read.clone(),
                 release_snapshot: release_snapshot.clone(),
@@ -439,6 +440,7 @@ fn notification_commit_serializes_control_through_the_durable_history_write() {
         session_id: fixture.parent,
         turn_id: None,
         maintenance_enabled: false,
+        delegation_only: false,
     };
     let candidates = client.host_context().unwrap();
     let store = willdeep_core::SessionStore::new(&fixture.root);
@@ -513,6 +515,7 @@ fn failed_checkpoint_does_not_consume_a_still_eligible_result() {
         session_id: fixture.parent,
         turn_id: None,
         maintenance_enabled: false,
+        delegation_only: false,
     };
     let candidates = client.host_context().unwrap();
     let error = client

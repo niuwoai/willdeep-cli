@@ -1048,12 +1048,13 @@ pub(crate) async fn build(
     }
     // 缺省值与上限见 config.rs：命令行、配置、缺省三级取值，同一把尺子校验。
     let delegation_read_only = resumed.is_some_and(|session| session.delegation_read_only);
-    // A child may be read-only or a writable isolated worktree, but it never
-    // gains the parent's full access and never creates further child sessions.
-    let delegation_child = resumed.is_some_and(|session| session.parent_session_id.is_some());
-    let family_root = resumed
+    // Bound complete conversations to the original family's budget and caps.
+    let lineage = resumed
         .and_then(|session| session.parent_session_id)
-        .unwrap_or(session_id);
+        .map(|parent| crate::daemon::child_session_lineage(home, session_id, parent))
+        .transpose()?;
+    let delegation_child = lineage.is_some();
+    let family_root = lineage.map(|item| item.root).unwrap_or(session_id);
     let team_store = willdeep_core::subagent::AgentRunStore::new(home.join("workers"), session_id)
         .with_family(family_root);
     // A child freezes the root's already-persisted policy instead of each new
@@ -1077,7 +1078,7 @@ pub(crate) async fn build(
         willdeep_core::usage_ledger::shared_sink(&willdeep_core::usage_ledger::ledger_dir(home)),
         usage_ledger_context(&frontend, session_id, family_root, &workspace),
     );
-    let usage_ledger = if delegation_read_only {
+    let usage_ledger = if delegation_read_only && lineage.is_none_or(|item| item.depth < 2) {
         usage_ledger
     } else {
         usage_ledger.with_agent_team(team_store.clone())
@@ -1452,12 +1453,15 @@ pub(crate) async fn build(
     if delegation_read_only {
         tools = tools.with_delegation_read_only();
     }
-    if !delegation_child && !independent_execution {
+    if !independent_execution
+        && lineage.is_none_or(|item| item.may_delegate && !delegation_read_only)
+    {
         tools = tools.with_session_collaboration(Arc::new(crate::daemon::PeerSessionClient {
             home: home.to_path_buf(),
             session_id,
             turn_id,
             maintenance_enabled,
+            delegation_only: delegation_child,
         }));
     }
     if let Some(judge) = safety_judge.clone() {

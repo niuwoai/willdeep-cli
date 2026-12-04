@@ -36,6 +36,53 @@ pub(super) fn remember_session_workspace(
     Some(workspace)
 }
 
+/// Resolve the original project for at most two durable delegation edges.
+/// Every out-of-project path must be Runtime-owned or the immediate parent's
+/// workspace. A broken or cyclic chain never grants access.
+pub(super) fn delegated_project_workspace(
+    home: &std::path::Path,
+    mut id: uuid::Uuid,
+    mut workspace: PathBuf,
+    mut parent: Option<uuid::Uuid>,
+    mut lookup: impl FnMut(uuid::Uuid) -> Option<(PathBuf, Option<uuid::Uuid>)>,
+) -> Option<PathBuf> {
+    let mut visited = std::collections::HashSet::from([id]);
+    for _ in 0..2 {
+        let ancestor = parent?;
+        if !visited.insert(ancestor) {
+            return None;
+        }
+        let (ancestor_workspace, next) = lookup(ancestor)?;
+        let worktree = home.join("worktrees/children").join(id.to_string());
+        if workspace != ancestor_workspace && workspace != worktree {
+            return None;
+        }
+        if next.is_none() {
+            return Some(ancestor_workspace);
+        }
+        id = ancestor;
+        workspace = ancestor_workspace;
+        parent = next;
+    }
+    None
+}
+
+pub(super) fn project_for_session(home: &std::path::Path, session: &Session) -> Option<PathBuf> {
+    let store = SessionStore::new(home);
+    delegated_project_workspace(
+        home,
+        session.id,
+        session.workspace.clone(),
+        session.parent_session_id,
+        |id| {
+            store
+                .load(id)
+                .ok()
+                .map(|parent| (parent.workspace, parent.parent_session_id))
+        },
+    )
+}
+
 /// 会话必须属于白名单里的工作区，否则一律拒绝。
 ///
 /// 与会话详情同一条门：浏览器端没有应用层鉴权，能看到什么完全由这份白名单
@@ -78,17 +125,16 @@ pub(super) async fn authorized_event_session(
     // project allowlist. It is reachable only when its parent Session's
     // workspace is allowed; the child still cannot widen that policy.
     let home = state.home.clone();
-    let parent = tokio::task::spawn_blocking(move || {
+    let project = tokio::task::spawn_blocking(move || {
         SessionStore::new(&home)
             .load(session_id)
             .ok()
-            .and_then(|session| session.parent_session_id)
+            .and_then(|session| project_for_session(&home, &session))
     })
     .await
     .map_err(|error| WebError::internal(error.to_string()))?;
-    if let Some(parent) = parent
-        && let Ok(parent_session) = SessionStore::new(&state.home).load(parent)
-        && workspace_allowed(state, &parent_session.workspace).await?
+    if let Some(project) = project
+        && workspace_allowed(state, &project).await?
     {
         return Ok(());
     }
@@ -107,11 +153,44 @@ pub(super) async fn session_workspace_allowed(
     if workspace_allowed(state, &session.workspace).await? {
         return Ok(true);
     }
-    let Some(parent) = session.parent_session_id else {
+    let Some(project) = project_for_session(&state.home, session) else {
         return Ok(false);
     };
-    let Ok(parent) = SessionStore::new(&state.home).load(parent) else {
-        return Ok(false);
-    };
-    workspace_allowed(state, &parent.workspace).await
+    workspace_allowed(state, &project).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use uuid::Uuid;
+
+    #[test]
+    fn delegated_project_denies_foreign_paths_cycles_and_third_edges() {
+        let home = Path::new("/fixture/runtime");
+        let root = Uuid::from_u128(1);
+        let child = Uuid::from_u128(2);
+        let leaf = Uuid::from_u128(3);
+        let third = Uuid::from_u128(4);
+        let project = PathBuf::from("/fixture/project");
+        let worktree = home.join("worktrees/children").join(child.to_string());
+        let mut nodes = HashMap::from([
+            (root, (project.clone(), None)),
+            (child, (worktree.clone(), Some(root))),
+            (leaf, (worktree.clone(), Some(child))),
+        ]);
+        let resolve = |id, workspace, parent, entries: &HashMap<_, _>| {
+            delegated_project_workspace(home, id, workspace, Some(parent), |id| {
+                entries.get(&id).cloned()
+            })
+        };
+        assert_eq!(
+            resolve(leaf, worktree.clone(), child, &nodes),
+            Some(project.clone())
+        );
+        assert!(resolve(leaf, PathBuf::from("/fixture/foreign"), child, &nodes).is_none());
+        assert!(resolve(third, worktree.clone(), leaf, &nodes).is_none());
+        nodes.insert(root, (project, Some(leaf)));
+        assert!(resolve(leaf, worktree, child, &nodes).is_none());
+    }
 }

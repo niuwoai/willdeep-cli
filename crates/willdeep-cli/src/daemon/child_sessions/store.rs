@@ -98,6 +98,10 @@ impl Ledger {
     }
 
     pub fn reserve_slot(&mut self, turn: Uuid, parent: Uuid) -> bool {
+        let Ok(lineage) = self.lineage(parent) else {
+            return false;
+        };
+        let parent = lineage.root;
         if self.slots.get(&turn) == Some(&parent) {
             return true;
         }

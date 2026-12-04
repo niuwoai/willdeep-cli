@@ -1042,7 +1042,9 @@ impl ToolRegistry {
         tools.extend(self.host_definitions());
         tools.extend(self.group_conversation_definitions());
         if let Some(client) = &self.session_collaboration {
-            tools.extend(peer_sessions::definitions());
+            if client.allows_peer_operations() {
+                tools.extend(peer_sessions::definitions());
+            }
             tools.extend(child_sessions::definitions());
             if client.supports_session_maintenance() {
                 tools.push(definition(
