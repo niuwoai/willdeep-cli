@@ -9,7 +9,7 @@
 //   - `{__willdeep: 1, …}`  window.willdeep.* 的桥（bootstrap 注入）
 //   - `{jsonrpc: "2.0", …}` MCP Apps 页面的标准握手（页面直接 postMessage 给 parent）
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Flex, Text } from "@chakra-ui/react";
 import type { Messages } from "./i18n";
 import { PluginPageHeader } from "./PluginPageHeader";
@@ -19,6 +19,7 @@ import {
   callPluginTool,
   executePluginCommand,
   filePickerRejection,
+  isPluginRunnable,
   pageUrl,
   pluginCancel,
   pluginComplete,
@@ -30,7 +31,10 @@ import {
   pluginRunProcess,
   pluginSkills,
   readPluginResource,
+  readPluginRuntimeActivity,
   readPluginStorage,
+  RUNTIME_ACTIVITY_PERMISSION,
+  RUNTIME_ACTIVITY_PLUGIN_ID,
   uploadPluginFile,
   writePluginStorage,
   writePluginStore,
@@ -58,6 +62,7 @@ type Props = {
   onChatText: (text: string, send: boolean) => void;
   /** `window.willdeep.openConversation`：跳到那条会话。 */
   onOpenSession: (sessionId: string) => void;
+  onOpenAttentionSession: (sessionId: string, activeTurnId: string | null) => void;
 };
 
 /** MCP Apps 的显示模式。插件页面占满中央区域，没有 inline / pip 可切。 */
@@ -142,8 +147,21 @@ export function PluginPage({
   busy,
   onChatText,
   onOpenSession,
+  onOpenAttentionSession,
 }: Props) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const attentionTargets = useRef<{
+    frame: HTMLIFrameElement;
+    sessions: Set<string>;
+  } | null>(null);
+  const activityRequest = useRef<{
+    frame: HTMLIFrameElement;
+    promise: ReturnType<typeof readPluginRuntimeActivity>;
+  } | null>(null);
+  const isActivityPage = plugin.id === RUNTIME_ACTIVITY_PLUGIN_ID && plugin.source === "shared" &&
+    destination.main_page === "runtime-activity.main" &&
+    destination.page_runtime === "localWeb" && isPluginRunnable(plugin) &&
+    plugin.permissions.includes(RUNTIME_ACTIVITY_PERMISSION);
   // 页面订阅过的宿主事件。没人订的事件一条都不推——插件不关心的东西不该
   // 每回合都穿过这条桥。
   const subscribedEvents = useRef<Set<string>>(new Set());
@@ -281,7 +299,7 @@ export function PluginPage({
     [plugin.id, plugin.file_pickers, applyHostAction]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const handler = async (event: MessageEvent) => {
       const frame = frameRef.current;
       // 身份靠 source 认，不靠 origin 字符串：sandbox 出来的文档是 opaque
@@ -291,7 +309,7 @@ export function PluginPage({
       if (!data || typeof data !== "object") return;
 
       if (data.__willdeep === 1 && typeof data.type === "string") {
-        await handleBridge(data as BridgeMessage);
+        await handleBridge(data as BridgeMessage, frame);
         return;
       }
       if (data.jsonrpc === "2.0" && typeof data.method === "string") {
@@ -303,6 +321,29 @@ export function PluginPage({
       post({ __willdeep: 1, type: "bridgeResult", requestID, result, error: failure });
     };
 
+    const loadActivity = async (frame: HTMLIFrameElement) => {
+      if (!isActivityPage) throw new Error("runtimeActivityDenied");
+      if (!workspace) return null;
+      if (activityRequest.current?.frame === frame) return activityRequest.current.promise;
+      const promise = readPluginRuntimeActivity(workspace, sessionId);
+      const request = { frame, promise };
+      activityRequest.current = request;
+      try {
+        const snapshot = await promise;
+        if (frameRef.current !== frame) return null;
+        attentionTargets.current = {
+          frame,
+          sessions: new Set(snapshot.attention.items.map((item) => item.session_id)),
+        };
+        return snapshot;
+      } catch (reason) {
+        if (attentionTargets.current?.frame === frame) attentionTargets.current = null;
+        throw reason;
+      } finally {
+        if (activityRequest.current === request) activityRequest.current = null;
+      }
+    };
+
     /**
      * 桥请求的实际派发。
      *
@@ -311,8 +352,34 @@ export function PluginPage({
      * 三件事：转发、把只能在浏览器里发生的效果（剪贴板、通知、把文本递进
      * 输入框）落地、以及替 process.run 弹那个确认框。
      */
-    const runBridgeRequest = async (data: BridgeMessage): Promise<unknown> => {
+    const runBridgeRequest = async (data: BridgeMessage, frame: HTMLIFrameElement): Promise<unknown> => {
       switch (data.type) {
+        case "runtimeActivityRead": {
+          const snapshot = await loadActivity(frame);
+          if (!snapshot) return null;
+          const { total, items } = snapshot.attention;
+          return {
+            session: snapshot.session,
+            attention: {
+              total,
+              items: items.map(({ session_id, title, statuses }) => ({
+                session_id, title, statuses, current: session_id === sessionId,
+              })),
+            },
+          };
+        }
+        case "runtimeActivityOpenAttention": {
+          const targets = attentionTargets.current;
+          const id = data.sessionID ?? "";
+          if (!isActivityPage || targets?.frame !== frame || !targets.sessions.has(id)) {
+            throw new Error("runtimeActivityDenied");
+          }
+          const snapshot = await loadActivity(frame);
+          const target = snapshot?.attention.items.find((item) => item.session_id === id);
+          if (!target || frameRef.current !== frame) throw new Error("runtimeActivityDenied");
+          onOpenAttentionSession(id, target.active_turn_id);
+          return { ok: true };
+        }
         case "aiProviders":
           return pluginProviders(plugin.id);
         case "aiComplete":
@@ -418,7 +485,7 @@ export function PluginPage({
       }
     };
 
-    const handleBridge = async (data: BridgeMessage) => {
+    const handleBridge = async (data: BridgeMessage, frame: HTMLIFrameElement) => {
       switch (data.type) {
         case "selectItem":
           onSelectItem(data.itemID ?? null);
@@ -450,6 +517,8 @@ export function PluginPage({
           }
           break;
         }
+        case "runtimeActivityRead":
+        case "runtimeActivityOpenAttention":
         case "aiProviders":
         case "aiComplete":
         case "aiCancel":
@@ -474,11 +543,14 @@ export function PluginPage({
         case "storageRemove2": {
           if (!data.requestID) return;
           try {
-            replyBridge(data.requestID, await runBridgeRequest(data));
+            const result = await runBridgeRequest(data, frame);
+            if (frameRef.current === frame) replyBridge(data.requestID, result);
           } catch (reason) {
             // 拒绝的理由原样回到页面：待办插件据此决定是换模型还是回落到
             // 自己的本地规则——那条待办不该因为模型不可用就丢掉。
-            replyBridge(data.requestID, null, reason instanceof Error ? reason.message : String(reason));
+            if (frameRef.current === frame) {
+              replyBridge(data.requestID, null, reason instanceof Error ? reason.message : String(reason));
+            }
           }
           break;
         }
@@ -584,10 +656,16 @@ export function PluginPage({
     onSelectItem,
     onChatText,
     onOpenSession,
+    onOpenAttentionSession,
+    isActivityPage,
+    workspace,
+    sessionId,
     messages.pluginRunCommandConfirm,
   ]);
 
-  const frameKey = `${destination.qualified_id}-${reloadKey}`;
+  const frameKey = isActivityPage
+    ? JSON.stringify([destination.qualified_id, plugin.version, workspace, sessionId, reloadKey])
+    : `${destination.qualified_id}-${reloadKey}`;
   const frameLoading = url !== null && loadedFrameKey !== frameKey;
 
   return (

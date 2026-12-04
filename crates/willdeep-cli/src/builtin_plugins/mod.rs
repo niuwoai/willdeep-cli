@@ -9,6 +9,7 @@
 //! 与 Xedit 的对应关系见 `docs/BUILTIN_PLUGINS.md`。
 
 pub(crate) mod roundtable;
+pub(crate) mod runtime_activity_package;
 pub(crate) mod scheduler;
 pub(crate) mod stdio_server;
 pub(crate) mod token_stats;
@@ -27,7 +28,7 @@ pub(crate) struct BuiltinPackage {
     /// `plugin builtin install` 用的短名。
     pub short: &'static str,
     /// MCP 服务名：聊天里的工具名是 `mcp__<server>__<tool>`。
-    pub server: &'static str,
+    pub server: Option<&'static str>,
     pub version: &'static str,
     pub display_name: &'static str,
     pub description: &'static str,
@@ -40,7 +41,7 @@ pub(crate) const PACKAGES: &[BuiltinPackage] = &[
     BuiltinPackage {
         id: "willdeep-scheduler",
         short: "scheduler",
-        server: "scheduler",
+        server: Some("scheduler"),
         version: "1.1.0",
         display_name: "Scheduled Tasks",
         description: "Chat-created scheduled tasks continue their conversation; standalone tasks run independently. Supports task management and persistent history; verified goal completion stops future triggers and retains records.",
@@ -50,7 +51,7 @@ pub(crate) const PACKAGES: &[BuiltinPackage] = &[
     BuiltinPackage {
         id: "willdeep-roundtable",
         short: "roundtable",
-        server: "roundtable",
+        server: Some("roundtable"),
         version: "1.0.0",
         display_name: "Expert Roundtable",
         description: "Domain experts with deliberately different biases discuss an open question over several rounds and converge on a decision document.",
@@ -58,10 +59,44 @@ pub(crate) const PACKAGES: &[BuiltinPackage] = &[
         timeout_seconds: 120,
     },
     token_stats_package::PACKAGE,
+    runtime_activity_package::PACKAGE,
 ];
 
-pub(crate) fn ensure_token_stats_installed(home: &Path) -> Result<()> {
-    token_stats_package::ensure_installed(home)
+pub(crate) fn ensure_web_packages_installed(home: &Path) {
+    for package in [
+        &token_stats_package::PACKAGE,
+        &runtime_activity_package::PACKAGE,
+    ] {
+        if let Err(error) = ensure_installed(home, package) {
+            eprintln!(
+                "warning: builtin_plugin_install_failed plugin={} error={error:#}",
+                package.id
+            );
+        }
+    }
+}
+
+fn ensure_installed(home: &Path, package: &BuiltinPackage) -> Result<()> {
+    use willdeep_core::plugin::{PluginHost, installed_versions};
+
+    if installed_versions(&PluginHost::shared_root(home), package.id)
+        .iter()
+        .any(|version| version == package.version)
+    {
+        return Ok(());
+    }
+    let staging = std::env::temp_dir().join(format!("{}-{}", package.id, uuid::Uuid::new_v4()));
+    let result = write_package(package, &staging)
+        .and_then(|()| crate::plugin_cmd::install_one(home, &staging).map(|_| ()));
+    if let Err(error) = std::fs::remove_dir_all(&staging)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "warning: builtin_plugin_staging_cleanup_failed plugin={} error={error}",
+            package.id
+        );
+    }
+    result
 }
 
 pub(crate) fn package(name: &str) -> Option<&'static BuiltinPackage> {
@@ -89,14 +124,19 @@ pub(crate) fn write_package(package: &BuiltinPackage, dir: &Path) -> Result<()> 
             "interface": {"displayName": package.display_name},
         }),
     )?;
-    let has_stats_page = package.id == token_stats_package::PACKAGE.id;
-    let contributions = if has_stats_page {
+    let contributions = if package.id == token_stats_package::PACKAGE.id {
         token_stats_package::write_assets(dir)?;
         let labels = token_stats_package::locales();
         write(".willdeep-plugin/locales/zh-Hans.json", labels.clone())?;
         // The host falls back to en.json for locales without resources.
         write(".willdeep-plugin/locales/en.json", labels)?;
         token_stats_package::contributions()
+    } else if package.id == runtime_activity_package::PACKAGE.id {
+        runtime_activity_package::write_assets(dir)?;
+        for (locale, labels) in runtime_activity_package::locales() {
+            write(&format!(".willdeep-plugin/locales/{locale}.json"), labels)?;
+        }
+        runtime_activity_package::contributions()
     } else {
         write(".willdeep-plugin/locales/en.json", json!({}))?;
         json!({"destinations": [], "pages": [], "commands": []})
@@ -106,22 +146,25 @@ pub(crate) fn write_package(package: &BuiltinPackage, dir: &Path) -> Result<()> 
         json!({
             "schemaVersion": 1,
             "permissions": package.permissions,
-            "dependencies": {"mcpServers": [package.server]},
+            "dependencies": {"mcpServers": package.server.into_iter().collect::<Vec<_>>()},
             "contributes": contributions,
         }),
     )?;
-    write(
-        "mcp.json",
-        json!({
-            "mcpServers": {
-                package.server: {
-                    "command": "${willdeepExe}",
-                    "args": ["plugin", "serve-builtin", package.id],
-                    "startup_timeout_sec": package.timeout_seconds,
+    if let Some(server) = package.server {
+        write(
+            "mcp.json",
+            json!({
+                "mcpServers": {
+                    server: {
+                        "command": "${willdeepExe}",
+                        "args": ["plugin", "serve-builtin", package.id],
+                        "startup_timeout_sec": package.timeout_seconds,
+                    }
                 }
-            }
-        }),
-    )
+            }),
+        )?;
+    }
+    Ok(())
 }
 
 /// `willdeep plugin builtin list`。
@@ -220,12 +263,16 @@ mod tests {
             .unwrap();
             assert_eq!(loaded.id, package.id);
             assert_eq!(loaded.version, package.version);
-            let server = loaded
-                .mcp_servers
-                .get(package.server)
-                .expect("server declared in mcp.json");
-            assert_eq!(server.command, "${willdeepExe}");
-            assert_eq!(server.args, ["plugin", "serve-builtin", package.id]);
+            if let Some(name) = package.server {
+                let server = loaded
+                    .mcp_servers
+                    .get(name)
+                    .expect("server declared in mcp.json");
+                assert_eq!(server.command, "${willdeepExe}");
+                assert_eq!(server.args, ["plugin", "serve-builtin", package.id]);
+            } else {
+                assert!(loaded.mcp_servers.is_empty());
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

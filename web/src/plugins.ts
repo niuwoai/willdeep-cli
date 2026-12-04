@@ -247,6 +247,35 @@ export function pluginFetch(pluginId: string, payload: unknown) {
  * 效果发生在浏览器里、但「准不准」由宿主判的那几条：剪贴板、通知、
  * 把文本递给主 Agent、订阅宿主事件、打开会话。宿主只回准不准。
  */
+export const RUNTIME_ACTIVITY_PLUGIN_ID = "willdeep-runtime-activity";
+export const RUNTIME_ACTIVITY_PERMISSION = "runtime.activity.read";
+
+type RuntimeAttentionRow = {
+  session_id: string;
+  active_turn_id: string | null;
+  title: string | null;
+  statuses: string[];
+};
+
+type RuntimeActivitySnapshot = {
+  attention: { total: number; items: RuntimeAttentionRow[] };
+  session: unknown;
+};
+
+export async function readPluginRuntimeActivity(workspace: string, sessionId: string | null) {
+  try {
+    return await request<RuntimeActivitySnapshot>(`/api/plugins/${RUNTIME_ACTIVITY_PLUGIN_ID}/runtime-activity`, {
+      ...jsonBody({ workspace, session: sessionId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    if (error instanceof PluginRequestError && [400, 401, 403].includes(error.status)) {
+      throw new Error("runtimeActivityDenied", { cause: error });
+    }
+    throw new Error("runtimeActivityUnavailable", { cause: error });
+  }
+}
+
 export function pluginHostAction(pluginId: string, action: string, payload: unknown) {
   return request<Record<string, unknown>>(
     `/api/plugins/${encodeURIComponent(pluginId)}/host/${encodeURIComponent(action)}`,

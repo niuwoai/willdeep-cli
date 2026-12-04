@@ -42,6 +42,8 @@ use process_cleanup::{ChildGuard, TestGuard};
 mod readonly_queries;
 #[path = "headless_runtime/retry_wait.rs"]
 mod retry_wait;
+#[path = "headless_runtime/runtime_activity_plugin.rs"]
+mod runtime_activity_plugin;
 #[path = "headless_runtime/runtime_parameters.rs"]
 mod runtime_parameters;
 #[path = "headless_runtime/runtime_titling.rs"]

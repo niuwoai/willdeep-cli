@@ -36,8 +36,8 @@
 
 ### 活动、失败与重连
 
-- 活动面板按工作区展示 Agent、后台 Task、待审批/回答、关注项和 Tool/Artifact 摘要；持续刷新，按公开身份读取工具时间线、状态、耗时与 Diff Artifact。
-- 可处理审批、单选/多选/自定义回答，并控制后台 Worker 的停止、重试、指定模型重试和补充指令；公开只读派工入口及安全边界见[智能体与协作](agents-collaboration.md)。聊天 SSE 不锁住人工操作。
+- 批准并启用 Runtime 活动插件后，可持续查看当前工作区的待处理会话和当前会话的任务、Agent、工具、产物及事件摘要。插件随 CLI 分发，详见[内置插件](../BUILTIN_PLUGINS.md#runtime-活动-willdeep-runtime-activity)。
+- 对话工具栏和活动插件的待处理会话都跳转到现有宿主会话，在那里完成审批、单选、多选或自定义回答。聊天 SSE 不锁住人工操作。后台 Worker 控制及只读派工的宿主能力见[智能体与协作](agents-collaboration.md)。
 - Web/TUI 共用持久 Session/Turn。刷新或普通断网后按持久游标重新附着同一 Turn、去重事件，不重复提交 Prompt；断线期间已结束时读取最终 Turn 与 Core 消息。停止始终指向具体 Turn。
 - `turn.failed` 显示本地化原因与类别；展开详情才请求本机诊断，校验回环监听、会话工作区和任务归属，并脱敏凭据。上游 `response.failed` 保留有界错误码与原因。
 
