@@ -280,6 +280,33 @@ pub(super) async fn dispatch(
     true
 }
 
+fn parse_request(
+    arguments: &str,
+    session: &Session,
+    owns_children: bool,
+    language: Language,
+) -> Result<Option<parser::Request>> {
+    let action = word(arguments).0;
+    let link_command = matches!(action, "link" | "takeover" | "detach");
+    let parent =
+        if link_command || action == "start" || session.delegation_detached || owns_children {
+            session.id
+        } else {
+            session.parent_session_id.unwrap_or(session.id)
+        };
+    let Some(mut request) = parser::parse(arguments, parent, language)? else {
+        return Ok(None);
+    };
+    // Naming this session addresses its incoming link. Naming a child addresses our outgoing link.
+    if link_command
+        && request.params["child_session_id"] == serde_json::json!(session.id)
+        && let Some(parent) = session.parent_session_id
+    {
+        request.params["parent_session_id"] = serde_json::json!(parent);
+    }
+    Ok(Some(request))
+}
+
 pub(super) async fn handle(
     arguments: &str,
     app: &mut App,
@@ -372,15 +399,7 @@ pub(super) async fn handle(
     } else {
         true
     };
-    let parent = if action == "start"
-        || session.delegation_detached
-        || (owns_children && !matches!(action, "takeover" | "detach"))
-    {
-        session.id
-    } else {
-        session.parent_session_id.unwrap_or(session.id)
-    };
-    let Some(request) = parser::parse(arguments, parent, language)? else {
+    let Some(request) = parse_request(arguments, session, owns_children, language)? else {
         return Ok(usage(language).into());
     };
     if action == "start" {

@@ -8,7 +8,7 @@ mod control;
 mod dependencies;
 mod lineage;
 use lineage::ensure_child_workspace_mode;
-pub(crate) use lineage::persisted_lineage;
+pub(crate) use lineage::{ChildLineage, persisted_lineage};
 mod proposals;
 pub(in crate::daemon) use proposals::confirmed_request_requires_child_confirmation;
 mod reconcile;
@@ -51,7 +51,7 @@ pub(in crate::daemon) fn dispatch(
                         start_assignment(state, ledger, request, preflight)
                     }
                 }
-                "session.child.proposal.list" => proposals::list(ledger, request),
+                "session.child.proposal.list" => proposals::list(&state.sessions, ledger, request),
                 "session.child.proposal.start" => {
                     proposals::start(state, ledger, request, preflight)
                 }

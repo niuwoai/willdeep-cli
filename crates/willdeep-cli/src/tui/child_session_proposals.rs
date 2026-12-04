@@ -64,6 +64,14 @@ impl Panel {
         self.rendered = None;
     }
 
+    fn advance(&mut self) -> bool {
+        self.pending.remove(0);
+        self.scroll = 0;
+        self.reopened = !self.pending.is_empty();
+        self.reset_rendered();
+        self.reopened
+    }
+
     fn visible(&self, offset: usize, height: usize) -> Option<&RenderedCard> {
         let rendered = self.rendered.as_ref()?;
         let proposal = self.pending.first()?;
@@ -204,8 +212,9 @@ pub(super) async fn handle_key(
     .await;
     match result {
         Ok(_) => {
-            panel.pending.remove(0);
-            panel.scroll = 0;
+            if panel.advance() {
+                app.scroll_to_bottom();
+            }
             if let Some((title, prompt)) = brief {
                 let continuation = match app.language {
                     crate::i18n::Language::ZhCn => {
@@ -417,6 +426,29 @@ mod tests {
                 .actions
         );
         assert!(app.child_proposals.visible(controls.start, 0).is_none());
+    }
+
+    #[test]
+    fn resolving_a_proposal_places_the_next_controls_at_the_bottom() {
+        let mut panel = Panel {
+            pending: vec![proposal("First brief"), proposal("Second brief")],
+            ..Panel::default()
+        };
+        let second = panel.pending[1].id;
+        panel.remember_anchor(second, SourceId::Archive);
+        let first_card = panel.card(Language::En, 90, 10).unwrap();
+        panel.set_rendered(&first_card, 0);
+        assert!(panel.visible(0, 10).unwrap().actions);
+
+        assert!(panel.advance());
+        assert!(panel.visible(0, 10).is_none());
+        let card = panel.card(Language::En, 90, 10).unwrap();
+        assert_eq!(card.id, second);
+        assert_eq!(card.anchor, None);
+        panel.set_rendered(&card, 20);
+        assert!(panel.visible(20, 10).unwrap().actions);
+        assert!(!panel.advance());
+        assert!(panel.card(Language::En, 90, 10).is_none());
     }
 
     #[test]

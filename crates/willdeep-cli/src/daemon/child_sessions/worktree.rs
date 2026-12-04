@@ -569,7 +569,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worktree_child_can_propose_one_read_only_generation_and_no_more() {
+    async fn worktree_child_can_propose_one_read_only_generation_and_settle_it_after_takeover() {
+        use willdeep_core::tools::SessionCollaboration;
         use willdeep_runtime_protocol::ApiRequest;
         let (home, repo, _) = repository();
         let home = home.canonicalize().unwrap();
@@ -618,8 +619,16 @@ mod tests {
         assert!(dispatch_for_test(&state, &start(direct, "worktree")).is_err());
         let mut proposed = start(direct, "shared_read_only");
         proposed.params["created_from_turn_id"] = serde_json::json!(claimed.metadata.id);
+        proposed.params["subscription"] = "auto_wake".into();
         let proposal = dispatch_for_test(&state, &proposed).unwrap();
         assert_eq!(proposal["status"], "awaiting_user_start");
+        let list = ApiRequest::new(
+            "session.child.proposal.list",
+            serde_json::json!({"parent_session_id":direct}),
+        );
+        let page = dispatch_for_test(&state, &list).unwrap();
+        assert_eq!(page["can_delegate"], true);
+        assert_eq!(page["proposals"][0]["id"], proposal["proposal_id"]);
         let confirm = ApiRequest::new(
             "session.child.proposal.start",
             serde_json::json!({"parent_session_id": direct, "proposal_id": proposal["proposal_id"]}),
@@ -651,6 +660,124 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+
+        let takeover = ApiRequest::new(
+            "session.child.takeover",
+            serde_json::json!({
+                "parent_session_id": root, "child_session_id": direct, "expected_control_revision": 1,
+            }),
+        );
+        dispatch_for_test(&state, &takeover).unwrap();
+        assert_eq!(
+            dispatch_for_test(&state, &list).unwrap()["can_delegate"],
+            false
+        );
+        assert!(dispatch_for_test(&state, &start(direct, "shared_read_only")).is_err());
+        state
+            .sessions
+            .complete_task(task_id, RuntimeTaskStatus::Completed, None)
+            .unwrap();
+        let leaf_task_id = Uuid::new_v4();
+        assert!(
+            state
+                .sessions
+                .bind_task(leaf_claim.metadata.id, leaf_task_id)
+                .unwrap()
+        );
+        let store = willdeep_core::SessionStore::new(&home);
+        let mut core = store.load_baselined(leaf.child_session_id).unwrap();
+        let report = "Read-only review finished with evidence.";
+        core.messages
+            .push(willdeep_core::Message::assistant(report, Vec::new()));
+        store.save(&mut core).unwrap();
+        state
+            .sessions
+            .record_execution_end(
+                leaf_task_id,
+                core.messages.len(),
+                core.compression_generation,
+            )
+            .unwrap();
+        state
+            .sessions
+            .complete_task(leaf_task_id, RuntimeTaskStatus::Completed, None)
+            .unwrap();
+        reconcile::tick(&state).unwrap();
+
+        let wake = state.sessions.claim_next(direct).unwrap().unwrap();
+        assert!(
+            wake.request
+                .origin_client
+                .as_deref()
+                .unwrap()
+                .starts_with(WAKE_ORIGIN)
+        );
+        let lineage = persisted_lineage(&home, direct, root).unwrap();
+        let client = Arc::new(
+            crate::daemon::PeerSessionClient::for_harness(
+                &home,
+                direct,
+                Some(wake.metadata.id),
+                Some(lineage),
+                false,
+                true,
+            )
+            .unwrap(),
+        );
+        let tools = willdeep_core::tools::ToolRegistry::new(
+            &claimed.request.workspace,
+            willdeep_core::tools::ApprovalMode::ReadOnly,
+        )
+        .unwrap()
+        .with_session_collaboration(client.clone());
+        assert!(tools.definitions().iter().all(|tool| !matches!(
+            tool.name.as_str(),
+            "start_session"
+                | "continue_session"
+                | "retry_session_task"
+                | "get_session_task"
+                | "list_workspace_sessions"
+                | "propose_session_maintenance"
+        )));
+        let candidates = client.host_context().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].1.contains(report));
+        assert!(
+            state
+                .sessions
+                .children
+                .host_context(root)
+                .unwrap()
+                .is_empty()
+        );
+        let mut recipient = store.load_baselined(direct).unwrap();
+        client
+            .commit_host_context(&candidates, &mut |eligible| {
+                let [(id, contents)] = eligible else {
+                    panic!("expected the direct report");
+                };
+                recipient
+                    .messages
+                    .push(willdeep_core::Message::host_instruction(format!(
+                        "<host-context id=\"{id}\">\n{contents}\n</host-context>"
+                    )));
+                store.save(&mut recipient).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        reconcile::tick(&state).unwrap();
+        let get = ApiRequest::new(
+            "session.child.task.get",
+            serde_json::json!({
+                "parent_session_id": direct, "assignment_id": leaf.assignment_id,
+            }),
+        );
+        let task: ChildSessionTask =
+            serde_json::from_value(dispatch_for_test(&state, &get).unwrap()).unwrap();
+        let result = task.result.unwrap();
+        assert_eq!(result.report.as_deref(), Some(report));
+        assert!(result.consumed_at.is_some());
+        assert!(client.host_context().unwrap().is_empty());
         std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
     }
 

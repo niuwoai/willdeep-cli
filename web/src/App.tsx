@@ -984,9 +984,9 @@ export function App() {
   const childReadOnly = selectedSession?.delegation_read_only ?? (sessionRelation?.id === sessionId && sessionRelation.readOnly);
   const childDetached = selectedSession?.delegation_detached ?? (sessionRelation?.id === sessionId && sessionRelation.detached);
   const listedParent = childParentId ? sessions.find((item) => item.id === childParentId) : null;
-  const canDisplayOutgoingChildren = !childParentId || (!childDetached && listedParent != null && !listedParent.parent_session_id);
-  const showChildProposals = Boolean(sessionId && !childReadOnly && canDisplayOutgoingChildren);
-  const childProposals = useChildProposals(sessionId, showChildProposals);
+  const canQueryChildProposals = Boolean(sessionId && !childReadOnly && !childDetached);
+  const childProposals = useChildProposals(sessionId, canQueryChildProposals);
+  const showChildProposals = canQueryChildProposals && (!childParentId || childProposals.data?.can_delegate === true);
   const proposalAnchors = useMemo(() => indexChildProposalAnchors(groupedChat, showChildProposals ? childProposals.data?.proposals ?? [] : [], sessionId), [groupedChat, childProposals.data, sessionId, showChildProposals]);
   const inlineProposalIds = useMemo(() => new Set(proposalAnchors.keys()), [proposalAnchors]);
   const inlineChildTasks = useChildTasks(sessionId, proposalAnchors.size > 0);
@@ -1494,6 +1494,7 @@ export function App() {
 
   function childRelationshipChanged(link: ChildLink) {
     // Relationship changes refresh navigation without reloading chat or clearing drafts.
+    void workflowClient.invalidateQueries({ queryKey: childProposalsKey(link.child_session_id) });
     if (link.control_state === "detached") {
       setSessions((current) => current.map((item) => item.id === link.child_session_id ? { ...item, delegation_detached: true } : item));
       setSessionRelation((current) => current?.id === link.child_session_id ? { ...current, detached: true } : current);

@@ -79,6 +79,7 @@ pub(crate) struct PeerSessionClient {
     pub turn_id: Option<uuid::Uuid>,
     pub maintenance_enabled: bool,
     pub delegation_only: bool,
+    pub notifications_only: bool,
 }
 
 #[async_trait]
@@ -89,6 +90,9 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
 
     fn allows_peer_operations(&self) -> bool {
         !self.delegation_only
+    }
+    fn notifications_only(&self) -> bool {
+        self.notifications_only
     }
     fn pending(
         &self,
@@ -324,6 +328,27 @@ fn model_child_params(
 }
 
 impl PeerSessionClient {
+    pub(crate) fn for_harness(
+        home: &Path,
+        session_id: uuid::Uuid,
+        turn_id: Option<uuid::Uuid>,
+        lineage: Option<child_sessions::ChildLineage>,
+        read_only: bool,
+        maintenance_enabled: bool,
+    ) -> Option<Self> {
+        let may_delegate = lineage.is_none_or(|item| item.may_delegate && !read_only);
+        let receives_child_reports =
+            lineage.is_some_and(|item| item.receives_child_reports(read_only));
+        (may_delegate || receives_child_reports).then(|| Self {
+            home: home.to_path_buf(),
+            session_id,
+            turn_id,
+            maintenance_enabled,
+            delegation_only: lineage.is_some(),
+            notifications_only: !may_delegate,
+        })
+    }
+
     async fn execute_child(
         &self,
         name: &str,
@@ -361,6 +386,7 @@ mod tests {
             turn_id: Some(uuid::Uuid::new_v4()),
             maintenance_enabled: true,
             delegation_only: false,
+            notifications_only: false,
         };
         let proposal = willdeep_core::ToolCall {
             id: "fixture".into(),
@@ -429,6 +455,7 @@ mod tests {
             turn_id: None,
             maintenance_enabled: false,
             delegation_only: false,
+            notifications_only: false,
         };
         let response = client
             .execute("rename_instance", serde_json::json!({"name": "滚小滚"}))

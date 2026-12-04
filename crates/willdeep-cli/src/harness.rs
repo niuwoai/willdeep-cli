@@ -1138,7 +1138,21 @@ pub(crate) async fn build(
             ..
         }
     );
-    let child_proposals = !independent_execution
+    let collaboration = (!independent_execution)
+        .then(|| {
+            crate::daemon::PeerSessionClient::for_harness(
+                home,
+                session_id,
+                turn_id,
+                lineage,
+                delegation_read_only,
+                maintenance_enabled,
+            )
+        })
+        .flatten();
+    let child_proposals = collaboration
+        .as_ref()
+        .is_some_and(|client| !client.notifications_only)
         && turn_id
             .map(|turn| {
                 crate::daemon::session_store::child_start_confirmation_for_turn(
@@ -1453,16 +1467,8 @@ pub(crate) async fn build(
     if delegation_read_only {
         tools = tools.with_delegation_read_only();
     }
-    if !independent_execution
-        && lineage.is_none_or(|item| item.may_delegate && !delegation_read_only)
-    {
-        tools = tools.with_session_collaboration(Arc::new(crate::daemon::PeerSessionClient {
-            home: home.to_path_buf(),
-            session_id,
-            turn_id,
-            maintenance_enabled,
-            delegation_only: delegation_child,
-        }));
+    if let Some(client) = collaboration {
+        tools = tools.with_session_collaboration(Arc::new(client));
     }
     if let Some(judge) = safety_judge.clone() {
         tools = tools.with_safety_judge(judge);

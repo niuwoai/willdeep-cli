@@ -1041,7 +1041,9 @@ impl ToolRegistry {
         tools.extend(agent_control::definitions());
         tools.extend(self.host_definitions());
         tools.extend(self.group_conversation_definitions());
-        if let Some(client) = &self.session_collaboration {
+        if let Some(client) = &self.session_collaboration
+            && !client.notifications_only()
+        {
             if client.allows_peer_operations() {
                 tools.extend(peer_sessions::definitions());
             }

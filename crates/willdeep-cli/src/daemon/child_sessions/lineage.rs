@@ -22,6 +22,13 @@ pub(crate) struct ChildLineage {
     pub may_delegate: bool,
 }
 
+impl ChildLineage {
+    /// Takeover revokes the incoming link. Reports on still-delegated outgoing links can settle.
+    pub(crate) fn receives_child_reports(self, read_only: bool) -> bool {
+        self.depth == 1 && !read_only
+    }
+}
+
 impl Ledger {
     pub(super) fn incoming_link(&self, id: Uuid) -> Result<Option<&ChildSessionLink>> {
         let mut links = self

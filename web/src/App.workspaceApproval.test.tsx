@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import type { ConversationItem } from "./ConversationCard";
 import type { ChildProposal } from "./childSessionsApi";
+import { childProposalsKey } from "./childProposalQueries";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { messages } from "./i18n";
@@ -47,7 +48,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[] } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -122,9 +123,9 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
     if (url === "/api/workspaces") return Response.json(workspaces);
     if (url === "/api/sessions") return Response.json([...sessions, ...(fork ? [fork] : [])]);
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
-    if (/^\/api\/sessions\/[^/]+\/children\/proposals$/.test(url)) return Response.json({ proposals });
+    if (/^\/api\/sessions\/[^/]+\/children\/proposals$/.test(url)) return Response.json({ proposals, can_delegate: options.canDelegate });
     if (/^\/api\/sessions\/[^/]+\/children\/tasks/.test(url)) return Response.json({ tasks: [], next_cursor: null });
-    if (url === "/api/sessions/restored") return Response.json({ ...restored, messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
+    if (url === "/api/sessions/restored") return Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
     if (url.startsWith("/api/composer?")) return Response.json({ commands: [], skills: [], references: options.references ?? [] });
@@ -137,7 +138,7 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
   const view = render(<QueryClientProvider client={client}><ChakraProvider value={defaultSystem}><App /></ChakraProvider></QueryClientProvider>);
-  return { ...view, posts, deletes, requests, replaceSessions: (next: typeof sessions) => { sessions = next; } };
+  return { ...view, client, posts, deletes, requests, replaceSessions: (next: typeof sessions) => { sessions = next; } };
 }
 
 function state() { return JSON.parse(screen.getByTestId("approval-state").textContent ?? "{}") as { override: WorkspaceAccess | null; workspaceAccess: WorkspaceAccess; sessionId: string | null }; }
@@ -173,6 +174,27 @@ it.each([false, true])("anchors a restored proposal in chat and continues only i
   expect(composer.value).toContain("原有草稿\n\n");
   expect(composer.value).toContain(inlineProposal.params.prompt);
   expect(posts.map((post) => post.url)).toEqual([`/api/sessions/${restored.id}/children/proposals/${inlineProposal.id}/dismiss`]);
+});
+
+it.each([true, false, undefined])("uses runtime delegation permission for a nested proposal with its root absent (%s)", async (canDelegate) => {
+  localStorage.setItem("willdeep.web.last-session./other", restored.id);
+  const { client, requests } = mount({
+    workspaces: [focusedWorkspace],
+    sessions: [{ ...restored, parent_session_id: "root-outside-session-list" }],
+    proposals: [inlineProposal],
+    canDelegate,
+    history: [{ role: "assistant", content: "会话记录", attachment_count: 0, tools: [anchoredTool] }],
+  });
+  await screen.findByText("会话记录");
+  await waitFor(() => expect(client.getQueryState(childProposalsKey(restored.id))?.status).toBe("success"));
+  expect(requests).toContain(`/api/sessions/${restored.id}/children/proposals`);
+  if (canDelegate) {
+    const title = await screen.findByRole("heading", { name: inlineProposal.params.title });
+    expect(title.closest(".child-proposal-inline")).not.toBeNull();
+  } else {
+    expect(screen.queryByRole("heading", { name: inlineProposal.params.title })).toBeNull();
+  }
+  expect(requests).not.toContain("/api/sessions/root-outside-session-list");
 });
 
 it("anchors a live proposal when only the tool completion event arrives", async () => {

@@ -87,6 +87,40 @@ fn task_projection_distinguishes_control_subscription_and_dependency_waiting() {
 }
 
 #[test]
+fn link_commands_address_the_direct_parent_from_the_parent_or_child_view() {
+    let root = uuid::Uuid::new_v4();
+    let mut first = Session::new(PathBuf::from("."), None, "test");
+    first.parent_session_id = Some(root);
+    let mut grandchild = Session::new(PathBuf::from("."), None, "test");
+    grandchild.parent_session_id = Some(first.id);
+    grandchild.delegation_read_only = true;
+    for action in ["link", "takeover", "detach"] {
+        let options = if action == "link" {
+            ""
+        } else {
+            " --expected-control-revision 1 --yes"
+        };
+        let incoming = format!("{action} {}{options}", first.id);
+        let outgoing = format!("{action} {}{options}", grandchild.id);
+        for (session, owns_children, command, expected_parent) in [
+            (&first, true, incoming.as_str(), root),
+            (&first, true, outgoing.as_str(), first.id),
+            (&first, false, outgoing.as_str(), first.id),
+            (&grandchild, false, outgoing.as_str(), first.id),
+        ] {
+            let request = parse_request(command, session, owns_children, Language::En)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                request.params["parent_session_id"],
+                serde_json::json!(expected_parent)
+            );
+            assert!(!request.needs_confirmation);
+        }
+    }
+}
+
+#[test]
 fn older_task_responses_infer_subscription_from_notify_without_overwriting_p2() {
     for (notify, expected) in [("none", "none"), ("on_task_terminal", "auto_wake")] {
         let mut value = serde_json::json!({"notify":notify});
