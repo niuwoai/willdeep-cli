@@ -17,6 +17,8 @@ mod background_steering;
 mod background_supervisor;
 #[path = "headless_runtime/control_policy.rs"]
 mod control_policy;
+#[path = "headless_runtime/daemon_restart.rs"]
+mod daemon_restart;
 #[path = "headless_runtime/deferred_gates.rs"]
 mod deferred_gates;
 #[path = "headless_runtime/detached_background.rs"]
@@ -1608,6 +1610,15 @@ fn public_retry_restores_child_after_daemon_and_parent_harness_restart() {
 
 #[test]
 fn daemon_upgrade_drains_active_work_and_hands_off_without_loss() {
+    assert_daemon_handoff_drains_active_work(&["daemon", "upgrade", "--force", "--timeout", "15"]);
+}
+
+#[test]
+fn daemon_restart_drains_active_work_at_the_same_version() {
+    assert_daemon_handoff_drains_active_work(&["daemon", "restart", "--timeout", "15"]);
+}
+
+fn assert_daemon_handoff_drains_active_work(command: &[&str]) {
     let _serial = process_test_guard();
     let root = temporary_root();
     let home = root.join("home");
@@ -1646,7 +1657,7 @@ fn daemon_upgrade_drains_active_work_and_hands_off_without_loss() {
     let old_pid = status_value(&before, "pid");
     let mut upgrade = ChildGuard(Some(
         willdeep(&home)
-            .args(["daemon", "upgrade", "--force", "--timeout", "15"])
+            .args(command)
             .spawn()
             .expect("start Runtime handoff"),
     ));
