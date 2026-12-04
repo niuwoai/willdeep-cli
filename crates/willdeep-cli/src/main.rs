@@ -267,6 +267,24 @@ enum CliCommand {
         #[arg(long, value_name = "ADDR")]
         bind: std::net::SocketAddrV4,
     },
+    /// Serve the scoped mobile gateway over an encrypted relay connection.
+    MobilePublic {
+        /// Relay origin override for loopback testing.
+        #[arg(long, value_name = "ORIGIN")]
+        relay_origin: Option<String>,
+    },
+    /// Serve the dedicated MuseTerm phone workspace with private state and tools.
+    MobileControl {
+        /// Private Runtime home owned by this lane; never the ordinary WillDeep home.
+        #[arg(long, value_name = "DIR")]
+        state_dir: PathBuf,
+        /// Absolute path to the local MuseTerm MCP helper executable.
+        #[arg(long, value_name = "PATH")]
+        mcp_helper: PathBuf,
+        /// Relay origin override for loopback testing.
+        #[arg(long, value_name = "ORIGIN")]
+        relay_origin: Option<String>,
+    },
     /// Invoke one stable Runtime operation with a JSON request envelope.
     Api {
         /// Namespaced operation such as session.list or agent.get.
@@ -785,6 +803,14 @@ async fn run() -> Result<()> {
             CliCommand::Usage { action } => usage_cmd::run(action, &willdeep_home()?),
             CliCommand::Web => open_web_app(&cli).await,
             CliCommand::MobileLan { bind } => lan_chat::serve(bind).await,
+            CliCommand::MobilePublic { relay_origin } => {
+                lan_chat::serve_public(relay_origin.as_deref()).await
+            }
+            CliCommand::MobileControl {
+                state_dir,
+                mcp_helper,
+                relay_origin,
+            } => lan_chat::serve_control(&state_dir, &mcp_helper, relay_origin.as_deref()).await,
             CliCommand::DesktopServe => web::serve_desktop(cli.config.as_deref()).await,
             CliCommand::Identity { action } => {
                 identity_cmd::identity_command(action, &willdeep_home()?)

@@ -23,8 +23,8 @@ const MAX_HISTORY: usize = 40;
 const MAX_DISPLAY_TEXT: usize = 8_000;
 const MAX_TITLE: usize = 120;
 const MAX_LOCAL_SESSIONS: usize = 100;
-const CREATE: &str = "session.create";
-const SEND: &str = "message.send";
+pub(super) const CREATE: &str = "session.create";
+pub(super) const SEND: &str = "message.send";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,9 +32,9 @@ pub(super) struct PhoneRequest {
     pub(super) id: Uuid,
     #[serde(rename = "type")]
     pub(super) kind: String,
-    session_id: Option<Uuid>,
+    pub(super) session_id: Option<Uuid>,
     #[serde(default)]
-    payload: Value,
+    pub(super) payload: Value,
     // Existing Android envelope optionally includes a client timestamp.
     #[serde(rename = "ts")]
     _timestamp: Option<Value>,
@@ -48,9 +48,9 @@ struct SendText {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReceiptQuery {
-    request_id: Uuid,
-    operation: Option<String>,
+pub(super) struct ReceiptQuery {
+    pub(super) request_id: Uuid,
+    pub(super) operation: Option<String>,
 }
 
 pub(super) async fn runtime<T>(
@@ -70,7 +70,7 @@ pub(super) fn envelope(kind: &str, id: Uuid, session: Option<Uuid>, payload: Val
     output
 }
 
-fn error(request: &PhoneRequest, code: &str) -> Value {
+pub(super) fn error(request: &PhoneRequest, code: &str) -> Value {
     envelope(
         "error",
         request.id,
@@ -79,7 +79,7 @@ fn error(request: &PhoneRequest, code: &str) -> Value {
     )
 }
 
-fn receipt(
+pub(super) fn receipt(
     event: &str,
     id: Uuid,
     request: Uuid,
@@ -95,7 +95,7 @@ fn receipt(
     envelope(event, id, session, payload)
 }
 
-fn clip(text: &str, limit: usize) -> String {
+pub(super) fn clip(text: &str, limit: usize) -> String {
     let protected = willdeep_core::judge::redact_credentials_preserving_layout(text);
     let mut chars = protected.chars();
     let mut result: String = chars.by_ref().take(limit).collect();
@@ -335,7 +335,7 @@ pub(super) async fn snapshot(
     }
 }
 
-fn empty_payload(payload: &Value) -> bool {
+pub(super) fn empty_payload(payload: &Value) -> bool {
     payload.is_null() || payload.as_object().is_some_and(|map| map.is_empty())
 }
 
@@ -459,6 +459,13 @@ async fn create_from_phone(
         .unwrap_or(CreateOutcome::Rejected)
 }
 
+pub(super) fn send_text(payload: &Value) -> Option<String> {
+    serde_json::from_value::<SendText>(payload.clone())
+        .ok()
+        .map(|p| p.text)
+        .filter(|t| !t.trim().is_empty() && t.chars().count() <= MAX_TEXT && !t.contains('\0'))
+}
+
 pub(super) async fn command(
     gateway: &Gateway,
     device_id: Uuid,
@@ -521,12 +528,7 @@ pub(super) async fn command(
             if gateway.authorized(device_id, revision, can_send).await != Some(true) {
                 return error(&request, "send_not_authorized");
             }
-            let text = serde_json::from_value::<SendText>(request.payload.clone())
-                .ok()
-                .map(|p| p.text);
-            let Some(text) = text.filter(|t| {
-                !t.trim().is_empty() && t.chars().count() <= MAX_TEXT && !t.contains('\0')
-            }) else {
+            let Some(text) = send_text(&request.payload) else {
                 return error(&request, "invalid_message_text");
             };
             let Ok(client) = gateway.client().await else {

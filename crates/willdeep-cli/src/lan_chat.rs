@@ -1,7 +1,9 @@
-//! MuseTerm's local, TLS-only gateway. Runtime remains the only chat executor;
+//! MuseTerm's scoped TLS gateway. Runtime remains the only chat executor;
 //! the parent pipe grants authority and the network API offers only typed chat operations.
 
 mod chat;
+mod control;
+mod public_relay;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
@@ -31,7 +33,7 @@ use willdeep_runtime_protocol::RuntimeHealth;
 
 pub(super) const PROTOCOL: &str = "mobile-gateway.v1";
 const DESKTOP_NAME: &str = "MuseTerm";
-const PAIR_TTL: Duration = Duration::from_secs(120);
+const PAIR_TTL: Duration = Duration::from_secs(5 * 60);
 const DEVICE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const SEND_TTL: Duration = Duration::from_secs(15 * 60);
 const IO_DEADLINE: Duration = Duration::from_secs(3);
@@ -85,6 +87,8 @@ struct Device {
     retired_creates: BTreeSet<Uuid>,
     last_selected: Option<Uuid>,
     changes: watch::Sender<u64>,
+    /// Closing a dedicated device's lease terminates its in-flight turns.
+    control_lease: Option<watch::Sender<()>>,
 }
 
 impl Device {
@@ -99,6 +103,7 @@ impl Device {
             retired_creates: BTreeSet::new(),
             last_selected: None,
             changes: watch::channel(0).0,
+            control_lease: None,
         }
     }
 
@@ -159,6 +164,22 @@ struct Pairing {
     expires: Instant,
 }
 
+impl Pairing {
+    fn issue(secret: &str, now: Instant, unix_seconds: u64) -> (Self, u64) {
+        (
+            Self {
+                hash: hash(secret),
+                expires: now + PAIR_TTL,
+            },
+            unix_seconds + PAIR_TTL.as_secs(),
+        )
+    }
+
+    fn is_active_at(&self, now: Instant) -> bool {
+        self.expires > now
+    }
+}
+
 #[derive(Default)]
 struct Registry {
     pairing: Option<Pairing>,
@@ -166,10 +187,13 @@ struct Registry {
 }
 
 struct Gateway {
+    /// Isolated state and model lane. `None` keeps the legacy LAN/public modes unchanged.
+    control: Option<Arc<control::Runtime>>,
     home: PathBuf,
     daemon_pid: u32,
     base_url: String,
     certificate_der: String,
+    relay_room: Option<public_relay::Room>,
     registry: Mutex<Registry>,
     sockets: Arc<Semaphore>,
     snapshot_projections: Arc<Semaphore>,
@@ -197,6 +221,10 @@ impl Gateway {
     // Reopen the configured private transport, but do not transfer grants to a
     // replacement Daemon automatically, even if the home directory is unchanged.
     async fn client(&self) -> Result<RuntimeClient> {
+        ensure!(
+            self.control.is_none(),
+            "the dedicated mobile control Runtime never queries the ordinary Daemon"
+        );
         let client = crate::daemon::desktop_event_client(&self.home)?;
         let status = chat::runtime(client.status()).await?;
         ensure!(
@@ -225,18 +253,27 @@ fn token() -> Result<String, &'static str> {
     Ok(b64::URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// Existing wire scripts consume top-level fields, while native mobile clients use the
+/// Mobile Gateway envelope. Both represent the same response data, with no second auth path.
+fn mobile_api_response(mut data: Value) -> Json<Value> {
+    let native_data = data.clone();
+    data["ok"] = Value::Bool(true);
+    data["data"] = native_data;
+    Json(data)
+}
+
 async fn health(State(gateway): State<Arc<Gateway>>) -> impl IntoResponse {
     let registry = gateway.registry.lock().await;
     let pairing_allowed = registry
         .pairing
         .as_ref()
-        .is_some_and(|p| p.expires > Instant::now());
+        .is_some_and(|p| p.is_active_at(Instant::now()));
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(
-            json!({"status":"ok", "transport":"lan", "protocol_version":PROTOCOL,
-            "desktop_name":DESKTOP_NAME, "pairing_allowed":pairing_allowed}),
-        ),
+        mobile_api_response(json!({
+            "status":"ok", "transport":"lan", "protocol_version":PROTOCOL,
+            "desktop_name":DESKTOP_NAME, "pairing_allowed":pairing_allowed
+        })),
     )
 }
 
@@ -246,7 +283,8 @@ async fn claim(State(gateway): State<Arc<Gateway>>, Json(claim): Json<Claim>) ->
     }
     let mut registry = gateway.registry.lock().await;
     if !registry.pairing.as_ref().is_some_and(|pair| {
-        pair.expires > Instant::now() && bool::from(pair.hash.ct_eq(&hash(&claim.pairing_token)))
+        pair.is_active_at(Instant::now())
+            && bool::from(pair.hash.ct_eq(&hash(&claim.pairing_token)))
     }) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -265,25 +303,45 @@ async fn claim(State(gateway): State<Arc<Gateway>>, Json(claim): Json<Claim>) ->
         .filter(|c| !c.is_control())
         .take(64)
         .collect();
+    let name = if name.is_empty() {
+        "Android".into()
+    } else {
+        name
+    };
     registry.pairing = None;
-    registry.devices.insert(
-        id,
-        Device::new(
-            if name.is_empty() {
-                "Android".into()
-            } else {
-                name
-            },
-            hash(&device_token),
-            Instant::now() + DEVICE_TTL,
-        ),
+    let mut device = Device::new(
+        name.clone(),
+        hash(&device_token),
+        Instant::now() + DEVICE_TTL,
     );
+    if let Some(control) = &gateway.control {
+        // Consume the code before awaiting the private disk and do not expose a
+        // credential until the initial conversation is durably available.
+        drop(registry);
+        match control.prepare().await {
+            Ok(initial) => device.last_selected = Some(initial),
+            Err(error) => {
+                eprintln!(
+                    "mobile control: {}",
+                    willdeep_core::judge::redact_credentials(&format!("{error:#}"))
+                );
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+        device.control_lease = Some(watch::channel(()).0);
+        registry = gateway.registry.lock().await;
+        if registry.devices.len() >= MAX_DEVICES {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    registry.devices.insert(id, device);
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(
-            json!({"device_id":id, "device_token":device_token, "desktop_name":DESKTOP_NAME,
-            "protocol_version":PROTOCOL}),
-        ),
+        mobile_api_response(json!({
+            "device_id":id, "device_token":device_token, "desktop_name":DESKTOP_NAME,
+            "protocol_version":PROTOCOL, "device":{"id":id, "name":name},
+            "museterm_control":gateway.control.is_some()
+        })),
     )
         .into_response()
 }
@@ -362,19 +420,32 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
         let snapshot_id = match request {
             Some(request) if request.kind == "session.list" => Some(request.id),
             Some(request) => {
-                let Some(revision) = gateway.with_device(id, |d| d.revision()).await else {
-                    break;
-                };
-                let Some(reply) = while_authorized(
-                    &mut changes,
-                    revision,
-                    expires,
-                    chat::command(&gateway, id, revision, &mut selected, request),
-                )
-                .await
+                let Some((revision, lease)) = gateway
+                    .with_device(id, |d| (d.revision(), d.control_lease.clone()))
+                    .await
                 else {
                     break;
                 };
+                let command = async {
+                    if let Some(runtime) = &gateway.control {
+                        let device = DeviceControl { expires, lease };
+                        control::command_for(&device, runtime, id, &mut selected, request).await
+                    } else {
+                        chat::command(&gateway, id, revision, &mut selected, request).await
+                    }
+                };
+                let Some(reply) = while_authorized(&mut changes, revision, expires, command).await
+                else {
+                    break;
+                };
+                if gateway.control.is_some()
+                    && gateway
+                        .authorized(id, revision, |d| d.last_selected = selected)
+                        .await
+                        .is_none()
+                {
+                    break;
+                }
                 match send_current(&mut socket, &mut changes, revision, expires, reply).await {
                     FrameResult::Sent => {}
                     FrameResult::Stale => break,
@@ -394,13 +465,14 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
                 return;
             };
             let mut next = selected;
-            let Some(snapshot) = while_authorized(
-                &mut changes,
-                revision,
-                expires,
-                chat::snapshot(&gateway, view, &mut next),
-            )
-            .await
+            let project = async {
+                if let Some(runtime) = &gateway.control {
+                    control::snapshot(runtime, &mut next).await
+                } else {
+                    chat::snapshot(&gateway, view, &mut next).await
+                }
+            };
+            let Some(snapshot) = while_authorized(&mut changes, revision, expires, project).await
             else {
                 continue;
             };
@@ -433,6 +505,12 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
     if gateway.with_device(id, |_| ()).await.is_none() {
         close_revoked(&mut socket).await;
     }
+}
+
+/// Authority copied out of the registry for one dedicated-lane command.
+pub(super) struct DeviceControl {
+    pub(super) expires: Instant,
+    pub(super) lease: Option<watch::Sender<()>>,
 }
 
 async fn while_authorized<T>(
@@ -495,6 +573,9 @@ struct Admin {
 }
 
 async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static str> {
+    if let Some(control) = &gateway.control {
+        return manage_control(gateway, control, request).await;
+    }
     match request.action.as_str() {
         "sessions" => return chat::local_sessions(gateway).await,
         "workspaces" => return chat::local_workspaces(gateway).await,
@@ -519,19 +600,21 @@ async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static st
     match request.action.as_str() {
         "pair" => {
             let secret = token()?;
-            registry.pairing = Some(Pairing {
-                hash: hash(&secret),
-                expires: Instant::now() + PAIR_TTL,
-            });
-            let expires = std::time::SystemTime::now()
+            let unix_seconds = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| "clock_unavailable")?
-                .as_secs()
-                + PAIR_TTL.as_secs();
-            return Ok(json!({"base_url":gateway.base_url, "pairing_token":secret,
+                .as_secs();
+            let (pairing, expires) = Pairing::issue(&secret, Instant::now(), unix_seconds);
+            registry.pairing = Some(pairing);
+            let mut data = json!({"base_url":gateway.base_url, "pairing_token":secret,
                 "protocol_version":PROTOCOL, "desktop_name":DESKTOP_NAME,
                 "expires_at":willdeep_core::session::format_iso8601(expires),
-                "certificate_der":gateway.certificate_der}));
+                "certificate_der":gateway.certificate_der});
+            if let Some(room) = &gateway.relay_room {
+                data["relay_room"] = json!(room.id);
+                data["relay_token"] = json!(room.token);
+            }
+            return Ok(data);
         }
         "devices" => {
             return Ok(json!({"devices":registry.devices.iter().map(|(id, d)| {
@@ -586,6 +669,69 @@ async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static st
     Ok(json!({}))
 }
 
+/// Control lane management. There is no workspace registration, no per-session
+/// share and no send or create grant: a successful claim owns the space, and
+/// revoking the device tears its turns down with the sender.
+async fn manage_control(
+    gateway: &Gateway,
+    control: &control::Runtime,
+    request: &Admin,
+) -> Result<Value, &'static str> {
+    match request.action.as_str() {
+        "sessions" => return Ok(control.local_sessions().await),
+        // Ordinary WillDeep workspaces are never projected to this phone.
+        "workspaces" => return Ok(json!({"workspaces":[]})),
+        "create" => {
+            let id = request.id.parse().map_err(|_| "invalid_request_id")?;
+            let session = control.create_admin(id).await?;
+            return Ok(json!({"session_id":session}));
+        }
+        "stop" => return Ok(json!({"stopping":true})),
+        _ => {}
+    }
+    let mut registry = gateway.registry.lock().await;
+    registry.devices.retain(|_, device| device.active());
+    match request.action.as_str() {
+        "pair" => {
+            let secret = token()?;
+            let unix_seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "clock_unavailable")?
+                .as_secs();
+            let (pairing, expires) = Pairing::issue(&secret, Instant::now(), unix_seconds);
+            registry.pairing = Some(pairing);
+            let mut data = json!({"base_url":gateway.base_url, "pairing_token":secret,
+                "protocol_version":PROTOCOL, "desktop_name":DESKTOP_NAME,
+                "museterm_control":true,
+                "expires_at":willdeep_core::session::format_iso8601(expires),
+                "certificate_der":gateway.certificate_der});
+            if let Some(room) = &gateway.relay_room {
+                data["relay_room"] = json!(room.id);
+                data["relay_token"] = json!(room.token);
+            }
+            return Ok(data);
+        }
+        "devices" => {
+            return Ok(
+                json!({"devices":registry.devices.iter().map(|(id, d)| json!({
+                "id":id,"name":d.name,"session_id":"","can_send":d.control_lease.is_some(),
+                "grants":[],"create_workspace_id":""
+            })).collect::<Vec<_>>()}),
+            );
+        }
+        "revoke" => {
+            let id = request.device_id.ok_or("device_required")?;
+            registry.devices.remove(&id).ok_or("unknown_device")?;
+            drop(registry);
+            control.revoke(id).await;
+            return Ok(json!({}));
+        }
+        // Sending is part of the paired space; there is nothing to grant or share.
+        "grant" | "unshare" | "grant_create" | "revoke_create" => Ok(json!({})),
+        _ => Err("unsupported_action"),
+    }
+}
+
 fn write_line(value: &Value) -> Result<()> {
     let mut out = std::io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -623,29 +769,78 @@ fn on_link(bound: Ipv4Addr, peer: SocketAddr) -> bool {
 
 pub(crate) async fn serve(bind: SocketAddrV4) -> Result<()> {
     ensure!(
-        !std::io::stdin().is_terminal(),
-        "mobile-lan requires a private management pipe"
-    );
-    ensure!(
         bind.ip().is_loopback() || bind.ip().is_private(),
         "bind a private IPv4 address"
     );
-    let home = crate::config::willdeep_home()?;
-    let client =
-        crate::daemon::desktop_event_client(&home).context("WillDeep Runtime is not running")?;
-    let health = chat::runtime(client.status()).await?;
-    ensure!(
-        health.status == RuntimeHealth::Ok,
-        "WillDeep Runtime is not ready"
+    serve_gateway(bind, None, None).await
+}
+
+pub(crate) async fn serve_public(relay_origin: Option<&str>) -> Result<()> {
+    let origin = public_relay::Origin::parse(relay_origin)?;
+    serve_gateway(
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        Some(origin),
+        None,
+    )
+    .await
+}
+
+/// The dedicated phone workspace. Its state is the private Runtime home; the
+/// ordinary Daemon is neither contacted nor started.
+pub(crate) async fn serve_control(
+    state_dir: &std::path::Path,
+    helper: &std::path::Path,
+    relay_origin: Option<&str>,
+) -> Result<()> {
+    let origin = public_relay::Origin::parse(relay_origin)?;
+    let provider_source = crate::config::default_config_path()?;
+    let control = Arc::new(
+        control::Runtime::open(state_dir, helper, &provider_source)
+            .await
+            .context("prepare the dedicated MuseTerm mobile control Runtime")?,
     );
-    let capabilities = chat::runtime(client.capabilities(None)).await?;
+    serve_gateway(
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        Some(origin),
+        Some(control),
+    )
+    .await
+}
+
+async fn serve_gateway(
+    bind: SocketAddrV4,
+    public: Option<public_relay::Origin>,
+    control: Option<Arc<control::Runtime>>,
+) -> Result<()> {
     ensure!(
-        capabilities
-            .operations
-            .iter()
-            .any(|op| op == CREATE_REGISTERED),
-        "WillDeep Runtime lacks registered-workspace creation"
+        !std::io::stdin().is_terminal(),
+        "mobile gateway requires a private management pipe"
     );
+    let home = match &control {
+        Some(control) => control.home.clone(),
+        None => crate::config::willdeep_home()?,
+    };
+    let daemon_pid = match &control {
+        Some(_) => 0,
+        None => {
+            let client = crate::daemon::desktop_event_client(&home)
+                .context("WillDeep Runtime is not running")?;
+            let health = chat::runtime(client.status()).await?;
+            ensure!(
+                health.status == RuntimeHealth::Ok,
+                "WillDeep Runtime is not ready"
+            );
+            let capabilities = chat::runtime(client.capabilities(None)).await?;
+            ensure!(
+                capabilities
+                    .operations
+                    .iter()
+                    .any(|op| op == CREATE_REGISTERED),
+                "WillDeep Runtime lacks registered-workspace creation"
+            );
+            health.pid
+        }
+    };
 
     let params = rcgen::CertificateParams::new(vec![bind.ip().to_string()])?;
     let key = rcgen::KeyPair::generate()?;
@@ -662,13 +857,24 @@ pub(crate) async fn serve(bind: SocketAddrV4) -> Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(tls));
     let listener = tokio::net::TcpListener::bind(bind)
         .await
-        .context("bind mobile LAN gateway")?;
-    let base_url = format!("https://{}", listener.local_addr()?);
+        .context("bind mobile gateway")?;
+    let endpoint = listener.local_addr()?;
+    let (room, relay) = if let Some(origin) = public {
+        let room = public_relay::Room::generate()?;
+        let relay = public_relay::Relay::connect(origin, &room).await?;
+        (Some(room), Some(relay))
+    } else {
+        (None, None)
+    };
+    let control_lane = control.is_some();
+    let control_runtime = control.clone();
     let gateway = Arc::new(Gateway {
+        control,
         home,
-        daemon_pid: health.pid,
-        base_url,
+        daemon_pid,
+        base_url: format!("https://{endpoint}"),
         certificate_der: b64::STANDARD.encode(cert.der()),
+        relay_room: room,
         registry: Mutex::new(Registry::default()),
         sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         snapshot_projections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
@@ -679,11 +885,35 @@ pub(crate) async fn serve(bind: SocketAddrV4) -> Result<()> {
         .route("/mobile/ws", get(websocket))
         .layer(DefaultBodyLimit::max(4096))
         .with_state(gateway.clone());
-    write_line(&json!({"type":"ready","base_url":gateway.base_url}))?;
-    tokio::select! {
-        result = management(gateway) => result,
-        result = serve_tls(listener, *bind.ip(), acceptor, app) => result,
+    write_line(&json!({"type":"ready","base_url":gateway.base_url,
+        "museterm_control":control_lane}))?;
+    let gateway = async {
+        tokio::select! {
+            result = management(gateway) => result,
+            result = serve_tls(listener, *bind.ip(), acceptor, app) => result,
+        }
+    };
+    let result = match relay {
+        Some(relay) => {
+            let (stop, stopping) = tokio::sync::oneshot::channel();
+            let relay = relay.run(endpoint, stopping);
+            tokio::pin!(relay);
+            tokio::select! {
+                result = &mut relay => result,
+                result = gateway => {
+                    let _ = stop.send(());
+                    result.and(relay.await)
+                }
+            }
+        }
+        None => gateway.await,
+    };
+    if let Some(control) = control_runtime {
+        // Close the lane only after the relay and management pipe are done:
+        // no accepted turn may be left running (or billed) without a reader.
+        control.shutdown().await;
     }
+    result
 }
 
 // Do not let idle TLS handshakes create unbounded worker tasks.
@@ -809,6 +1039,17 @@ mod tests {
     }
 
     #[test]
+    fn pairing_deadline_matches_five_minute_display_and_claim_window() {
+        let now = Instant::now();
+        let wall_seconds = 1_900_000_000;
+        let (pairing, wall_expiry) = Pairing::issue("test-only", now, wall_seconds);
+        assert_eq!(wall_expiry - wall_seconds, 300);
+        assert!(pairing.is_active_at(now + Duration::from_secs(299)));
+        assert!(!pairing.is_active_at(now + Duration::from_secs(300)));
+        assert!(!pairing.is_active_at(now + Duration::from_secs(301)));
+    }
+
+    #[test]
     fn lan_listener_rejects_other_networks() {
         let local = Ipv4Addr::new(192, 168, 1, 23);
         assert!(on_link(local, "192.168.1.42:1234".parse().unwrap()));
@@ -818,5 +1059,185 @@ mod tests {
             Ipv4Addr::LOCALHOST,
             "127.0.0.1:1234".parse().unwrap()
         ));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod control_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fixture_tool(name: &str) -> String {
+        format!(
+            r#"{{"name":"{name}","description":"fixture {name}","inputSchema":{{"type":"object","properties":{{}}}}}}"#
+        )
+    }
+
+    fn helper_script() -> String {
+        let listed = ["list_tabs", "get_agent_state", "bind_agent"]
+            .map(fixture_tool)
+            .join(",");
+        format!(
+            r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      n=$((n+1))
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-06-18","capabilities":{{}},"serverInfo":{{"name":"fixture","version":"0"}}}}}}\n' "$n" ;;
+    *'"method":"tools/list"'*)
+      n=$((n+1))
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{listed}]}}}}\n' "$n" ;;
+    *'"method":"tools/call"'*)
+      n=$((n+1))
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"tabs"}}],"isError":false}}}}\n' "$n" ;;
+  esac
+done
+"#
+        )
+    }
+
+    async fn harness() -> (PathBuf, Arc<Gateway>) {
+        let root = std::env::temp_dir().join(format!("willdeep-control-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let helper = root.join("helper.sh");
+        std::fs::write(&helper, helper_script()).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let provider = root.join("config.toml");
+        std::fs::write(
+            &provider,
+            "default_provider = \"fixture\"\n[providers.fixture]\nprovider = \"openai-compatible\"\n\
+             api_base = \"http://127.0.0.1:9/v1\"\napi_key = \"test\"\nmodel = \"fixture\"\n",
+        )
+        .unwrap();
+        let runtime = Arc::new(
+            control::Runtime::open(&root.join("state"), &helper, &provider)
+                .await
+                .unwrap(),
+        );
+        let (changes, _) = watch::channel(());
+        let gateway = Arc::new(Gateway {
+            control: Some(runtime),
+            home: root.join("state"),
+            daemon_pid: 0,
+            base_url: "https://127.0.0.1:1".into(),
+            certificate_der: String::new(),
+            relay_room: None,
+            registry: Mutex::new(Registry::default()),
+            changes,
+            sockets: Arc::new(Semaphore::new(1)),
+        });
+        (root, gateway)
+    }
+
+    fn admin(action: &str, id: &str) -> Admin {
+        Admin {
+            id: id.into(),
+            action: action.into(),
+            device_id: None,
+            session_id: None,
+            workspace_id: None,
+            send: false,
+        }
+    }
+
+    async fn pair(gateway: &Arc<Gateway>) -> String {
+        manage(gateway, &admin("pair", "pair")).await.unwrap()["pairing_token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn claim_with(gateway: &Arc<Gateway>, token: &str) {
+        let response = claim(
+            State(gateway.clone()),
+            Json(Claim {
+                pairing_token: token.into(),
+                device_name: "fixture".into(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn conversation_ids(gateway: &Arc<Gateway>) -> Vec<Uuid> {
+        let data = manage(gateway, &admin("sessions", "list")).await.unwrap();
+        data["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|session| session["id"].as_str().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn first_claim_seeds_one_empty_conversation_and_reconnect_keeps_it() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let first = conversation_ids(&gateway).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            gateway.registry.lock().await.devices.len(),
+            1,
+            "claim registers exactly one device"
+        );
+        // A fresh short code is a reconnect of the same phone: the space is
+        // already prepared and must not gain another empty conversation.
+        claim_with(&gateway, &pair(&gateway).await).await;
+        assert_eq!(conversation_ids(&gateway).await, first);
+        let runtime = gateway.control.as_ref().unwrap();
+        let mut selected = None;
+        let snapshot = control::snapshot(runtime, &mut selected).await;
+        assert_eq!(snapshot["museterm_control"], true);
+        assert_eq!(snapshot["museterm_lan"], true);
+        assert_eq!(snapshot["can_send"], true);
+        assert_eq!(snapshot["can_create"], true);
+        assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 1);
+        assert!(snapshot["messages"].as_array().unwrap().is_empty());
+        assert_eq!(selected, Some(first[0]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn new_conversations_are_idempotent_and_never_ordinary_workspaces() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let request = Uuid::new_v4().to_string();
+        let first =
+            manage(&gateway, &admin("create", &request)).await.unwrap()["session_id"].clone();
+        let again =
+            manage(&gateway, &admin("create", &request)).await.unwrap()["session_id"].clone();
+        assert_eq!(first, again);
+        assert_eq!(conversation_ids(&gateway).await.len(), 2);
+        assert_eq!(
+            manage(&gateway, &admin("workspaces", "w")).await.unwrap()["workspaces"],
+            json!([])
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn the_control_lane_never_reaches_the_ordinary_daemon_or_unleased_input() {
+        let (root, gateway) = harness().await;
+        assert!(gateway.client().await.is_err());
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let runtime = gateway.control.as_ref().unwrap();
+        let session = conversation_ids(&gateway).await[0];
+        // Paired devices send without a separate per-session grant, but a device
+        // whose lease was revoked (or absent) is refused before any model call.
+        let request: chat::PhoneRequest = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "type": "message.send", "session_id": session,
+            "payload": {"text": "hello"}
+        }))
+        .unwrap();
+        let device = DeviceControl {
+            expires: Instant::now() + Duration::from_secs(60),
+            lease: None,
+        };
+        let reply =
+            control::command_for(&device, runtime, Uuid::new_v4(), &mut None, request).await;
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["payload"]["message"], "send_not_authorized");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

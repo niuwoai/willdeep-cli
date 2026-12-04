@@ -36,7 +36,7 @@ impl ProviderEnvironment {
         )
     }
 
-    pub(super) fn from_values(variables: BTreeMap<String, String>) -> Self {
+    pub(crate) fn from_values(variables: BTreeMap<String, String>) -> Self {
         let get = |name| nonempty(variables.get(name).map(String::as_str));
         Self {
             base: get("WILLDEEP_API_BASE"),
