@@ -272,6 +272,41 @@ search.dispatchEvent(new window.Event('input', { bubbles: true }));
 check('clearing search restores category navigation and removes the empty state',
   document.querySelector('[data-filter-empty]').hidden && links.some(link => !link.hidden));
 
+// The suggestion is informational: root-route gateways remain usable exactly as entered.
+const baseSection = 'providers.lan-fixture';
+const baseFields = [
+  { ...stringField('provider', 'openai-compatible'), type: 'enum', options: ['openai-compatible', 'anthropic'] },
+  stringField('api_base', 'http://gateway.example:11435'),
+];
+S.snapshot = { sections: [section(baseSection, 'providers', baseFields)], collections: [{ id: 'providers' }], unknownKeys: [] };
+S.models.clear();
+edits.clear();
+renderAll();
+const baseField = () => modelRow(baseSection, 'api_base').querySelector('[data-input]');
+const baseHint = () => modelRow(baseSection, 'api_base').querySelector('[data-base-path-hint]');
+check('an OpenAI-compatible origin shows a /v1 suggestion under the address', !!baseHint() && !baseHint().hidden && baseHint().textContent.includes('/v1'));
+check('the hint is associated with the input and does not create edits', !!baseHint() && baseField().getAttribute('aria-describedby') === baseHint().id && buildEdits().length === 0);
+const baseInput = baseField();
+baseInput.focus();
+for (const [value, visible] of [
+  ['https://gateway.example/', true], ['http://[::1]:11435', true],
+  ['https://gateway.example/v1', false], ['https://gateway.example/custom/api', false],
+  ['https://gateway.example/.', false], ['https://gateway.example?fixture=1', false],
+  ['http://synthetic@host.example', false], ['http://host.example:99999', false], ['host.example', false], ['', false],
+]) {
+  baseInput.value = value;
+  baseInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  check('only plain valid HTTP origins get the live hint: ' + value,
+    !!baseHint() && baseHint().hidden === !visible && baseInput.value === value);
+}
+check('typing updates the hint without stealing focus or committing', document.activeElement === baseInput && buildEdits().length === 0);
+change(baseSection, 'api_base', 'http://custom.example:1234/');
+check('saving a root address preserves the exact value', buildEdits().some(edit => edit.key === 'api_base' && edit.value === 'http://custom.example:1234/'));
+change(baseSection, 'provider', 'anthropic');
+check('native Anthropic roots do not get an OpenAI-compatible hint', !!baseHint() && baseHint().hidden);
+change(baseSection, 'provider', 'openai-compatible');
+check('switching back to OpenAI-compatible restores the suggestion', !!baseHint() && !baseHint().hidden);
+
 if (failed) {
   console.error(failed + ' page check(s) failed');
   process.exit(1);
