@@ -610,7 +610,9 @@ impl TaskManager {
         )?;
         self.events
             .append("task.started", format!("task_id={id} mode=in_process"))?;
-        if let Some(turn_id) = task.turn_id {
+        if let Some(turn_id) = task.turn_id
+            && task.origin_client.as_deref() != Some(super::session_maintenance::COMPRESSION_ORIGIN)
+        {
             let input = serde_json::json!({"type":"queued_user_message", "turn_id":turn_id,
                 "text":willdeep_core::conversation::visible_user_text(&request.prompt)});
             self.events

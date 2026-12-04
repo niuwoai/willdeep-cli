@@ -1041,9 +1041,16 @@ impl ToolRegistry {
         tools.extend(agent_control::definitions());
         tools.extend(self.host_definitions());
         tools.extend(self.group_conversation_definitions());
-        if self.session_collaboration.is_some() {
+        if let Some(client) = &self.session_collaboration {
             tools.extend(peer_sessions::definitions());
             tools.extend(child_sessions::definitions());
+            if client.supports_session_maintenance() {
+                tools.push(definition(
+                    "propose_session_maintenance",
+                    "When the user asks to compress or archive this conversation, propose one action for the current Session. This never performs the action. Ask the operator to review it in the terminal with /session maintenance after the current turn. Use start_session to propose handing work to a child conversation. Never confirm maintenance or invoke the equivalent shell command on the user's behalf.",
+                    json!({"type":"object","properties":{"action":{"type":"string","enum":["compress","archive"]}},"required":["action"],"additionalProperties":false}),
+                ));
+            }
         }
         if !self.mcp.is_empty() {
             tools.extend([
@@ -1136,7 +1143,8 @@ impl ToolRegistry {
             | "start_session"
             | "continue_session"
             | "retry_session_task"
-            | "get_session_task" => self.session_tool(call).await,
+            | "get_session_task"
+            | "propose_session_maintenance" => self.session_tool(call).await,
             "read_tool_output" => {
                 let args: OutputPageArgs = parse(call)?;
                 Ok(self.output_store.page(

@@ -15,6 +15,7 @@ pub mod model_catalog;
 pub mod production;
 pub mod schedule;
 pub mod screenplay;
+pub mod session_maintenance;
 pub mod turn_queue;
 pub use turn_queue::{QueueAction, QueuedTurnMessage, UpdateTurnQueueParams};
 pub mod web_app;
@@ -1479,6 +1480,10 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "session.child.proposal.list",
     "session.child.proposal.start",
     "session.child.proposal.dismiss",
+    session_maintenance::PROPOSE,
+    session_maintenance::LIST,
+    session_maintenance::CONFIRM,
+    session_maintenance::DISMISS,
     "session.child.continue",
     "session.child.retry",
     "session.child.task.get",

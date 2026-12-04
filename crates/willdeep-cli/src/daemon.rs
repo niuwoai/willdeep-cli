@@ -66,6 +66,7 @@ mod peer_client;
 mod plugin_workflow;
 pub(crate) mod production;
 mod screenplay;
+mod session_maintenance;
 pub(crate) mod tui_presence;
 pub(crate) use child_sessions::{
     ASSIGNMENT_ORIGIN as CHILD_ASSIGNMENT_ORIGIN, WAKE_ORIGIN as CHILD_RESULT_WAKE_ORIGIN,

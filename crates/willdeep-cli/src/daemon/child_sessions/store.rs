@@ -53,6 +53,9 @@ pub(in crate::daemon) struct Ledger {
     /// Web chat suggestions do not allocate Sessions or Turns until confirmed.
     #[serde(default)]
     pub proposals: BTreeMap<Uuid, super::proposals::Proposal>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub maintenance:
+        BTreeMap<Uuid, willdeep_runtime_protocol::session_maintenance::MaintenanceProposal>,
 }
 
 impl Default for Ledger {
@@ -67,6 +70,7 @@ impl Default for Ledger {
             wakes: BTreeMap::new(),
             mutations: BTreeMap::new(),
             proposals: BTreeMap::new(),
+            maintenance: BTreeMap::new(),
         }
     }
 }

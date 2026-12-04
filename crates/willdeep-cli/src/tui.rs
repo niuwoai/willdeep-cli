@@ -94,6 +94,7 @@ mod routing_settings;
 mod runtime_queue;
 mod runtime_ui;
 mod session_commands;
+mod session_maintenance;
 mod session_picker_ui;
 mod sidebar;
 mod splash;

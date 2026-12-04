@@ -860,6 +860,12 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                 if !is_error && name == "rename_instance" {
                     app.load_assistant_name();
                 }
+                if !is_error && name == "propose_session_maintenance" {
+                    app.append_transcript(format!(
+                        "System: {}",
+                        session_maintenance::proposed_hint(app.language)
+                    ));
+                }
                 if !is_error
                     && name == "update_plan"
                     && let Some(receipt) = value.get("plan_update")

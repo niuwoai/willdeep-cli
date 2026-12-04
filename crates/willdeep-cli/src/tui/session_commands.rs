@@ -155,6 +155,7 @@ pub(super) async fn handle_session_command(
         return Ok(true);
     }
     let result = match action {
+        "maintenance" => session_maintenance::handle(rest, app, session, runtime).await?,
         "new" if rest.trim().is_empty() => start_new(app, session, store, runtime).await?,
         "switch" if !rest.trim().is_empty() => switch(app, session, store, runtime, rest).await?,
         "rename" if !rest.trim().is_empty() => rename(app, session, store, runtime, rest).await?,

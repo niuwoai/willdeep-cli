@@ -12,6 +12,9 @@ pub type HostContextCommit<'a> =
 /// A host-bound client. The model cannot choose its sender session or grant itself permissions.
 #[async_trait]
 pub trait SessionCollaboration: Send + Sync {
+    fn supports_session_maintenance(&self) -> bool {
+        false
+    }
     fn pending(&self) -> Result<Vec<crate::peer_sessions::PeerMessage>, ToolError> {
         Ok(Vec::new())
     }
