@@ -204,6 +204,8 @@ pub enum UiMessage {
     /// The filtered pty that sends these only exists on unix.
     #[cfg(unix)]
     Gallery(crate::gallery::GalleryRequest),
+    #[cfg(unix)]
+    GalleryInputStopped(crate::gallery::InputForwardingFailure),
     /// 标题摘要跑完了（`Some` 才是有结果）。摘要是一次网络往返，不能在
     /// 事件循环里直接 await——那会让整个界面在轮次收尾时卡住。
     ///

@@ -498,6 +498,13 @@ impl Drop for GalleryInput {
 }
 
 #[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct InputForwardingFailure {
+    pub stage: &'static str,
+    pub error: io::Error,
+}
+
+#[cfg(unix)]
 fn forward(
     mut input: std::fs::File,
     mut output: std::fs::File,
@@ -514,49 +521,83 @@ fn forward(
     };
     // 退出时要读完 pty 里剩下的字节，不能卡在一个永远等不到数据的 poll 上。
     let master_fd = output.as_raw_fd();
-    'forward: loop {
+    let failure = 'forward: loop {
         poll_fd.revents = 0;
         // 固定节拍：扣着的半截标记要靠它过期；退出排空也只有靠它才能把阻塞在 poll 上的
         // 线程叫醒。空闲时每 50ms 醒一次，换的是按键不压在过滤器里、退出不等满 200ms。
         let ready = unsafe { libc::poll(&mut poll_fd, 1, GALLERY_POLL_MILLIS) };
         if ready < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            break;
+            break Some(InputForwardingFailure {
+                stage: "poll",
+                error,
+            });
         }
         if ready > 0 {
             match input.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    break Some(InputForwardingFailure {
+                        stage: "read",
+                        error: io::ErrorKind::UnexpectedEof.into(),
+                    });
+                }
                 Ok(count) => {
                     let (plain, requests) = filter.push(&buffer[..count]);
                     for request in requests {
                         if tx.send(crate::tui::UiMessage::Gallery(request)).is_err() {
-                            break 'forward;
+                            break 'forward None;
                         }
                     }
-                    if !plain.is_empty() && output.write_all(&plain).is_err() {
-                        break;
+                    if !plain.is_empty()
+                        && let Err(error) = output.write_all(&plain)
+                    {
+                        break Some(InputForwardingFailure {
+                            stage: "write",
+                            error,
+                        });
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => {
+                    break Some(InputForwardingFailure {
+                        stage: "read",
+                        error,
+                    });
+                }
             }
         }
         let plain = filter.flush_expired(std::time::Instant::now());
-        if !plain.is_empty() && output.write_all(&plain).is_err() {
-            break;
+        if !plain.is_empty()
+            && let Err(error) = output.write_all(&plain)
+        {
+            break Some(InputForwardingFailure {
+                stage: "write",
+                error,
+            });
         }
         // 退出已开始：把 pty 里还没读走的字节读完，让它们被正常处理，而不是在进程
         // 退出拆掉 pty 时退回真实终端。读完就清掉请求，退出路径才知道可以继续。
         if input_drain_requested(master_fd) && drain_pty_input(&mut input, &mut output, &mut filter)
         {
             clear_input_drain(master_fd);
-            break;
+            break None;
         }
-    }
+    };
+    let exiting = input_drain_requested(master_fd);
     // 线程不在了，这个 fd 也不再有人排空。留给退出路径只会让它空等 200ms。
     release_input_drain(master_fd);
+    if let Some(failure) = failure
+        && !exiting
+    {
+        let _ = tx.send(crate::tui::UiMessage::GalleryInputStopped(failure));
+    }
 }
 
 /// 退出时读完 pty 里剩下的输入。读到空或读不到为止，返回 true 表示可以收工。
@@ -893,6 +934,40 @@ pub(crate) fn attachment_from_png(png: &[u8]) -> Option<crate::editor::DraftAtta
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
+
+    #[test]
+    fn unexpected_input_eof_reports_failure_but_planned_shutdown_does_not() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        let _serial = DRAIN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for exiting in [false, true] {
+            let (input, peer) = UnixStream::pair().unwrap();
+            let input = std::fs::File::from(OwnedFd::from(input));
+            let output = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/null")
+                .unwrap();
+            if exiting {
+                *INPUT_DRAIN.lock().unwrap() = Some(output.as_raw_fd());
+                INPUT_DRAIN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            drop(peer);
+            forward(input, output, tx);
+            if exiting {
+                assert!(rx.try_recv().is_err());
+            } else {
+                let Ok(crate::tui::UiMessage::GalleryInputStopped(failure)) = rx.try_recv() else {
+                    panic!("unexpected input EOF must reach the TUI");
+                };
+                assert_eq!(failure.stage, "read");
+                assert_eq!(failure.error.kind(), io::ErrorKind::UnexpectedEof);
+                assert!(rx.try_recv().is_err(), "never report the failure twice");
+            }
+        }
+    }
 
     #[test]
     fn plain_text_passes_through_untouched() {
