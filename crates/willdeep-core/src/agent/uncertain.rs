@@ -12,7 +12,17 @@ pub(super) fn has_unknown_effect(messages: &[Message]) -> bool {
 
 fn key(call: &ToolCall) -> String {
     let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
-        .map(|value| value.to_string())
+        .map(|mut value| {
+            // The same worker can repeat file writes or commands regardless
+            // of whether the parent waits. Include old implicit foreground
+            // calls when protecting an unknown dispatch against replay.
+            if call.name == "spawn_agent"
+                && let Some(arguments) = value.as_object_mut()
+            {
+                arguments.remove("run_in_background");
+            }
+            value.to_string()
+        })
         .unwrap_or_else(|_| call.arguments.clone());
     serde_json::json!([call.name, arguments]).to_string()
 }
@@ -101,6 +111,30 @@ mod tests {
         let mut reordered = call("different-id");
         reordered.arguments = r#"{ "content": "once", "path": "result.txt" }"#.into();
         assert!(again.needs_approval(&reordered));
+    }
+
+    #[test]
+    fn interrupted_spawn_still_needs_approval_when_the_wait_mode_changes() {
+        let original = ToolCall {
+            id: "old-implicit-foreground".into(),
+            name: "spawn_agent".into(),
+            arguments: json!({"profile":"scout","prompt":"inspect"}).to_string(),
+        };
+        let mut history = vec![Message::assistant("Delegating", vec![original.clone()])];
+        let uncertain = UncertainCalls::recover(&mut history);
+        assert_eq!(history[0].tool_calls[0].arguments, original.arguments);
+        for mode in [json!(true), json!(false), json!(null)] {
+            let changed_mode = ToolCall {
+                arguments: json!({"profile":"scout","prompt":"inspect","run_in_background":mode})
+                    .to_string(),
+                ..original.clone()
+            };
+            assert!(uncertain.needs_approval(&changed_mode));
+        }
+        assert!(!uncertain.needs_approval(&ToolCall {
+            arguments: json!({"profile":"scout","prompt":"unrelated"}).to_string(),
+            ..original
+        }));
     }
 
     #[test]

@@ -44,6 +44,8 @@ mod retry_wait;
 mod runtime_parameters;
 #[path = "headless_runtime/runtime_titling.rs"]
 mod runtime_titling;
+#[path = "headless_runtime/worker_background.rs"]
+mod worker_background;
 
 const MOCK_REPLY: &str = "headless runtime reply";
 static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -2716,6 +2718,7 @@ enum MockMode {
     #[cfg_attr(not(unix), allow(dead_code))]
     CheckpointThenWait,
     DelegateThenSuccess,
+    DefaultBackgroundWorker,
     WaitRootThenRetryChild,
     RetryRoot,
     StreamingUntilReleased,
@@ -2798,6 +2801,9 @@ async fn mock_provider_response(
     if matches!(state.mode, MockMode::ForegroundRecovery) {
         return foreground_recovery::response(state, body, request_index).await;
     }
+    if matches!(state.mode, MockMode::DefaultBackgroundWorker) {
+        return worker_background::response(state, &body, request_index).await;
+    }
     if matches!(state.mode, MockMode::CheckpointThenWait) && request_index == 2 {
         while !state.release_stream.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2873,6 +2879,7 @@ async fn mock_provider_response(
         | MockMode::WaitRootsForRecoveredChild
         | MockMode::CheckpointThenWait
         | MockMode::DelegateThenSuccess
+        | MockMode::DefaultBackgroundWorker
         | MockMode::WaitRootThenRetryChild
         | MockMode::RetryRoot
         | MockMode::StreamingUntilReleased

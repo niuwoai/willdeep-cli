@@ -930,7 +930,7 @@ impl ToolRegistry {
             definition(
                 "spawn_agent",
                 format!(
-                    "Delegate a self-contained task to an isolated child. {} Expert requires a runtime-validated escalation ticket after smaller tiers were attempted. Children cannot spawn agents or show approval UI. Commands use static safety rules, then AI review for non-sensitive ambiguity; declined commands can be returned to the parent for exact target_command approval. Pass task with known facts, read/write files and a verifier. To run independent tasks in parallel, start each with run_in_background=true (disjoint write files; the shared team scheduler defaults to 8 concurrent workers) and join them with await_agents. Parallel workers share findings through the session's board (board_post / board_read). Every report ends with a runtime <worker-facts> block (verdict, files actually written, tool failures); trust it over the worker's own claims.",
+                    "Delegate a self-contained task to an isolated child. {} Expert requires a runtime-validated escalation ticket after smaller tiers were attempted. Children cannot spawn agents or show approval UI. Commands use static safety rules, then AI review for non-sensitive ambiguity; declined commands can be returned to the parent for exact target_command approval. Pass task with known facts, read/write files and a verifier. Dispatch runs in the background by default. An accepted handle is not a finished report. Continue independent work or use await_agents when the result is needed; reports not collected there arrive asynchronously. Set run_in_background=false only when a blocking report is required. For parallel work use disjoint write files; the shared team scheduler defaults to 8 concurrent workers. Parallel workers share findings through the session's board (board_post / board_read). Every report ends with a runtime <worker-facts> block (verdict, files actually written, tool failures); trust it over the worker's own claims.",
                     crate::subagent::public_trade_contract()
                 ),
                 json!({"type":"object","properties":{
@@ -938,7 +938,7 @@ impl ToolRegistry {
                     "label":{"type":"string"},
                     "profile":{"type":"string","description":"Built-in responsibility or installed specialist definition_id. Use agent_library_read to discover current user/ or official/ ids. Independent of worker_tier; runtime validates the current catalog."},
                     "worker_tier":{"type":"string","enum":["standard","advanced","expert"],"description":"Model tier. Defaults to standard; expert requires the escalation ticket."},
-                    "run_in_background":{"type":"boolean"},
+                    "run_in_background":{"type":"boolean","default":true,"description":"Set false only to wait for the report in this tool call."},
                     "target_file":{"type":"string","description":"Single write target for the editor profile."},
                     "target_command":{"type":"string","description":"Exact command returned by a denied/unavailable child review. Valid only with ops_runner; the parent asks the human for one-time approval and authorizes no decorated or substituted command."},
                     "escalation":{"type":"object","description":"Required admission ticket for worker_tier=expert. The runtime cross-checks attempted_profiles against observed lower-tier work before spending the most expensive tier.","properties":{

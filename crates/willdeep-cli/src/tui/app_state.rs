@@ -99,6 +99,7 @@ impl App {
             context_window: 128_000,
             context_tokens: 0,
             activity_line: String::new(),
+            worker_progress: None,
             background_tasks: Vec::new(),
             workspace_attention: Vec::new(),
             runtime_attention: Vec::new(),
@@ -355,6 +356,7 @@ impl App {
         self.transcript_render_cache = None;
         self.transcript_render_offset = 0;
         self.progress_log.clear();
+        self.worker_progress = None;
         self.search = None;
         self.palette = None;
         self.session_picker = None;
@@ -1422,6 +1424,7 @@ impl App {
         // 上一轮没收尾的压缩行不许跨轮残留：新一轮的压缩会重新开始计时。
         self.compression = None;
         self.progress_log.clear();
+        self.worker_progress = None;
         self.record_progress(initial_progress);
     }
 
@@ -1768,6 +1771,11 @@ impl App {
         while self.progress_log.len() > 12 {
             self.progress_log.pop_front();
         }
+    }
+
+    pub(super) fn record_worker_progress(&mut self, value: String) {
+        self.worker_progress = Some(value.clone());
+        self.record_progress(value);
     }
 
     pub(super) fn working_summary(&self) -> Option<String> {

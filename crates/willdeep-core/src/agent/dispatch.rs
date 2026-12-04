@@ -102,8 +102,12 @@ impl Agent {
 
     pub(super) async fn execute_spawn_agent(
         &self,
-        args: SpawnAgentArgs,
+        mut args: SpawnAgentArgs,
     ) -> Result<String, ToolError> {
+        // Default only new model calls. Persist the effective mode with the
+        // dispatch so workflow callers and previously saved foreground work
+        // retain their original execution and recovery semantics.
+        args.run_in_background.get_or_insert(true);
         let catalog = self
             .subagents
             .as_ref()

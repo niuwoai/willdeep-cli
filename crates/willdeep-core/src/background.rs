@@ -89,6 +89,17 @@ struct TaskRecord {
     instruction_inbox: Option<Arc<AgentInstructionInbox>>,
 }
 
+impl TaskRecord {
+    fn is_workflow_task(&self) -> bool {
+        self.run_request.as_ref().is_some_and(|request| {
+            request
+                .dispatch
+                .get("workflow_owner")
+                .is_some_and(|owner| !owner.is_null())
+        })
+    }
+}
+
 struct RegistryState {
     tasks: Vec<TaskRecord>,
     pending: VecDeque<BackgroundTaskEvent>,
@@ -336,14 +347,7 @@ impl BackgroundTaskRegistry {
             .tasks
             .iter()
             .find(|task| task.snapshot.id == id)
-            .is_some_and(|task| {
-                task.run_request.as_ref().is_some_and(|request| {
-                    request
-                        .dispatch
-                        .get("workflow_owner")
-                        .is_some_and(|owner| !owner.is_null())
-                })
-            })
+            .is_some_and(TaskRecord::is_workflow_task)
     }
 
     /// Cancel every workflow-owned task, including entries outside the UI snapshot window.
@@ -986,19 +990,18 @@ impl BackgroundTaskRegistry {
                     snapshot,
                 });
             }
-            BackgroundTaskEvent {
+            let event = BackgroundTaskEvent {
                 notice: completion_notice(&snapshot, &task.output),
                 snapshot,
+            };
+            if task.is_workflow_task() {
+                return Some(event);
             }
+            // The parent loop must not see a terminal task without its report
+            // already available to drain, or an otherwise idle parent can exit.
+            state.pending.push_back(event.clone());
+            event
         };
-        if self.is_workflow_task(id) {
-            return Some(event);
-        }
-        self.inner
-            .lock()
-            .expect("background registry")
-            .pending
-            .push_back(event.clone());
         let _ = self.events.send(event.clone());
         Some(event)
     }

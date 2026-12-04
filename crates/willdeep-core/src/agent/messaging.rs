@@ -514,13 +514,21 @@ mod tests {
         assert!(joined.contains("[fact] worker:scout:"), "{joined}");
         assert!(joined.contains("src/config.rs:42"));
 
-        agent
+        let second = agent
             .execute_tool(&call(
                 "spawn_agent",
                 serde_json::json!({"prompt": "fix the loader", "profile": "scout"}),
             ))
             .await
-            .expect("second worker");
+            .expect("spawn second worker");
+        assert!(second.contains("background_task="));
+        agent
+            .execute_tool(&call(
+                "await_agents",
+                serde_json::json!({"timeout_seconds": 30}),
+            ))
+            .await
+            .expect("join second worker before inspecting its request");
         {
             let transcripts = seen.lock().unwrap();
             let second = transcripts
