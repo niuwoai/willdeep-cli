@@ -41,6 +41,11 @@ impl ToolVisuals {
 }
 
 impl App {
+    pub(super) fn tool_call_anchor(&mut self, id: &str) -> Option<rendering::source::SourceId> {
+        let index = *self.tool_visuals.calls.get(id)?;
+        self.viewport_record_at(index)
+    }
+
     /// Automatic projections belong to the active turn: once the turn has its
     /// final result, only a row the user opened stays expanded.
     pub(super) fn tool_row_open(&self, source: usize) -> bool {

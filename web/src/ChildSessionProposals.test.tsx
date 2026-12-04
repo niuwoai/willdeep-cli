@@ -61,6 +61,16 @@ it("does not render a creation panel while loading or after ordinary chat has no
   expect(state.posts).toHaveLength(0);
 });
 
+it("keeps unanchored proposals available without duplicating the inline proposal", async () => {
+  const unanchored = { ...proposal({ title: "旧记录提议" }), id: "unanchored-proposal" };
+  mockApi([proposal(), unanchored]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ChildSessions sessionId={parent} language="zh-CN" onOpenSession={vi.fn()}
+    inlineProposalIds={new Set([proposal().id])} /></QueryClientProvider>);
+  expect(await screen.findByRole("heading", { name: "旧记录提议" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: proposal().params.title })).toBeNull();
+});
+
 it("renders a complete filled proposal without input fields or automatically starting work", async () => {
   const { state } = mockApi([proposal({ context: "fork", through_turn_id: "completed-turn", workspace_mode: "worktree", worktree_base: "snapshot", model: "worker-model", subscription: "inbox", depends_on: ["prerequisite-a", "prerequisite-b"] })]);
   state.tasks = [

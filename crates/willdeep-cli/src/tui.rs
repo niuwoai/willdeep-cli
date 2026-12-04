@@ -2376,7 +2376,6 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         prompt_queue::render(f, app);
         attachment_panel::render(f, app);
         render_media_overlay(f, app);
-        child_session_proposals::render(f, app);
         human_gate_ui::render(f, app);
     })?;
     Ok(())

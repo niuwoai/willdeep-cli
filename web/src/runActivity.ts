@@ -1,6 +1,6 @@
 type ActivityStep = { label: string; status: "active" | "pending" | "done" | "failed" };
 
-export type RunStep = ActivityStep & { id: string; detail?: string; startedAt: number; elapsedMs?: number };
+export type RunStep = ActivityStep & { id: string; detail?: string; startedAt: number; elapsedMs?: number; childProposalId?: string };
 
 /** 思考卡片：折叠时只显示耗时，点击才展开正文。 */
 export type ThoughtRecord = { text: string; startedAt: number; elapsedMs?: number };

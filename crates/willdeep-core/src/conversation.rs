@@ -15,6 +15,17 @@ pub struct ToolTrace {
     pub detail: Option<String>,
     /// 历史里有没有这条调用的结果；没有说明轮次在这里被打断了。
     pub completed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_proposal_id: Option<uuid::Uuid>,
+}
+
+/// Project only the identity of a native child proposal, never its tool output.
+pub fn child_proposal_id(output: &str) -> Option<uuid::Uuid> {
+    let receipt: serde_json::Value = serde_json::from_str(output).ok()?;
+    if receipt["status"] != "awaiting_user_start" {
+        return None;
+    }
+    receipt["proposal_id"].as_str()?.parse().ok()
 }
 
 /// 工具调用的一句话摘要：够回答「执行了什么」，又不把路径和凭据带出去。
@@ -207,7 +218,7 @@ pub fn project(messages: &[Message], current_plan: Option<&Plan>) -> Vec<Convers
         .filter(|call| call.name == "workflow_control")
         .map(|call| call.id.as_str())
         .collect();
-    for message in messages {
+    for (message_index, message) in messages.iter().enumerate() {
         if message.role == Role::Tool
             && message
                 .tool_call_id
@@ -329,6 +340,21 @@ pub fn project(messages: &[Message], current_plan: Option<&Plan>) -> Vec<Convers
                     name: call.name.clone(),
                     detail: tool_detail(&call.name, &call.arguments),
                     completed: answered.contains(call.id.as_str()),
+                    child_proposal_id: if call.name == "start_session" {
+                        messages[message_index + 1..]
+                            .iter()
+                            .take_while(|result| {
+                                result.role == Role::Tool
+                                    || crate::checkpoint::is_federation_notice(result)
+                            })
+                            .find(|result| {
+                                result.role == Role::Tool
+                                    && result.tool_call_id.as_deref() == Some(call.id.as_str())
+                            })
+                            .and_then(|result| child_proposal_id(&result.content))
+                    } else {
+                        None
+                    },
                 })
                 .collect();
         }

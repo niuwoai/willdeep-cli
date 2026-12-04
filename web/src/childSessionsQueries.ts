@@ -1,9 +1,18 @@
-import { useQuery, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import { CHILD_CAPABILITIES, getChildCapabilities, type ChildLink, type ChildTask, type ChildTaskPage } from "./childSessionsApi";
+import { useInfiniteQuery, useQuery, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { CHILD_CAPABILITIES, getChildCapabilities, listChildTasks, type ChildLink, type ChildTask, type ChildTaskPage } from "./childSessionsApi";
 
 export const childTasksKey = (parent: string) => ["child-session-tasks", parent];
 export const childLinkKey = (parent: string, child: string) => ["child-session-link", parent, child];
 export const CHILD_DEPENDENCY_LIMIT = 16;
+
+export function useChildTasks(parent: string, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: childTasksKey(parent), initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => listChildTasks(parent, pageParam, signal),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    enabled, refetchInterval: 4000, retry: false,
+  });
+}
 
 export function useChildCapabilities(parent: string) {
   const query = useQuery({

@@ -43,6 +43,9 @@ pub(super) struct TranscriptRenderCache {
     /// 代码块范围按缓存里这份文字的样式行号记；插入等待行时再平移。
     code_blocks: Vec<CodeBlockLines>,
     selection_bounds: Vec<Option<std::ops::Range<usize>>>,
+    user_controls: Vec<(usize, usize)>,
+    tool_controls: Vec<(usize, usize, bool)>,
+    attachment_hits: Vec<(usize, usize, usize)>,
     text: Text<'static>,
 }
 
@@ -173,9 +176,6 @@ impl App {
                 selection_bounds,
             } = frame;
             self.viewport_record_sources(&mut sources);
-            self.user_message_controls = user_controls;
-            self.tool_row_controls = tool_controls;
-            self.attachment_controls = attachment_hits;
             self.transcript_rows = text_rows(&text);
             self.transcript_render_cache = Some(TranscriptRenderCache {
                 source: self.transcript.clone(),
@@ -198,6 +198,9 @@ impl App {
                 time_labels,
                 code_blocks,
                 selection_bounds,
+                user_controls,
+                tool_controls,
+                attachment_hits,
                 text,
             });
         }
@@ -209,23 +212,61 @@ impl App {
         let mut sources = cached.sources.clone();
         self.transcript_selection_bounds
             .clone_from(&cached.selection_bounds);
-        // Every frame starts from history, not yesterday's inserted waiting row.
+        // Every frame starts from history, not yesterday's transient rows or hit boxes.
         self.transcript_rows = text_rows(&cached.text);
-        // 压缩状态与其他临时 AI 输出一样在历史记录之后渲染，不进入会话记录。
-        let notice = None;
-        // 等待动画每秒变一帧，也不进缓存。它只在最后一条是用户消息且模型尚未
-        // 开口时出现，因此插在对应用户消息之后，点名行号才对得上。
-        let waiting = self.awaiting_reply_row().map(|row| {
-            let waiting = self.awaiting_reply_lines(&row, search.as_deref());
-            let at = self.waiting_insert_at();
-            self.transcript_rows.splice(at..at, text_rows(&waiting));
-            (at, waiting)
+        self.user_message_controls.clone_from(&cached.user_controls);
+        self.tool_row_controls.clone_from(&cached.tool_controls);
+        self.attachment_controls.clone_from(&cached.attachment_hits);
+        let mut waiting = self.awaiting_reply_row().map(|row| {
+            (
+                self.waiting_insert_at(),
+                self.awaiting_reply_lines(&row, search.as_deref()),
+            )
         });
-        // 压缩行和等待行每帧现插，缓存的代码块行号要跟着平移，否则徽标和双击
-        // 会落在这两行上，或者错开一行。插在块中间时只把块尾延长。
+        self.child_proposals.reset_rendered();
+        let notice = self
+            .child_proposals
+            .card(self.language, self.transcript_width, self.viewport_height)
+            .map(|card| {
+                // Older events and manually restored cards may not have a live row anchor.
+                let mut at = card
+                    .anchor
+                    .and_then(|anchor| {
+                        sources
+                            .rows
+                            .iter()
+                            .rposition(|row| row.fallback.id == anchor)
+                            .map(|last| last + 1)
+                    })
+                    .unwrap_or(self.transcript_rows.len());
+                if let Some((waiting_at, waiting_text)) = &mut waiting {
+                    if *waiting_at <= at {
+                        at += waiting_text.lines.len();
+                    } else {
+                        *waiting_at += card.text.lines.len();
+                    }
+                }
+                self.child_proposals.set_rendered(&card, at);
+                (at, card.text)
+            });
+        let mut inserts = [notice.as_ref(), waiting.as_ref()];
+        inserts.sort_by_key(|insert| insert.map_or(usize::MAX, |(at, _)| *at));
         let mut code_blocks = cached_code_blocks;
-        for (at, drawn) in [notice.as_ref(), waiting.as_ref()].into_iter().flatten() {
-            shift_code_block_rows(&mut code_blocks, *at, drawn.lines.len());
+        for (at, drawn) in inserts.into_iter().flatten() {
+            let inserted = drawn.lines.len();
+            self.transcript_rows.splice(*at..*at, text_rows(drawn));
+            shift_code_block_rows(&mut code_blocks, *at, inserted);
+            for line in self
+                .user_message_controls
+                .iter_mut()
+                .map(|hit| &mut hit.0)
+                .chain(self.tool_row_controls.iter_mut().map(|hit| &mut hit.0))
+                .chain(self.attachment_controls.iter_mut().map(|hit| &mut hit.0))
+            {
+                if *line >= *at {
+                    *line += inserted;
+                }
+            }
             let id = sources
                 .rows
                 .get(at.saturating_sub(1))

@@ -894,6 +894,17 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                     value.get("edit_display"),
                 );
                 if !is_error
+                    && name == "start_session"
+                    && let Some(proposal_id) = value
+                        .get("child_proposal_id")
+                        .and_then(|v| v.as_str())
+                        .and_then(|id| id.parse::<uuid::Uuid>().ok())
+                    && let Some(call_id) = value.get("id").and_then(|v| v.as_str())
+                    && let Some(anchor) = app.tool_call_anchor(call_id)
+                {
+                    app.child_proposals.remember_anchor(proposal_id, anchor);
+                }
+                if !is_error
                     && name == "run_command"
                     && let Some(seconds) = value
                         .get("background_delay_seconds")
