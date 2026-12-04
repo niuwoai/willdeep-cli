@@ -82,6 +82,23 @@ fn startup_reconciles_the_only_held_message_with_and_without_a_core_checkpoint()
                     .reject_delivered(session.id, submission.request_id)
                     .is_err()
             );
+            // The previous reader expects an array of normal Turn rows. After
+            // it rewrites the table, our extra receipt fields will be gone.
+            let bytes = std::fs::read(&store.turns_path).unwrap();
+            let legacy: Vec<StoredRuntimeTurn> = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(legacy.len(), 1);
+            assert_eq!(legacy[0].metadata.id, turn.id);
+            assert_eq!(legacy[0].metadata.request_id, submission.request_id);
+            assert_eq!(legacy[0].metadata.status, RuntimeTurnStatus::Cancelled);
+            assert!(legacy[0].prompt.is_empty());
+            write_json_atomic(&store.turns_path, &legacy).unwrap();
+            let reupgraded = load_turns(&store.turns_path).unwrap();
+            assert!(reupgraded.is_empty());
+            assert!(
+                reupgraded
+                    .reject_delivered(session.id, submission.request_id)
+                    .is_err()
+            );
             store.delete(session.id, session.id).unwrap();
             assert!(load_turns(&store.turns_path).unwrap().receipts.is_empty());
         } else {

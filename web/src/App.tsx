@@ -983,7 +983,6 @@ export function App() {
   const childParentId = selectedSession?.parent_session_id ?? (sessionRelation?.id === sessionId ? sessionRelation.parent : null);
   const childReadOnly = selectedSession?.delegation_read_only ?? (sessionRelation?.id === sessionId && sessionRelation.readOnly);
   const childDetached = selectedSession?.delegation_detached ?? (sessionRelation?.id === sessionId && sessionRelation.detached);
-  const listedParent = childParentId ? sessions.find((item) => item.id === childParentId) : null;
   const canQueryChildProposals = Boolean(sessionId && !childReadOnly && !childDetached);
   const childProposals = useChildProposals(sessionId, canQueryChildProposals);
   const showChildProposals = canQueryChildProposals && (!childParentId || childProposals.data?.can_delegate === true);

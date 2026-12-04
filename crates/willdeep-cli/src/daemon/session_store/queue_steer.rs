@@ -24,13 +24,73 @@ pub(super) struct QueuedInputReceipt {
     queue_message_id: uuid::Uuid,
     pub(super) session_id: uuid::Uuid,
     request_id: uuid::Uuid,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    queue_sequence: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
-enum StoredTurnRecord<T> {
+enum StoredTurnRecord {
     Receipt(QueuedInputReceipt),
-    Turn(T),
+    Turn(Box<StoredRuntimeTurn>),
+}
+
+/// Keep the on-disk row readable by a previous Runtime. The old reader ignores
+/// the receipt fields, sees a terminal row (no standalone Turn ran), and keeps
+/// its ordinary submission deduplication. The new reader sees only the receipt.
+#[derive(Serialize)]
+struct CompatibleReceipt {
+    #[serde(flatten)]
+    receipt: QueuedInputReceipt,
+    metadata: RuntimeTurn,
+    prompt: &'static str,
+    attachments: [willdeep_core::MessageAttachment; 0],
+}
+
+const COMPATIBLE_RECEIPT_NOTE: &str =
+    "Input was delivered into an existing Turn; no separate Turn ran";
+
+impl From<QueuedInputReceipt> for CompatibleReceipt {
+    fn from(receipt: QueuedInputReceipt) -> Self {
+        Self {
+            receipt,
+            metadata: RuntimeTurn {
+                id: receipt.queue_message_id,
+                session_id: receipt.session_id,
+                request_id: receipt.request_id,
+                queue_sequence: receipt.queue_sequence,
+                created_at: receipt.created_at,
+                status: RuntimeTurnStatus::Cancelled,
+                error: Some(COMPATIBLE_RECEIPT_NOTE.to_owned()),
+                active_task_id: None,
+                attempts: 0,
+                started_at: None,
+                completed_at: None,
+                held: false,
+                independent_requested: false,
+                independent_override: false,
+                execution_session_id: None,
+                display_after_message: None,
+                display_generation: None,
+                message_start: None,
+                message_end: None,
+                message_generation: 0,
+                user_message_ordinal: None,
+                workspace_checkpoint: None,
+            },
+            prompt: "",
+            attachments: [],
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TurnRecordForWrite<'a> {
+    Turn(&'a StoredRuntimeTurn),
+    Receipt(Box<CompatibleReceipt>),
 }
 
 #[derive(Clone, Default)]
@@ -72,11 +132,19 @@ impl TurnRecords {
 
     fn record_delivery(&mut self, id: uuid::Uuid) {
         let turn = self.turns.remove(&id).expect("staged queue row is locked");
-        self.insert_receipt(QueuedInputReceipt {
-            queue_message_id: id,
-            session_id: turn.metadata.session_id,
-            request_id: turn.metadata.request_id,
-        });
+        self.insert_receipt(QueuedInputReceipt::from_terminal_metadata(&turn.metadata));
+    }
+}
+
+impl QueuedInputReceipt {
+    fn from_terminal_metadata(turn: &RuntimeTurn) -> Self {
+        Self {
+            queue_message_id: turn.id,
+            session_id: turn.session_id,
+            request_id: turn.request_id,
+            created_at: turn.created_at,
+            queue_sequence: turn.queue_sequence,
+        }
     }
 }
 
@@ -167,11 +235,22 @@ pub(super) fn load_turns(path: &Path) -> Result<TurnRecords> {
         Err(error) => return Err(error).context("read Runtime Turn records"),
     };
     let mut turns = Vec::new();
-    for record in serde_json::from_slice::<Vec<StoredTurnRecord<Box<StoredRuntimeTurn>>>>(&bytes)
+    for record in serde_json::from_slice::<Vec<StoredTurnRecord>>(&bytes)
         .context("parse Runtime Turn records")?
     {
         match record {
             StoredTurnRecord::Receipt(receipt) => records.insert_receipt(receipt),
+            // A previous Runtime may have rewritten the file and dropped the
+            // extra receipt fields. Its terminal record still protects the ID.
+            StoredTurnRecord::Turn(turn)
+                if turn.metadata.status == RuntimeTurnStatus::Cancelled
+                    && turn.metadata.error.as_deref() == Some(COMPATIBLE_RECEIPT_NOTE)
+                    && turn.metadata.attempts == 0
+                    && turn.prompt.is_empty()
+                    && turn.attachments.is_empty() =>
+            {
+                records.insert_receipt(QueuedInputReceipt::from_terminal_metadata(&turn.metadata));
+            }
             StoredTurnRecord::Turn(turn) => turns.push(*turn),
         }
     }
@@ -199,11 +278,14 @@ fn write_turns(path: &Path, records: &TurnRecords) -> Result<std::io::Result<()>
     turns.sort_by_key(|turn| (turn.metadata.queue_sequence, turn.metadata.id));
     let mut receipts = records.receipts.values().copied().collect::<Vec<_>>();
     receipts.sort_by_key(|receipt| receipt.queue_message_id);
-    let rows = turns
-        .into_iter()
-        .map(StoredTurnRecord::Turn)
-        .chain(receipts.into_iter().map(StoredTurnRecord::Receipt))
-        .collect::<Vec<_>>();
+    let rows =
+        turns
+            .into_iter()
+            .map(TurnRecordForWrite::Turn)
+            .chain(receipts.into_iter().map(|receipt| {
+                TurnRecordForWrite::Receipt(Box::new(CompatibleReceipt::from(receipt)))
+            }))
+            .collect::<Vec<_>>();
     let data = serde_json::to_vec_pretty(&rows)?;
     #[cfg(unix)]
     let parent = {
