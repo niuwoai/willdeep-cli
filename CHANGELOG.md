@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.179.0-rc1] - 2026-12-05
+### Added
+- `willdeep external opencode --run` 在 Apple 芯片 Mac 上可调用 OpenCode 1.19.6 的纯文本模式。显式指定本机回环服务与模型，提示词只从 stdin 读入；子进程不读取原工作区与用户配置，系统沙箱只允许连接指定回环端口。Hermes、Cline 的执行支持不变（#268）。
+
 ## [0.178.0-rc2] - 2026-12-05
 ### Fixed
 - 修复 MuseTerm 公网中继示例、握手夹具和专属控制管理分支的严格 Clippy 检查；中继帧过滤和配对行为不变。

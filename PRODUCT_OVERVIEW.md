@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-05 | 当前版本：v0.178.0-rc2
+> 最后更新：2026-12-05 | 当前版本：v0.179.0-rc1
+
+0.179.0-rc1 在 Apple 芯片 Mac 上增加 [OpenCode 本机纯文本调用](docs/CLI_REFERENCE.md#willdeep-external--显式调用外部-cli)。显式指定回环模型端口和模型名称；不会读取项目文件、继承用户配置或连接外网。
 
 0.178.0-rc1 为 MuseTerm 增加公网专属控制空间。配对后自动进入独立对话，可从手机新建聊天、查看和绑定 MuseTerm 标签，不向终端写入输入。普通 WillDeep 会话和工具配置保持隔离。
 
