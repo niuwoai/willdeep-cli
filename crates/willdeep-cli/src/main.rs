@@ -774,7 +774,7 @@ async fn run() -> Result<()> {
                 let loaded = LoadedConfig::load(cli.config.as_deref())?;
                 telemetry::handle(action, &willdeep_home()?, loaded.file.telemetry.enabled).await
             }
-            CliCommand::Daemon { action } => daemon::handle(action).await,
+            CliCommand::Daemon { action } => daemon::handle(action, &cli).await,
             CliCommand::Api {
                 operation,
                 params_file,

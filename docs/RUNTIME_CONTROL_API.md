@@ -10,7 +10,7 @@
 
 - `turn.queue.list`：参数 `session_id`，返回未认领的用户消息，含稳定的 `id`、`session_id`、完整 `text`、`text_preview`、`image_count`、`text_attachment_count`、`can_edit`。内部团队控制、会话唤醒和目标恢复消息不对手机暴露。
 - `turn.queue.update`：参数 `session_id`、`action`。`edit` 需要 `message_id`、新 `text`、快照 `expected_text`，原位保留附件、来源、顺序和宿主上下文；`remove` / `send_now` 需要 `message_id`；`clear` 只清除该会话未认领的用户消息。
-- `send_now` 将目标排到所有待执行轮次之前，取消旧活动轮次并等待正常串行调度消费（审批/回答门控中的活动轮不 stop）。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。编辑、删除与调度认领共享锁，持久化失败保留内存状态，过期和跨会话操作被拒绝。
+- `send_now` 将目标排到所有待执行轮次之前，不取消活动轮次，也不把消息注入当前模型轮次。空闲时可立即认领，运行中等活动轮结束后优先认领，人工等待期间仍遵守依赖检查。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。编辑、删除与调度认领共享锁，持久化失败保留内存状态，过期和跨会话操作被拒绝。
 - 修改操作继续经过幂等和 Drain 闸门，手机网关的 Runtime 字面量白名单新增上述两个操作。
 
 ## 1. 目标
@@ -42,7 +42,7 @@ X-WillDeep-Request-Id: <optional UUID>
 
 服务端只声明当前进程实际启用的传输。Unix 客户端优先连接 Runtime 目录内权限为 `0600` 的 Socket；Windows 客户端优先连接拒绝远程连接的随机 Named Pipe。回环 TCP 作为旧状态兼容和诊断回退继续受随机 Token 保护。
 
-私有生命周期端点 `POST /v1/internal/drain` 自 rc54 起仅供 `willdeep daemon upgrade` 使用。它将健康状态切换为 `draining`，原子阻止新的工作生产请求，同时允许停止、审批、回答和只读观察继续；活跃任务归零后旧进程自行退出。替换进程使用新的本地 Token/传输身份接管，长时间观察客户端只有确认身份已更替后才能重连并沿原事件游标续传。rc54 客户端仅为 rc53 保留一次 `POST /v1/drain` 兼容桥；更早且不支持安全 Drain 的 Runtime 必须保持任务原样并要求首次手动迁移，不能悄悄退化为会取消任务的 Shutdown。普通 `POST /v1/internal/shutdown` 仍会取消活跃任务，不能用于版本交接。
+私有生命周期端点 `POST /v1/internal/drain` 自 rc54 起仅供 `willdeep daemon upgrade` 使用。它将健康状态切换为 `draining`，原子阻止新的工作生产请求，同时允许停止、审批、回答和只读观察继续；活跃任务归零后旧进程自行退出。替换进程使用新的本地 Token/传输身份接管，长时间观察客户端只有确认身份已更替后才能重连并沿原事件游标续传。rc54 客户端仅为 rc53 保留一次 `POST /v1/drain` 兼容桥；更早且不支持安全 Drain 的 Runtime 必须保持任务原样并要求首次手动迁移，不能悄悄退化为会取消任务的 Shutdown。普通 `POST /v1/internal/shutdown` 仍会取消活跃任务，不能用于版本交接。等待审批或回答的任务会阻止或中止 drain，旧 Runtime 保持可用。升级命令尽可能报告对应任务和会话 ID；可用 `willdeep daemon pending` 按任务 ID 找到待处理项。
 
 ### 当前会话维护提议（0.178.0-rc1）
 
