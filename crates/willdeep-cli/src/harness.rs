@@ -1124,6 +1124,8 @@ pub(crate) async fn build(
         });
     let host_input = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
         if delegation::is_host_input(usage_origin.origin_client.as_deref()));
+    let maintenance_enabled = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
+        if willdeep_core::usage_ledger::ClientKind::parse_origin(usage_origin.origin_client.as_deref()).0 == willdeep_core::usage_ledger::ClientKind::Tui);
     let turn_id = match &frontend {
         HarnessFrontend::Runtime { usage_origin, .. } => usage_origin.turn_id,
         _ => None,
@@ -1455,6 +1457,7 @@ pub(crate) async fn build(
             home: home.to_path_buf(),
             session_id,
             turn_id,
+            maintenance_enabled,
         }));
     }
     if let Some(judge) = safety_judge.clone() {

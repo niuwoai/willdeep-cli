@@ -4,6 +4,7 @@ mod child_sessions;
 pub(crate) use child_sessions::child_start_confirmation_for_turn;
 mod deferred;
 mod execution;
+mod maintenance;
 mod mobile_context;
 mod turn_queue;
 
@@ -961,15 +962,6 @@ impl RuntimeSessionStore {
         Ok(result)
     }
 
-    pub fn archive(&self, id: uuid::Uuid) -> Result<RuntimeSession> {
-        self.ensure_manageable(id)?;
-        self.set_archived(id, true)
-    }
-
-    pub fn unarchive(&self, id: uuid::Uuid) -> Result<RuntimeSession> {
-        self.set_archived(id, false)
-    }
-
     pub fn delete(&self, id: uuid::Uuid, confirmation: uuid::Uuid) -> Result<()> {
         if confirmation != id {
             bail!("Session deletion confirmation does not match target");
@@ -1245,27 +1237,6 @@ impl RuntimeSessionStore {
             bail!("Runtime Session has queued Turns");
         }
         Ok(())
-    }
-
-    fn set_archived(&self, id: uuid::Uuid, archived: bool) -> Result<RuntimeSession> {
-        let mut sessions = self.lock()?;
-        let session = sessions.get_mut(&id).context("Runtime Session not found")?;
-        if archived && session.status == RuntimeSessionStatus::Archived {
-            return Ok(session.clone());
-        }
-        if !archived && session.status != RuntimeSessionStatus::Archived {
-            bail!("Runtime Session is not archived");
-        }
-        session.status = if archived {
-            RuntimeSessionStatus::Archived
-        } else {
-            RuntimeSessionStatus::Idle
-        };
-        session.updated_at = now();
-        session.last_error = None;
-        let result = session.clone();
-        persist_sessions(&self.path, &sessions)?;
-        Ok(result)
     }
 
     #[cfg(test)]

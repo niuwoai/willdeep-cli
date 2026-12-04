@@ -44,6 +44,12 @@ X-WillDeep-Request-Id: <optional UUID>
 
 私有生命周期端点 `POST /v1/internal/drain` 自 rc54 起仅供 `willdeep daemon upgrade` 使用。它将健康状态切换为 `draining`，原子阻止新的工作生产请求，同时允许停止、审批、回答和只读观察继续；活跃任务归零后旧进程自行退出。替换进程使用新的本地 Token/传输身份接管，长时间观察客户端只有确认身份已更替后才能重连并沿原事件游标续传。rc54 客户端仅为 rc53 保留一次 `POST /v1/drain` 兼容桥；更早且不支持安全 Drain 的 Runtime 必须保持任务原样并要求首次手动迁移，不能悄悄退化为会取消任务的 Shutdown。普通 `POST /v1/internal/shutdown` 仍会取消活跃任务，不能用于版本交接。
 
+### 当前会话维护提议（0.178.0-rc1）
+
+- `session.maintenance.propose` 绑定 `session_id`、`source_turn_id` 和 `action`（`compress` 或 `archive`），只接受当前运行中的 TUI 主会话轮次；不会执行维护。模型工具仅提供动作，身份及幂等键由宿主填写。
+- `session.maintenance.list` 按 `session_id` 返回待确认和结果不确定的提议。操作员用 `session.maintenance.confirm` 或 `session.maintenance.dismiss`，参数为 `session_id` 与精确的 `proposal_id`。
+- 确认要求来源是最新成功完成轮次、会话无待执行工作、Core 历史边界仍匹配，并重新检查工作区和会话权限。压缩确认的回执是内部压缩轮 ID，不是压缩成功；归档保留历史。重复确认返回原回执，不执行第二次。确认中断且没有回执时不自动重试。
+
 ### 完整子会话 P0/P1 与 P2（0.144.0-rc1）
 
 能力声明 `session_children` 外加 `session_children_fork`、`session_children_worktree`、`session_children_model`、`session_children_workers`；客户端应先检查 capability 和 `operations`，旧 Runtime 不支持时保持普通会话可访问，不模拟两次请求创建任务。新增子会话仍为普通 Session/root Agent，Worker Agent/Run 的控制与配额保持独立。

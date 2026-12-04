@@ -166,6 +166,7 @@ pub(super) fn is_pending(turn: &StoredRuntimeTurn, session: &RuntimeSession) -> 
             origin.starts_with(super::super::control_api::peer_sessions::WAKE_ORIGIN)
                 || origin.starts_with(super::super::goal_resume::ORIGIN_PREFIX)
                 || super::super::child_sessions::is_host_origin(Some(origin))
+                || origin == super::super::session_maintenance::COMPRESSION_ORIGIN
         })
 }
 

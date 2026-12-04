@@ -331,6 +331,9 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
                     super::child_sessions::dispatch(state, &request, preflight.as_ref())
                 })
         }
+        operation if operation.starts_with("session.maintenance.") => {
+            super::session_maintenance::dispatch(state, &request)
+        }
         "session.peers" => peer_sessions::list(state, &request),
         "session.peer.send" => peer_sessions::send(state, &request),
         "session.peer.inbox" | "session.peer.read" => peer_sessions::inbox(state, &request),
@@ -892,6 +895,9 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "session.fork",
     "session.rewind",
     "session.archive",
+    willdeep_runtime_protocol::session_maintenance::PROPOSE,
+    willdeep_runtime_protocol::session_maintenance::CONFIRM,
+    willdeep_runtime_protocol::session_maintenance::DISMISS,
     "session.delete",
     "turn.submit",
     "turn.steer",
@@ -925,6 +931,7 @@ fn is_work_producing_operation(operation: &str) -> bool {
             | "session.create_registered"
             | "session.child.start"
             | "session.child.proposal.start"
+            | willdeep_runtime_protocol::session_maintenance::CONFIRM
             | "session.child.continue"
             | "session.child.retry"
             | "production.start"
@@ -1888,6 +1895,11 @@ fn validate_turn_submission(
     if super::child_sessions::is_host_origin(params.origin_client.as_deref()) {
         return Err(ApiFailure::invalid(
             "child coordination origins are reserved for Runtime",
+        ));
+    }
+    if params.origin_client.as_deref() == Some(super::session_maintenance::COMPRESSION_ORIGIN) {
+        return Err(ApiFailure::invalid(
+            "maintenance origin is reserved for Runtime",
         ));
     }
     if params.prompt.len() > MAX_TURN_PROMPT_BYTES {

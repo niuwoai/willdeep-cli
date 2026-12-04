@@ -387,6 +387,7 @@ tmux set -g mouse on
 | `/runtime <任务>` | 提交可分离的 Runtime 任务 |
 | `/local <任务>` | 仅本轮使用进程内 Harness |
 | `/session` | 管理、搜索、切换、Fork 或导出会话；`/session retitle` 让标题模型重算一次标题 |
+| `/session maintenance` | 查看助手对当前 Runtime 主会话提出的压缩和归档建议。当前轮结束后用 `confirm <提议ID>` 确认，也可用 `dismiss <提议ID>` 关闭；不会打断任务或清空队列 |
 | `/history [关键词]` | 打开历史会话面板：最近 20 条，选中进入继续。等价于 `Ctrl+R` 和 `/session search` |
 | `/new` | 在当前工作区开一条不带历史的新会话（`/clear` 只擦屏幕，历史还在） |
 | `/workspace` | 不带参数打开工作区面板：输入即过滤，↑/↓ 选，Enter 原地切换。`list` 仍打印注册表（含 ID），`switch <ID\|名称\|路径>` 直接切 |

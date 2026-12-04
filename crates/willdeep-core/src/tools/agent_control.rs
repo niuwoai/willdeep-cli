@@ -24,6 +24,7 @@ pub(crate) const PARENT_ONLY_TOOLS: &[&str] = &[
     "continue_session",
     "retry_session_task",
     "get_session_task",
+    "propose_session_maintenance",
 ];
 
 /// `await_agents` 的默认与最长等待（秒）。
