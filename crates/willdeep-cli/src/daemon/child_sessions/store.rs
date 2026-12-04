@@ -402,12 +402,12 @@ fn eligible_host_context(
 }
 
 #[cfg(not(windows))]
-fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(in crate::daemon) fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(source, destination)
 }
 
 #[cfg(windows)]
-fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(in crate::daemon) fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {

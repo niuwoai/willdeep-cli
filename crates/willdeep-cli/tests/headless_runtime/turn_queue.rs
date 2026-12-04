@@ -50,17 +50,15 @@ fn send_now_runs_the_priority_turn_after_the_active_provider_stream_finishes() {
             .unwrap()
     };
     let head = call("turn.list", json!({"session_id": session.id}), None)[0]["id"].clone();
-    let submit = |prompt, held| {
-        call(
-            "turn.submit",
-            json!({"session_id": session.id, "prompt": prompt, "turn_request_id": uuid::Uuid::new_v4(),
-                "attachments": [], "defer_until_released": held}),
-            Some(uuid::Uuid::new_v4()),
-        )["id"]
-            .clone()
+    let submission = |prompt, held| {
+        json!({"session_id": session.id, "prompt": prompt, "turn_request_id": uuid::Uuid::new_v4(),
+            "attachments": [], "defer_until_released": held})
     };
-    let ordinary = submit(ORDINARY, false);
-    let priority = submit(PRIORITY, true);
+    let submit = |params| call("turn.submit", params, Some(uuid::Uuid::new_v4()))["id"].clone();
+    let ordinary = submit(submission(ORDINARY, false));
+    let priority_submission = submission(PRIORITY, true);
+    let priority = submit(priority_submission.clone());
+    assert_eq!(submit(priority_submission.clone()), priority);
     let priority_request =
         json!({"session_id": session.id, "action": "send_now", "message_id": priority});
     let priority_request_id = Some(uuid::Uuid::new_v4());
@@ -96,8 +94,7 @@ fn send_now_runs_the_priority_turn_after_the_active_provider_stream_finishes() {
                 })
             })
     });
-    // The durable row disappears only after the message reached the conversation
-    // checkpoint, and before the second model round that reads it.
+    // The queue item leaves the pending list after the conversation checkpoint.
     wait_until(Duration::from_secs(15), || {
         let queue = call("turn.queue.list", json!({"session_id": session.id}), None);
         queue
@@ -119,6 +116,21 @@ fn send_now_runs_the_priority_turn_after_the_active_provider_stream_finishes() {
         absorbed.is_err(),
         "committed queue rows are not Turns: {absorbed:?}"
     );
+    let assert_delivered = |client: &willdeep_runtime_client::RuntimeClient| {
+        let error = runtime
+            .block_on(client.call::<_, Value>(
+                "turn.submit",
+                &priority_submission,
+                Some(uuid::Uuid::new_v4()),
+            ))
+            .unwrap()
+            .into_result()
+            .unwrap_err();
+        assert_eq!(error.code, willdeep_runtime_protocol::ErrorCode::Conflict);
+        assert!(!error.retryable);
+        assert!(error.message.contains(priority.as_str().unwrap()));
+    };
+    assert_delivered(&client);
     guard.stop_daemon();
     assert_success(
         &willdeep(&home).args(["daemon", "start"]).output().unwrap(),
@@ -135,6 +147,19 @@ fn send_now_runs_the_priority_turn_after_the_active_provider_stream_finishes() {
         .into_result()
         .unwrap();
     assert_eq!(replayed, pending);
+    assert_delivered(&client);
+    let events = read_ndjson_values(&home.join("runtime/events.ndjson"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["kind"] == "turn.queued"
+                && event["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(priority.as_str().unwrap()))
+            .count(),
+        1
+    );
     let queue = runtime
         .block_on(client.call::<_, Value>(
             "turn.queue.list",

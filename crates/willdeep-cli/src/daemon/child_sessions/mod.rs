@@ -20,8 +20,8 @@ mod tests;
 mod worktree;
 pub(in crate::daemon) use store::ChildStore;
 pub(in crate::daemon) use store::Ledger;
-pub(in crate::daemon) use store::stable_id;
 use store::{Assignment, WakeBatch};
+pub(in crate::daemon) use store::{replace as replace_state_file, stable_id};
 pub(in crate::daemon) use worktree::ensure_for_claim;
 pub(crate) use worktree::prepare_child_workspace_for_user_open;
 

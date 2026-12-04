@@ -28,6 +28,13 @@ impl RuntimeSessionStore {
                 turn.metadata.session_id == session_id
                     && turn.metadata.status == RuntimeTurnStatus::Queued
                     && !turn.metadata.held
+                    && !matches!(
+                        turn.queued_steer,
+                        Some(
+                            queue_steer::QueuedSteer::Committing
+                                | queue_steer::QueuedSteer::Uncertain
+                        )
+                    )
             })
             .min_by_key(|turn| (turn.metadata.queue_sequence, turn.metadata.id))
         else {
@@ -57,6 +64,8 @@ impl RuntimeSessionStore {
         );
         let session = sessions.get_mut(&session_id).unwrap();
         let turn = turns.get_mut(&turn_id).unwrap();
+        // A normal claim consumes an expired in-turn targeting instruction.
+        turn.queued_steer = None;
         turn.child_start_confirmation |= child_start_confirmation;
         if !self.check_child_claim(session, turn, ledger)? {
             let stale_wake = turn.origin_client.as_deref().is_some_and(|origin| {

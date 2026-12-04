@@ -310,10 +310,8 @@ fn legacy_records_without_identity_or_ordinal_keep_the_original_boundary() {
     }))
     .unwrap();
     assert_eq!(legacy_user.runtime_turn_id, None);
-    let turns = old
-        .into_iter()
-        .map(|turn| (turn.metadata.id, turn))
-        .collect();
+    let mut turns = TurnRecords::default();
+    turns.extend(old.into_iter().map(|turn| (turn.metadata.id, turn)));
     persist_turns(&fixture.runtime.turns_path, &turns).unwrap();
     fixture.restart();
     fixture.assert_recorded();
