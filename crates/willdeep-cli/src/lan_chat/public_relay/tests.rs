@@ -102,6 +102,10 @@ async fn multiplexes_streams_with_per_pipe_sequences_and_retires_duplicate_opens
                 .unwrap();
         });
         let (connection, _) = relay_address.accept().await.unwrap();
+        #[allow(
+            clippy::result_large_err,
+            reason = "tungstenite's handshake callback requires a full HTTP error response"
+        )]
         let mut socket = accept_hdr_async(connection, |request: &server::Request, response| {
             assert!(request.uri().path_and_query().unwrap().as_str() == path.as_str());
             assert!(

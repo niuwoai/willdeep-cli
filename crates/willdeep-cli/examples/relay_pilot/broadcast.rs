@@ -95,10 +95,10 @@ async fn incoming(ws: &mut RelayStream, local: Role) -> Result<Frame> {
     loop {
         match ws.next().await {
             Some(Ok(Message::Text(text))) => {
-                if let Some(frame) = decode(&text) {
-                    if frame.sender == local.opposite() {
-                        return Ok(frame);
-                    }
+                if let Some(frame) = decode(&text)
+                    && frame.sender == local.opposite()
+                {
+                    return Ok(frame);
                 }
             }
             Some(Ok(Message::Ping(_))) => timeout(FRAME_TIMEOUT, ws.flush()).await??,

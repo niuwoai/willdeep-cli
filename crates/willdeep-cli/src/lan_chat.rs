@@ -709,22 +709,20 @@ async fn manage_control(
                 data["relay_room"] = json!(room.id);
                 data["relay_token"] = json!(room.token);
             }
-            return Ok(data);
+            Ok(data)
         }
-        "devices" => {
-            return Ok(
-                json!({"devices":registry.devices.iter().map(|(id, d)| json!({
+        "devices" => Ok(
+            json!({"devices":registry.devices.iter().map(|(id, d)| json!({
                 "id":id,"name":d.name,"session_id":"","can_send":d.control_lease.is_some(),
                 "grants":[],"create_workspace_id":""
             })).collect::<Vec<_>>()}),
-            );
-        }
+        ),
         "revoke" => {
             let id = request.device_id.ok_or("device_required")?;
             registry.devices.remove(&id).ok_or("unknown_device")?;
             drop(registry);
             control.revoke(id).await;
-            return Ok(json!({}));
+            Ok(json!({}))
         }
         // Sending is part of the paired space; there is nothing to grant or share.
         "grant" | "unshare" | "grant_create" | "revoke_create" => Ok(json!({})),
