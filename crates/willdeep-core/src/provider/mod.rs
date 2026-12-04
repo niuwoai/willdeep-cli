@@ -540,6 +540,8 @@ pub enum ProviderError {
     InvalidResponse(String),
     #[error("provider response did not include a completion")]
     EmptyResponse,
+    #[error("provider response did not include a completion")]
+    EmptyResponseWithUsage(Box<crate::types::Usage>),
     #[error("provider stream interrupted: {source}")]
     StreamInterrupted {
         source: Box<ProviderError>,
@@ -548,6 +550,20 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    fn empty_response(usage: Option<crate::types::Usage>) -> Self {
+        usage.map_or(Self::EmptyResponse, |usage| {
+            Self::EmptyResponseWithUsage(Box::new(usage))
+        })
+    }
+
+    pub(crate) fn reported_usage(&self) -> Option<&crate::types::Usage> {
+        match self {
+            Self::EmptyResponseWithUsage(usage) => Some(usage),
+            Self::StreamInterrupted { partial, .. } => partial.usage.as_ref(),
+            _ => None,
+        }
+    }
+
     /// 端点因为窗口装不下而拒绝了这个请求。外层 `Some` 表示「这是窗口问题」，
     /// 内层是错误正文里引用的上限（说不上来就是 `None`）。
     ///
@@ -655,6 +671,11 @@ pub trait Provider: Send + Sync {
         _context: ModelPolicyContext,
     ) -> Result<Arc<dyn Provider>, ProviderError> {
         Err(policy::denied("provider_cannot_bind_workspace"))
+    }
+
+    /// Resolve a changing provider once so metering and the request use the same connection.
+    fn request_snapshot(&self) -> Option<Arc<dyn Provider>> {
+        None
     }
 
     /// Who answers this Provider's requests, for the local usage ledger.

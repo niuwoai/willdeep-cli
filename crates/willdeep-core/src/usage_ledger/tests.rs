@@ -556,6 +556,78 @@ async fn auxiliary_providers_record_each_call_including_failures() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn cancelled_worker_compression_retains_its_charge_without_an_after_size() {
+    let root = temp_root("cancelled-compression");
+    let dir = root.join("usage");
+    let (scope, sink) = scope_at(dir.clone(), Execution::Daemon);
+    let scope = scope
+        .for_subagent(Uuid::new_v4())
+        .with_execution_id(Uuid::new_v4());
+    let operation = scope.begin_compression(CompressionMode::Automatic, 1_000, 900);
+    let mut call = scope
+        .begin(UsageKind::Compression, None)
+        .with_compression_id(Some(operation.id()));
+    call.settle(
+        Some(&crate::types::Usage {
+            input_tokens: Some(920),
+            output_tokens: Some(35),
+            ..Default::default()
+        }),
+        Outcome::Ok,
+    );
+    call.finish(None);
+    drop(operation);
+    assert!(sink.flush(Duration::from_secs(10)));
+    let calls = read_lines(&dir);
+    let operations = read_lines(&compression_dir(&dir));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0]["subagent"], true);
+    assert_eq!(operations[0]["outcome"], "cancelled");
+    assert!(operations[0]["after_tokens"].is_null());
+    assert_eq!(calls[0]["compression_id"], operations[0]["id"]);
+    assert_eq!(calls[0]["run_id"], operations[0]["run_id"]);
+    assert_eq!(calls[0]["input_tokens"], 920);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn manual_tool_output_paging_is_recorded_without_calling_a_model() {
+    let root = temp_root("compression-paging");
+    let dir = root.join("usage");
+    let (scope, sink) = scope_at(dir.clone(), Execution::InProcess);
+    let agent = Agent::new(
+        Arc::new(FailingProvider),
+        ToolRegistry::new(&root, ApprovalMode::ReadOnly).unwrap(),
+        agent_config(),
+    )
+    .with_usage_ledger(scope);
+    let call = ToolCall {
+        id: "read-1".into(),
+        name: "read_file".into(),
+        arguments: "{}".into(),
+    };
+    let original = vec![
+        Message::system("s"),
+        Message::user("read the file"),
+        Message::assistant("", vec![call.clone()]),
+        Message::tool(&call, "x".repeat(65_536)),
+    ];
+    let before = crate::token_estimate::estimate_tokens(&original);
+    let after = agent.compress_history(original).await.unwrap();
+    assert!(sink.flush(Duration::from_secs(10)));
+    let operations = read_lines(&compression_dir(&dir));
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0]["before_tokens"], before);
+    assert_eq!(
+        operations[0]["after_tokens"],
+        crate::token_estimate::estimate_tokens(&after)
+    );
+    assert!(read_lines(&dir).is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn compression_requests_are_recorded_as_compression() {
     let root = temp_root("compression");
@@ -588,5 +660,17 @@ async fn compression_requests_are_recorded_as_compression() {
     let lines = read_lines(&root.join("usage"));
     assert!(!lines.is_empty());
     assert!(lines.iter().all(|line| line["kind"] == "compression"));
+    let operations = read_lines(&compression_dir(&root.join("usage")));
+    assert_eq!(operations.len(), 1);
+    let operation = &operations[0];
+    assert_eq!(operation["mode"], "manual");
+    assert_eq!(operation["outcome"], "ok");
+    assert_eq!(operation["subagent"], false);
+    assert!(operation["before_tokens"].as_u64() > operation["after_tokens"].as_u64());
+    assert!(
+        lines
+            .iter()
+            .all(|line| line["compression_id"] == operation["id"])
+    );
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -93,6 +93,10 @@ impl Provider for FollowMainModel {
         self.handle.current()?.with_policy_context(context)
     }
 
+    fn request_snapshot(&self) -> Option<Arc<dyn Provider>> {
+        self.handle.current().ok()
+    }
+
     fn ledger_identity(&self) -> Option<ProviderIdentity> {
         self.handle.current().ok()?.ledger_identity()
     }

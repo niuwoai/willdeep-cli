@@ -16,6 +16,8 @@ pub(super) struct Report {
     // Retained for older installed versions of the plugin UI.
     agents: Vec<AgentGroup>,
     pub(super) executions: super::executions::Executions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) compressions: Option<super::compressions::Report>,
     models: Vec<Group>,
     skills: Vec<SkillCount>,
     skipped_rows: u64,
@@ -249,7 +251,7 @@ impl ReportBuilder {
                     totals: bucket.finish(),
                 })
                 .collect(),
-            Detail::Summary | Detail::Agents => Vec::new(),
+            Detail::Summary | Detail::Agents | Detail::Compressions => Vec::new(),
         };
         let skills = match self.detail {
             Detail::Day => skills
@@ -257,7 +259,7 @@ impl ReportBuilder {
                 .into_iter()
                 .map(|(name, executions)| SkillCount { name, executions })
                 .collect(),
-            Detail::Summary | Detail::Agents => Vec::new(),
+            Detail::Summary | Detail::Agents | Detail::Compressions => Vec::new(),
         };
         Report {
             days: self
@@ -272,6 +274,7 @@ impl ReportBuilder {
             totals: self.period.finish(),
             agents,
             executions: Default::default(),
+            compressions: None,
             models,
             skills,
             skipped_rows,

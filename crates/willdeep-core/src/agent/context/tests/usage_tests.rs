@@ -152,9 +152,20 @@ async fn automatic_compression_counts_in_outcome_and_durable_usage() {
     let compressor = BilledProvider::new("summary", 10);
     agent.provider = crate::provider::MainModelHandle::new(root.clone());
     let ledger = Arc::new(Ledger::default());
+    use crate::usage_ledger::{
+        ClientKind, CompressionRecord, Execution, UsageLedgerContext, UsageLedgerScope,
+        UsageLedgerSink, compression_dir,
+    };
+    let dir = std::env::temp_dir().join(format!("compression-auto-{}", uuid::Uuid::new_v4()));
+    let sink = UsageLedgerSink::spawn(dir.clone());
+    let scope = UsageLedgerScope::new(
+        sink.clone(),
+        UsageLedgerContext::new(ClientKind::Tui, Execution::Daemon),
+    );
     let agent = agent
         .with_compressors(vec![(compressor.clone(), false)])
-        .with_event_sink(ledger.clone());
+        .with_event_sink(ledger.clone())
+        .with_usage_ledger(scope);
     let result = agent
         .run_checkpointed(history(), Message::user("continue"), Some(ledger.as_ref()))
         .await
@@ -171,6 +182,21 @@ async fn automatic_compression_counts_in_outcome_and_durable_usage() {
             .any(|c| c.metadata.input_tokens == 10 && c.metadata.output_tokens == 2)
     );
     assert_eq!(ledger.usage.lock().unwrap().len(), 2);
+    assert!(sink.flush(Duration::from_secs(10)));
+    let mut shards = std::fs::read_dir(compression_dir(&dir)).unwrap();
+    let shard = shards.next().unwrap().unwrap().path();
+    assert!(shards.next().is_none());
+    let contents = std::fs::read_to_string(shard).unwrap();
+    let operations: Vec<CompressionRecord> = contents
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(operations.len(), 1);
+    let operation = &operations[0];
+    assert_eq!(operation.mode, CompressionMode::Automatic);
+    assert!(operation.before_tokens >= operation.threshold_tokens);
+    assert!(operation.after_tokens.unwrap() < operation.before_tokens);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// 一份刚算出来的摘要，第一次被复用时请求前缀与上一轮不同，记一次断开；

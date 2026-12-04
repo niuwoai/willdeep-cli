@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.177.0-rc1] - 2026-12-04
+### Added
+- 用量统计新增上下文压缩明细，展示主会话和子代理的操作次数、压缩前后估算 Token、触发水位及缩减率，并可展开查看各次模型请求和上报的输入、输出 Token。
+
 ## [0.176.0-rc2] - 2026-12-04
 ### Fixed
 - RC 有意跳过 Windows 和 Linux 桌面安装包时，成功的 GitHub Release 仍可触发 npm 发布；GitHub Release 未成功或工作流已取消时，不启动 npm 发布。

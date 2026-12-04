@@ -52,6 +52,12 @@ rs 的会话文件没有时间戳、没有逐条用量，`runtime/events.ndjson`
 - **辅助请求**：harness 在构造处用 `UsageLedgerScope::auxiliary` 包好：安全判官、看图兜底、路由分类器（包括复用的主 Provider——包的是新 `Arc`，主循环用的那份不受影响）、标题 / 下一句预测候选；子 Agent 大文件摘要（`subagent/brief.rs`）在 runner 里包；Web 端下一句预测与插件页 AI 请求用 `harness::standalone_usage_ledger`。**被 Agent 主循环使用的 Provider 不能再包**，否则一次调用记两行。
 - `EventSink::emit_sequenced` 是新加的带默认实现的方法：宿主不记序号就返回 `None`。包装别的 sink 的实现必须转发它（目前是 `ChildEventSink`）。
 
+## 上下文压缩操作
+
+从 0.177.0-rc1 起，自动和手动压缩在 `usage/compressions/YYYY-MM.jsonl` 追加 `willdeep.compression.v1` 操作记录。一次尝试记录主会话或子代理归属、触发方式、结束时间、结果、估算水位与前后尺寸。失败和协作取消保留前值；手动操作的完成表示压缩结果已生成。自动压缩以前一次有效摘要应用后的请求为基线，前后使用同一估算方式。没有进入压缩流程的直接复用不会生成记录。
+
+模型账本仅在已关联的压缩请求上增补 `compression_id`。分块、归并或兜底模型各自保留原有用量行，操作记录本身不参与 Token 总量和预算。插件按操作结束时间筛选，并用 ID 合并跨日期的模型调用。无操作 ID 的历史调用仍可按位置和模型汇总；缺少的操作次数和前后尺寸保留未知。两种记录都只保存数值和必要的归属标识。
+
 ## 历史回填
 
 ```bash

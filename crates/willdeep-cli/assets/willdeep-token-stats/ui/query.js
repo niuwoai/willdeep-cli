@@ -57,27 +57,34 @@ const tokenStats = (() => {
   function requestRange(view, currentDay, month, date, agentRange = DEFAULT_AGENT_PERIOD, now = Date.now()) {
     if (view === 'day') return { start: date, end: date, detail: 'day' };
     if (view === 'calendar') return { start: month, end: monthEnd(month), detail: 'summary' };
-    if (view === 'agents') {
+    if (view === 'agents' || view === 'compressions') {
       if (agentRange === 'hours24') {
         const from = now - DAY_MS;
-        return { start: today(from), end: today(now), detail: 'agents', window: { start_ms: from, end_ms: now } };
+        return { start: today(from), end: today(now), detail: view, window: { start_ms: from, end_ms: now } };
       }
-      return { start: addDays(currentDay, 1 - AGENT_PERIODS[agentRange]), end: currentDay, detail: 'agents' };
+      return { start: addDays(currentDay, 1 - AGENT_PERIODS[agentRange]), end: currentDay, detail: view };
     }
     return { start: changeMonth(monthOf(currentDay), 1 - OVERVIEW_MONTHS), end: currentDay, detail: 'summary' };
   }
 
-  function decode(raw) {
+  function errorKind(message, detail) {
+    if (DENIED.test(message)) return 'denied';
+    if (detail === 'compressions' && (/expected start, end, timezone, source and detail/i.test(message)
+      || /(?:unknown variant|invalid enum value)[^\n]*compressions/i.test(message))) return 'compUnavailable';
+    return 'error';
+  }
+
+  function decode(raw, detail) {
     let result = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (result?.isError || result?.is_error || result?.ok === false) {
       const text = result.content?.find?.((entry) => typeof entry?.text === 'string')?.text;
-      throw new QueryError(DENIED.test(text || result.error || '') ? 'denied' : 'error');
+      throw new QueryError(errorKind(text || result.error || '', detail));
     }
     if (Array.isArray(result?.content)) {
       const text = result.content.find((entry) => entry?.type === 'text' && typeof entry.text === 'string')?.text;
       result = JSON.parse(text);
     }
-    if (result?.ok === false) throw new QueryError(DENIED.test(result.error || '') ? 'denied' : 'error');
+    if (result?.ok === false) throw new QueryError(errorKind(result.error || '', detail));
     if (!result?.totals || !Array.isArray(result.days) || !Array.isArray(result.agents) || !Array.isArray(result.models)
       || !Array.isArray(result.skills)) {
       throw new QueryError('error');
@@ -89,10 +96,10 @@ const tokenStats = (() => {
     if (typeof window.willdeep?.executeCommand !== 'function') throw new QueryError('missing');
     try {
       const raw = await window.willdeep.executeCommand('token-stats.query', { ...range, timezone: timeZone, source });
-      return decode(raw);
+      return decode(raw, range.detail);
     } catch (error) {
       if (error instanceof QueryError) throw error;
-      throw new QueryError(DENIED.test(String(error?.message || error)) ? 'denied' : 'error');
+      throw new QueryError(errorKind(String(error?.message || error), range.detail));
     }
   }
 

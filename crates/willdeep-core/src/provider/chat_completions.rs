@@ -652,11 +652,16 @@ mod usage_tests {
 fn decode_completion(bytes: &[u8]) -> Result<Completion, ProviderError> {
     let response: ChatResponse = serde_json::from_slice(bytes)
         .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
-    let choice = response
-        .choices
-        .into_iter()
-        .next()
-        .ok_or(ProviderError::EmptyResponse)?;
+    let usage = response.usage.map(|usage| Usage {
+        input_tokens: usage.prompt_tokens,
+        output_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+        cache_read_tokens: usage.cache_read_tokens(),
+        ..Usage::default()
+    });
+    let Some(choice) = response.choices.into_iter().next() else {
+        return Err(ProviderError::empty_response(usage));
+    };
     Ok(Completion {
         content: choice.message.content.unwrap_or_default(),
         reasoning: choice
@@ -680,12 +685,6 @@ fn decode_completion(bytes: &[u8]) -> Result<Completion, ProviderError> {
             })
             .collect(),
         finish_reason: choice.finish_reason,
-        usage: response.usage.map(|usage| Usage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-            cache_read_tokens: usage.cache_read_tokens(),
-            ..Usage::default()
-        }),
+        usage,
     })
 }

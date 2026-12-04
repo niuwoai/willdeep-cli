@@ -44,7 +44,9 @@ impl FailureReason {
             ProviderError::Request(error) if error.is_timeout() => Self::ModelTimeout,
             ProviderError::Request(_) => Self::ModelNetwork,
             ProviderError::InvalidResponse(detail) => Self::from_stream_detail(detail),
-            ProviderError::EmptyResponse => Self::ModelResponse,
+            ProviderError::EmptyResponse | ProviderError::EmptyResponseWithUsage(_) => {
+                Self::ModelResponse
+            }
             ProviderError::MissingApiKey => Self::ModelAuth,
             _ => Self::ModelConfiguration,
         }

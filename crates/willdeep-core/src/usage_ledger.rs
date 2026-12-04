@@ -11,6 +11,7 @@
 //! - 只记数，不记内容：记录类型里就没有提示词、回复、推理、工具参数这类字段。
 //! - 记账是旁路：任何 IO 错误只打一条警告，从不上抛，不让回合失败或变慢。
 
+mod compression;
 mod scope;
 mod sink;
 #[cfg(test)]
@@ -24,6 +25,8 @@ use uuid::Uuid;
 
 use crate::types::Usage;
 
+pub(crate) use compression::CompressionOperation;
+pub use compression::{COMPRESSION_SCHEMA, CompressionMode, CompressionRecord, compression_dir};
 pub use scope::{LedgeredProvider, ModelCall, UsageLedgerContext, UsageLedgerScope};
 pub use sink::{EXIT_FLUSH_TIMEOUT, UsageLedgerSink, append_record, flush_all, shared_sink};
 
@@ -142,6 +145,9 @@ pub struct UsageLedgerRecord {
     pub agent_id: Option<String>,
     #[serde(default)]
     pub run_id: Option<Uuid>,
+    /// Correlates compression model calls with a single context operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression_id: Option<Uuid>,
     pub workspace: Option<PathBuf>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -173,6 +179,7 @@ impl UsageLedgerRecord {
             task_id: None,
             agent_id: None,
             run_id: None,
+            compression_id: None,
             workspace: None,
             provider: None,
             model: None,

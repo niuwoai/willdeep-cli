@@ -117,6 +117,77 @@ fn row(ts: &str, kind: UsageKind) -> UsageLedgerRecord {
 }
 
 #[test]
+fn compression_report_joins_cross_month_calls_and_counts_operations_once() {
+    let fixture = Fixture::new();
+    let operations = fixture.ledger.join("compressions");
+    fs::create_dir(&operations).unwrap();
+    let started = parse_ts("2026-09-30T23:59:00Z").unwrap();
+    let finished = parse_ts("2026-10-01T00:01:00Z").unwrap();
+    let id = Uuid::new_v4();
+    let mut operation = json!({
+        "schema": "willdeep.compression.v1", "id": id, "client": "tui", "subagent": true,
+        "mode": "automatic", "started_ms": started, "finished_ms": finished,
+        "outcome": "ok", "before_tokens": 9000, "after_tokens": 4000, "threshold_tokens": 8500,
+    });
+    let shard = "compressions/2026-10.jsonl";
+    fixture.raw(shard, format!("{operation}\n{operation}\n").as_bytes());
+    operation["id"] = json!(Uuid::new_v4());
+    operation["subagent"] = json!(false);
+    operation["mode"] = json!("manual");
+    fixture.raw(shard, format!("{operation}\n").as_bytes());
+
+    let mut failed = row("2026-09-30T23:59:15Z", UsageKind::Compression);
+    failed.client = ClientKind::Tui;
+    failed.compression_id = Some(id);
+    failed.outcome = Outcome::Error;
+    fixture.add(&failed);
+    fixture.add(&failed);
+    let mut fallback = row("2026-10-01T00:00:10Z", UsageKind::Compression);
+    fallback.client = ClientKind::Tui;
+    fallback.compression_id = Some(id);
+    fallback.model = Some("fallback".into());
+    fallback.usage.input_tokens = Some(8700);
+    fallback.usage.output_tokens = Some(470);
+    fixture.add(&fallback);
+    let legacy = row("2026-10-01T00:00:30Z", UsageKind::Compression);
+    fixture.add(&legacy);
+    let mut orphan = row("2026-10-01T00:00:45Z", UsageKind::Compression);
+    orphan.compression_id = Some(Uuid::new_v4());
+    orphan.usage.total_tokens = Some(55);
+    fixture.add(&orphan);
+
+    let report = fixture.report("2026-10-01", "2026-10-01", "UTC", "all", "compressions");
+    let compressions = &report["compressions"];
+    assert_eq!(report["totals"]["calls"], 3);
+    assert_eq!(compressions["main_count"], 1);
+    assert_eq!(compressions["subagent_count"], 1);
+    let rows = compressions["operations"].as_array().unwrap();
+    let worker = rows.iter().find(|row| row["id"] == json!(id)).unwrap();
+    assert_eq!(worker["before_tokens"], 9000);
+    assert_eq!(worker["after_tokens"], 4000);
+    let calls = worker["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["outcome"], "error");
+    assert!(calls[0]["input_tokens"].is_null());
+    assert_eq!(calls[1]["model"], "fallback");
+    assert_eq!(calls[1]["input_tokens"], 8700);
+    assert_eq!(calls[1]["output_tokens"], 470);
+    assert!(
+        rows.iter()
+            .any(|row| row["mode"] == "manual" && row["calls"] == json!([]))
+    );
+    let unlinked = &compressions["unlinked_calls"][0];
+    assert_eq!(unlinked["calls"], 2);
+    assert!(unlinked["input_tokens"].is_null());
+    assert_eq!(unlinked["total_tokens"], 55);
+    assert_eq!(unlinked["total_samples"], 1);
+    assert_eq!(
+        fixture.report("2026-10-01", "2026-10-01", "UTC", "cli", "compressions")["compressions"]["operations"],
+        json!([])
+    );
+}
+
+#[test]
 fn executions_are_counted_by_run_and_finish_date_not_model_calls() {
     let fixture = Fixture::new();
     let done = parse_ts("2026-10-01T00:05:00Z").unwrap();
