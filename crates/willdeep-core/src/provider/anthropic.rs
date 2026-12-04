@@ -372,30 +372,43 @@ fn decode_completion(bytes: &[u8]) -> Result<Completion, ProviderError> {
             _ => {}
         }
     }
+    let usage = response.usage.map(|usage| Usage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        total_tokens: match (usage.input_tokens, usage.output_tokens) {
+            (Some(input), Some(output)) => Some(input + output),
+            _ => None,
+        },
+        cache_read_tokens: usage.cache_read_input_tokens,
+        ..Usage::default()
+    });
     if text.is_empty() && tool_calls.is_empty() {
-        return Err(ProviderError::EmptyResponse);
+        return Err(ProviderError::empty_response(usage));
     }
     Ok(Completion {
         reasoning: None,
         content: text.join(""),
         tool_calls,
         finish_reason: response.stop_reason,
-        usage: response.usage.map(|usage| Usage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            total_tokens: match (usage.input_tokens, usage.output_tokens) {
-                (Some(input), Some(output)) => Some(input + output),
-                _ => None,
-            },
-            cache_read_tokens: usage.cache_read_input_tokens,
-            ..Usage::default()
-        }),
+        usage,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_non_streaming_response_keeps_reported_usage() {
+        let err =
+            decode_completion(br#"{"content":[],"usage":{"input_tokens":19,"output_tokens":2}}"#)
+                .unwrap_err();
+        let usage = err.reported_usage().unwrap();
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens),
+            (Some(19), Some(2))
+        );
+    }
 
     #[test]
     fn tool_results_are_replayed_as_user_blocks() {

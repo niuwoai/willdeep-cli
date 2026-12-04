@@ -2,6 +2,8 @@
 
 #[path = "token_stats/aggregate.rs"]
 mod aggregate;
+#[path = "token_stats/compressions.rs"]
+mod compressions;
 #[path = "token_stats/executions.rs"]
 mod executions;
 #[path = "token_stats/pricing.rs"]
@@ -62,8 +64,8 @@ impl BuiltinPlugin for TokenStats {
                     "end": {"type": "string", "format": "date"},
                     "timezone": {"type": "string", "description": "IANA timezone name"},
                     "source": {"enum": ["all", "cli", "tui", "mobile", "unknown"]},
-                    "detail": {"enum": ["summary", "day", "agents"]},
-                    "window": {"type": "object", "description": "Exact epoch-millisecond window (agents only)",
+                    "detail": {"enum": ["summary", "day", "agents", "compressions"]},
+                    "window": {"type": "object", "description": "Exact epoch-millisecond window (agents and compressions)",
                         "additionalProperties": false, "required": ["start_ms", "end_ms"],
                         "properties": {"start_ms": {"type": "integer", "minimum": 0}, "end_ms": {"type": "integer", "minimum": 0}}}
                 }
@@ -121,6 +123,7 @@ enum Detail {
     Summary,
     Day,
     Agents,
+    Compressions,
 }
 
 #[derive(Deserialize)]
@@ -176,13 +179,13 @@ impl Query {
                 DateTime::from_timestamp_millis(ms)
                     .map(|ts| ts.with_timezone(&timezone).date_naive())
             };
-            if args.detail != Detail::Agents
+            if !matches!(args.detail, Detail::Agents | Detail::Compressions)
                 || window.start_ms < 0
                 || window.start_ms > window.end_ms
                 || local_day(window.start_ms) != Some(start)
                 || local_day(window.end_ms) != Some(end)
             {
-                return Err("An exact window requires agents detail and ordered timestamps matching start and end in the query timezone".into());
+                return Err("An exact window requires agents or compressions detail and ordered timestamps matching start and end in the query timezone".into());
             }
             Some(window.start_ms..=window.end_ms)
         } else {
@@ -222,8 +225,23 @@ fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> 
     } else {
         (executions::RunIndex::new(query.start), 0)
     };
-    let skipped_rows = shards::visit(dir, runs.first_usage_date(), query.end, |record, ts| {
+    let (mut compressions, skipped_compressions) =
+        if matches!(query.detail, Detail::Compressions | Detail::Day) {
+            let (index, skipped) = compressions::CompressionIndex::read(dir, &query)?;
+            (Some(index), skipped)
+        } else {
+            (None, 0)
+        };
+    let first_usage_date = compressions
+        .as_ref()
+        .map_or(runs.first_usage_date(), |index| {
+            index.first_usage_date(&query).min(runs.first_usage_date())
+        });
+    let skipped_rows = shards::visit(dir, first_usage_date, query.end, |record, ts| {
         runs.record_call(&record, ts);
+        if let Some(index) = &mut compressions {
+            index.record_call(&record, ts, &query);
+        }
         let local_date = ts.with_timezone(&query.timezone).date_naive();
         if query.includes_timestamp(ts) && query.source.includes(record.client) {
             report.record(local_date, record);
@@ -236,7 +254,11 @@ fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> 
     } else {
         SkillActivity::default()
     };
-    let mut report = report.finish(skipped_rows + skipped_executions, skills);
+    let mut report = report.finish(
+        skipped_rows + skipped_executions + skipped_compressions,
+        skills,
+    );
     report.executions = runs.finish(query.source);
+    report.compressions = compressions.map(compressions::CompressionIndex::finish);
     Ok(report)
 }

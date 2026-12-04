@@ -19,7 +19,10 @@ use std::time::Instant;
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use super::{ClientKind, Execution, Outcome, UsageKind, UsageLedgerRecord, UsageLedgerSink};
+use super::{
+    COMPRESSION_SCHEMA, ClientKind, CompressionMode, CompressionOperation, CompressionRecord,
+    Execution, Outcome, UsageKind, UsageLedgerRecord, UsageLedgerSink, now_millis,
+};
 use crate::provider::{
     Provider, ProviderError, ProviderEvent, ProviderEventSink, ProviderIdentity,
 };
@@ -175,6 +178,38 @@ impl UsageLedgerScope {
         }
     }
 
+    pub(crate) fn begin_compression(
+        &self,
+        mode: CompressionMode,
+        before_tokens: u64,
+        threshold_tokens: u64,
+    ) -> CompressionOperation {
+        let started_ms = now_millis();
+        CompressionOperation::new(
+            self.sink.clone(),
+            CompressionRecord {
+                schema: COMPRESSION_SCHEMA.to_owned(),
+                id: Uuid::new_v4(),
+                client: self.context.client,
+                session_id: self.context.session_id,
+                agent_id: self.agent_id.clone(),
+                run_id: self.ledger_run_id,
+                subagent: self.subagent
+                    || self
+                        .context
+                        .family_session_id
+                        .is_some_and(|root| Some(root) != self.context.session_id),
+                mode,
+                started_ms,
+                finished_ms: started_ms,
+                outcome: Outcome::Cancelled,
+                before_tokens,
+                after_tokens: None,
+                threshold_tokens,
+            },
+        )
+    }
+
     /// 开始计量一次调用。
     pub fn begin(&self, kind: UsageKind, identity: Option<ProviderIdentity>) -> ModelCall {
         ModelCall {
@@ -182,6 +217,7 @@ impl UsageLedgerScope {
                 scope: self.clone(),
                 kind,
                 identity,
+                compression_id: None,
                 started: Instant::now(),
                 ended: None,
                 usage: None,
@@ -209,6 +245,7 @@ impl UsageLedgerScope {
         record.task_id = self.context.task_id.clone();
         record.agent_id = self.agent_id.clone();
         record.run_id = self.ledger_run_id;
+        record.compression_id = call.compression_id;
         record.workspace = self.context.workspace.clone();
         if let Some(identity) = call.identity {
             record.provider = Some(identity.provider);
@@ -236,6 +273,7 @@ struct CallState {
     scope: UsageLedgerScope,
     kind: UsageKind,
     identity: Option<ProviderIdentity>,
+    compression_id: Option<Uuid>,
     started: Instant,
     ended: Option<Instant>,
     usage: Option<Usage>,
@@ -254,6 +292,13 @@ pub struct ModelCall {
 impl ModelCall {
     pub fn inert() -> Self {
         Self { state: None }
+    }
+
+    pub(crate) fn with_compression_id(mut self, id: Option<Uuid>) -> Self {
+        if let Some(state) = &mut self.state {
+            state.compression_id = id;
+        }
+        self
     }
 
     /// 结果到手：记下完成时刻、usage 与结局。可以在 `finish` 前多次调用，以最后一次为准。
@@ -291,10 +336,7 @@ pub(crate) fn settle_from_result(
 ) {
     match result {
         Ok(completion) => call.settle(completion.usage.as_ref().or(streamed), Outcome::Ok),
-        Err(ProviderError::StreamInterrupted { partial, .. }) => {
-            call.settle(partial.usage.as_ref().or(streamed), Outcome::Error)
-        }
-        Err(_) => call.settle(streamed, Outcome::Error),
+        Err(error) => call.settle(error.reported_usage().or(streamed), Outcome::Error),
     }
 }
 

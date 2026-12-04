@@ -113,6 +113,15 @@ section + section, .metrics + section { margin-top: 20px; }
 .table-box tbody tr:last-child > * { border-bottom: 0; }
 .table-box button { white-space: nowrap; }
 .identity { display: block; max-width: 26ch; overflow-wrap: anywhere; }
+.compression-table > table { min-width: 52rem; }
+.compression-table :is(th, td) { vertical-align: top; }
+.compression-table thead th, .compression-table td:not(:last-child), .compression-table time { white-space: nowrap; }
+.compression-table td:last-child { min-width: 16ch; }
+.compression-table .identity > small { display: block; }
+.compression-calls { margin: 4px 0 0; padding: 0; list-style: none; }
+.compression-calls > li { border-block-start: 1px solid var(--border); padding-block: 6px; }
+.compression-calls li > :is(small, span) { display: block; }
+.table-box details > summary { cursor: pointer; }
 .execution-subheading { font-size: 15px; margin: 16px 0 8px; }
 .execution-table { position: relative; }
 .execution-table .profile-id { display: inline-block; min-width: 8ch; overflow-wrap: anywhere; white-space: normal; }

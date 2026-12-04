@@ -114,6 +114,7 @@ async fn timed_out_candidate_is_skipped_across_chunks_and_reduction() {
             &source,
             &settings,
             &mut Some(&mut short_budget(2_000, 20)),
+            None,
             &mut |usage| {
                 bills.push(usage.clone());
                 Ok(())
@@ -212,6 +213,7 @@ async fn chunk_bills_survive_when_the_shared_deadline_expires_during_reduction()
             &source,
             &settings,
             &mut Some(&mut short_budget(160, 1_000)),
+            None,
             &mut |usage| {
                 bills.push(usage.clone());
                 Ok(())
@@ -432,7 +434,7 @@ async fn the_operation_budget_covers_every_chunk_unless_configured() {
         ..configured
     };
     let reason = agent
-        .summarize_history_with_settings(&source, &stalling, &mut None, &mut |_| Ok(()))
+        .summarize_history_with_settings(&source, &stalling, &mut None, None, &mut |_| Ok(()))
         .await
         .unwrap_err()
         .to_string();

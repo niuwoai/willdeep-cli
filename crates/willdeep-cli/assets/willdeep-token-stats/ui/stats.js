@@ -458,6 +458,88 @@
 
   const agents = (response) => [executionSection(response)];
 
+  const compressionLocation = (row) => t(row.subagent ? 'compSubagent' : 'compMain');
+  const compressionOutcome = (outcome) => t({ ok: 'compOk', error: 'compError', cancelled: 'compCancelled' }[outcome] || 'dash');
+  const COMPRESSION_PAGE_SIZE = 25;
+
+  function compressionCalls(calls) {
+    if (!calls.length) return t('compNoCalls');
+    const models = [...new Set(calls.map((call) => call.model || t('modelUnknown')))];
+    const details = node('details', '', node('summary', '', t('compRequests', { count: num(calls.length, true) })));
+    const rows = calls.map((call) => node('li', 'identity', groupName(call),
+      node('small', 'muted', compressionOutcome(call.outcome)),
+      node('span', '', t('compCallTokens', { input: num(call.input_tokens, true), output: num(call.output_tokens, true) })),
+      Number.isFinite(call.total_tokens) ? node('span', '', t('compCallTotal', { total: num(call.total_tokens, true) })) : ''));
+    details.append(node('ul', 'compression-calls', ...rows));
+    return node('div', 'identity', models.join(t('hoverJoin')), details);
+  }
+
+  function compressionSection(response) {
+    const section = region(t('compressions'));
+    const report = response.compressions;
+    if (!report) {
+      section.append(notice(t('compUnavailable')));
+      return section;
+    }
+    const { operations, unlinked_calls: unlinked } = report;
+    const reduced = operations.filter((row) => Number.isFinite(row.after_tokens) && row.after_tokens < row.before_tokens);
+    const reducedSubagents = reduced.filter((row) => row.subagent).length;
+    section.append(notice(t('compCounts', { main: num(report.main_count, true), subagent: num(report.subagent_count, true) })),
+      notice(t('compSizesReduced', { main: num(reduced.length - reducedSubagents, true), subagent: num(reducedSubagents, true) })),
+      notice(t('compHelp')));
+    if (!operations.length) section.append(notice(t('compEmpty')));
+    else {
+      const pageCount = Math.ceil(operations.length / COMPRESSION_PAGE_SIZE);
+      const list = node('div', 'panel');
+      const pager = node('div', 'month-actions');
+      const position = node('span');
+      position.setAttribute('aria-live', 'polite');
+      let page = 0;
+      const previous = button(t('compPrevious'), () => renderPage(page - 1));
+      const next = button(t('compNext'), () => renderPage(page + 1));
+      pager.append(previous, position, next);
+      function renderPage(index) {
+        page = index;
+        const start = page * COMPRESSION_PAGE_SIZE;
+        const rows = operations.slice(start, start + COMPRESSION_PAGE_SIZE).map((entry) => {
+          const finished = new Date(entry.finished_ms);
+          const timestamp = node('time', '', finishedDate.format(finished));
+          timestamp.dateTime = finished.toISOString();
+          const id = entry.agent_id || entry.run_id || entry.session_id;
+          const location = node('span', 'identity', compressionLocation(entry));
+          if (id) location.append(Object.assign(node('small', 'muted', id.slice(0, 8)), { title: id }));
+          const hasAfter = Number.isFinite(entry.after_tokens);
+          const savings = hasAfter && entry.before_tokens > 0 ? 1 - entry.after_tokens / entry.before_tokens : null;
+          const unchanged = entry.outcome === 'ok' && hasAfter && entry.after_tokens >= entry.before_tokens;
+          return [timestamp, location, t(entry.mode === 'manual' ? 'compManual' : 'compAutomatic'),
+            unchanged ? t('compUnchanged') : compressionOutcome(entry.outcome), num(entry.threshold_tokens, true),
+            num(entry.before_tokens, true), num(entry.after_tokens, true), rate(savings), compressionCalls(entry.calls)];
+        });
+        const details = table(t('compressions'), ['compFinished', 'compLocation', 'compMode', 'compStatus', 'compThreshold',
+          'compBefore', 'compAfter', 'compReduced', 'compModels'], rows);
+        details.classList.add('compression-table');
+        list.replaceChildren(details);
+        previous.disabled = page === 0;
+        next.disabled = page + 1 === pageCount;
+        position.textContent = t('compPage', { page: num(page + 1, true), pages: num(pageCount, true) });
+      }
+      renderPage(0);
+      section.append(list);
+      if (pageCount > 1) section.append(pager);
+    }
+    if (unlinked.length) {
+      const rows = unlinked.map((row) => [compressionLocation(row), groupName(row), num(row.calls, true),
+        executionCoverage(num(row.input_tokens, true), row.input_samples, row.calls),
+        executionCoverage(num(row.output_tokens, true), row.output_samples, row.calls),
+        executionCoverage(num(row.total_tokens, true), row.total_samples, row.calls)]);
+      section.append(node('h3', 'execution-subheading', t('compLegacy')), notice(t('compLegacyHelp')),
+        node('div', 'panel', table(t('compLegacy'), ['compLocation', 'model', 'calls', 'input', 'output', 'tokens'], rows)));
+    }
+    return section;
+  }
+
+  const compressions = (response) => [compressionSection(response)];
+
   function skillTable(rows) {
     return table(t('skills'), ['skill', 'executions'], rows.map((row) => [
       row.name || t('skillUnknown'), amount(row.executions),
@@ -533,6 +615,7 @@
           rate(row.totals.cache_rate), amount(row.totals.calls), cost(row.totals)]);
       parts.push(region(t('modelDetails'), node('div', 'panel', table(t('modelDetails'), columns, rows)), notice(t('cacheHelp'))));
     }
+    if (response.compressions) parts.push(compressionSection(response));
     parts.push(executionSection(response));
     const skillRows = [...response.skills].sort((a, b) => b.executions - a.executions);
     const skillsSection = region(t('skills'), notice(t('skillHelp')));
@@ -543,15 +626,16 @@
     return parts;
   }
 
-  const renderers = { overview, calendar, day, agents };
-  const views = ['overview', 'calendar', 'agents'];
+  const renderers = { overview, calendar, day, agents, compressions };
+  const views = ['overview', 'calendar', 'agents', 'compressions'];
 
   function renderResult(response, range) {
     const notices = [];
     if (response.skipped_rows > 0) notices.push(notice(t('skipped', { count: num(response.skipped_rows) })));
     const totals = response.totals;
-    if (!totals.calls && state.view !== 'agents' && !response.executions?.runs.length) notices.push(notice(emptyText()));
-    else if (state.view !== 'agents' && totals.known_usage_calls < totals.calls) {
+    const showsTotalUsage = state.view !== 'agents' && state.view !== 'compressions';
+    if (showsTotalUsage && !totals.calls && !response.executions?.runs.length && !response.compressions?.operations.length) notices.push(notice(emptyText()));
+    else if (showsTotalUsage && totals.known_usage_calls < totals.calls) {
       notices.push(notice(t('coverage', { known: num(totals.known_usage_calls), calls: num(totals.calls) })));
     }
     content.replaceChildren(...notices, ...renderers[state.view](response, range));
@@ -566,7 +650,7 @@
       : t('range', range.window ? { start: finishedDate.format(range.window.start_ms), end: finishedDate.format(range.window.end_ms) }
         : { start: fullDate(range.start), end: fullDate(range.end) });
     byId('range').textContent = rangeLabel;
-    byId('agent-range-filter').hidden = state.view !== 'agents';
+    byId('agent-range-filter').hidden = state.view !== 'agents' && state.view !== 'compressions';
     byId('agent-range-select').value = state.agentRange;
     byId('source-filter').hidden = state.view === 'overview';
     byId('source-select').value = state.source;

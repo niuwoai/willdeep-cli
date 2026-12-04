@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::UsageLedgerRecord;
+use super::{CompressionRecord, UsageLedgerRecord, compression_dir, format_ts};
 
 /// 在途上限。账本写入快，正常情况下通道几乎总是空的；满了说明磁盘卡死，
 /// 宁可丢账也不能让回合等。
@@ -25,6 +25,7 @@ pub const EXIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 enum Command {
     Write(Box<UsageLedgerRecord>),
+    Compression(Box<CompressionRecord>),
     Flush(SyncSender<()>),
 }
 
@@ -43,9 +44,16 @@ struct SinkStats {
     failed: AtomicU64,
     dropped: AtomicU64,
     warned: AtomicBool,
+    compression_warned: AtomicBool,
 }
 
 impl SinkStats {
+    fn warn_compression(&self, message: &str) {
+        if !self.compression_warned.swap(true, Ordering::Relaxed) {
+            eprintln!("willdeep: cannot record context compression: {message}");
+        }
+    }
+
     /// 每个写入器只喊一次：TUI 占着终端，反复往 stderr 打字会把界面刷花。
     fn warn(&self, dir: &Path, message: &str) {
         if !self.warned.swap(true, Ordering::Relaxed) {
@@ -90,22 +98,28 @@ impl UsageLedgerSink {
 
     /// 交给写线程。永不阻塞、永不失败——丢了也只计数。
     pub fn submit(&self, record: UsageLedgerRecord) {
+        self.enqueue(Command::Write(Box::new(record)));
+    }
+
+    pub(super) fn submit_compression(&self, record: CompressionRecord) {
+        self.enqueue(Command::Compression(Box::new(record)));
+    }
+
+    fn enqueue(&self, command: Command) {
+        let is_compression = matches!(command, Command::Compression(_));
         let Ok(sender) = self.sender.lock() else {
             return;
         };
-        let Some(sender) = sender.as_ref() else {
-            self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
+        let failure = match sender.as_ref().map(|sender| sender.try_send(command)) {
+            Some(Ok(())) => return,
+            Some(Err(TrySendError::Full(_))) => "writer queue is full",
+            None | Some(Err(TrySendError::Disconnected(_))) => "writer is unavailable",
         };
-        match sender.try_send(Command::Write(Box::new(record))) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                self.stats.warn(&self.dir, "writer queue is full");
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-            }
+        if is_compression {
+            self.stats.warn_compression(failure);
+        } else {
+            self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+            self.stats.warn(&self.dir, failure);
         }
     }
 
@@ -151,18 +165,26 @@ impl Drop for UsageLedgerSink {
 
 fn run_writer(dir: &Path, receiver: Receiver<Command>, stats: &SinkStats) {
     while let Ok(command) = receiver.recv() {
-        match command {
-            Command::Write(record) => match append_record(dir, &record) {
-                Ok(()) => {
-                    stats.written.fetch_add(1, Ordering::Relaxed);
+        let result = match command {
+            Command::Write(record) => append_record(dir, &record),
+            Command::Compression(record) => {
+                if let Err(error) = append_compression(dir, &record) {
+                    stats.warn_compression(&error);
                 }
-                Err(error) => {
-                    stats.failed.fetch_add(1, Ordering::Relaxed);
-                    stats.warn(dir, &error);
-                }
-            },
+                continue;
+            }
             Command::Flush(ack) => {
                 let _ = ack.send(());
+                continue;
+            }
+        };
+        match result {
+            Ok(()) => {
+                stats.written.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(error) => {
+                stats.failed.fetch_add(1, Ordering::Relaxed);
+                stats.warn(dir, &error);
             }
         }
     }
@@ -174,7 +196,22 @@ pub fn append_record(dir: &Path, record: &UsageLedgerRecord) -> Result<(), Strin
     let line = record
         .to_line()
         .ok_or_else(|| "record does not fit in one ledger line".to_owned())?;
-    let path = dir.join(record.month_file_name());
+    append_line(dir, &record.month_file_name(), &line)
+}
+
+fn append_compression(dir: &Path, record: &CompressionRecord) -> Result<(), String> {
+    let mut line = serde_json::to_vec(record).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    let month = format_ts(record.finished_ms);
+    append_line(
+        &compression_dir(dir),
+        &format!("{}.jsonl", &month[..7]),
+        &line,
+    )
+}
+
+fn append_line(dir: &Path, name: &str, line: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
     let mut file = match open_append(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -188,7 +225,7 @@ pub fn append_record(dir: &Path, record: &UsageLedgerRecord) -> Result<(), Strin
     // 原子的。万一只写了一部分（理论上不会），补写剩余部分，宁可这一行与别
     // 人交错被读端当坏行跳过，也不留半行卡住后面的读取。
     let written = file
-        .write(&line)
+        .write(line)
         .map_err(|error| format!("write {}: {error}", path.display()))?;
     if written < line.len() {
         file.write_all(&line[written..])
