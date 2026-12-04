@@ -360,6 +360,7 @@ mod tests {
             session_id: uuid::Uuid::new_v4(),
             turn_id: Some(uuid::Uuid::new_v4()),
             maintenance_enabled: true,
+            delegation_only: false,
         };
         let proposal = willdeep_core::ToolCall {
             id: "fixture".into(),

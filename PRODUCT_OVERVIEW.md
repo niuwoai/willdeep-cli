@@ -2,6 +2,8 @@
 
 > 最后更新：2026-12-05 | 当前版本：v0.179.0-rc1
 
+0.179.0-rc1 汇总本轮的队列与会话改进：`send_now` 可在当前轮经检查点送达纯文本优先项，子代理默认后台执行并在 TUI 显示进度，会话可提议压缩或归档并确认执行，worktree 子会话可再派一代只读孙会话，`start_session` 提案在发起位置显示行内卡片，并新增 `/daemon restart` 与只读 Runtime 活动插件。
+
 0.179.0-rc1 在 Apple 芯片 Mac 上增加 [OpenCode 本机纯文本调用](docs/CLI_REFERENCE.md#willdeep-external--显式调用外部-cli)。显式指定回环模型端口和模型名称；不会读取项目文件、继承用户配置或连接外网。`willdeep external <执行器>` 同时把本机是否找到可执行文件与是否支持调用分开报告：`executable_present` 是静态探测，`execution_supported` 是已开放的调用能力。查询不运行外部程序，不返回文件路径；Hermes、Cline 仍仅支持状态查询。
 
 0.178.0-rc1 为 MuseTerm 增加公网专属控制空间。配对后自动进入独立对话，可从手机新建聊天、查看和绑定 MuseTerm 标签，不向终端写入输入。普通 WillDeep 会话和工具配置保持隔离。

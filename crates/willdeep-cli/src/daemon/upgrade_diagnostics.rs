@@ -163,7 +163,13 @@ mod tests {
             let report = |line| lines.lock().unwrap().push(line);
             let result = tokio::time::timeout(
                 Duration::from_secs(5),
-                super::super::upgrade(&home, 1, false, Language::En, &report),
+                super::super::upgrade(
+                    &home,
+                    1,
+                    super::super::HandoffMode::Upgrade { force: false },
+                    Language::En,
+                    &report,
+                ),
             )
             .await;
             server.abort();
