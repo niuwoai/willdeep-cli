@@ -391,7 +391,9 @@ async fn read_agent_runs(
         })?;
     authorize_request(host).await?;
     Ok(Json(AgentRuns {
-        runs: page.runs.into_iter().map(project_agent_run).collect(),
+        // The Runtime returns the whole session's history when asked for the
+        // root Agent; the card is about this Agent, so keep only its runs.
+        runs: project_agent_runs(page.runs, scope.agent_id),
         next_after_sequence: page.next_after_sequence,
     }))
 }
@@ -622,6 +624,13 @@ fn project_team(team: AgentTeamSummary) -> TeamRow {
         family_usage: UsageRow::from_summary(&team.family_usage),
         ledger_incomplete: team.ledger_incomplete,
     }
+}
+
+fn project_agent_runs(runs: Vec<AgentRun>, agent_id: Uuid) -> Vec<AgentRunRow> {
+    runs.into_iter()
+        .filter(|run| run.agent_id == agent_id)
+        .map(project_agent_run)
+        .collect()
 }
 
 fn project_agent_run(run: AgentRun) -> AgentRunRow {
@@ -1122,6 +1131,21 @@ mod tests {
         assert_eq!(run.status, AgentStatus::Completed);
         assert_eq!(run.reason, AgentRunReason::Retry);
         assert_eq!(run.usage.total_tokens, Some(9));
+    }
+
+    #[test]
+    fn agent_run_history_keeps_only_the_requested_agents_runs() {
+        let agent = Uuid::new_v4();
+        let mut mine = private_agent_run();
+        mine.agent_id = agent;
+        let mut foreign = private_agent_run();
+        foreign.agent_id = Uuid::new_v4();
+        let rows = project_agent_runs(vec![mine, foreign], agent);
+        assert_eq!(
+            rows.len(),
+            1,
+            "a root Agent card must not absorb worker runs"
+        );
     }
 
     #[test]
