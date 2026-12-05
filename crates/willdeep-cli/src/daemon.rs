@@ -26,6 +26,7 @@ const LOCK_STALE_AFTER_SECONDS: u64 = 10;
 const LOCK_HEARTBEAT_SECONDS: u64 = 2;
 const LOCK_RECOVERY_ATTEMPTS: usize = 120;
 const CONTROL_SERVER_SHUTDOWN_GRACE_SECONDS: u64 = 5;
+pub(crate) const DEFAULT_HANDOFF_TIMEOUT_SECONDS: u64 = 300;
 /// 多久看一次「还有没有人用这个 Runtime」。
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// 连续这么久既没有客户端连接、也没有任何活，daemon 自己退出。
@@ -66,10 +67,11 @@ mod peer_client;
 mod plugin_workflow;
 pub(crate) mod production;
 mod screenplay;
+mod session_maintenance;
 pub(crate) mod tui_presence;
 pub(crate) use child_sessions::{
     ASSIGNMENT_ORIGIN as CHILD_ASSIGNMENT_ORIGIN, WAKE_ORIGIN as CHILD_RESULT_WAKE_ORIGIN,
-    prepare_child_workspace_for_user_open,
+    persisted_lineage as child_session_lineage, prepare_child_workspace_for_user_open,
 };
 pub(crate) use control_api::peer_sessions::WAKE_ORIGIN as PEER_WAKE_ORIGIN;
 pub(crate) use peer_client::{PeerSessionClient, peer_operation};
@@ -90,6 +92,7 @@ mod tool_store;
 pub(crate) mod tui_bridge;
 pub(crate) mod turn_queue;
 mod turn_scheduler;
+mod upgrade_diagnostics;
 mod workflows;
 mod workspace_checkpoint;
 mod workspace_store;
@@ -556,7 +559,7 @@ struct TaskManager {
     herdr: Option<herdr::HerdrReporter>,
 }
 
-pub async fn handle(action: DaemonAction) -> Result<()> {
+pub async fn handle(action: DaemonAction, cli: &crate::Cli) -> Result<()> {
     if matches!(&action, DaemonAction::BackgroundSupervisor) {
         return willdeep_core::run_background_supervisor().await;
     }
@@ -566,9 +569,23 @@ pub async fn handle(action: DaemonAction) -> Result<()> {
         DaemonAction::Status => status(&home).await.map(print_progress),
         DaemonAction::Capabilities => capabilities_cli(&home).await,
         DaemonAction::Stop => stop(&home).await.map(print_progress),
-        DaemonAction::Upgrade { timeout, force } => upgrade(&home, timeout, force, &print_progress)
-            .await
-            .map(print_progress),
+        DaemonAction::Restart { timeout } => runtime_restart(
+            &home,
+            timeout,
+            crate::administrative_language(cli)?,
+            &print_progress,
+        )
+        .await
+        .map(print_progress),
+        DaemonAction::Upgrade { timeout, force } => upgrade(
+            &home,
+            timeout,
+            HandoffMode::Upgrade { force },
+            crate::administrative_language(cli)?,
+            &print_progress,
+        )
+        .await
+        .map(print_progress),
         DaemonAction::Logs { lines, follow } => logs(&home, lines, follow).await,
         DaemonAction::Submit {
             workspace,
@@ -1361,9 +1378,33 @@ pub(crate) async fn runtime_unfinished_task_count(home: &Path) -> Result<usize> 
 pub(crate) async fn runtime_upgrade(
     home: &Path,
     timeout_seconds: u64,
+    language: crate::i18n::Language,
     report: DaemonProgress<'_>,
 ) -> Result<String> {
-    upgrade(home, timeout_seconds, false, report).await
+    upgrade(
+        home,
+        timeout_seconds,
+        HandoffMode::Upgrade { force: false },
+        language,
+        report,
+    )
+    .await
+}
+
+pub(crate) async fn runtime_restart(
+    home: &Path,
+    timeout_seconds: u64,
+    language: crate::i18n::Language,
+    report: DaemonProgress<'_>,
+) -> Result<String> {
+    upgrade(
+        home,
+        timeout_seconds,
+        HandoffMode::Restart,
+        language,
+        report,
+    )
+    .await
 }
 
 /// 单测进程的 `current_exe()` 是测试 harness。把它拉起成 daemon 后，libtest
@@ -1543,10 +1584,17 @@ async fn stop(home: &Path) -> Result<String> {
     bail!("Runtime Daemon acknowledged shutdown but did not exit")
 }
 
+#[derive(Clone, Copy)]
+enum HandoffMode {
+    Upgrade { force: bool },
+    Restart,
+}
+
 async fn upgrade(
     home: &Path,
     timeout_seconds: u64,
-    force: bool,
+    mode: HandoffMode,
+    language: crate::i18n::Language,
     report: DaemonProgress<'_>,
 ) -> Result<String> {
     let paths = DaemonPaths::new(home);
@@ -1558,35 +1606,26 @@ async fn upgrade(
         }
     };
     let health = probe(&state).await.context("contact Runtime Daemon")?;
-    if !force && health.version == willdeep_core::VERSION {
-        return Ok(format!(
-            "WillDeep Runtime Daemon already runs version {} (pid {}).",
-            health.version, state.pid
-        ));
+    match mode {
+        HandoffMode::Upgrade { force: false } if health.version == willdeep_core::VERSION => {
+            return Ok(format!(
+                "WillDeep Runtime Daemon already runs version {} (pid {}).",
+                health.version, state.pid
+            ));
+        }
+        HandoffMode::Restart if health.version != willdeep_core::VERSION => bail!(
+            "Runtime is version {}, but this client is {}. Use a matching client to restart it, or use `willdeep daemon upgrade` to replace it intentionally.",
+            health.version,
+            willdeep_core::VERSION
+        ),
+        _ => {}
     }
     // Waiting tasks cannot survive a Runtime process restart: their futures
     // live in the old process. Refuse handoff while any human gate is pending,
     // so an ask_user prompt remains answerable in the current Runtime.
-    if let Ok(response) = runtime_client(&state)?.tasks().await
-        && let Ok(tasks) = response.into_result()
-    {
-        let waiting = tasks
-            .iter()
-            .filter(|task| {
-                matches!(
-                    task.status,
-                    willdeep_runtime_protocol::TaskStatus::WaitingApproval
-                        | willdeep_runtime_protocol::TaskStatus::WaitingAnswer
-                )
-            })
-            .collect::<Vec<_>>();
-        if !waiting.is_empty() {
-            report(format!(
-                "{} task(s) are waiting for your answer; resolve them before upgrading Runtime.",
-                waiting.len()
-            ));
-            bail!("Runtime upgrade stopped because a task is waiting on a human gate");
-        }
+    let client = runtime_client(&state)?;
+    if upgrade_diagnostics::report_waiting_tasks(&client, language, report).await {
+        bail!(upgrade_diagnostics::blocked_hint(language, mode));
     }
     let internal_drain = internal_transport::InternalRuntimeClient::from_state(&state)?
         .post_empty("/v1/internal/drain")
@@ -1606,9 +1645,8 @@ async fn upgrade(
             }
         }
         Err(error) if error.status_code() == Some(409) => {
-            bail!(
-                "Runtime upgrade stopped because a task is waiting on a human gate; answer it and retry"
-            )
+            upgrade_diagnostics::report_waiting_tasks(&client, language, report).await;
+            bail!(upgrade_diagnostics::blocked_hint(language, mode));
         }
         Err(error) => return Err(error).context("request Runtime Daemon drain"),
     }
@@ -1624,9 +1662,8 @@ async fn upgrade(
             && let Ok(health) = probe(&current).await
             && health.status != "draining"
         {
-            bail!(
-                "Runtime upgrade stopped because a task began waiting on a human gate; answer it and retry"
-            );
+            upgrade_diagnostics::report_waiting_tasks(&client, language, report).await;
+            bail!(upgrade_diagnostics::blocked_hint(language, mode));
         }
         match load_state(&paths.state) {
             Ok(candidate) if candidate.token != state.token => {
@@ -1654,10 +1691,16 @@ async fn upgrade(
         }
     };
     let replacement_health = probe(&replacement).await?;
-    Ok(format!(
-        "WillDeep Runtime handoff complete: {} -> {} (pid {}).",
-        health.version, replacement_health.version, replacement.pid
-    ))
+    Ok(match mode {
+        HandoffMode::Restart if replacement_health.version == health.version => format!(
+            "WillDeep Runtime restarted: pid {} -> {} (version {}).",
+            state.pid, replacement.pid, replacement_health.version
+        ),
+        _ => format!(
+            "WillDeep Runtime handoff complete: {} -> {} (pid {}).",
+            health.version, replacement_health.version, replacement.pid
+        ),
+    })
 }
 
 async fn logs(home: &Path, lines: usize, follow: bool) -> Result<()> {

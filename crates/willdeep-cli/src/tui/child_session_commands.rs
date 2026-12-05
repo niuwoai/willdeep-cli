@@ -280,6 +280,33 @@ pub(super) async fn dispatch(
     true
 }
 
+fn parse_request(
+    arguments: &str,
+    session: &Session,
+    owns_children: bool,
+    language: Language,
+) -> Result<Option<parser::Request>> {
+    let action = word(arguments).0;
+    let link_command = matches!(action, "link" | "takeover" | "detach");
+    let parent =
+        if link_command || action == "start" || session.delegation_detached || owns_children {
+            session.id
+        } else {
+            session.parent_session_id.unwrap_or(session.id)
+        };
+    let Some(mut request) = parser::parse(arguments, parent, language)? else {
+        return Ok(None);
+    };
+    // Naming this session addresses its incoming link. Naming a child addresses our outgoing link.
+    if link_command
+        && request.params["child_session_id"] == serde_json::json!(session.id)
+        && let Some(parent) = session.parent_session_id
+    {
+        request.params["parent_session_id"] = serde_json::json!(parent);
+    }
+    Ok(Some(request))
+}
+
 pub(super) async fn handle(
     arguments: &str,
     app: &mut App,
@@ -365,22 +392,24 @@ pub(super) async fn handle(
         );
         return session_commands::switch_related(app, session, store, runtime, rest).await;
     }
-    let parent = if session.delegation_detached {
-        session.id
+    let owns_children = if let Some(parent) = session.parent_session_id {
+        !session.delegation_read_only
+            && !session.delegation_detached
+            && crate::daemon::child_session_lineage(&runtime.home, session.id, parent)?.may_delegate
     } else {
-        session.parent_session_id.unwrap_or(session.id)
+        true
     };
-    let Some(request) = parser::parse(arguments, parent, language)? else {
+    let Some(request) = parse_request(arguments, session, owns_children, language)? else {
         return Ok(usage(language).into());
     };
     if action == "start" {
         anyhow::ensure!(
-            session.parent_session_id.is_none() && !session.delegation_read_only,
+            owns_children && !session.delegation_read_only,
             "{}",
             language.text(
-                "子会话不能继续委派完整会话",
-                "Child conversations cannot delegate further conversations",
-                "子セッションからさらに会話を委任できません"
+                "只读或孙级会话不能继续委派",
+                "Read-only or grandchild sessions cannot delegate further",
+                "読み取り専用または孫セッションからは委任できません"
             )
         );
     }

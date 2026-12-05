@@ -30,6 +30,7 @@ fn queued(turn: &RuntimeTurn, text: &str) -> QueuedTurnMessage {
         image_count: 0,
         text_attachment_count: 0,
         held: false,
+        delivery_uncertain: false,
         priority_requested: false,
         independence_confirmed: false,
     }

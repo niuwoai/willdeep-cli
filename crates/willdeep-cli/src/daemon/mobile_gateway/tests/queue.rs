@@ -197,6 +197,19 @@ async fn queue_remove_clear_and_send_now_preserve_other_sessions_and_order() {
     let mut gateway = h.gateway();
     add(&mut gateway, session, "active").await;
     let active = h.state.sessions.claim_next(session).unwrap().unwrap();
+    let task = h.running_task(session).await;
+    h.state
+        .tasks
+        .cancellations
+        .lock()
+        .unwrap()
+        .insert(task, std::sync::Arc::new(tokio::sync::Notify::new()));
+    assert!(
+        h.state
+            .sessions
+            .bind_task(active.metadata.id, task)
+            .unwrap()
+    );
     let first = add(&mut gateway, session, "first").await;
     let second = add(&mut gateway, session, "second").await;
     let other_message = add(&mut gateway, other, "other").await;
@@ -222,8 +235,13 @@ async fn queue_remove_clear_and_send_now_preserve_other_sessions_and_order() {
             .unwrap()
             .unwrap()
             .status,
-        session_store::RuntimeTurnStatus::Cancelled
+        session_store::RuntimeTurnStatus::Running
     );
+    assert_eq!(
+        h.state.tasks.get(task).await.unwrap().status,
+        RuntimeTaskStatus::Running
+    );
+    assert!(h.state.sessions.claim_next(session).unwrap().is_none());
     one(
         &update(
             &mut gateway,
@@ -233,6 +251,11 @@ async fn queue_remove_clear_and_send_now_preserve_other_sessions_and_order() {
         .await,
         "ack",
     );
+    h.state.sessions.record_execution_end(task, 0, 0).unwrap();
+    h.state
+        .sessions
+        .complete_task(task, RuntimeTaskStatus::Completed, None)
+        .unwrap();
     let claimed = h.state.sessions.claim_next(session).unwrap().unwrap();
     assert_eq!(claimed.request.prompt, "second");
     add(&mut gateway, session, "to clear").await;

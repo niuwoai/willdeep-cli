@@ -127,12 +127,13 @@ pub(super) fn create(
         );
         return Ok(reply(ledger, existing));
     }
-    parent(
+    let source = parent(
         &state.sessions,
         ledger,
         params.parent_session_id,
         params.created_from_turn_id,
     )?;
+    ensure_child_workspace_mode(&source, params.workspace_mode)?;
     anyhow::ensure!(
         ledger
             .proposals
@@ -165,8 +166,13 @@ fn reply(ledger: &Ledger, proposal: &Proposal) -> serde_json::Value {
         "instruction": "A filled proposal is available in the conversation. The user must select Start before any child Session or Turn is created. Do not call another tool to start it, poll it, or say it is already running."})
 }
 
-pub(super) fn list(ledger: &Ledger, request: &ApiRequest) -> Result<serde_json::Value> {
+pub(super) fn list(
+    sessions: &RuntimeSessionStore,
+    ledger: &Ledger,
+    request: &ApiRequest,
+) -> Result<serde_json::Value> {
     let params: ParentRef = serde_json::from_value(request.params.clone())?;
+    let can_delegate = parent(sessions, ledger, params.parent_session_id, None).is_ok();
     let mut proposals = ledger
         .proposals
         .values()
@@ -187,7 +193,7 @@ pub(super) fn list(ledger: &Ledger, request: &ApiRequest) -> Result<serde_json::
             Ok(value)
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::json!({"proposals": proposals}))
+    Ok(serde_json::json!({"proposals": proposals, "can_delegate": can_delegate}))
 }
 
 fn owned<'a>(ledger: &'a Ledger, request: &ApiRequest) -> Result<&'a Proposal> {

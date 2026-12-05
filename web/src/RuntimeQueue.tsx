@@ -26,7 +26,7 @@ export function IndependentTasks({ sessionId, language }: { sessionId: string | 
 
 export type RuntimeQueueItem = {
   id: string; session_id: string; text: string; text_preview: string;
-  can_edit: boolean; image_count: number; text_attachment_count: number;
+  can_edit: boolean; image_count: number; text_attachment_count: number; delivery_uncertain?: boolean;
 };
 export function RuntimeQueue({ sessionId, language }: { sessionId: string | null; language: Language }) {
   const client = useQueryClient();
@@ -55,6 +55,7 @@ export function RuntimeQueue({ sessionId, language }: { sessionId: string | null
     {!!queue.data?.length && <><header><strong>{t("title")}</strong><span className="management-count">{queue.data.length}</span></header>
       <ol>{queue.data.map((item) => { const editingItem = editing?.id === item.id && editing.session_id === sessionId;
         return <li key={item.id}><p className="queue-message-content">{item.text_preview}</p>
+        {item.delivery_uncertain && <p role="status">{t("failed")}</p>}
         {(item.image_count > 0 || item.text_attachment_count > 0) && <p className="queue-attachment-count">
           {item.image_count > 0 && <span><ImageIcon size={12} aria-hidden="true" />{t("images")} {item.image_count}</span>}
           {item.text_attachment_count > 0 && <span><Paperclip size={12} aria-hidden="true" />{t("attachments")} {item.text_attachment_count}</span>}

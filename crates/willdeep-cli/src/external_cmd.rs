@@ -1,5 +1,6 @@
 //! Explicit, bounded user-initiated external CLI execution. This is not agent.spawn.
 use std::io::{self, IsTerminal};
+use std::num::NonZeroU16;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,11 @@ use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "external_opencode.rs"]
+mod opencode;
+
+const OPENCODE_SUPPORTED_PLATFORM: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 const MAX_TIMEOUT_SECONDS: u64 = 600;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -63,16 +69,23 @@ impl Executor {
                 "--no-session",
                 "--print",
             ]),
-            // Their safe unattended invocation and/or stdin prompt contract is not verified.
+            // OpenCode has a separate, platform-specific invocation with mandatory isolation.
             Self::Hermes | Self::Cline | Self::Opencode => None,
         }
+    }
+
+    fn supports_run(self) -> bool {
+        self.invocation().is_some() || (self == Self::Opencode && OPENCODE_SUPPORTED_PLATFORM)
     }
 
     fn limitation(self) -> &'static str {
         match self {
             Self::Hermes => "oneshot bypasses dangerous-command approval; execution is disabled",
             Self::Cline => "noninteractive invocation and platform binary are unverified",
-            Self::Opencode => "unattended tool permission policy is unverified",
+            Self::Opencode if OPENCODE_SUPPORTED_PLATFORM => {
+                "requires OpenCode 1.19.6, macOS sandbox-exec, and an explicit loopback model endpoint; uses isolated configuration with tools, plugins and MCP disabled"
+            }
+            Self::Opencode => "isolated execution is only verified on Apple silicon macOS",
             Self::Pi => {
                 "offline startup, no tools/extensions/MCP/context files, no session; installed CLI and configured provider are required"
             }
@@ -92,6 +105,12 @@ pub struct ExternalArgs {
     /// Execute this executor with a prompt read from stdin. Omit to inspect support.
     #[arg(long)]
     run: bool,
+    /// Port of the local OpenAI-compatible endpoint for OpenCode (127.0.0.1, /v1).
+    #[arg(long, requires = "run")]
+    opencode_port: Option<NonZeroU16>,
+    /// Model name on the local endpoint for OpenCode.
+    #[arg(long, requires = "run")]
+    opencode_model: Option<String>,
     /// Deadline in seconds, including process startup.
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECONDS, value_parser = clap::value_parser!(u64).range(1..=MAX_TIMEOUT_SECONDS))]
     timeout: u64,
@@ -180,43 +199,75 @@ fn terminate_tree(child: &mut tokio::process::Child) {
 
 pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
     let executor = args.executor;
-    let supported = executor.invocation();
+    let supported = executor.supports_run();
     let binary = executable(executor.name());
     if !args.run {
         println!(
             "{}",
             serde_json::json!({
-                "executor": executor, "status": if supported.is_none() { "unsupported" } else if binary.is_none() { "unavailable" } else { "ready" },
+                "executor": executor,
+                "status": if !supported { "unsupported" } else if binary.is_none() { "unavailable" } else { "ready" },
+                "executable_present": binary.is_some(),
+                "execution_supported": supported,
                 "detail": executor.limitation()
             })
         );
         return Ok(());
     }
-    let Some(flags) = supported else {
+    if !supported {
         bail!("{}: {}", executor.name(), executor.limitation());
-    };
+    }
+    if executor != Executor::Opencode
+        && (args.opencode_port.is_some() || args.opencode_model.is_some())
+    {
+        bail!("--opencode-port and --opencode-model are only valid for OpenCode");
+    }
     let Some(binary) = binary else {
         bail!(
             "{}: executable unavailable on absolute PATH",
             executor.name()
         );
     };
-    let cwd = workspace
-        .map(Path::to_path_buf)
-        .unwrap_or(std::env::current_dir()?);
-    let cwd = cwd
-        .canonicalize()
-        .with_context(|| format!("invalid external CLI workspace: {}", cwd.display()))?;
-    if !cwd.is_dir() {
-        bail!(
-            "external CLI workspace is not a directory: {}",
-            cwd.display()
-        );
-    }
     if std::io::stdin().is_terminal() {
         bail!("external CLI requires a UTF-8 prompt piped through stdin");
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(args.timeout);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let mut isolation = None;
+    let mut command = if let Some(flags) = executor.invocation() {
+        let cwd = workspace
+            .map(Path::to_path_buf)
+            .unwrap_or(std::env::current_dir()?);
+        let cwd = cwd
+            .canonicalize()
+            .with_context(|| format!("invalid external CLI workspace: {}", cwd.display()))?;
+        if !cwd.is_dir() {
+            bail!(
+                "external CLI workspace is not a directory: {}",
+                cwd.display()
+            );
+        }
+        let mut command = Command::new(binary);
+        command.args(flags).current_dir(cwd);
+        command
+    } else {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let isolated = opencode::Isolation::new(
+                &binary,
+                args.opencode_port
+                    .context("OpenCode --run requires --opencode-port")?,
+                args.opencode_model
+                    .as_deref()
+                    .context("OpenCode --run requires --opencode-model")?,
+            )?;
+            let command = isolated.run_command();
+            isolation = Some(isolated);
+            command
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        bail!("{}: {}", executor.name(), executor.limitation());
+    };
     let mut prompt = Vec::new();
     tokio::time::timeout_at(
         deadline,
@@ -231,10 +282,14 @@ pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
     {
         bail!("external CLI prompt must be nonempty UTF-8, at most {MAX_PROMPT_BYTES} bytes");
     }
-    let mut command = Command::new(binary);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(isolated) = &isolation {
+        tokio::select! {
+            result = isolated.verify_version(deadline) => result?,
+            _ = tokio::signal::ctrl_c() => bail!("OpenCode version check cancelled"),
+        }
+    }
     command
-        .args(flags)
-        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -355,9 +410,14 @@ mod tests {
                 ][..]
             )
         );
-        for executor in [Executor::Hermes, Executor::Cline, Executor::Opencode] {
-            assert!(executor.invocation().is_none());
+        for executor in [Executor::Hermes, Executor::Cline] {
+            assert!(!executor.supports_run());
         }
+        assert!(Executor::Opencode.invocation().is_none());
+        assert_eq!(
+            Executor::Opencode.supports_run(),
+            OPENCODE_SUPPORTED_PLATFORM
+        );
     }
     #[test]
     fn redacts_json_and_colon_separated_credential_values() {

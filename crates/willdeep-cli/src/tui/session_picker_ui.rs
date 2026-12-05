@@ -318,12 +318,13 @@ pub(super) fn session_picker_result_line(
     selected: bool,
     depth: usize,
 ) -> String {
-    // 分凉出来的会话缩进一格，并换成树杈。只缩一层：再往下分凉的仍挂在直接来源下。
     let marker = match (selected, depth) {
         (true, 0) => "▶",
         (false, 0) => " ",
-        (true, _) => "▶└",
-        (false, _) => " └",
+        (true, 1) => "▶└",
+        (false, 1) => " └",
+        (true, _) => "▶  └",
+        (false, _) => "   └",
     };
     let current = if current {
         format!(" [{}]", language.text("当前", "current", "現在"))
@@ -416,7 +417,15 @@ fn nest_forked_sessions(
     if pending.is_empty() {
         return results;
     }
-    pending.sort_by_key(|(index, _)| *index);
+    // Attach direct parents before their grandchild rows. For multiple
+    // leaves moving to the same anchor, insert in reverse to keep list order.
+    pending.sort_by_key(|(index, parent)| {
+        let nested = results[*index].parent_session_id == Some(*parent)
+            && results.iter().any(|item| {
+                item.id == *parent && item.parent_session_id.is_some() && !item.delegation_detached
+            });
+        (nested, if nested { usize::MAX - *index } else { *index })
+    });
     let mut order = (0..results.len()).collect::<Vec<_>>();
     for (index, parent) in pending {
         let Some(from) = order.iter().position(|value| *value == index) else {
@@ -455,9 +464,31 @@ fn session_picker_depths(results: &[willdeep_runtime_protocol::SessionSearchResu
                 return 0;
             };
             let attached = results[parent_at + 1..=index].iter().all(|candidate| {
-                active_parent(candidate) == Some(parent) || candidate.id == parent
+                active_parent(candidate) == Some(parent)
+                    || (result.parent_session_id == Some(parent)
+                        && !candidate.delegation_detached
+                        && candidate.parent_session_id.is_some_and(|direct| {
+                            results.iter().any(|item| {
+                                item.id == direct
+                                    && !item.delegation_detached
+                                    && item.parent_session_id == Some(parent)
+                            })
+                        }))
             });
-            usize::from(attached)
+            if !attached {
+                return 0;
+            }
+            let direct = &results[parent_at];
+            if result.parent_session_id == Some(parent)
+                && !direct.delegation_detached
+                && direct
+                    .parent_session_id
+                    .is_some_and(|root| results[..parent_at].iter().any(|item| item.id == root))
+            {
+                2
+            } else {
+                1
+            }
         })
         .collect()
 }
@@ -504,6 +535,23 @@ mod tests {
             delegation_read_only: false,
             delegation_detached: false,
         }
+    }
+
+    #[test]
+    fn delegated_grandchild_follows_its_parent_at_depth_two() {
+        let root = uuid::Uuid::new_v4();
+        let mut child = result(uuid::Uuid::new_v4(), "一级", None);
+        child.parent_session_id = Some(root);
+        let mut grandchild = result(uuid::Uuid::new_v4(), "二级", None);
+        grandchild.parent_session_id = Some(child.id);
+        grandchild.delegation_read_only = true;
+        let nested = nest_forked_sessions(vec![grandchild, child, result(root, "主会话", None)]);
+        let depths = session_picker_depths(&nested);
+        assert_eq!(depths, vec![0, 1, 2]);
+        assert!(
+            session_picker_result_line(&nested[2], false, Language::ZhCn, true, depths[2])
+                .starts_with("▶  └ 二级")
+        );
     }
 
     /// 分凉会话紧跟来源，不管它在结果里排得更靠前；行以树权开头，仍然是一行。

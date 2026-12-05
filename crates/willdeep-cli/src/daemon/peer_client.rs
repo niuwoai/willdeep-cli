@@ -77,16 +77,32 @@ pub(crate) struct PeerSessionClient {
     pub home: PathBuf,
     pub session_id: uuid::Uuid,
     pub turn_id: Option<uuid::Uuid>,
+    pub maintenance_enabled: bool,
+    pub delegation_only: bool,
+    pub notifications_only: bool,
 }
 
 #[async_trait]
 impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
+    fn supports_session_maintenance(&self) -> bool {
+        self.maintenance_enabled && self.turn_id.is_some()
+    }
+
+    fn allows_peer_operations(&self) -> bool {
+        !self.delegation_only
+    }
+    fn notifications_only(&self) -> bool {
+        self.notifications_only
+    }
     fn pending(
         &self,
     ) -> std::result::Result<
         Vec<willdeep_core::peer_sessions::PeerMessage>,
         willdeep_core::tools::ToolError,
     > {
+        if self.delegation_only {
+            return Ok(Vec::new());
+        }
         let session = willdeep_core::SessionStore::new(&self.home)
             .load(self.session_id)
             .map_err(|error| willdeep_core::tools::ToolError::Network(error.to_string()))?;
@@ -168,6 +184,40 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
                 "invalid collaboration arguments: {error}"
             ))
         })?;
+        if call.name == "propose_session_maintenance" {
+            use willdeep_core::tools::ToolError;
+            use willdeep_runtime_protocol::session_maintenance::*;
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Params {
+                action: MaintenanceAction,
+            }
+            let turn = self
+                .turn_id
+                .filter(|_| self.maintenance_enabled)
+                .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?;
+            let params: Params = serde_json::from_value(arguments).map_err(|source| {
+                ToolError::InvalidArguments {
+                    tool: call.name.clone(),
+                    source,
+                }
+            })?;
+            let request_id =
+                child_sessions::stable_id(&["maintenance-proposal", &turn.to_string(), &call.id]);
+            let value = super::runtime_operation(
+                &self.home,
+                PROPOSE,
+                serde_json::json!(ProposeMaintenanceParams {
+                    session_id: self.session_id,
+                    source_turn_id: turn,
+                    action: params.action,
+                }),
+                Some(request_id),
+            )
+            .await
+            .map_err(|error| ToolError::Network(error.to_string()))?;
+            return Ok(value.to_string());
+        }
         if matches!(
             call.name.as_str(),
             "start_session" | "continue_session" | "retry_session_task" | "get_session_task"
@@ -191,6 +241,11 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
         name: &str,
         arguments: serde_json::Value,
     ) -> std::result::Result<String, willdeep_core::tools::ToolError> {
+        if self.delegation_only {
+            return Err(willdeep_core::tools::ToolError::UnknownTool(
+                name.to_owned(),
+            ));
+        }
         if name == "rename_instance" {
             let args: RenameInstanceArgs = serde_json::from_value(arguments).map_err(|source| {
                 willdeep_core::tools::ToolError::InvalidArguments {
@@ -273,6 +328,27 @@ fn model_child_params(
 }
 
 impl PeerSessionClient {
+    pub(crate) fn for_harness(
+        home: &Path,
+        session_id: uuid::Uuid,
+        turn_id: Option<uuid::Uuid>,
+        lineage: Option<child_sessions::ChildLineage>,
+        read_only: bool,
+        maintenance_enabled: bool,
+    ) -> Option<Self> {
+        let may_delegate = lineage.is_none_or(|item| item.may_delegate && !read_only);
+        let receives_child_reports =
+            lineage.is_some_and(|item| item.receives_child_reports(read_only));
+        (may_delegate || receives_child_reports).then(|| Self {
+            home: home.to_path_buf(),
+            session_id,
+            turn_id,
+            maintenance_enabled,
+            delegation_only: lineage.is_some(),
+            notifications_only: !may_delegate,
+        })
+    }
+
     async fn execute_child(
         &self,
         name: &str,
@@ -301,6 +377,40 @@ mod tests {
     use willdeep_core::peer_sessions::{PeerMessage, PeerMessageStore, PeerOrigin};
     use willdeep_core::tools::SessionCollaboration;
     use willdeep_runtime_protocol::{ApiResponse, ErrorCode};
+
+    #[tokio::test]
+    async fn model_maintenance_cannot_confirm_or_override_host_identity() {
+        let client = PeerSessionClient {
+            home: PathBuf::from("/unused-maintenance-fixture"),
+            session_id: uuid::Uuid::new_v4(),
+            turn_id: Some(uuid::Uuid::new_v4()),
+            maintenance_enabled: true,
+            delegation_only: false,
+            notifications_only: false,
+        };
+        let proposal = willdeep_core::ToolCall {
+            id: "fixture".into(),
+            name: "propose_session_maintenance".into(),
+            arguments: serde_json::json!({"action":"archive","session_id":uuid::Uuid::new_v4()})
+                .to_string(),
+        };
+        assert!(matches!(
+            client.execute_call(&proposal).await,
+            Err(willdeep_core::tools::ToolError::InvalidArguments { .. })
+        ));
+        let confirm = willdeep_core::ToolCall {
+            name: "session.maintenance.confirm".into(),
+            ..proposal
+        };
+        assert!(
+            client
+                .execute_call(&confirm)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Unknown coordination tool")
+        );
+    }
 
     #[test]
     fn model_child_calls_cannot_select_user_controls_or_override_host_identity() {
@@ -343,6 +453,9 @@ mod tests {
             home: home.clone(),
             session_id: uuid::Uuid::new_v4(),
             turn_id: None,
+            maintenance_enabled: false,
+            delegation_only: false,
+            notifications_only: false,
         };
         let response = client
             .execute("rename_instance", serde_json::json!({"name": "滚小滚"}))

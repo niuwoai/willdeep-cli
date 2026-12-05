@@ -53,6 +53,9 @@ pub(in crate::daemon) struct Ledger {
     /// Web chat suggestions do not allocate Sessions or Turns until confirmed.
     #[serde(default)]
     pub proposals: BTreeMap<Uuid, super::proposals::Proposal>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub maintenance:
+        BTreeMap<Uuid, willdeep_runtime_protocol::session_maintenance::MaintenanceProposal>,
 }
 
 impl Default for Ledger {
@@ -67,6 +70,7 @@ impl Default for Ledger {
             wakes: BTreeMap::new(),
             mutations: BTreeMap::new(),
             proposals: BTreeMap::new(),
+            maintenance: BTreeMap::new(),
         }
     }
 }
@@ -94,6 +98,10 @@ impl Ledger {
     }
 
     pub fn reserve_slot(&mut self, turn: Uuid, parent: Uuid) -> bool {
+        let Ok(lineage) = self.lineage(parent) else {
+            return false;
+        };
+        let parent = lineage.root;
         if self.slots.get(&turn) == Some(&parent) {
             return true;
         }
@@ -394,12 +402,12 @@ fn eligible_host_context(
 }
 
 #[cfg(not(windows))]
-fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(in crate::daemon) fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(source, destination)
 }
 
 #[cfg(windows)]
-fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(in crate::daemon) fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {

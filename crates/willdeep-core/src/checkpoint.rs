@@ -354,6 +354,10 @@ impl<'a> CheckpointRecorder<'a> {
         self.record(messages, turns, input_tokens, output_tokens)
     }
 
+    pub(crate) fn can_commit_queued_input(&self) -> bool {
+        self.sink.is_some() && !self.save_uncertain
+    }
+
     pub fn record(
         &mut self,
         messages: &[Message],

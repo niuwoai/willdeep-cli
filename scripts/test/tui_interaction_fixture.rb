@@ -72,6 +72,9 @@ class InteractionProvider
     payload = JSON.parse(body)
     commands = Queue.new
     @mutex.synchronize { @requests << {messages: payload.fetch('messages'), commands: commands} }
+    if payload['stream'] == false
+      return serve_nonstreaming(client, commands)
+    end
     client.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
     loop do
       kind, text = commands.pop
@@ -98,6 +101,21 @@ class InteractionProvider
     warn "interaction provider failed: #{error.class}: #{error.message}"
   ensure
     client.close unless client.closed?
+  end
+
+  def serve_nonstreaming(client, commands)
+    content = +''
+    loop do
+      kind, value = commands.pop
+      case kind
+      when :delta then content << value
+      when :finish then break
+      when :close then return
+      else raise "unsupported non-streaming fixture response: #{kind}"
+      end
+    end
+    body = JSON.generate({choices: [{message: {content: content}, finish_reason: 'stop'}]})
+    client.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
   end
 end
 

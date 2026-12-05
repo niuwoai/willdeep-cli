@@ -53,7 +53,7 @@ export type ChildProposal = {
     depends_on?: string[];
   };
 };
-export type ChildProposalPage = { proposals: ChildProposal[] };
+export type ChildProposalPage = { proposals: ChildProposal[]; can_delegate?: boolean };
 export const childTaskTerminal = (status: ChildTaskStatus) => ["completed", "partial", "failed", "cancelled", "interrupted", "blocked"].includes(status);
 export const childTaskRetryable = (task: ChildTask) => ["partial", "failed", "interrupted", "blocked"].includes(task.status) && task.result != null && task.result.superseded_by == null;
 export const childTaskControlled = (task: ChildTask) => (task.control_state ?? "delegated") === "delegated";

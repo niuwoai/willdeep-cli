@@ -12,6 +12,17 @@ pub type HostContextCommit<'a> =
 /// A host-bound client. The model cannot choose its sender session or grant itself permissions.
 #[async_trait]
 pub trait SessionCollaboration: Send + Sync {
+    fn supports_session_maintenance(&self) -> bool {
+        false
+    }
+    /// Depth-limited delegated Sessions do not get peer tools.
+    fn allows_peer_operations(&self) -> bool {
+        true
+    }
+    /// A former delegator can still settle reports from its own assignments.
+    fn notifications_only(&self) -> bool {
+        false
+    }
     fn pending(&self) -> Result<Vec<crate::peer_sessions::PeerMessage>, ToolError> {
         Ok(Vec::new())
     }
@@ -187,6 +198,7 @@ impl ToolRegistry {
         let client = self
             .session_collaboration
             .as_ref()
+            .filter(|client| !client.notifications_only())
             .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?;
         child_sessions::validate_call(call)?;
         client.execute_call(call).await

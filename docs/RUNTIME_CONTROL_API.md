@@ -2,16 +2,16 @@
 
 > 状态：实施中  
 > 协议版本：1.0  
-> 当前实现版本：v0.147.0-rc6
+> 当前实现版本：v0.179.0-rc4
 >
-> 最后更新：2026-11-07
+> 最后更新：2026-12-05
 
 ### 待发队列（0.115.0-rc3）
 
-- `turn.queue.list`：参数 `session_id`，返回未认领的用户消息，含稳定的 `id`、`session_id`、完整 `text`、`text_preview`、`image_count`、`text_attachment_count`、`can_edit`。内部团队控制、会话唤醒和目标恢复消息不对手机暴露。
+- `turn.queue.list`：参数 `session_id`，返回未认领的用户消息，含稳定的 `id`、`session_id`、完整 `text`、`text_preview`、`image_count`、`text_attachment_count`、`can_edit`、`delivery_uncertain`。内部团队控制、会话唤醒和目标恢复消息不对手机暴露。
 - `turn.queue.update`：参数 `session_id`、`action`。`edit` 需要 `message_id`、新 `text`、快照 `expected_text`，原位保留附件、来源、顺序和宿主上下文；`remove` / `send_now` 需要 `message_id`；`clear` 只清除该会话未认领的用户消息。
-- `send_now` 将目标排到所有待执行轮次之前，取消旧活动轮次并等待正常串行调度消费（审批/回答门控中的活动轮不 stop）。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。编辑、删除与调度认领共享锁，持久化失败保留内存状态，过期和跨会话操作被拒绝。
-- 修改操作继续经过幂等和 Drain 闸门，手机网关的 Runtime 字面量白名单新增上述两个操作。
+- 自 v0.179.0-rc2 起，`send_now` 解除目标项的暂缓并排到该会话所有未认领轮次之前。空闲时可立即认领，活动轮继续执行，目标项优先进入下一次串行认领。根会话中的纯文本优先项还会在当前轮下一次模型请求前送达：Runtime 先把队列项标为提交中，经 Agent 检查点以带队列 ID 的用户消息写入 Core，保存成功后才出队；检查点失败或重启对账不确定时保留队列项并返回 `delivery_uncertain: true`，客户端应提示检查后再发送。人工等待仍遵循独立任务的依赖检查，原审批或问题由用户继续处理。响应确认队列操作，模型处理状态以轮次事件为准。硬中断当前轮请用 `turn.stop`（TUI `Ctrl+X`）。队列更新与调度认领共享锁，写入失败保留内存原状，过期和跨会话操作被拒绝。
+- 修改操作继续经过幂等和 Drain 闸门，手机网关的 Runtime 字面量白名单新增上述两个操作。队列操作的成功响应确认变更已写入持久队列，即使后续通知失败也不会返回该操作未提交。当前轮送达出队后，原 `turn_request_id` 的提交收据仍保留；使用新请求信封重用该 ID 时返回不可重试的 `Conflict`，不会再建轮次。重播原请求信封仍遵循通用幂等规则。
 
 ## 1. 目标
 
@@ -42,7 +42,13 @@ X-WillDeep-Request-Id: <optional UUID>
 
 服务端只声明当前进程实际启用的传输。Unix 客户端优先连接 Runtime 目录内权限为 `0600` 的 Socket；Windows 客户端优先连接拒绝远程连接的随机 Named Pipe。回环 TCP 作为旧状态兼容和诊断回退继续受随机 Token 保护。
 
-私有生命周期端点 `POST /v1/internal/drain` 自 rc54 起仅供 `willdeep daemon upgrade` 使用。它将健康状态切换为 `draining`，原子阻止新的工作生产请求，同时允许停止、审批、回答和只读观察继续；活跃任务归零后旧进程自行退出。替换进程使用新的本地 Token/传输身份接管，长时间观察客户端只有确认身份已更替后才能重连并沿原事件游标续传。rc54 客户端仅为 rc53 保留一次 `POST /v1/drain` 兼容桥；更早且不支持安全 Drain 的 Runtime 必须保持任务原样并要求首次手动迁移，不能悄悄退化为会取消任务的 Shutdown。普通 `POST /v1/internal/shutdown` 仍会取消活跃任务，不能用于版本交接。
+私有生命周期端点 `POST /v1/internal/drain` 自 rc54 起仅供 `willdeep daemon upgrade` 使用。它将健康状态切换为 `draining`，原子阻止新的工作生产请求，同时允许停止、审批、回答和只读观察继续；活跃任务归零后旧进程自行退出。替换进程使用新的本地 Token/传输身份接管，长时间观察客户端只有确认身份已更替后才能重连并沿原事件游标续传。rc54 客户端仅为 rc53 保留一次 `POST /v1/drain` 兼容桥；更早且不支持安全 Drain 的 Runtime 必须保持任务原样并要求首次手动迁移，不能悄悄退化为会取消任务的 Shutdown。普通 `POST /v1/internal/shutdown` 仍会取消活跃任务，不能用于版本交接。等待审批或回答的任务会阻止或中止 drain，旧 Runtime 保持可用。升级命令尽可能报告对应任务和会话 ID；可用 `willdeep daemon pending` 按任务 ID 找到待处理项。
+
+### 当前会话维护提议（0.179.0-rc2）
+
+- `session.maintenance.propose` 绑定 `session_id`、`source_turn_id` 和 `action`（`compress` 或 `archive`），只接受当前运行中的 TUI 主会话轮次；不会执行维护。模型工具仅提供动作，身份及幂等键由宿主填写。
+- `session.maintenance.list` 按 `session_id` 返回待确认和结果不确定的提议。操作员用 `session.maintenance.confirm` 或 `session.maintenance.dismiss`，参数为 `session_id` 与精确的 `proposal_id`。
+- 确认要求来源是最新成功完成轮次、会话无待执行工作、Core 历史边界仍匹配，并重新检查工作区和会话权限。压缩确认的回执是内部压缩轮 ID，不是压缩成功；归档保留历史。重复确认返回原回执，不执行第二次。确认中断且没有回执时不自动重试。
 
 ### 完整子会话 P0/P1 与 P2（0.144.0-rc1）
 

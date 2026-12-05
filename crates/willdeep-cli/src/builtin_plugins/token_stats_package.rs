@@ -3,14 +3,13 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
-use willdeep_core::plugin::{PluginHost, installed_versions};
 
 use super::BuiltinPackage;
 
 pub(super) const PACKAGE: BuiltinPackage = BuiltinPackage {
     id: "willdeep-token-stats",
     short: "token-stats",
-    server: "token_stats",
+    server: Some("token_stats"),
     version: "0.5.0-rc1",
     display_name: "用量统计",
     description: "查看本机 Token 活动、上下文压缩、子代理执行和单日明细。",
@@ -59,23 +58,4 @@ pub(super) fn write_assets(directory: &Path) -> Result<()> {
             .with_context(|| format!("write token stats asset {}", path.display()))?;
     }
     Ok(())
-}
-
-pub(super) fn ensure_installed(home: &Path) -> Result<()> {
-    if installed_versions(&PluginHost::shared_root(home), PACKAGE.id)
-        .iter()
-        .any(|version| version == PACKAGE.version)
-    {
-        return Ok(());
-    }
-    let staging =
-        std::env::temp_dir().join(format!("willdeep-token-stats-{}", uuid::Uuid::new_v4()));
-    let result = super::write_package(&PACKAGE, &staging)
-        .and_then(|()| crate::plugin_cmd::install_one(home, &staging).map(|_| ()));
-    if let Err(error) = std::fs::remove_dir_all(&staging)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("warning: token_stats_staging_cleanup_failed error={error}");
-    }
-    result
 }

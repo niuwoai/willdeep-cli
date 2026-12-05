@@ -1,7 +1,53 @@
+use super::queue_steer::{QueuedSteer, eligible_text};
 use super::*;
 use willdeep_runtime_protocol::{QueueAction, QueuedTurnMessage, UpdateTurnQueueParams};
 
 const MAX_QUEUE_PROMPT_BYTES: usize = 1024 * 1024;
+
+pub(in crate::daemon) fn publish_turn_submission(
+    state: &ServerState,
+    turn: RuntimeTurn,
+    created: bool,
+    title_changed: bool,
+) -> RuntimeTurn {
+    let session_id = turn.session_id;
+    if created {
+        let notification = (|| -> Result<()> {
+            let session = state
+                .sessions
+                .get(session_id)?
+                .context("Runtime Session not found")?;
+            state.events.append(
+                "turn.queued",
+                format!(
+                    "session_id={session_id} agent_id={} turn_id={}",
+                    session.root_agent_id, turn.id
+                ),
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = notification {
+            eprintln!("notify submitted Turn {}: {error:#}", turn.id);
+        }
+        if let Err(error) = state.tasks.schedule_session(session_id) {
+            eprintln!("schedule submitted Turn {}: {error:#}", turn.id);
+        }
+    }
+    if title_changed
+        && let Err(error) = state
+            .events
+            .append("session.renamed", format!("session_id={session_id}"))
+    {
+        eprintln!("notify automatic title for Session {session_id}: {error:#}");
+    }
+    match state.sessions.get_turn(turn.id) {
+        Ok(current) => current.unwrap_or(turn),
+        Err(error) => {
+            eprintln!("read submitted Turn {} after commit: {error:#}", turn.id);
+            turn
+        }
+    }
+}
 
 impl RuntimeSessionStore {
     pub(crate) fn queued_messages(&self, session_id: uuid::Uuid) -> Result<Vec<QueuedTurnMessage>> {
@@ -10,20 +56,15 @@ impl RuntimeSessionStore {
             .get(&session_id)
             .context("Runtime Session not found")?;
         let turns = self.turns_lock()?;
-        let mut pending = turns
-            .values()
-            .filter(|turn| is_pending(turn, session))
-            .collect::<Vec<_>>();
-        pending.sort_by_key(|turn| turn.metadata.queue_sequence);
-        Ok(pending.into_iter().map(queued_message).collect())
+        Ok(pending_snapshot(&turns, session))
     }
 
     /// Use the same lock order as claim_next. Persist a copy before publishing it,
-    /// so a failed write cannot remove or edit a pending message in memory.
+    /// so a failed write leaves pending messages and their order intact in memory.
     pub(crate) fn update_turn_queue(
         &self,
         params: &UpdateTurnQueueParams,
-    ) -> Result<Option<uuid::Uuid>> {
+    ) -> Result<Vec<QueuedTurnMessage>> {
         let sessions = self.lock()?;
         let session = sessions
             .get(&params.session_id)
@@ -55,9 +96,19 @@ impl RuntimeSessionStore {
             }
             Some(id)
         };
+        if pending.iter().any(|(_, key)| {
+            id.is_none_or(|id| id == *key)
+                && updated[key].queued_steer == Some(QueuedSteer::Committing)
+        }) {
+            return Err(queue_steer::QueuedInputCommitting.into());
+        }
         match params.action {
             QueueAction::Edit => {
                 let turn = updated.get_mut(&id.unwrap()).unwrap();
+                anyhow::ensure!(
+                    turn.queued_steer != Some(QueuedSteer::Uncertain),
+                    "cannot edit a queued message whose delivery is uncertain"
+                );
                 let expected = params
                     .expected_text
                     .as_deref()
@@ -82,6 +133,9 @@ impl RuntimeSessionStore {
                     bail!("Turn prompt exceeds 1 MiB");
                 }
                 turn.prompt = replacement;
+                if matches!(turn.queued_steer, Some(QueuedSteer::Target(_))) {
+                    turn.queued_steer = None;
+                }
                 turn.metadata.independent_override = false;
             }
             QueueAction::Remove | QueueAction::Clear => {
@@ -96,6 +150,24 @@ impl RuntimeSessionStore {
             }
             QueueAction::SendNow | QueueAction::RunIndependently => {
                 let id = id.unwrap();
+                let target = if params.action == QueueAction::SendNow
+                    && eligible_text(&updated[&id]).is_some()
+                {
+                    queue_steer::active_steer_target(session, &updated)
+                } else {
+                    None
+                };
+                // Only the latest priority selection may be inserted into the
+                // active turn. Older selections remain normal queued input.
+                for turn in updated
+                    .values_mut()
+                    .filter(|turn| turn.metadata.session_id == session.id)
+                {
+                    if matches!(turn.queued_steer, Some(QueuedSteer::Target(_))) {
+                        turn.queued_steer = None;
+                    }
+                }
+                updated.get_mut(&id).unwrap().queued_steer = target.map(QueuedSteer::Target);
                 // 空闲时主动入队的消息到这里才参与调度；普通待发消息本来就没暂缓。
                 updated.get_mut(&id).unwrap().metadata.held = false;
                 updated.get_mut(&id).unwrap().metadata.independent_requested = true;
@@ -122,21 +194,25 @@ impl RuntimeSessionStore {
         }
         persist_turns(&self.turns_path, &updated)?;
         *turns = updated;
-        Ok(
-            if matches!(
-                params.action,
-                QueueAction::SendNow | QueueAction::RunIndependently
-            ) {
-                session.active_turn_id
-            } else {
-                None
-            },
-        )
+        Ok(pending_snapshot(&turns, session))
     }
+}
+
+fn pending_snapshot(turns: &TurnRecords, session: &RuntimeSession) -> Vec<QueuedTurnMessage> {
+    let mut pending = turns
+        .values()
+        .filter(|turn| is_pending(turn, session))
+        .collect::<Vec<_>>();
+    pending.sort_by_key(|turn| (turn.metadata.queue_sequence, turn.metadata.id));
+    pending.into_iter().map(queued_message).collect()
 }
 
 pub(super) fn queued_message(turn: &StoredRuntimeTurn) -> QueuedTurnMessage {
     let text = editable_text(&turn.prompt);
+    let delivery_uncertain = matches!(
+        turn.queued_steer,
+        Some(QueuedSteer::Committing | QueuedSteer::Uncertain)
+    );
     QueuedTurnMessage {
         priority_requested: turn.metadata.independent_requested,
         independence_confirmed: turn.metadata.independent_override,
@@ -144,7 +220,8 @@ pub(super) fn queued_message(turn: &StoredRuntimeTurn) -> QueuedTurnMessage {
         id: turn.metadata.id,
         session_id: turn.metadata.session_id,
         text: text.unwrap_or_default().to_owned(),
-        can_edit: text.is_some(),
+        can_edit: text.is_some() && !delivery_uncertain,
+        delivery_uncertain,
         text_preview: text.unwrap_or_default().chars().take(240).collect(),
         image_count: turn
             .attachments
@@ -166,6 +243,7 @@ pub(super) fn is_pending(turn: &StoredRuntimeTurn, session: &RuntimeSession) -> 
             origin.starts_with(super::super::control_api::peer_sessions::WAKE_ORIGIN)
                 || origin.starts_with(super::super::goal_resume::ORIGIN_PREFIX)
                 || super::super::child_sessions::is_host_origin(Some(origin))
+                || origin == super::super::session_maintenance::COMPRESSION_ORIGIN
         })
 }
 

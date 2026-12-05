@@ -986,6 +986,78 @@ async fn operator_steering_is_injected_as_a_user_message_before_the_next_call() 
     }));
 }
 
+struct QueuedOperatorInput {
+    id: uuid::Uuid,
+    text: &'static str,
+    saves: Arc<std::sync::atomic::AtomicUsize>,
+    saves_when_delivery_returns: Mutex<Option<usize>>,
+}
+
+impl OperatorQueue for QueuedOperatorInput {
+    fn deliver(&self, commit: &mut QueuedInputCommit<'_>) -> Result<(), AgentError> {
+        commit(self.id, self.text)?;
+        *self.saves_when_delivery_returns.lock().expect("ack") =
+            Some(self.saves.load(std::sync::atomic::Ordering::SeqCst));
+        Ok(())
+    }
+}
+
+/// The Runtime may only drop a durable queue row after the message is in the
+/// conversation checkpoint, so a crash between the two replays instead of losing it.
+#[test]
+fn queued_operator_input_is_saved_before_the_runtime_acknowledges_it() {
+    let id = uuid::Uuid::new_v4();
+    let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let queue = Arc::new(QueuedOperatorInput {
+        id,
+        text: "keep the handler",
+        saves: saves.clone(),
+        saves_when_delivery_returns: Mutex::new(None),
+    });
+    let agent = Agent::new(
+        RecordingProvider::new(&[]),
+        registry("queued-operator-input"),
+        AgentConfig {
+            max_turns: 2,
+            system_prompt: "system".to_owned(),
+            context_window: 128_000,
+            token_budget: None,
+        },
+    );
+    agent
+        .instruction_inbox()
+        .expect("root agents carry an inbox")
+        .with_operator_queue(queue.clone())
+        .expect("queue is bound once");
+    assert!(agent.instruction_inbox().unwrap().has_operator_queue());
+    let mut messages = vec![Message::user("original")];
+    let appended = agent
+        .append_queued_operator_input(&mut messages, &mut |candidate| {
+            saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                candidate.last().map(|message| message.content.as_str()),
+                Some("keep the handler")
+            );
+            Ok(())
+        })
+        .expect("queued input commits");
+    assert!(appended);
+    assert_eq!(*queue.saves_when_delivery_returns.lock().unwrap(), Some(1));
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].role, crate::types::Role::User);
+    assert_eq!(messages[1].content, "keep the handler");
+    assert_eq!(messages[1].runtime_turn_id, Some(id));
+
+    // A failed checkpoint write fails the delivery, so the Runtime keeps the row
+    // and reports it as uncertain instead of pretending the user was heard.
+    let mut unsaved = vec![Message::user("original")];
+    let rejected = agent.append_queued_operator_input(&mut unsaved, &mut |_| {
+        Err(AgentError::Checkpoint("disk full".to_owned()))
+    });
+    assert!(rejected.is_err());
+    assert_eq!(unsaved.len(), 1);
+}
+
 fn kernel_event(
     interrupt: crate::kernel::InterruptPolicy,
     title: &str,
@@ -1309,6 +1381,115 @@ async fn goal_envelope_activates_continuation_in_the_core_runtime() {
             .any(|message| message.content.contains("[goal-completion-rejected]")),
         "declaring completion without criteria must be rejected"
     );
+}
+
+#[tokio::test]
+async fn model_spawn_defaults_to_background_and_returns_before_worker_finishes() {
+    struct GatedWorker {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Semaphore,
+    }
+
+    #[async_trait]
+    impl Provider for GatedWorker {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+        ) -> Result<Completion, ProviderError> {
+            self.entered.notify_one();
+            self.release.acquire().await.unwrap().forget();
+            Ok(Completion {
+                content: "verified fixture worker result".to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                ..Completion::default()
+            })
+        }
+    }
+
+    let root =
+        std::env::temp_dir().join(format!("willdeep-default-spawn-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let provider = Arc::new(GatedWorker {
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let background = Arc::new(BackgroundTaskRegistry::default());
+    let mut completion = background.subscribe();
+    let sink = Arc::new(RecordingSink::default());
+    let catalog = SubagentCatalog::new(
+        &root,
+        crate::subagent::builtin_profiles(provider.clone()),
+        background.clone(),
+    )
+    .with_event_sink(sink.clone());
+    let agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(&root, ApprovalMode::Strict).unwrap(),
+        AgentConfig {
+            max_turns: 2,
+            system_prompt: "system".to_owned(),
+            context_window: 128_000,
+            token_budget: None,
+        },
+    )
+    .with_subagents(Arc::new(catalog));
+    let call = ToolCall {
+        id: "default-worker".to_owned(),
+        name: "spawn_agent".to_owned(),
+        arguments: serde_json::json!({"profile":"scout","prompt":"Inspect the fixture"})
+            .to_string(),
+    };
+    let timeout = std::time::Duration::from_secs(5);
+    let receipt = tokio::time::timeout(timeout, agent.execute_tool(&call))
+        .await
+        .expect("the spawn call must return before the worker is released")
+        .unwrap();
+    assert!(receipt.contains("background_task="), "{receipt}");
+    tokio::time::timeout(timeout, provider.entered.notified())
+        .await
+        .expect("worker started in the background");
+    {
+        let events = sink.events.lock().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SubagentStarted {
+                background: true,
+                ..
+            }
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SubagentTurnStarted { turn: 1, .. }))
+        );
+    }
+    assert!(background.has_pending_tasks());
+    assert!(background.drain_pending().is_empty());
+    provider.release.add_permits(1);
+    tokio::time::timeout(timeout, completion.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let reports = background.drain_pending();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].notice.contains("verified fixture worker result"));
+    assert!(background.drain_pending().is_empty());
+
+    provider.release.add_permits(1);
+    let blocking = ToolCall {
+        id: "explicit-foreground".to_owned(),
+        arguments: serde_json::json!({"profile":"scout","prompt":"Inspect again","run_in_background":false}).to_string(),
+        ..call
+    };
+    let report = tokio::time::timeout(timeout, agent.execute_tool(&blocking))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(report.contains("verified fixture worker result"));
+    assert!(!report.contains("background_task="));
+    assert!(background.drain_pending().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

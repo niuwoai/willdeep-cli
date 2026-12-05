@@ -1048,12 +1048,13 @@ pub(crate) async fn build(
     }
     // 缺省值与上限见 config.rs：命令行、配置、缺省三级取值，同一把尺子校验。
     let delegation_read_only = resumed.is_some_and(|session| session.delegation_read_only);
-    // A child may be read-only or a writable isolated worktree, but it never
-    // gains the parent's full access and never creates further child sessions.
-    let delegation_child = resumed.is_some_and(|session| session.parent_session_id.is_some());
-    let family_root = resumed
+    // Bound complete conversations to the original family's budget and caps.
+    let lineage = resumed
         .and_then(|session| session.parent_session_id)
-        .unwrap_or(session_id);
+        .map(|parent| crate::daemon::child_session_lineage(home, session_id, parent))
+        .transpose()?;
+    let delegation_child = lineage.is_some();
+    let family_root = lineage.map(|item| item.root).unwrap_or(session_id);
     let team_store = willdeep_core::subagent::AgentRunStore::new(home.join("workers"), session_id)
         .with_family(family_root);
     // A child freezes the root's already-persisted policy instead of each new
@@ -1077,7 +1078,7 @@ pub(crate) async fn build(
         willdeep_core::usage_ledger::shared_sink(&willdeep_core::usage_ledger::ledger_dir(home)),
         usage_ledger_context(&frontend, session_id, family_root, &workspace),
     );
-    let usage_ledger = if delegation_read_only {
+    let usage_ledger = if delegation_read_only && lineage.is_none_or(|item| item.depth < 2) {
         usage_ledger
     } else {
         usage_ledger.with_agent_team(team_store.clone())
@@ -1124,6 +1125,8 @@ pub(crate) async fn build(
         });
     let host_input = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
         if delegation::is_host_input(usage_origin.origin_client.as_deref()));
+    let maintenance_enabled = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
+        if willdeep_core::usage_ledger::ClientKind::parse_origin(usage_origin.origin_client.as_deref()).0 == willdeep_core::usage_ledger::ClientKind::Tui);
     let turn_id = match &frontend {
         HarnessFrontend::Runtime { usage_origin, .. } => usage_origin.turn_id,
         _ => None,
@@ -1135,7 +1138,21 @@ pub(crate) async fn build(
             ..
         }
     );
-    let child_proposals = !independent_execution
+    let collaboration = (!independent_execution)
+        .then(|| {
+            crate::daemon::PeerSessionClient::for_harness(
+                home,
+                session_id,
+                turn_id,
+                lineage,
+                delegation_read_only,
+                maintenance_enabled,
+            )
+        })
+        .flatten();
+    let child_proposals = collaboration
+        .as_ref()
+        .is_some_and(|client| !client.notifications_only)
         && turn_id
             .map(|turn| {
                 crate::daemon::session_store::child_start_confirmation_for_turn(
@@ -1450,12 +1467,8 @@ pub(crate) async fn build(
     if delegation_read_only {
         tools = tools.with_delegation_read_only();
     }
-    if !delegation_child && !independent_execution {
-        tools = tools.with_session_collaboration(Arc::new(crate::daemon::PeerSessionClient {
-            home: home.to_path_buf(),
-            session_id,
-            turn_id,
-        }));
+    if let Some(client) = collaboration {
+        tools = tools.with_session_collaboration(Arc::new(client));
     }
     if let Some(judge) = safety_judge.clone() {
         tools = tools.with_safety_judge(judge);

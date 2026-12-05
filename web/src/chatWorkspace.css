@@ -12,6 +12,7 @@
 .chat-sidebar .session-row.selected { --row-bg: var(--bg-panel); box-shadow: inset 2px 0 var(--accent); }
 /* 分凉出来的会话缩进，左侧一条竖线把它和来源连起来。 */
 .chat-sidebar .session-row.nested { margin-left: 14px; }
+.chat-sidebar .session-row.grandchild { margin-left: 28px; }
 .chat-sidebar .session-row.nested .session-title { position: relative; padding-left: 16px; }
 .chat-sidebar .session-row.nested .session-title::before { content: ""; position: absolute; left: 4px; top: -4px; bottom: -4px; border-left: 1px solid var(--border); }
 .session-active-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }

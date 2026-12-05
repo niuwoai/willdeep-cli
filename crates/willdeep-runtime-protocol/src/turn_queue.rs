@@ -17,6 +17,10 @@ pub struct QueuedTurnMessage {
     /// 老客户端不认识这个字段，缺省按普通待发消息处理。
     #[serde(default)]
     pub held: bool,
+    /// The previous in-turn handoff had no durable acknowledgement. Never
+    /// automatically send it; the user can inspect before explicitly retrying.
+    #[serde(default)]
+    pub delivery_uncertain: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -25,6 +29,7 @@ pub enum QueueAction {
     Edit,
     Remove,
     Clear,
+    /// Release the item and prioritize its next eligible execution in the session.
     SendNow,
     RunIndependently,
 }

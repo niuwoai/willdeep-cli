@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title></title>
+  <link rel="stylesheet" href="activity.css">
+  <script defer src="strings.js"></script>
+  <script defer src="activity.js"></script>
+</head>
+<body>
+  <main>
+    <p id="feedback" role="status" hidden></p>
+    <button type="button" id="refresh" hidden></button>
+    <section id="attention" aria-labelledby="attention-heading" hidden>
+      <h2 id="attention-heading" tabindex="-1"></h2>
+      <div id="attention-items"></div>
+    </section>
+    <section id="session" aria-labelledby="session-heading" hidden>
+      <h2 id="session-heading" tabindex="-1"></h2>
+      <p id="session-empty"></p>
+      <div id="trace"></div>
+    </section>
+  </main>
+</body>
+</html>

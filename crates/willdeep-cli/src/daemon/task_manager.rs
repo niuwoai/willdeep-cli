@@ -610,7 +610,9 @@ impl TaskManager {
         )?;
         self.events
             .append("task.started", format!("task_id={id} mode=in_process"))?;
-        if let Some(turn_id) = task.turn_id {
+        if let Some(turn_id) = task.turn_id
+            && task.origin_client.as_deref() != Some(super::session_maintenance::COMPRESSION_ORIGIN)
+        {
             let input = serde_json::json!({"type":"queued_user_message", "turn_id":turn_id,
                 "text":willdeep_core::conversation::visible_user_text(&request.prompt)});
             self.events
@@ -677,9 +679,24 @@ impl TaskManager {
             effective_access,
         ));
         // 用户在本轮进行中的插话由此送达：turn.steer 按会话找到这个收件箱。
-        request.instruction_inbox = Some(self.steering.register(id, request.session_id));
+        let inbox = self.steering.register(id, request.session_id);
         let independent_lane = request.execution_session_id.is_some();
         let team_control = request.team_control.is_some();
+        if !delegated
+            && !independent_lane
+            && !team_control
+            && let Some((session_id, turn_id)) = request.session_id.zip(request.turn_id)
+        {
+            inbox
+                .with_operator_queue(Arc::new(session_store::queue_steer::RuntimeOperatorQueue {
+                    sessions: self.sessions.clone(),
+                    session_id,
+                    turn_id,
+                    task_id: id,
+                }))
+                .map_err(anyhow::Error::msg)?;
+        }
+        request.instruction_inbox = Some(inbox);
         let task_prompt_excerpt = task.prompt_excerpt.clone();
         let schedule_timeout =
             super::schedule_engine::policy_for_origin(&home, request.origin_client.as_deref())?

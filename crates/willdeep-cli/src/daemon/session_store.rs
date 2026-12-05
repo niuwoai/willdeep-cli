@@ -4,8 +4,11 @@ mod child_sessions;
 pub(crate) use child_sessions::child_start_confirmation_for_turn;
 mod deferred;
 mod execution;
+mod maintenance;
 mod mobile_context;
+pub(super) mod queue_steer;
 mod turn_queue;
+pub(super) use turn_queue::publish_turn_submission;
 
 const RUNTIME_SESSION_SCHEMA: u32 = 2;
 const SESSION_EXPORT_SCHEMA: u32 = 1;
@@ -208,6 +211,8 @@ struct StoredRuntimeTurn {
     /// Host-derived child confirmation policy. Never accepted from tool/request parameters.
     #[serde(default)]
     child_start_confirmation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued_steer: Option<queue_steer::QueuedSteer>,
 }
 
 /// 重启时历史有歧义、不能安全重放的在途轮次记的错误。`goal_resume` 只接这一种
@@ -371,7 +376,7 @@ pub(super) struct RuntimeSessionStore {
     turns_path: PathBuf,
     core: willdeep_core::SessionStore,
     sessions: Mutex<HashMap<uuid::Uuid, RuntimeSession>>,
-    turns: Mutex<HashMap<uuid::Uuid, StoredRuntimeTurn>>,
+    turns: Mutex<queue_steer::TurnRecords>,
     /// 反馈账本（`[feedback]`）。daemon 启动时设一次；没设就不记。
     feedback: std::sync::OnceLock<willdeep_core::feedback::FeedbackRecorder>,
 }
@@ -402,7 +407,7 @@ impl RuntimeSessionStore {
         let turns_path = path.with_file_name("turns.json");
         let mut turns = load_turns(&turns_path)?;
         let core = willdeep_core::SessionStore::new(home);
-        let mut turns_changed = false;
+        let mut turns_changed = queue_steer::recover_queued_steers(&core, &mut turns);
         for turn in turns.values_mut() {
             if turn.metadata.execution_session_id.is_some()
                 && matches!(
@@ -961,15 +966,6 @@ impl RuntimeSessionStore {
         Ok(result)
     }
 
-    pub fn archive(&self, id: uuid::Uuid) -> Result<RuntimeSession> {
-        self.ensure_manageable(id)?;
-        self.set_archived(id, true)
-    }
-
-    pub fn unarchive(&self, id: uuid::Uuid) -> Result<RuntimeSession> {
-        self.set_archived(id, false)
-    }
-
     pub fn delete(&self, id: uuid::Uuid, confirmation: uuid::Uuid) -> Result<()> {
         if confirmation != id {
             bail!("Session deletion confirmation does not match target");
@@ -981,11 +977,16 @@ impl RuntimeSessionStore {
         let removed_turns = turns
             .extract_if(|_, turn| turn.metadata.session_id == id)
             .collect::<HashMap<_, _>>();
+        let removed_receipts = turns
+            .receipts
+            .extract_if(|_, receipt| receipt.session_id == id)
+            .collect::<HashMap<_, _>>();
         if let Err(error) = persist_sessions(&self.path, &sessions)
             .and_then(|_| persist_turns(&self.turns_path, &turns))
         {
             sessions.insert(id, removed_session);
             turns.extend(removed_turns);
+            turns.receipts.extend(removed_receipts);
             let _ = persist_sessions(&self.path, &sessions);
             let _ = persist_turns(&self.turns_path, &turns);
             return Err(error);
@@ -993,6 +994,7 @@ impl RuntimeSessionStore {
         if let Err(error) = self.core.delete(id) {
             sessions.insert(id, removed_session);
             turns.extend(removed_turns);
+            turns.receipts.extend(removed_receipts);
             persist_sessions(&self.path, &sessions)?;
             persist_turns(&self.turns_path, &turns)?;
             return Err(error.into());
@@ -1247,27 +1249,6 @@ impl RuntimeSessionStore {
         Ok(())
     }
 
-    fn set_archived(&self, id: uuid::Uuid, archived: bool) -> Result<RuntimeSession> {
-        let mut sessions = self.lock()?;
-        let session = sessions.get_mut(&id).context("Runtime Session not found")?;
-        if archived && session.status == RuntimeSessionStatus::Archived {
-            return Ok(session.clone());
-        }
-        if !archived && session.status != RuntimeSessionStatus::Archived {
-            bail!("Runtime Session is not archived");
-        }
-        session.status = if archived {
-            RuntimeSessionStatus::Archived
-        } else {
-            RuntimeSessionStatus::Idle
-        };
-        session.updated_at = now();
-        session.last_error = None;
-        let result = session.clone();
-        persist_sessions(&self.path, &sessions)?;
-        Ok(result)
-    }
-
     #[cfg(test)]
     pub fn enqueue_turn(
         &self,
@@ -1303,6 +1284,8 @@ impl RuntimeSessionStore {
         if session.status == RuntimeSessionStatus::Archived {
             bail!("Runtime Session is archived");
         }
+        self.turns_lock()?
+            .reject_delivered(session_id, request.request_id)?;
         self.check_child_enqueue(&session, &request, ledger)?;
         let child_host = super::child_sessions::is_host_origin(request.origin_client.as_deref());
         let peer_wake = request.origin_client.as_deref().is_some_and(|origin| {
@@ -1478,9 +1461,13 @@ impl RuntimeSessionStore {
                 replay_existing_user_message: false,
                 origin_client: request.origin_client,
                 child_start_confirmation,
+                queued_steer: None,
             },
         );
-        persist_turns(&self.turns_path, &turns)?;
+        if let Err(error) = persist_turns(&self.turns_path, &turns) {
+            turns.remove(&metadata.id);
+            return Err(error);
+        }
         drop(turns);
         if operator_input {
             ledger.operator_input(session_id);
@@ -1859,20 +1846,28 @@ impl RuntimeSessionStore {
 
     pub fn request_cancel(&self, turn_id: uuid::Uuid) -> Result<CancelRuntimeTurn> {
         self.children.transaction(|ledger| {
-            let turn = self.get_turn(turn_id)?.context("Runtime Turn not found")?;
+            let turn = self.cancellable_turn(turn_id)?;
             ledger.stop(turn.session_id, turn_id);
             self.children.persist(ledger)?;
             self.request_cancel_under_control(turn_id)
         })
     }
 
+    fn cancellable_turn(&self, turn_id: uuid::Uuid) -> Result<RuntimeTurn> {
+        let turns = self.turns_lock()?;
+        let turn = turns.get(&turn_id).context("Runtime Turn not found")?;
+        if turn.queued_steer == Some(queue_steer::QueuedSteer::Committing) {
+            return Err(queue_steer::QueuedInputCommitting.into());
+        }
+        Ok(turn.metadata.clone())
+    }
+
     pub(in crate::daemon) fn request_cancel_under_control(
         &self,
         turn_id: uuid::Uuid,
     ) -> Result<CancelRuntimeTurn> {
-        if let Some(turn) = self.get_turn(turn_id)?
-            && !turn_status_is_terminal(turn.status)
-        {
+        let turn = self.cancellable_turn(turn_id)?;
+        if !turn_status_is_terminal(turn.status) {
             self.set_yield_suppressed(turn.session_id, true)?;
         }
         let mut turns = self.turns_lock()?;
@@ -1974,9 +1969,7 @@ impl RuntimeSessionStore {
             .map_err(|_| anyhow::anyhow!("Runtime Session store lock poisoned"))
     }
 
-    fn turns_lock(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, HashMap<uuid::Uuid, StoredRuntimeTurn>>> {
+    fn turns_lock(&self) -> Result<std::sync::MutexGuard<'_, queue_steer::TurnRecords>> {
         self.turns
             .lock()
             .map_err(|_| anyhow::anyhow!("Runtime Turn store lock poisoned"))
@@ -2303,43 +2296,14 @@ pub(super) async fn create_turn_handler(
         .sessions
         .enqueue_turn_observed(session_id, request)
         .map_err(|error| {
-            eprintln!("enqueue Runtime Turn: {error:#}");
-            StatusCode::BAD_REQUEST
+            if error.is::<queue_steer::QueuedInputAlreadyDelivered>() {
+                StatusCode::CONFLICT
+            } else {
+                eprintln!("enqueue Runtime Turn: {error:#}");
+                StatusCode::BAD_REQUEST
+            }
         })?;
-    if created {
-        state
-            .events
-            .append(
-                "turn.queued",
-                format!(
-                    "session_id={} agent_id={} turn_id={}",
-                    session_id,
-                    state
-                        .sessions
-                        .get(session_id)
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                        .ok_or(StatusCode::NOT_FOUND)?
-                        .root_agent_id,
-                    turn.id
-                ),
-            )
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        state
-            .tasks
-            .schedule_session(session_id)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    if title_changed {
-        state
-            .events
-            .append("session.renamed", format!("session_id={session_id}"))
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    let turn = state
-        .sessions
-        .get_turn(turn.id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let turn = publish_turn_submission(&state, turn, created, title_changed);
     drop(work_guard);
     Ok((
         if created {
@@ -2394,10 +2358,13 @@ pub(super) async fn stop_turn_handler(
     AxumPath(id): AxumPath<uuid::Uuid>,
 ) -> Result<Response, StatusCode> {
     authorize(&state, &headers)?;
-    let cancellation = state
-        .sessions
-        .request_cancel(id)
-        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let cancellation = state.sessions.request_cancel(id).map_err(|error| {
+        if error.is::<queue_steer::QueuedInputCommitting>() {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    })?;
     if let Some(task_id) = cancellation.task_id {
         state
             .tasks
@@ -2963,36 +2930,17 @@ fn backup_sessions_before_migration(path: &Path, source_schema: u32) -> Result<(
     })
 }
 
-fn load_turns(path: &Path) -> Result<HashMap<uuid::Uuid, StoredRuntimeTurn>> {
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-    let mut turns: Vec<StoredRuntimeTurn> = serde_json::from_slice(&std::fs::read(path)?)?;
-    turns.sort_by_key(|turn| (turn.metadata.created_at, turn.metadata.id));
-    for (index, turn) in turns.iter_mut().enumerate() {
-        if turn.metadata.queue_sequence == 0 {
-            turn.metadata.queue_sequence = index as u64 + 1;
-        }
-    }
-    Ok(turns
-        .into_iter()
-        .map(|turn| (turn.metadata.id, turn))
-        .collect())
-}
-
 fn persist_sessions(path: &Path, sessions: &HashMap<uuid::Uuid, RuntimeSession>) -> Result<()> {
     let mut sessions = sessions.values().cloned().collect::<Vec<_>>();
     sessions.sort_by_key(|session| session.created_at);
     write_json_atomic(path, &sessions)
 }
 
-fn persist_turns(path: &Path, turns: &HashMap<uuid::Uuid, StoredRuntimeTurn>) -> Result<()> {
-    let mut turns = turns.values().cloned().collect::<Vec<_>>();
-    turns.sort_by_key(|turn| turn.metadata.queue_sequence);
-    write_json_atomic(path, &turns)
-}
+use queue_steer::{TurnRecords, load_turns, persist_turns};
 
 #[cfg(test)]
 mod completion_tests;
+#[cfg(test)]
+mod queue_steer_tests;
 #[cfg(test)]
 mod tests;

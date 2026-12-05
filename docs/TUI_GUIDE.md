@@ -116,7 +116,7 @@ GUI 编辑器必须用**等文件关闭才返回**的写法，否则一打开就
 
 `Ctrl+Q` 或 `/queue` 打开待发列表：`↑` / `↓` 选择，`Enter` / `E` 编辑，`D` / `Delete` 删除，`Esc` 关闭。底部按钮带背景色，色块内均可鼠标点击，按钮之间的空隙不响应。编辑时 `Enter` 保存、`Alt+Enter` / `Ctrl+J` 换行、`Esc` 取消，附件和输入框原有草稿保留。
 
-Runtime 队列中的 `S` 是优先处理（`send_now`）：原轮次正在运行时会请求停止原轮次；等待审批/回答时保留原请求并继续判断依赖。它不是不中断任务的插话快捷键。`I` 表示明确独立处理，不能将询问进度自动视为独立任务。Runtime 已接受的消息持久保留，管理面板不暂停宿主调度，已经开始的消息不能再编辑。
+Runtime 队列中按 `S`（`send_now`）解除所选消息的暂缓并移到队首。活动轮继续执行，不会因优先处理被中断；根会话中的纯文本优先项在当前轮下一次模型请求前送达，完成检查点后才出队，失败或结果不确定时标注「送达未确认」；其余消息按既有调度条件认领。审批和提问保留原请求，等待期间仍会判断消息依赖。`I` 表示明确独立处理，询问进度仍按原有依赖规则处理。Runtime 已接受的消息持久保留，管理面板打开时调度继续，已经开始的消息不能再编辑。
 
 显式本地执行的队列仍保留进程内插话和面板暂停行为；其 `S` 才是尝试把纯文本送入当前轮次收件箱。收件箱接收只代表待读取，前台工具或审批等待未结束时模型尚不能读取。本地待发消息仅在当前 TUI 进程中，退出前应处理剩余消息。
 
@@ -382,11 +382,12 @@ tmux set -g mouse on
 | `/routing` | 持久配置 Root、Worker、Deep 的 Provider、模型、上下文窗口和路由预算 |
 | `/mobile` | `show`（缺省）/ `hide` / `off`：打开 Runtime 托管的手机中继并出二维码，关终端不断，`off` 才关；详见 [手机中继](MOBILE.md) |
 | `/webapp` | `start`（缺省）/ `stop` / `status` / `127.0.0.1:PORT`，启停或查看本地 Web App |
-| `/daemon` | `status`（缺省）/ `start` / `stop` / `upgrade`，管理真正执行命令的 Runtime。TUI 检测到 Runtime 不可用时会自动尝试启动一次；`/version` 会显示连接诊断和恢复命令。`upgrade` 会排空在途工作再交接，耗时较长但不阻塞界面 |
+| `/daemon` | `status`（缺省）/ `start` / `stop` / `restart` / `upgrade`。`restart` 安全重启同版本 Runtime，`upgrade` 用当前客户端版本交接；两者先等在途任务收尾，不阻塞界面 |
 | `/version` | 查看 CLI 与 Runtime 版本；Runtime 不可用时显示探测错误、PID/地址（若有）及恢复建议 |
 | `/runtime <任务>` | 提交可分离的 Runtime 任务 |
 | `/local <任务>` | 仅本轮使用进程内 Harness |
 | `/session` | 管理、搜索、切换、Fork 或导出会话；`/session retitle` 让标题模型重算一次标题 |
+| `/session maintenance` | 查看助手对当前 Runtime 主会话提出的压缩和归档建议。当前轮结束后用 `confirm <提议ID>` 确认，也可用 `dismiss <提议ID>` 关闭；不会打断任务或清空队列 |
 | `/history [关键词]` | 打开历史会话面板：最近 20 条，选中进入继续。等价于 `Ctrl+R` 和 `/session search` |
 | `/new` | 在当前工作区开一条不带历史的新会话（`/clear` 只擦屏幕，历史还在） |
 | `/workspace` | 不带参数打开工作区面板：输入即过滤，↑/↓ 选，Enter 原地切换。`list` 仍打印注册表（含 ID），`switch <ID\|名称\|路径>` 直接切 |
@@ -413,7 +414,7 @@ TUI 只是前端，命令实际由 Runtime Daemon 执行。一个几天前启动
 工具按旧版策略执行 · 请运行 willdeep daemon upgrade
 ```
 
-在 TUI 里直接 `/daemon upgrade` 即可，无需另开终端。**正在等你审批或回答的任务不会拦住升级，但会随这次交接丢掉**：旧 Runtime 只等排队、执行中、取消中的任务收尾就退出；新 Runtime 启动时把等人的任务标成 `Interrupted`（「Runtime restarted while task was active」），那条待处理的审批按拒绝作废、提问按未回答作废。会话里已完成的部分都在，但那一轮不会自动续上，要在该会话里重新发话。所以升级前先把待审批处理掉；升级命令会先在对话里列出将被丢掉的任务。
+版本不一致时，可以用 `/daemon upgrade` 更新 Runtime；只想重启当前版本时，用 `/daemon restart`。**等待审批或回答的任务会阻止交接，不会因这次请求被取消。** 升级或重启提示会在能读取任务列表时显示任务 ID 和所属会话 ID。原来打开的 TUI 即使都已退出，也可以在终端执行 `willdeep daemon pending`，按任务 ID 找到待处理项。审批可用 `willdeep daemon resolve <待处理项ID> <allow-once|deny>`，提问可用 `willdeep daemon answer <待处理项ID> <回答>`。处理后重新尝试。若等待超时，旧 Runtime 会继续排空并退出，之后用 `/daemon start` 启动。
 
 **自动升级**：Runtime 比客户端**旧**、当前 TUI 没有在跑的轮次、且 Runtime 里**所有工作区**都没有未终结的任务（含等人审批、等人回答的）时，TUI 会自动升级一次，并在对话里写一行结果。有任务在进行或等你处理时不动它，说明原因、保留上面的警告；Runtime 比客户端**新**时只警告、绝不降级；每个 TUI 进程只尝试一次。`/daemon upgrade` 的最终结果现在也写进对话，而不只是一闪而过的状态行。
 

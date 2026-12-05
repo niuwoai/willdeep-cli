@@ -21,12 +21,20 @@ impl RuntimeSessionStore {
             return Ok(None);
         }
         let mut turns = self.turns_lock()?;
+        self.reconcile_queued_steer(session_id, &mut turns)?;
         let Some(turn) = turns
             .values()
             .filter(|turn| {
                 turn.metadata.session_id == session_id
                     && turn.metadata.status == RuntimeTurnStatus::Queued
                     && !turn.metadata.held
+                    && !matches!(
+                        turn.queued_steer,
+                        Some(
+                            queue_steer::QueuedSteer::Committing
+                                | queue_steer::QueuedSteer::Uncertain
+                        )
+                    )
             })
             .min_by_key(|turn| (turn.metadata.queue_sequence, turn.metadata.id))
         else {
@@ -56,6 +64,8 @@ impl RuntimeSessionStore {
         );
         let session = sessions.get_mut(&session_id).unwrap();
         let turn = turns.get_mut(&turn_id).unwrap();
+        // A normal claim consumes an expired in-turn targeting instruction.
+        turn.queued_steer = None;
         turn.child_start_confirmation |= child_start_confirmation;
         if !self.check_child_claim(session, turn, ledger)? {
             let stale_wake = turn.origin_client.as_deref().is_some_and(|origin| {
@@ -291,7 +301,8 @@ fn oldest_claimable_child(
         .values()
         .filter_map(|turn| {
             let session = sessions.get(&turn.metadata.session_id)?;
-            let parent = session.parent_session_id?;
+            let direct_parent = session.parent_session_id?;
+            let parent = ledger.lineage(direct_parent).ok()?.root;
             let reserved = ledger.slots.get(&turn.metadata.id) == Some(&parent);
             let has_capacity = ledger.slots.len() < CHILD_SESSION_RUNNING_LIMIT
                 && ledger.slots.values().filter(|id| **id == parent).count()

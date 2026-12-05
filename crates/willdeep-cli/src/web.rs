@@ -37,6 +37,7 @@ mod identity;
 mod intake;
 mod mcp_tokens;
 mod peer_sessions;
+mod plugin_runtime_activity;
 mod reasoning;
 mod runtime_chat;
 mod schedules;
@@ -48,7 +49,10 @@ mod turn_queue;
 mod workflows;
 
 use client_events::client_event;
-use session_access::{authorized_event_session, session_workspace_allowed};
+use session_access::{
+    authorized_event_session, delegated_project_workspace, project_for_session,
+    session_workspace_allowed,
+};
 
 const MAX_PROMPT_CHARS: usize = 100_000;
 const MAX_AGENT_LABEL_CHARS: usize = 128;
@@ -645,7 +649,9 @@ async fn serve_internal(
         state.workspaces.clone(),
         desktop_mode,
     ));
-    let app = app.merge(crate::plugin_web::router(plugins.clone()));
+    let app = app.merge(crate::plugin_web::router(plugins.clone())).merge(
+        plugin_runtime_activity::routes(state.clone(), plugins.clone()),
+    );
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("bind Web server at {}", config.listen))?;
@@ -918,13 +924,20 @@ async fn runtime_events(
     Query(query): Query<RuntimeEventsQuery>,
 ) -> Result<Json<Vec<WebKernelEvent>>, WebError> {
     authorized_event_session(&state, query.session).await?;
-    let store = willdeep_core::kernel_store::KernelStore::new(&state.home);
+    let events = read_runtime_events(&state.home, query.session)?;
+    Ok(Json(events.iter().take(50).map(web_kernel_event).collect()))
+}
+
+fn read_runtime_events(
+    home: &std::path::Path,
+    session: uuid::Uuid,
+) -> Result<Vec<willdeep_runtime_protocol::KernelEvent>, WebError> {
+    let store = willdeep_core::kernel_store::KernelStore::new(home);
     let mut events = store
-        .load_session(query.session)
+        .load_session(session)
         .map_err(|error| WebError::from_anyhow(anyhow::Error::msg(error)))?;
     events.sort_by(|left, right| right.created_at.cmp(&left.created_at));
-    events.truncate(50);
-    Ok(Json(events.iter().map(web_kernel_event).collect()))
+    Ok(events)
 }
 
 /// 把一条事件的**用户侧**标记掉。
@@ -1423,20 +1436,30 @@ async fn sessions(
     // by itself.
     let session_workspaces = digests
         .iter()
-        .map(|session| (session.id, session.workspace.clone()))
+        .map(|session| {
+            (
+                session.id,
+                (session.workspace.clone(), session.parent_session_id),
+            )
+        })
         .collect::<HashMap<_, _>>();
     let project_groups = session_project_groups::load(&state.home).unwrap_or_else(|error| {
         eprintln!("{}", serde_json::json!({"level":"warn","event":"session_project_groups_read_failed","reason":error.to_string()}));
         Default::default()
     });
+    let project = |id, workspace: &PathBuf, parent| {
+        if allowed.contains(workspace) {
+            return Some(workspace.clone());
+        }
+        delegated_project_workspace(&state.home, id, workspace.clone(), parent, |ancestor| {
+            session_workspaces.get(&ancestor).cloned()
+        })
+        .filter(|root| allowed.contains(root))
+    };
     let values = digests
         .into_iter()
         .filter(|session| {
-            allowed.contains(&session.workspace)
-                || session
-                    .parent_session_id
-                    .and_then(|parent| session_workspaces.get(&parent))
-                    .is_some_and(|workspace| allowed.contains(workspace))
+            project(session.id, &session.workspace, session.parent_session_id).is_some()
         })
         .filter(|session| {
             session.has_user_input
@@ -1453,15 +1476,8 @@ async fn sessions(
             // The Web UI is organized by project workspace. A worktree child is
             // displayed under the parent's project even though its files live in
             // the dedicated worktree.
-            let workspace = if allowed.contains(&session.workspace) {
-                session.workspace.clone()
-            } else {
-                session
-                    .parent_session_id
-                    .and_then(|parent| session_workspaces.get(&parent))
-                    .cloned()
-                    .unwrap_or_else(|| session.workspace.clone())
-            };
+            let workspace = project(session.id, &session.workspace, session.parent_session_id)
+                .unwrap_or_else(|| session.workspace.clone());
             // 标题生成没跑成的会话在列表里长得一模一样。给它一段首条用户
             // 消息，比一排 `New session` 强，也比直接把它们藏起来诚实——
             // 那些会话是有内容的。
@@ -1507,16 +1523,11 @@ async fn session_detail(
     // A delegated worktree child is reachable through its parent's workspace
     // and shown under that project; its own worktree is not registered.
     let workspace = registration.cloned().or_else(|| {
-        session.parent_session_id.and_then(|parent| {
-            SessionStore::new(&state.home)
-                .load(parent)
-                .ok()
-                .and_then(|parent| {
-                    allowed
-                        .iter()
-                        .find(|workspace| workspace.root == parent.workspace)
-                        .cloned()
-                })
+        project_for_session(&state.home, &session).and_then(|project| {
+            allowed
+                .iter()
+                .find(|workspace| workspace.root == project)
+                .cloned()
         })
     });
     let Some(workspace) = workspace else {
@@ -2370,10 +2381,8 @@ async fn validate_chat(
             // A delegated worktree child runs in its own checkout but belongs to
             // the parent's project in the Web UI. The parent relation already
             // passed the allowlist in the Session detail/list endpoints.
-            let delegated = session
-                .parent_session_id
-                .and_then(|parent| SessionStore::new(&state.home).load(parent).ok())
-                .is_some_and(|parent| parent.workspace == workspace.root);
+            let delegated = project_for_session(&state.home, &session)
+                .is_some_and(|project| project == workspace.root);
             if !delegated {
                 return Err(WebError::bad_request(
                     "session does not belong to the selected workspace",

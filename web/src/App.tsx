@@ -31,6 +31,10 @@ import { McpServers } from "./McpServers";
 import { ConversationSchedules } from "./ConversationSchedules";
 import { SessionCollaboration } from "./SessionCollaboration";
 import { ChildSessions, ChildSessionOrigin } from "./ChildSessions";
+import { ChildSessionProposals } from "./ChildSessionProposals";
+import { childProposalsKey, useChildProposals } from "./childProposalQueries";
+import { useChildTasks } from "./childSessionsQueries";
+import { indexChildProposalAnchors } from "./childProposalAnchors";
 import type { ChildLink, ChildProposal } from "./childSessionsApi";
 import { childProposalText } from "./childProposalMessages";
 import { childSessionsText } from "./childSessionsMessages";
@@ -134,6 +138,7 @@ function sessionChat(detail: SessionDetail, t: Messages): ChatMessage[] {
         id: `${id}-tool-${order}`,
         ...replayToolState(tool.completed, tool.name, t, tool.detail),
         detail: tool.name === "run_command" ? undefined : tool.detail,
+        childProposalId: tool.child_proposal_id,
         startedAt: now,
       })) });
     }
@@ -190,6 +195,7 @@ type RuntimeStreamEvent = {
   id?: string;
   name?: string;
   is_error?: boolean;
+  child_proposal_id?: string | null;
   plan_update?: { plan: Plan; replaced: boolean; goal_statement?: string | null } | null;
   message?: string;
   task_id?: string | null;
@@ -977,6 +983,17 @@ export function App() {
   const childParentId = selectedSession?.parent_session_id ?? (sessionRelation?.id === sessionId ? sessionRelation.parent : null);
   const childReadOnly = selectedSession?.delegation_read_only ?? (sessionRelation?.id === sessionId && sessionRelation.readOnly);
   const childDetached = selectedSession?.delegation_detached ?? (sessionRelation?.id === sessionId && sessionRelation.detached);
+  const canQueryChildProposals = Boolean(sessionId && !childReadOnly && !childDetached);
+  const childProposals = useChildProposals(sessionId, canQueryChildProposals);
+  const showChildProposals = canQueryChildProposals && (!childParentId || childProposals.data?.can_delegate === true);
+  const proposalAnchors = useMemo(() => indexChildProposalAnchors(groupedChat, showChildProposals ? childProposals.data?.proposals ?? [] : [], sessionId), [groupedChat, childProposals.data, sessionId, showChildProposals]);
+  const inlineProposalIds = useMemo(() => new Set(proposalAnchors.keys()), [proposalAnchors]);
+  const inlineChildTasks = useChildTasks(sessionId, proposalAnchors.size > 0);
+  function continueChildProposalHere(proposal: ChildProposal) {
+    if (sessionIdRef.current !== proposal.params.parent_session_id) return;
+    const text = childProposalText(language).continuePrompt.replace("{title}", proposal.params.title).replace("{prompt}", proposal.params.prompt);
+    setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));
+  }
   const hasComposerDraft = Boolean(prompt.trim() || attachments.length || draftReferences.length);
   const ghostSuggestion = inputSuggestion.suggestion && inputSuggestion.suggestion.sessionId === sessionId && !hasComposerDraft && !busy ? inputSuggestion.suggestion.text : null;
   const enqueueButton = enqueueButtonState({ hasDraft: hasComposerDraft, hasSession: Boolean(sessionId) });
@@ -1213,12 +1230,15 @@ export function App() {
       }
       setActivity(event.label || (event.is_error ? t.toolFailed : t.toolDone));
       const stepId = event.id || `tool-${event.cursor ?? nextId("tool")}`;
+      const childProposalId = !event.is_error && event.name === "start_session" ? event.child_proposal_id ?? undefined : undefined;
+      const proposalSession = event.session_id || activeSessionRef.current;
+      if (childProposalId && proposalSession) void workflowClient.invalidateQueries({ queryKey: childProposalsKey(proposalSession) });
       updateRun(runId, (steps) => {
         const now = Date.now();
         return steps.some((step) => step.id === stepId)
-          ? steps.map((step) => step.id === stepId ? { ...step, label: event.label || step.label, detail: event.detail ?? step.detail, status: event.is_error ? "failed" : "done", elapsedMs: now - step.startedAt } : step)
+          ? steps.map((step) => step.id === stepId ? { ...step, label: event.label || step.label, detail: event.detail ?? step.detail, childProposalId: childProposalId ?? step.childProposalId, status: event.is_error ? "failed" : "done", elapsedMs: now - step.startedAt } : step)
           // 没见过 requested 就直接 completed：这一步的耗时无从谈起，留空比编一个 0 好。
-          : [...steps, { id: stepId, label: event.label || (event.is_error ? t.toolFailed : t.toolDone), detail: event.detail, status: event.is_error ? "failed" : "done", startedAt: now }];
+          : [...steps, { id: stepId, label: event.label || (event.is_error ? t.toolFailed : t.toolDone), detail: event.detail, childProposalId, status: event.is_error ? "failed" : "done", startedAt: now }];
       });
     }
     else setActivity(event.label || event.type);
@@ -1455,12 +1475,25 @@ export function App() {
     void loadSession(id, activeTurnId ?? sessions.find((item) => item.id === id)?.active_turn_id);
   }
 
+  function openAttentionSession(id: string, activeTurnId: string | null) {
+    setAttentionOpen(false);
+    setRail({ kind: "conversation" });
+    if (id === sessionIdRef.current) {
+      void refreshRuntimeActivity().then(() => requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(".human-gate")?.scrollIntoView({ block: "center" });
+      }));
+    } else {
+      openRelatedSession(id, activeTurnId);
+    }
+  }
+
   async function refreshSessions() {
     setSessions(await json<Session[]>("/api/sessions"));
   }
 
   function childRelationshipChanged(link: ChildLink) {
     // Relationship changes refresh navigation without reloading chat or clearing drafts.
+    void workflowClient.invalidateQueries({ queryKey: childProposalsKey(link.child_session_id) });
     if (link.control_state === "detached") {
       setSessions((current) => current.map((item) => item.id === link.child_session_id ? { ...item, delegation_detached: true } : item));
       setSessionRelation((current) => current?.id === link.child_session_id ? { ...current, detached: true } : current);
@@ -1643,7 +1676,7 @@ export function App() {
 
   function sessionRow(item: Session, depth: number) {
     const selected = sessionId === item.id;
-    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
+    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${depth === 2 ? " grandchild" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
       onContextMenu={(event) => {
         // 没有插件贡献这个位置时不劫持右键——浏览器自带的菜单仍然该能用。
         if (!sessionContextEntries.length) return;
@@ -2138,7 +2171,7 @@ export function App() {
       <PluginPage plugin={plugin} destination={destination} messages={t} locale={language} colorScheme={colorScheme} workspace={workspace || null} sessionId={sessionId || null} selectedItemId={pluginSelectedItem} onSelectItem={setPluginSelectedItem} onNavigate={navigateToDestination} onOpenPluginCenter={() => setRail({ kind: "center" })} busy={busy} onChatText={(text, sendNow) => {
         setRail({ kind: "conversation" });
         if (sendNow) void send(text, "plugin"); else setPrompt(text);
-      }} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} />
+      }} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} onOpenAttentionSession={openAttentionSession} />
       {pluginOverlays}
     </Flex></Box>;
   }
@@ -2319,12 +2352,7 @@ export function App() {
               <Dialog.Header><Dialog.Title fontSize="md">{attentionMessages[language].sessions}</Dialog.Title></Dialog.Header>
               <Dialog.Body>
                 <div className="attention-session-list">
-                  {(runtimeActivity.attention_sessions ?? []).map((item) => <button key={item.session_id} type="button" onClick={() => {
-                    setAttentionOpen(false);
-                    if (item.session_id === sessionIdRef.current) {
-                      void refreshRuntimeActivity().then(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(".human-gate")?.scrollIntoView({ block: "center" })));
-                    } else openRelatedSession(item.session_id, item.active_turn_id);
-                  }}>
+                  {(runtimeActivity.attention_sessions ?? []).map((item) => <button key={item.session_id} type="button" onClick={() => openAttentionSession(item.session_id, item.active_turn_id ?? null)}>
                     <span>{item.title?.trim() || attentionMessages[language].untitled.replace("{id}", item.session_id.slice(0, 8))}</span>
                     <small>{item.reasons.map((reason) => attentionMessages[language][reason.status]).join(" · ")}</small>
                   </button>)}
@@ -2492,7 +2520,14 @@ export function App() {
             if (message.role === "divider") return <Text key={message.id} className="turn-divider">{turnDividerText(message.content, t.yourTurn, index === visible.length - 1)}</Text>;
             if (message.role === "status" && message.concise) return <Text key={message.id} className="concise-status" role="status"><span className="thinking-pulse" aria-hidden="true" />{message.concise.text} · {formatStepElapsed(Math.max(0, conciseNow - message.concise.startedAt))}</Text>;
             if (message.role === "activity") return <Box key={message.id}>
-              <RunCard steps={message.steps ?? []} messages={t} />
+              <RunCard steps={message.steps ?? []} messages={t} afterStep={(step) => {
+                const anchor = step.childProposalId ? proposalAnchors.get(step.childProposalId) : undefined;
+                if (!anchor || anchor.groupId !== message.id || anchor.stepId !== step.id) return null;
+                return <div className="child-proposal-inline">
+                  <ChildSessionProposals key={anchor.proposal.id} sessionId={sessionId} proposals={[anchor.proposal]}
+                    tasks={inlineChildTasks.data?.pages.flatMap((page) => page.tasks) ?? []} language={language} onContinueHere={continueChildProposalHere} />
+                </div>;
+              }} />
               {message.thought?.text && <ThoughtCard thought={message.thought} messages={t} />}
               {message.content && <Box className="message assistant">
                 {messageModelLabel(message.model, t)}
@@ -2510,11 +2545,7 @@ export function App() {
         </VStack>
         <RuntimeHumanGates gates={visibleHumanGates} messages={t} language={language} onApproval={resolveRuntimeApproval} onAnswer={answerRuntimeQuestion} />
         <IndependentTasks sessionId={sessionId || null} language={language} />
-        {sessionId && !childParentId && !childReadOnly && <ChildSessions key={`children-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} onContinueHere={(proposal: ChildProposal) => {
-          if (sessionIdRef.current !== proposal.params.parent_session_id) return;
-          const text = childProposalText(language).continuePrompt.replace("{title}", proposal.params.title).replace("{prompt}", proposal.params.prompt);
-          setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));
-        }} />}
+        {showChildProposals && <ChildSessions key={`children-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} onContinueHere={continueChildProposalHere} inlineProposalIds={inlineProposalIds} />}
         {error && <Box className="request-error"><Text role="alert">{error}</Text>{runtimeFailure && <RuntimeFailureDetails key={`${runtimeFailure.sessionId}:${runtimeFailure.taskId}`} sessionId={runtimeFailure.sessionId} taskId={runtimeFailure.taskId} messages={t} />}</Box>}
         </div>
       </Box>

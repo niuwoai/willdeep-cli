@@ -11,7 +11,7 @@ export type SessionNode = {
 
 export type SessionTreeRow<T extends SessionNode> = {
   session: T;
-  /** 0 是顶层，1 是挂在直接来源下的分凉。再往下分凉仍然只算一层。 */
+  /** 0 是顶层；历史分叉最多缩进一层，真实委派最深两层。 */
   depth: number;
 };
 
@@ -22,12 +22,20 @@ export type SessionTreeRow<T extends SessionNode> = {
  * 当普通会话，从不隐藏。环在这里断开：一条会话只挪一次，挪到直接来源后面。
  */
 export function sessionTree<T extends SessionNode>(sessions: T[]): SessionTreeRow<T>[] {
-  const present = new Set(sessions.map((session) => session.id));
+  const byId = new Map(sessions.map((session) => [session.id, session]));
   const parentOf = (session: T): string | null => {
     if (session.delegation_detached) return null;
     const parent = session.parent_session_id ?? session.started_by;
-    if (!parent || parent === session.id || !present.has(parent)) return null;
+    if (!parent || parent === session.id || !byId.has(parent)) return null;
     return parent;
+  };
+
+  const under = (candidate: T, parent: string): boolean => {
+    const direct = parentOf(candidate);
+    if (direct === parent) return true;
+    if (!candidate.parent_session_id || direct === null) return false;
+    const ancestor = byId.get(direct);
+    return ancestor?.parent_session_id === parent && !ancestor.delegation_detached;
   };
 
   // 逐层插入。先按原顺序放下来源不在列表里的顶层，再一轮轮把分凉插到它直接来源的
@@ -82,7 +90,7 @@ export function sessionTree<T extends SessionNode>(sessions: T[]): SessionTreeRo
       if (parent === null || !placedIds.has(parent) || parked.has(parent)) continue;
       const parentAt = placed.findIndex((candidate) => candidate.id === parent);
       let insertAt = parentAt + 1;
-      while (insertAt < placed.length && parentOf(placed[insertAt]) === parent) insertAt += 1;
+      while (insertAt < placed.length && under(placed[insertAt], parent)) insertAt += 1;
       placed.splice(insertAt, 0, session);
       placedIds.add(session.id);
       nested.add(session.id);
@@ -90,17 +98,19 @@ export function sessionTree<T extends SessionNode>(sessions: T[]): SessionTreeRo
     }
   }
 
-  // 缩进看最终的排列，不看声明。紧挨着来源，或紧挨着一条已经挂在同一来源下的分凉，
-  // 才算一层；再往下分凉的只挂在直接来源下，所以也只算一层。中间隔着顶层会话的不
-  // 缩进，否则竖线会跨过不属于这个来源的行。
-  const depths = placed.map(() => 0);
-  placed.forEach((session, index) => {
-    if (!nested.has(session.id) || index === 0) return;
+  const depths = new Map<string, number>();
+  return placed.map((session, index) => {
     const parent = parentOf(session);
-    const previous = placed[index - 1];
-    if (previous.id === parent || (depths[index - 1] === 1 && parentOf(previous) === parent)) {
-      depths[index] = 1;
+    let depth = 0;
+    if (parent && index > 0 && nested.has(session.id)) {
+      const previous = placed[index - 1];
+      if (session.parent_session_id && (previous.id === parent || under(previous, parent))) {
+        depth = Math.min(2, (depths.get(parent) ?? 0) + 1);
+      } else if (previous.id === parent || (depths.get(previous.id) === 1 && parentOf(previous) === parent)) {
+        depth = 1;
+      }
     }
+    depths.set(session.id, depth);
+    return { session, depth };
   });
-  return placed.map((session, index) => ({ session, depth: depths[index] }));
 }

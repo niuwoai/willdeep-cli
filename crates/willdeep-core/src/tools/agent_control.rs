@@ -24,6 +24,7 @@ pub(crate) const PARENT_ONLY_TOOLS: &[&str] = &[
     "continue_session",
     "retry_session_task",
     "get_session_task",
+    "propose_session_maintenance",
 ];
 
 /// `await_agents` 的默认与最长等待（秒）。
@@ -82,7 +83,7 @@ pub(super) fn definitions() -> [ToolDefinition; 4] {
         definition(
             "await_agents",
             "Wait for background subagents this session started with spawn_agent to finish, then return their reports together. \
-This is how parallel work joins: dispatch several independent workers with run_in_background=true, keep working or call await_agents, and read all reports at once. \
+This is how parallel work joins: dispatch independent workers in the default background mode, then keep working or call await_agents when you need their reports. \
 Omit agent_ids to wait for every still-running background subagent of this session. Returns when all targets have finished or the timeout passes; \
 on timeout it lists which workers are still running. Reports returned here are not delivered again as notices. No approval is needed.",
             json!({"type":"object","properties":{

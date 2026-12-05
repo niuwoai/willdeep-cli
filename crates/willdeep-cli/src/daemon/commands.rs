@@ -10,12 +10,22 @@ pub enum DaemonAction {
     Capabilities,
     /// Gracefully stop the local Runtime Daemon.
     Stop,
+    /// Drain and restart the local Runtime Daemon; never change its running version.
+    Restart {
+        /// Maximum seconds to wait for active work to finish.
+        #[arg(
+            long,
+            default_value_t = DEFAULT_HANDOFF_TIMEOUT_SECONDS,
+            value_parser = clap::value_parser!(u64).range(1..=86_400)
+        )]
+        timeout: u64,
+    },
     /// Drain active work and hand the Runtime lease to this executable.
     Upgrade {
         /// Maximum seconds to wait for active work to finish.
         #[arg(
             long,
-            default_value_t = 300,
+            default_value_t = DEFAULT_HANDOFF_TIMEOUT_SECONDS,
             value_parser = clap::value_parser!(u64).range(1..=86_400)
         )]
         timeout: u64,

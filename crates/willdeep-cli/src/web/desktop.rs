@@ -1165,7 +1165,7 @@ mod tests {
         crate::video_studio_plugin::ensure_installed(&home)
             .await
             .unwrap();
-        crate::builtin_plugins::ensure_token_stats_installed(&home).unwrap();
+        crate::builtin_plugins::ensure_web_packages_installed(&home);
         let host = Arc::new(PluginHost::discover_live(&home).unwrap());
         let other_host = PluginHost::discover(&home).unwrap();
         let studio = crate::video_studio_plugin::ID;

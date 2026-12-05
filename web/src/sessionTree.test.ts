@@ -39,6 +39,13 @@ describe("会话谱系", () => {
     ]);
   });
 
+  it("完整孙会话缩进两层，并留在直接父会话的分组", () => {
+    expect(layout([
+      {id: "leaf", parent_session_id: "child"}, {id: "child", parent_session_id: "root"},
+      {id: "sibling", parent_session_id: "root"}, row("root"),
+    ])).toEqual(["0:root", "1:child", "2:leaf", "1:sibling"]);
+  });
+
   it("互相指向的两条断开环，两条都留在顶层", () => {
     expect(layout([row("a", "b"), row("b", "a")])).toEqual(["0:a", "0:b"]);
   });

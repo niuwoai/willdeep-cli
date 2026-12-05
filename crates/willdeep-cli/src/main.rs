@@ -774,7 +774,7 @@ async fn run() -> Result<()> {
                 let loaded = LoadedConfig::load(cli.config.as_deref())?;
                 telemetry::handle(action, &willdeep_home()?, loaded.file.telemetry.enabled).await
             }
-            CliCommand::Daemon { action } => daemon::handle(action).await,
+            CliCommand::Daemon { action } => daemon::handle(action, &cli).await,
             CliCommand::Api {
                 operation,
                 params_file,
@@ -2244,6 +2244,12 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
             });
             if let Some(display) = tui::tool_visuals_receipt(&call.name, &output, is_error) {
                 value["edit_display"] = display;
+            }
+            if !is_error
+                && call.name == "start_session"
+                && let Some(id) = willdeep_core::conversation::child_proposal_id(&output)
+            {
+                value["child_proposal_id"] = serde_json::json!(id);
             }
             if !is_error
                 && call.name == "update_plan"

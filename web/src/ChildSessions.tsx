@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUpRight, GitBranch, RefreshCw } from "lucide-react";
 import type { Language } from "./i18n";
 import { createRequestId } from "./requestId";
@@ -7,19 +7,20 @@ import { childSessionsText } from "./childSessionsMessages";
 import { childProposalText } from "./childProposalMessages";
 import { useChildProposals } from "./childProposalQueries";
 import { ChildSessionProposals } from "./ChildSessionProposals";
-import { ChildSessionFailure, childTaskControlled, childTaskRetryable, childTaskTerminal, continueChildTask, getChildLink, listChildTasks, retryChildTask, stopChildTask, type ChildControlState, type ChildLink, type ChildProposal, type ChildTask, type ChildTaskOptions } from "./childSessionsApi";
+import { ChildSessionFailure, childTaskControlled, childTaskRetryable, childTaskTerminal, continueChildTask, getChildLink, retryChildTask, stopChildTask, type ChildControlState, type ChildLink, type ChildProposal, type ChildTask, type ChildTaskOptions } from "./childSessionsApi";
 import { ChildSessionControl } from "./ChildSessionControl";
 import { ChildTaskOptionsFields, ChildTaskSubscription } from "./ChildTaskOptions";
 import { childFailureText, childNotificationLabel, emptyTaskOptions, invalidDependencies, type TaskOptionsDraft } from "./childSessionsPresentation";
-import { childLinkKey, childTasksKey, useChildCapabilities } from "./childSessionsQueries";
+import { childLinkKey, childTasksKey, useChildCapabilities, useChildTasks } from "./childSessionsQueries";
 import "./childSessions.css";
 
 const BRIEF_LIMIT = 16_000;
 type Action = { kind: "continue"; child: string; prompt: string; options: ChildTaskOptions } | { kind: "retry"; task: ChildTask } | { kind: "stop"; task: ChildTask };
 
-export function ChildSessions({ sessionId, language, onOpenSession, onRelationshipChanged, onContinueHere }: {
+export function ChildSessions({ sessionId, language, onOpenSession, onRelationshipChanged, onContinueHere, inlineProposalIds }: {
   sessionId: string; language: Language; onOpenSession: (id: string) => void; onRelationshipChanged?: (link: ChildLink) => void;
   onContinueHere?: (proposal: ChildProposal) => void;
+  inlineProposalIds?: ReadonlySet<string>;
 }) {
   const t = childSessionsText(language);
   const p = childProposalText(language);
@@ -27,12 +28,7 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
   const queryKey = childTasksKey(sessionId);
   const capabilities = useChildCapabilities(sessionId);
   const proposals = useChildProposals(sessionId);
-  const tasks = useInfiniteQuery({
-    queryKey, initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => listChildTasks(sessionId, pageParam, signal),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-    refetchInterval: 4000, retry: false,
-  });
+  const tasks = useChildTasks(sessionId);
   const [continuation, setContinuation] = useState<({ child: string; prompt: string } & TaskOptionsDraft) | null>(null);
   const identities = useRef(new Map<string, string>());
   const mutation = useMutation({
@@ -59,7 +55,7 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
   const errorMessage = failure instanceof ChildSessionFailure && [404, 501].includes(failure.status) ? t.unsupported : childFailureText(failure, language);
   const allTasks = tasks.data?.pages.flatMap((page) => page.tasks) ?? [];
   const uniqueTasks = [...new Map(allTasks.map((task) => [task.assignment_id, task])).values()].sort((a, b) => b.created_at - a.created_at);
-  const pendingProposals = (proposals.data?.proposals ?? []).filter((proposal) => !proposal.dismissed && proposal.params.parent_session_id === sessionId);
+  const pendingProposals = (proposals.data?.proposals ?? []).filter((proposal) => !proposal.dismissed && proposal.params.parent_session_id === sessionId && !inlineProposalIds?.has(proposal.id));
   const pending = mutation.isPending;
   // 404/501 resolve as confirmed legacy support; failed capability reads must block new work.
   const capabilitiesReady = capabilities.isSuccess;

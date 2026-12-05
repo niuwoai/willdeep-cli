@@ -5,8 +5,8 @@
 //! Having to leave the TUI for a second terminal to fix that is exactly how
 //! a stale Runtime goes unnoticed for two days.
 //!
-//! `upgrade` drains active work and can legitimately take minutes, so it is
-//! never awaited on the UI thread — it runs as a task and reports through
+//! `restart` and `upgrade` drain active work and can take minutes, so they
+//! run off the UI thread and report progress through
 //! the same notice channel everything else uses.
 
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
 use super::UiMessage;
+use crate::daemon::DEFAULT_HANDOFF_TIMEOUT_SECONDS;
 use crate::i18n::Language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,10 +22,11 @@ pub(super) enum DaemonCommand {
     Status,
     Start,
     Stop,
+    Restart,
     Upgrade,
 }
 
-/// Parse `/daemon [status|start|stop|upgrade]`. `None` means the prompt was
+/// Parse `/daemon [status|start|stop|restart|upgrade]`. `None` means the prompt was
 /// not a `/daemon` command at all; `Some(Err(usage))` means it was, but the
 /// argument was not understood.
 pub(super) fn parse(prompt: &str) -> Option<Result<DaemonCommand, String>> {
@@ -37,17 +39,13 @@ pub(super) fn parse(prompt: &str) -> Option<Result<DaemonCommand, String>> {
         "" | "status" => Ok(DaemonCommand::Status),
         "start" => Ok(DaemonCommand::Start),
         "stop" => Ok(DaemonCommand::Stop),
+        "restart" => Ok(DaemonCommand::Restart),
         "upgrade" => Ok(DaemonCommand::Upgrade),
         other => Err(format!(
-            "usage: /daemon [status|start|stop|upgrade] (got `{other}`)"
+            "usage: /daemon [status|start|stop|restart|upgrade] (got `{other}`)"
         )),
     })
 }
-
-/// How long `/daemon upgrade` waits for a drain before reporting back. The
-/// CLI default is 300s; the same budget applies here, but the wait happens
-/// off the UI thread so the TUI stays responsive.
-const UPGRADE_TIMEOUT_SECONDS: u64 = 300;
 
 /// Run the command in the background, streaming progress and the final
 /// result into the transcript.
@@ -59,12 +57,12 @@ pub(super) fn dispatch(
 ) {
     tokio::spawn(async move {
         let progress_ui = ui.clone();
-        // 过程提示也进对话：升级前那句「这些等你处理的任务会被丢掉」只进状态行的话，
-        // 一闪就被下一条覆盖，等于没说。
+        // Keep lifecycle progress in the transcript so it is not lost when
+        // the next status update replaces the notice.
         let report = move |line: String| {
             let _ = progress_ui.send(UiMessage::RuntimeResult(format!("System: {line}")));
         };
-        let result = run(command, &home, &report).await;
+        let result = run(command, &home, language, &report).await;
         let message = match result {
             Ok(message) => format!("System: {message}"),
             Err(error) => format!(
@@ -91,7 +89,7 @@ pub(super) fn auto_upgrade(
         let message = match crate::daemon::runtime_unfinished_task_count(&home).await {
             Ok(0) => {
                 let report = |_line: String| {};
-                match crate::daemon::runtime_upgrade(&home, UPGRADE_TIMEOUT_SECONDS, &report).await {
+                match crate::daemon::runtime_upgrade(&home, DEFAULT_HANDOFF_TIMEOUT_SECONDS, language, &report).await {
                     Ok(_) => format!(
                         "System: {}",
                         language
@@ -116,9 +114,9 @@ pub(super) fn auto_upgrade(
                 "System: {}",
                 language
                     .text(
-                        "Runtime 里还有 {n} 个任务在进行或等你处理，未自动升级（升级会丢掉等人的任务）。处理完后 `/daemon upgrade`。",
-                        "{n} Runtime task(s) are still running or waiting on you, so no automatic upgrade (it would drop waiting tasks). Run `/daemon upgrade` once they finish.",
-                        "Runtime に進行中または確認待ちのタスクが {n} 件あるため自動アップグレードしません。完了後に `/daemon upgrade` を実行してください。",
+                        "Runtime 里还有 {n} 个任务在进行或等你处理，未自动升级。可在终端用 `willdeep daemon pending` 查看待处理项；处理完后运行 `/daemon upgrade`。",
+                        "{n} Runtime task(s) are still running or waiting on you, so no automatic upgrade. Check pending items with `willdeep daemon pending` in a terminal, then run `/daemon upgrade` once the tasks finish.",
+                        "Runtime に進行中または確認待ちのタスクが {n} 件あるため自動更新しません。端末で `willdeep daemon pending` を実行して確認し、完了後に `/daemon upgrade` を実行してください。",
                     )
                     .replace("{n}", &count.to_string())
             ),
@@ -138,14 +136,20 @@ pub(super) fn auto_upgrade(
 async fn run(
     command: DaemonCommand,
     home: &Path,
+    language: Language,
     report: crate::daemon::DaemonProgress<'_>,
 ) -> anyhow::Result<String> {
     match command {
         DaemonCommand::Status => crate::daemon::runtime_status_message(home).await,
         DaemonCommand::Start => crate::daemon::runtime_start(home, report).await,
         DaemonCommand::Stop => crate::daemon::runtime_stop(home).await,
+        DaemonCommand::Restart => {
+            crate::daemon::runtime_restart(home, DEFAULT_HANDOFF_TIMEOUT_SECONDS, language, report)
+                .await
+        }
         DaemonCommand::Upgrade => {
-            crate::daemon::runtime_upgrade(home, UPGRADE_TIMEOUT_SECONDS, report).await
+            crate::daemon::runtime_upgrade(home, DEFAULT_HANDOFF_TIMEOUT_SECONDS, language, report)
+                .await
         }
     }
 }
@@ -160,6 +164,8 @@ mod tests {
         assert_eq!(parse("/daemon status"), Some(Ok(DaemonCommand::Status)));
         assert_eq!(parse("/daemon start"), Some(Ok(DaemonCommand::Start)));
         assert_eq!(parse("/daemon stop"), Some(Ok(DaemonCommand::Stop)));
+        assert_eq!(parse(" /daemon RESTART "), Some(Ok(DaemonCommand::Restart)));
+        assert!(matches!(parse("/daemon restart --force"), Some(Err(_))));
         assert_eq!(
             parse("  /daemon UPGRADE "),
             Some(Ok(DaemonCommand::Upgrade))

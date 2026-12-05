@@ -20,7 +20,7 @@ pub(crate) const PARENT_ONLY_TOOLS: &[&str] = &{
 fn child_mutation(name: &str) -> bool {
     matches!(
         name,
-        "start_session" | "continue_session" | "retry_session_task"
+        "start_session" | "continue_session" | "retry_session_task" | "propose_session_maintenance"
     )
 }
 

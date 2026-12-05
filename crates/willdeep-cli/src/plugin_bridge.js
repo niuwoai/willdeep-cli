@@ -104,6 +104,13 @@
   window.willdeep.openConversation = function (sessionID, messageID) {
     return request('openConversation', { sessionID: sessionID || '', messageID: messageID || '' });
   };
+  // Web/Desktop only. The host checks the bundled page and supplies the scope.
+  window.willdeep.runtimeActivity = {
+    read: function () { return request('runtimeActivityRead', {}); },
+    openAttention: function (sessionID) {
+      return request('runtimeActivityOpenAttention', { sessionID: sessionID });
+    }
+  };
   // 插件能问模型，但拿不到任何一把 key：provider 与模型都由宿主校验，
   // 页面递上来的 baseURL 一律不认。需要 ai.chat / providers.read 权限。
   window.willdeep.ai = {

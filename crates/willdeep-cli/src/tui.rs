@@ -94,6 +94,7 @@ mod routing_settings;
 mod runtime_queue;
 mod runtime_ui;
 mod session_commands;
+mod session_maintenance;
 mod session_picker_ui;
 mod sidebar;
 mod splash;
@@ -204,6 +205,8 @@ pub enum UiMessage {
     /// The filtered pty that sends these only exists on unix.
     #[cfg(unix)]
     Gallery(crate::gallery::GalleryRequest),
+    #[cfg(unix)]
+    GalleryInputStopped(crate::gallery::InputForwardingFailure),
     /// 标题摘要跑完了（`Some` 才是有结果）。摘要是一次网络往返，不能在
     /// 事件循环里直接 await——那会让整个界面在轮次收尾时卡住。
     ///
@@ -485,6 +488,7 @@ struct App {
     context_window: u64,
     context_tokens: u64,
     activity_line: String,
+    worker_progress: Option<String>,
     background_tasks: Vec<BackgroundTaskSnapshot>,
     workspace_attention: Vec<AttentionItem>,
     runtime_attention: Vec<AttentionItem>,
@@ -2376,7 +2380,6 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         prompt_queue::render(f, app);
         attachment_panel::render(f, app);
         render_media_overlay(f, app);
-        child_session_proposals::render(f, app);
         human_gate_ui::render(f, app);
     })?;
     Ok(())

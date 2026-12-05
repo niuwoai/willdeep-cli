@@ -61,6 +61,16 @@ it("does not render a creation panel while loading or after ordinary chat has no
   expect(state.posts).toHaveLength(0);
 });
 
+it("keeps unanchored proposals available without duplicating the inline proposal", async () => {
+  const unanchored = { ...proposal({ title: "旧记录提议" }), id: "unanchored-proposal" };
+  mockApi([proposal(), unanchored]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ChildSessions sessionId={parent} language="zh-CN" onOpenSession={vi.fn()}
+    inlineProposalIds={new Set([proposal().id])} /></QueryClientProvider>);
+  expect(await screen.findByRole("heading", { name: "旧记录提议" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: proposal().params.title })).toBeNull();
+});
+
 it("renders a complete filled proposal without input fields or automatically starting work", async () => {
   const { state } = mockApi([proposal({ context: "fork", through_turn_id: "completed-turn", workspace_mode: "worktree", worktree_base: "snapshot", model: "worker-model", subscription: "inbox", depends_on: ["prerequisite-a", "prerequisite-b"] })]);
   state.tasks = [
@@ -72,7 +82,8 @@ it("renders a complete filled proposal without input fields or automatically sta
   expect(within(card).getByText(/检查恢复入口和状态变化/).textContent).toBe(proposal().params.prompt);
   expect(within(card).queryByRole("textbox")).toBeNull();
   expect(within(card).queryByRole("combobox")).toBeNull();
-  expect(within(card).getByText(/独立工作树 · 可写 · 继承已完成历史/)).toBeTruthy();
+  expect(within(card).getByText("独立工作树 · 可写")).toBeTruthy();
+  expect(within(card).getByText("上下文 · 继承已完成历史").closest("details")?.hasAttribute("open")).toBe(true);
   fireEvent.click(within(card).getByText("执行选项"));
   for (const text of ["worker-model", "仅保留在任务列表", "冻结当前未提交修改", "检查权限", "检查依赖"]) expect(within(card).getByText(text)).toBeTruthy();
   expect(within(card).getByRole("button", { name: "新开会话" })).toBeTruthy();

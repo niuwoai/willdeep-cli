@@ -189,11 +189,13 @@ fn tool_only_assistant_messages_project_their_calls_with_results() {
                 name: "run_command".into(),
                 detail: Some("cargo test -p x --manifest-path …".into()),
                 completed: true,
+                child_proposal_id: None,
             },
             ToolTrace {
                 name: "read_file".into(),
                 detail: None,
                 completed: false,
+                child_proposal_id: None,
             },
         ]
     );
@@ -204,6 +206,51 @@ fn tool_only_assistant_messages_project_their_calls_with_results() {
         "{json}"
     );
     assert!(!json.contains("arguments"), "{json}");
+}
+
+#[test]
+fn child_proposals_are_projected_by_tool_call_within_each_message_group() {
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let call = crate::types::ToolCall {
+        id: "reused".into(),
+        name: "start_session".into(),
+        arguments: "{}".into(),
+    };
+    let ordinary_call = crate::types::ToolCall {
+        name: "read_file".into(),
+        ..call.clone()
+    };
+    let receipt = |id| {
+        serde_json::json!({"status": "awaiting_user_start", "proposal_id": id, "private": "never-project-me"}).to_string()
+    };
+    let output = |call: &crate::types::ToolCall, payload| Message::tool(call, receipt(payload));
+    let messages = [
+        Message::assistant("", vec![call.clone()]),
+        output(&call, first),
+        Message::user("next turn"),
+        Message::assistant("", vec![call.clone()]),
+        output(&call, second),
+        Message::assistant("", vec![ordinary_call.clone()]),
+        output(&ordinary_call, second),
+        Message::assistant("", vec![call.clone()]),
+        Message::tool(
+            &call,
+            r#"{"status":"awaiting_user_start","proposal_id":"not-a-uuid"}"#,
+        ),
+    ];
+    let items = project(&messages, None);
+    let ids = items
+        .iter()
+        .flat_map(|item| &item.tools)
+        .map(|tool| tool.child_proposal_id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![Some(first), Some(second), None, None]);
+    assert!(
+        !serde_json::to_string(&items)
+            .unwrap()
+            .contains("never-project-me")
+    );
 }
 
 #[test]

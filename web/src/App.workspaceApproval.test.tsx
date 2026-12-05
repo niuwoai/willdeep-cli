@@ -4,6 +4,8 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ConversationItem } from "./ConversationCard";
+import type { ChildProposal } from "./childSessionsApi";
+import { childProposalsKey } from "./childProposalQueries";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { messages } from "./i18n";
@@ -46,9 +48,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[] } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
+  let proposals = options.proposals ?? [];
   let queueFailures = options.queueFailures ?? 0;
   let forkFailures = options.forkFailures ?? 0;
   let fork: typeof restored | undefined;
@@ -90,6 +93,11 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
         return new Response(null, { status: 204 });
       }
       posts.push({ url, body });
+      const dismissal = /^\/api\/sessions\/([^/]+)\/children\/proposals\/([^/]+)\/dismiss$/.exec(url);
+      if (dismissal) {
+        proposals = proposals.filter((proposal) => proposal.id !== dismissal[2]);
+        return Response.json({ proposal_id: dismissal[2], status: "dismissed" });
+      }
       if (url === "/api/workspaces") {
         workspaces = [...workspaces, other];
         return Response.json(other);
@@ -115,7 +123,9 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
     if (url === "/api/workspaces") return Response.json(workspaces);
     if (url === "/api/sessions") return Response.json([...sessions, ...(fork ? [fork] : [])]);
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
-    if (url === "/api/sessions/restored") return Response.json({ ...restored, messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
+    if (/^\/api\/sessions\/[^/]+\/children\/proposals$/.test(url)) return Response.json({ proposals, can_delegate: options.canDelegate });
+    if (/^\/api\/sessions\/[^/]+\/children\/tasks/.test(url)) return Response.json({ tasks: [], next_cursor: null });
+    if (url === "/api/sessions/restored") return Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
     if (url.startsWith("/api/composer?")) return Response.json({ commands: [], skills: [], references: options.references ?? [] });
@@ -128,11 +138,94 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
   const view = render(<QueryClientProvider client={client}><ChakraProvider value={defaultSystem}><App /></ChakraProvider></QueryClientProvider>);
-  return { ...view, posts, deletes, requests, replaceSessions: (next: typeof sessions) => { sessions = next; } };
+  return { ...view, client, posts, deletes, requests, replaceSessions: (next: typeof sessions) => { sessions = next; } };
 }
 
 function state() { return JSON.parse(screen.getByTestId("approval-state").textContent ?? "{}") as { override: WorkspaceAccess | null; workspaceAccess: WorkspaceAccess; sessionId: string | null }; }
 async function ready(path = "/first") { await waitFor(() => expect(document.querySelector(".project-head.current .project-toggle")?.getAttribute("title")).toBe(path)); }
+
+const inlineProposal: ChildProposal = {
+  id: "inline-fixture-proposal", created_at: 10, dismissed: false,
+  params: { parent_session_id: restored.id, title: "核对审批说明", prompt: "只读检查相关记录。", context: "fresh",
+    workspace_mode: "shared_read_only", worktree_base: "head", notify: "on_task_terminal" },
+};
+const anchoredTool = { name: "start_session", completed: true, child_proposal_id: inlineProposal.id };
+const focusedWorkspace = { ...other, active: true, approval_mode_configured: true };
+
+it.each([false, true])("anchors a restored proposal in chat and continues only into the draft (Desktop: %s)", async (desktopEnabled) => {
+  desktop.enabled = desktopEnabled;
+  localStorage.setItem("willdeep.web.last-session./other", restored.id);
+  const { container, posts } = mount({ workspaces: [focusedWorkspace], sessions: [restored], proposals: [inlineProposal], history: [
+    { role: "assistant", content: "等待你的选择。", attachment_count: 0, tools: [anchoredTool, { name: "read_file", completed: true }] },
+    { role: "assistant", content: "后续补充说明。", attachment_count: 0, tools: [anchoredTool] },
+  ] });
+  const title = await screen.findByRole("heading", { name: inlineProposal.params.title }, { timeout: 5000 });
+  expect(title.closest(".child-proposal-inline")).not.toBeNull();
+  expect(title.compareDocumentPosition(screen.getByText("等待你的选择。")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByRole("heading", { name: inlineProposal.params.title })).toHaveLength(1);
+  const toolGroup = title.closest(".run-card")!;
+  const expand = within(toolGroup as HTMLElement).getByRole("button", { name: t.expand });
+  fireEvent.click(expand);
+  expect(screen.getByRole("heading", { name: inlineProposal.params.title })).toBe(title);
+  const composer = container.querySelector<HTMLTextAreaElement>(".composer-shell textarea")!;
+  fireEvent.change(composer, { target: { value: "原有草稿" } });
+  fireEvent.click(within(title.closest<HTMLElement>(".child-proposal")!).getByRole("button", { name: "在这里继续" }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: inlineProposal.params.title })).toBeNull());
+  expect(composer.value).toContain("原有草稿\n\n");
+  expect(composer.value).toContain(inlineProposal.params.prompt);
+  expect(posts.map((post) => post.url)).toEqual([`/api/sessions/${restored.id}/children/proposals/${inlineProposal.id}/dismiss`]);
+});
+
+it.each([true, false, undefined])("uses runtime delegation permission for a nested proposal with its root absent (%s)", async (canDelegate) => {
+  localStorage.setItem("willdeep.web.last-session./other", restored.id);
+  const { client, requests } = mount({
+    workspaces: [focusedWorkspace],
+    sessions: [{ ...restored, parent_session_id: "root-outside-session-list" }],
+    proposals: [inlineProposal],
+    canDelegate,
+    history: [{ role: "assistant", content: "会话记录", attachment_count: 0, tools: [anchoredTool] }],
+  });
+  await screen.findByText("会话记录");
+  await waitFor(() => expect(client.getQueryState(childProposalsKey(restored.id))?.status).toBe("success"));
+  expect(requests).toContain(`/api/sessions/${restored.id}/children/proposals`);
+  if (canDelegate) {
+    const title = await screen.findByRole("heading", { name: inlineProposal.params.title });
+    expect(title.closest(".child-proposal-inline")).not.toBeNull();
+  } else {
+    expect(screen.queryByRole("heading", { name: inlineProposal.params.title })).toBeNull();
+  }
+  expect(requests).not.toContain("/api/sessions/root-outside-session-list");
+});
+
+it("anchors a live proposal when only the tool completion event arrives", async () => {
+  localStorage.setItem("willdeep.web.last-session./other", restored.id);
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const history: ConversationItem[] = [];
+  const { container } = mount({ workspaces: [focusedWorkspace], sessions: [restored], proposals: [inlineProposal], history,
+    chatResponse: () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } })),
+  });
+  await waitFor(() => expect(state().sessionId).toBe(restored.id));
+  fireEvent.change(container.querySelector(".composer-shell textarea")!, { target: { value: "提议子会话" } });
+  fireEvent.click(screen.getByRole("button", { name: t.send }));
+  await waitFor(() => expect(stream).toBeDefined());
+  const event = (value: object) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`));
+  event({ type: "submitted", session_id: restored.id, turn_id: "turn" });
+  event({ type: "tool_completed", name: "start_session", id: "tool-1", child_proposal_id: inlineProposal.id, session_id: restored.id });
+  event({ type: "assistant_text_delta", text: "请先选择如何处理。" });
+  const title = await screen.findByRole("heading", { name: inlineProposal.params.title }, { timeout: 5000 });
+  expect(title.closest(".run-card")).not.toBeNull();
+  expect(title.compareDocumentPosition(await screen.findByText("请先选择如何处理。")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  history.push({ role: "assistant", content: "历史已重放。", attachment_count: 0, tools: [anchoredTool] });
+  await act(async () => {
+    event({ type: "completed", text: "请先选择如何处理。", session_id: restored.id, turn_id: "turn" });
+    stream.close();
+  });
+  const replay = await screen.findByText("历史已重放。");
+  const replayedTitle = screen.getByRole("heading", { name: inlineProposal.params.title });
+  expect(replayedTitle.closest(".child-proposal-inline")).not.toBeNull();
+  expect(replayedTitle.compareDocumentPosition(replay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it("opens the newest date when the previous date disappears while project view is active", async () => {
   const now = new Date();
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);

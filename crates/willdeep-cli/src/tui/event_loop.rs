@@ -1172,7 +1172,7 @@ pub(super) async fn event_loop(
                 });
                 runtime_ui::apply_runtime_events(&mut app,events,session,store)?;
                 if refresh_proposals
-                    && let Err(error) = child_session_proposals::open(&mut app, runtime, session.id).await
+                    && let Err(error) = child_session_proposals::refresh(&mut app, runtime, session.id, false).await
                 {
                     app.notice = Some(format!("{}: {error}", language.text(
                         "无法读取子会话提议", "Could not load child conversation proposals", "子セッションの提案を取得できません",
@@ -1200,7 +1200,6 @@ pub(super) async fn event_loop(
             // 晚一圈处理会让按键看起来像丢了。
             event=next_terminal_event(&mut events, &mut deferred_events)=>if let Some(event)=event { match event {
                 Event::Paste(value)=>{
-                    if app.child_proposals.is_open() { continue; }
                     if paste::route(&mut app, value) == paste::PasteAction::RefreshSessionPicker {
                         refresh_session_picker(&mut app,runtime,session).await;
                     }
@@ -1209,7 +1208,6 @@ pub(super) async fn event_loop(
                     app.prompt_history = None;
                     interrupt_esc_deadline = None;
                     if human_gate_ui::handle_mouse(&mut app, mouse) { continue; }
-                    if app.child_proposals.is_open() { continue; }
                     if app.permission_picker.is_some() { continue; }
                     if app.attachment_panel.is_some() { continue; }
                     if app.prompt_queue.is_some() {
@@ -2284,6 +2282,15 @@ pub(super) async fn event_loop(
             Some(message)=runtime.rx.recv()=>match message {
                 #[cfg(unix)]
                 UiMessage::Gallery(request)=>handle_gallery(&mut app, request, &mut io::stdout()),
+                #[cfg(unix)]
+                UiMessage::GalleryInputStopped(failure)=>{
+                    let message = app.language.text(
+                        "终端输入转发已停止。请退出并重新打开这个终端会话；已交给 Runtime 的任务仍在后台。",
+                        "Terminal input forwarding stopped. Exit and reopen this terminal session; work already handed to the Runtime stays in the background.",
+                        "端末入力の転送が停止しました。この端末セッションを開き直してください。Runtime に渡した作業はバックグラウンドに残ります。",
+                    );
+                    app.append_transcript(format!("Error: {message} [{}: {}]", failure.stage, failure.error));
+                },
                 UiMessage::Agent(AgentEvent::ProviderProgress(event))=>match event {
                     willdeep_core::provider::ProviderEvent::RetryStarted{attempt}=>{app.note_turn_phase(turn_status::TurnPhase::Retrying{attempt,delay:None});app.record_progress(format!("{} · {attempt}",language.text("正在重试","Retrying","再試行中")));},
                     willdeep_core::provider::ProviderEvent::TextDelta(text)=>app.stream_transient(StreamKind::Reply,&text),
@@ -2323,12 +2330,12 @@ pub(super) async fn event_loop(
                 UiMessage::Agent(AgentEvent::CompressionCompleted{estimated_tokens,dropped_messages})=>{app.context_tokens=estimated_tokens;let compressed=language.text("上下文已压缩","Context compressed","コンテキストを圧縮しました");app.record_progress(if dropped_messages>0{language.pick(format!("{compressed} · 本轮请求丢弃 {dropped_messages} 条最旧消息（存档不受影响）"),format!("{compressed} · dropped {dropped_messages} oldest message(s) from this request (the archive is untouched)"),format!("{compressed} · 今回のリクエストから最も古い {dropped_messages} 件を破棄（アーカイブは無変更）"))}else{compressed.to_owned()});app.note_compression_completed();},
                 UiMessage::Agent(AgentEvent::BackgroundShellStarted{id})=>app.record_progress(format!("{} {id}",language.text("后台命令已启动","Background command started","バックグラウンドコマンド開始"))),
                 UiMessage::Agent(AgentEvent::BackgroundShellCompleted{id,status,..})=>app.record_progress(format!("{} {id} · {status:?}",language.text("后台命令已结束","Background command finished","バックグラウンドコマンド完了"))),
-                UiMessage::Agent(AgentEvent::SubagentQueued{id,profile,..})=>app.record_progress(format!("{} {} · {profile}",language.text("子 Agent 已排队","Subagent queued","サブエージェント待機中"),id.to_string().get(..8).unwrap_or("agent"))),
-                UiMessage::Agent(AgentEvent::SubagentStarted{id,profile,background,..})=>app.record_progress(format!("{} {} · {profile} · {}",language.text("子 Agent 已启动","Subagent started","サブエージェント開始"),id.to_string().get(..8).unwrap_or("agent"),if background{language.text("后台","background","バックグラウンド")}else{language.text("前台","foreground","フォアグラウンド")})),
-                UiMessage::Agent(AgentEvent::SubagentCompleted{id,status,..})=>app.record_progress(format!("{} {} · {status:?}",language.text("子 Agent 已结束","Subagent finished","サブエージェント完了"),id.to_string().get(..8).unwrap_or("agent"))),
-                UiMessage::Agent(AgentEvent::SubagentTurnStarted{id,turn})=>app.record_progress(format!("{} {} · {} {turn}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),language.text("轮次","turn","ターン"))),
-                UiMessage::Agent(AgentEvent::SubagentToolRequested{id,name})=>app.record_progress(format!("{} {} · {} {name}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),language.text("正在使用","using","使用中"))),
-                UiMessage::Agent(AgentEvent::SubagentToolCompleted{id,name,is_error})=>app.record_progress(format!("{} {} · {} {name}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),if is_error{language.text("失败","failed","失敗")}else{language.text("已完成","finished","完了")})),
+                UiMessage::Agent(AgentEvent::SubagentQueued{id,profile,..})=>app.record_worker_progress(format!("{} {} · {profile}",language.text("子 Agent 已排队","Subagent queued","サブエージェント待機中"),id.to_string().get(..8).unwrap_or("agent"))),
+                UiMessage::Agent(AgentEvent::SubagentStarted{id,profile,background,..})=>app.record_worker_progress(format!("{} {} · {profile} · {}",language.text("子 Agent 已启动","Subagent started","サブエージェント開始"),id.to_string().get(..8).unwrap_or("agent"),if background{language.text("后台","background","バックグラウンド")}else{language.text("前台","foreground","フォアグラウンド")})),
+                UiMessage::Agent(AgentEvent::SubagentCompleted{id,status,..})=>app.record_worker_progress(format!("{} {} · {status:?}",language.text("子 Agent 已结束","Subagent finished","サブエージェント完了"),id.to_string().get(..8).unwrap_or("agent"))),
+                UiMessage::Agent(AgentEvent::SubagentTurnStarted{id,turn})=>app.record_worker_progress(format!("{} {} · {} {turn}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),language.text("轮次","turn","ターン"))),
+                UiMessage::Agent(AgentEvent::SubagentToolRequested{id,name})=>app.record_worker_progress(format!("{} {} · {} {name}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),language.text("正在使用","using","使用中"))),
+                UiMessage::Agent(AgentEvent::SubagentToolCompleted{id,name,is_error})=>app.record_worker_progress(format!("{} {} · {} {name}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),if is_error{language.text("失败","failed","失敗")}else{language.text("已完成","finished","完了")})),
                 UiMessage::Agent(AgentEvent::SubagentUsage{..})=>{},
                 UiMessage::Agent(AgentEvent::SubagentRetryStarted{id,attempt})=>app.record_progress(format!("{} {} · {} {attempt}",language.text("子 Agent","Subagent","サブエージェント"),&id.to_string()[..8],language.text("正在重试","Retrying","再試行中"))),
                 UiMessage::Agent(AgentEvent::SubagentRetryWait{id,attempt,delay})=>app.record_progress(format!("{} {} · {} {attempt} · {}s",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),language.text("等待重试","Waiting to retry","再試行を待機中"),delay.as_secs_f64())),

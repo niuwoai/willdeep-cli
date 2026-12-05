@@ -54,6 +54,20 @@ impl ToolRegistry {
 struct LockedStore<'a> {
     path: &'a Path,
     lock: File,
+    acquired: bool,
+}
+
+impl Drop for LockedStore<'_> {
+    fn drop(&mut self) {
+        // A concurrently forked child can retain the same open-file description
+        // until exec. Release ownership at the end of our critical section, not
+        // when the last copy of the descriptor happens to close.
+        if self.acquired
+            && let Err(error) = self.lock.unlock()
+        {
+            eprintln!("failed to release persistent approval store lock: {error}");
+        }
+    }
 }
 
 impl<'a> LockedStore<'a> {
@@ -73,12 +87,19 @@ impl<'a> LockedStore<'a> {
             .map_err(|error| store_io(path, "open lock for", error))?;
         // Never unlink this file: every participant must lock the same inode,
         // even while the JSON store is replaced or a process exits unexpectedly.
-        Ok(Self { path, lock })
+        Ok(Self {
+            path,
+            lock,
+            acquired: false,
+        })
     }
 
-    fn try_acquire(&self) -> io::Result<bool> {
+    fn try_acquire(&mut self) -> io::Result<bool> {
         match self.lock.try_lock() {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.acquired = true;
+                Ok(true)
+            }
             Err(TryLockError::WouldBlock) => Ok(false),
             Err(TryLockError::Error(error)) => Err(store_io(self.path, "lock", error)),
         }
@@ -96,7 +117,7 @@ impl<'a> LockedStore<'a> {
     }
 
     fn acquire(path: &'a Path) -> io::Result<Self> {
-        let store = Self::open(path)?;
+        let mut store = Self::open(path)?;
         let deadline = Instant::now() + LOCK_WAIT_TIMEOUT;
         loop {
             if store.try_acquire()? {
@@ -114,7 +135,7 @@ impl<'a> LockedStore<'a> {
     }
 
     async fn acquire_async(path: &'a Path, wait: Duration) -> io::Result<Self> {
-        let store = Self::open(path)?;
+        let mut store = Self::open(path)?;
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             if store.try_acquire()? {

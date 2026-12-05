@@ -331,6 +331,9 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
                     super::child_sessions::dispatch(state, &request, preflight.as_ref())
                 })
         }
+        operation if operation.starts_with("session.maintenance.") => {
+            super::session_maintenance::dispatch(state, &request)
+        }
         "session.peers" => peer_sessions::list(state, &request),
         "session.peer.send" => peer_sessions::send(state, &request),
         "session.peer.inbox" | "session.peer.read" => peer_sessions::inbox(state, &request),
@@ -434,7 +437,7 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
             Err(error) => Err(error),
         },
         "turn.queue.list" => turn_queue::list(state, &request),
-        "turn.queue.update" => turn_queue::update(state, &request).await,
+        "turn.queue.update" => turn_queue::update(state, &request),
         "turn.submit" => turn_submit(state, &request).await,
         "turn.stop" => turn_stop(state, &request).await,
         "tool.list" => match params::<willdeep_runtime_protocol::ListToolsParams>(&request) {
@@ -892,6 +895,9 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "session.fork",
     "session.rewind",
     "session.archive",
+    willdeep_runtime_protocol::session_maintenance::PROPOSE,
+    willdeep_runtime_protocol::session_maintenance::CONFIRM,
+    willdeep_runtime_protocol::session_maintenance::DISMISS,
     "session.delete",
     "turn.submit",
     "turn.steer",
@@ -925,6 +931,7 @@ fn is_work_producing_operation(operation: &str) -> bool {
             | "session.create_registered"
             | "session.child.start"
             | "session.child.proposal.start"
+            | willdeep_runtime_protocol::session_maintenance::CONFIRM
             | "session.child.continue"
             | "session.child.retry"
             | "production.start"
@@ -1846,40 +1853,19 @@ async fn turn_submit(state: &ServerState, request: &ApiRequest) -> ApiResult {
                 defer_until_released: params.defer_until_released,
             },
         )
-        .map_err(|error| ApiFailure::invalid(format!("cannot submit Turn: {error}")))?;
-    if created {
-        let session = state
-            .sessions
-            .get(session_id)
-            .map_err(ApiFailure::internal)?
-            .ok_or_else(|| ApiFailure::not_found("Runtime Session not found"))?;
-        state
-            .events
-            .append(
-                "turn.queued",
-                format!(
-                    "session_id={} agent_id={} turn_id={}",
-                    session_id, session.root_agent_id, turn.id
-                ),
-            )
-            .map_err(ApiFailure::internal)?;
-        state
-            .tasks
-            .schedule_session(session_id)
-            .map_err(ApiFailure::internal)?;
-    }
-    if title_changed {
-        state
-            .events
-            .append("session.renamed", format!("session_id={session_id}"))
-            .map_err(ApiFailure::internal)?;
-    }
-    let turn = state
-        .sessions
-        .get_turn(turn.id)
-        .map_err(ApiFailure::internal)?
-        .ok_or_else(|| ApiFailure::not_found("Runtime Turn not found"))?;
-    json(public_turn(turn))
+        .map_err(|error| {
+            if error.is::<session_store::queue_steer::QueuedInputAlreadyDelivered>() {
+                ApiFailure::conflict(error.to_string())
+            } else {
+                ApiFailure::invalid(format!("cannot submit Turn: {error}"))
+            }
+        })?;
+    json(public_turn(session_store::publish_turn_submission(
+        state,
+        turn,
+        created,
+        title_changed,
+    )))
 }
 
 fn validate_turn_submission(
@@ -1888,6 +1874,11 @@ fn validate_turn_submission(
     if super::child_sessions::is_host_origin(params.origin_client.as_deref()) {
         return Err(ApiFailure::invalid(
             "child coordination origins are reserved for Runtime",
+        ));
+    }
+    if params.origin_client.as_deref() == Some(super::session_maintenance::COMPRESSION_ORIGIN) {
+        return Err(ApiFailure::invalid(
+            "maintenance origin is reserved for Runtime",
         ));
     }
     if params.prompt.len() > MAX_TURN_PROMPT_BYTES {
@@ -1951,10 +1942,13 @@ async fn turn_stop(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let params = params::<IdParams>(request)?;
     let cancellation = {
         let _guard = state.tasks.persistence.lock().await;
-        state
-            .sessions
-            .request_cancel(params.id)
-            .map_err(|_| ApiFailure::not_found("Runtime Turn not found"))?
+        state.sessions.request_cancel(params.id).map_err(|error| {
+            if error.is::<session_store::queue_steer::QueuedInputCommitting>() {
+                ApiFailure::conflict(error.to_string())
+            } else {
+                ApiFailure::not_found("Runtime Turn not found")
+            }
+        })?
     };
     if let Some(task_id) = cancellation.task_id {
         state

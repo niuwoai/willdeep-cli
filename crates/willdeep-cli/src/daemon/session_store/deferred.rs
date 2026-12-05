@@ -134,6 +134,7 @@ impl RuntimeSessionStore {
         willdeep_core::types::sanitize_tool_history(&mut lane.messages);
         lane.messages.push(willdeep_core::Message::host_instruction("The original task is suspended on unresolved human input. This execution lane handles ONLY the following independent user message. Do not continue the original task, infer an answer, approve its tool calls, or modify its pending targets. Tool permissions remain unchanged. If this request turns out to depend on the suspended work, explain the dependency and stop."));
         self.independent_core.save(&mut lane)?;
+        turn.queued_steer = None;
         turn.metadata.execution_session_id = Some(lane.id);
         turn.metadata.display_after_message = Some(display_after);
         turn.metadata.display_generation = Some(parent.compression_generation);

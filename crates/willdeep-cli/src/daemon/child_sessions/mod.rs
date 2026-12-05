@@ -1,4 +1,4 @@
-//! Durable coordination for complete, one-level, read-only child conversations.
+//! Durable coordination for complete conversations with bounded delegation depth.
 use super::*;
 use session_store::{RuntimeSession, RuntimeSessionStatus, RuntimeSessionStore, RuntimeTurnStatus};
 use uuid::Uuid;
@@ -6,6 +6,9 @@ use willdeep_runtime_protocol::child_session::*;
 
 mod control;
 mod dependencies;
+mod lineage;
+use lineage::ensure_child_workspace_mode;
+pub(crate) use lineage::{ChildLineage, persisted_lineage};
 mod proposals;
 pub(in crate::daemon) use proposals::confirmed_request_requires_child_confirmation;
 mod reconcile;
@@ -17,8 +20,8 @@ mod tests;
 mod worktree;
 pub(in crate::daemon) use store::ChildStore;
 pub(in crate::daemon) use store::Ledger;
-pub(in crate::daemon) use store::stable_id;
 use store::{Assignment, WakeBatch};
+pub(in crate::daemon) use store::{replace as replace_state_file, stable_id};
 pub(in crate::daemon) use worktree::ensure_for_claim;
 pub(crate) use worktree::prepare_child_workspace_for_user_open;
 
@@ -48,7 +51,7 @@ pub(in crate::daemon) fn dispatch(
                         start_assignment(state, ledger, request, preflight)
                     }
                 }
-                "session.child.proposal.list" => proposals::list(ledger, request),
+                "session.child.proposal.list" => proposals::list(&state.sessions, ledger, request),
                 "session.child.proposal.start" => {
                     proposals::start(state, ledger, request, preflight)
                 }
@@ -170,10 +173,7 @@ fn parent(
     turn: Option<Uuid>,
 ) -> Result<RuntimeSession> {
     let session = sessions.get(id)?.context("parent Session not found")?;
-    anyhow::ensure!(
-        session.parent_session_id.is_none() && !session.delegation_read_only,
-        "child sessions cannot delegate further tasks"
-    );
+    ledger.checked_parent(&session)?;
     anyhow::ensure!(
         session.status != RuntimeSessionStatus::Archived,
         "parent Session is archived"
@@ -380,6 +380,7 @@ fn prepare(
                 params.parent_session_id,
                 params.created_from_turn_id,
             )?;
+            ensure_child_workspace_mode(&source, params.workspace_mode)?;
             let child_id = Uuid::new_v4();
             let model = params
                 .model
@@ -821,6 +822,7 @@ pub(in crate::daemon) fn ensure_queue_capacity(
         .collect::<Vec<_>>();
     let mut global = 0;
     let mut family = 0;
+    let root = ledger.lineage(parent)?.root;
     for child in children {
         let queued = sessions
             .list_turns(child.id)?
@@ -830,7 +832,11 @@ pub(in crate::daemon) fn ensure_queue_capacity(
             })
             .count();
         global += queued;
-        if child.parent_session_id == Some(parent) {
+        if ledger
+            .lineage(child.parent_session_id.unwrap_or(child.id))?
+            .root
+            == root
+        {
             family += queued;
         }
     }
@@ -844,7 +850,7 @@ pub(in crate::daemon) fn ensure_queue_capacity(
             .any(|turn| turn.request_id == entry.turn_request_id);
         if !already_queued {
             global += 1;
-            if entry.task.parent_session_id == parent {
+            if ledger.lineage(entry.task.parent_session_id)?.root == root {
                 family += 1;
             }
         }

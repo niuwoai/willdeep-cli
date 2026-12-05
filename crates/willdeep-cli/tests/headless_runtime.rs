@@ -17,6 +17,8 @@ mod background_steering;
 mod background_supervisor;
 #[path = "headless_runtime/control_policy.rs"]
 mod control_policy;
+#[path = "headless_runtime/daemon_restart.rs"]
+mod daemon_restart;
 #[path = "headless_runtime/deferred_gates.rs"]
 mod deferred_gates;
 #[path = "headless_runtime/detached_background.rs"]
@@ -40,10 +42,16 @@ use process_cleanup::{ChildGuard, TestGuard};
 mod readonly_queries;
 #[path = "headless_runtime/retry_wait.rs"]
 mod retry_wait;
+#[path = "headless_runtime/runtime_activity_plugin.rs"]
+mod runtime_activity_plugin;
 #[path = "headless_runtime/runtime_parameters.rs"]
 mod runtime_parameters;
 #[path = "headless_runtime/runtime_titling.rs"]
 mod runtime_titling;
+#[path = "headless_runtime/turn_queue.rs"]
+mod turn_queue;
+#[path = "headless_runtime/worker_background.rs"]
+mod worker_background;
 
 const MOCK_REPLY: &str = "headless runtime reply";
 static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1606,6 +1614,15 @@ fn public_retry_restores_child_after_daemon_and_parent_harness_restart() {
 
 #[test]
 fn daemon_upgrade_drains_active_work_and_hands_off_without_loss() {
+    assert_daemon_handoff_drains_active_work(&["daemon", "upgrade", "--force", "--timeout", "15"]);
+}
+
+#[test]
+fn daemon_restart_drains_active_work_at_the_same_version() {
+    assert_daemon_handoff_drains_active_work(&["daemon", "restart", "--timeout", "15"]);
+}
+
+fn assert_daemon_handoff_drains_active_work(command: &[&str]) {
     let _serial = process_test_guard();
     let root = temporary_root();
     let home = root.join("home");
@@ -1644,7 +1661,7 @@ fn daemon_upgrade_drains_active_work_and_hands_off_without_loss() {
     let old_pid = status_value(&before, "pid");
     let mut upgrade = ChildGuard(Some(
         willdeep(&home)
-            .args(["daemon", "upgrade", "--force", "--timeout", "15"])
+            .args(command)
             .spawn()
             .expect("start Runtime handoff"),
     ));
@@ -2716,6 +2733,7 @@ enum MockMode {
     #[cfg_attr(not(unix), allow(dead_code))]
     CheckpointThenWait,
     DelegateThenSuccess,
+    DefaultBackgroundWorker,
     WaitRootThenRetryChild,
     RetryRoot,
     StreamingUntilReleased,
@@ -2798,6 +2816,9 @@ async fn mock_provider_response(
     if matches!(state.mode, MockMode::ForegroundRecovery) {
         return foreground_recovery::response(state, body, request_index).await;
     }
+    if matches!(state.mode, MockMode::DefaultBackgroundWorker) {
+        return worker_background::response(state, &body, request_index).await;
+    }
     if matches!(state.mode, MockMode::CheckpointThenWait) && request_index == 2 {
         while !state.release_stream.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2873,6 +2894,7 @@ async fn mock_provider_response(
         | MockMode::WaitRootsForRecoveredChild
         | MockMode::CheckpointThenWait
         | MockMode::DelegateThenSuccess
+        | MockMode::DefaultBackgroundWorker
         | MockMode::WaitRootThenRetryChild
         | MockMode::RetryRoot
         | MockMode::StreamingUntilReleased

@@ -146,10 +146,7 @@ impl PluginWebState {
                             "video studio plugin installation failed: {error}"
                         ))
                     })?;
-                if let Err(error) = crate::builtin_plugins::ensure_token_stats_installed(&self.home)
-                {
-                    eprintln!("warning: token_stats_install_failed error={error:#}");
-                }
+                crate::builtin_plugins::ensure_web_packages_installed(&self.home);
                 let host = PluginHost::discover_live(&self.home).map_err(|error| {
                     PluginWebError::Internal(format!("plugin host unavailable: {error}"))
                 })?;
