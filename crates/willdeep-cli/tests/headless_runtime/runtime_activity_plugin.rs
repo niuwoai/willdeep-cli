@@ -77,6 +77,16 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
                 .post(format!("{plugin}/runtime-activity"))
                 .json(&scope)
         };
+        let agent_runs = |workspace: &std::path::Path, session: uuid::Uuid, agent: uuid::Uuid| {
+            client
+                .post(format!("{plugin}/runtime-activity/agent-runs"))
+                .json(&json!({"workspace":workspace,"session":session,"agent_id":agent}))
+        };
+        let workflows = |workspace: &std::path::Path, session: uuid::Uuid| {
+            client
+                .post(format!("{plugin}/runtime-activity/workflows"))
+                .json(&json!({"workspace":workspace,"session":session}))
+        };
         let catalog: Value = client
             .get(format!("{base}/api/plugins?locale=zh-CN&review=true"))
             .send()
@@ -98,6 +108,22 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
         assert_eq!(package["mcp_servers"], json!([]));
         assert_eq!(
             activity().send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            agent_runs(&workspace, session.id, uuid::Uuid::new_v4())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            workflows(&workspace, session.id)
+                .send()
+                .await
+                .unwrap()
+                .status(),
             StatusCode::FORBIDDEN
         );
 
@@ -189,6 +215,90 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
         );
         assert!(!summary.to_string().contains("keep the root active?"));
 
+        let agent_id = summary["session"]["agents"]["items"]
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|agent| agent["id"].as_str())
+            .expect("runtime activity exposes an Agent in the current session")
+            .parse::<uuid::Uuid>()
+            .unwrap();
+        assert!(
+            summary["session"]["agents"]["items"][0]
+                .get("profile")
+                .is_some()
+        );
+        assert!(
+            summary["session"]["tasks"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|task| task.get("exit_code").is_some() && task.get("profile").is_some())
+        );
+        let runs: Value = agent_runs(&workspace, session.id, agent_id)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(runs["runs"].is_array());
+        assert!(
+            runs["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|run| { run.get("report").is_none() && run.get("request_id").is_none() })
+        );
+        assert!(!runs.to_string().contains("keep the root active?"));
+        let workflow_runs: Value = workflows(&workspace, session.id)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(workflow_runs["runs"]["total"], json!(0));
+        assert!(
+            workflow_runs["runs"]["items"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        for (path, body) in [
+            (
+                format!("{plugin}/runtime-activity/agent-runs"),
+                json!({"workspace":other,"session":session.id,"agent_id":agent_id}),
+            ),
+            (
+                format!("{plugin}/runtime-activity/agent-runs"),
+                json!({"workspace":workspace,"session":session.id,"agent_id":uuid::Uuid::new_v4()}),
+            ),
+            (
+                format!("{plugin}/runtime-activity/agent-runs"),
+                json!({"workspace":workspace,"session":uuid::Uuid::new_v4(),"agent_id":agent_id}),
+            ),
+            (
+                format!("{plugin}/runtime-activity/workflows"),
+                json!({"workspace":other,"session":session.id}),
+            ),
+            (
+                format!("{plugin}/runtime-activity/workflows"),
+                json!({"workspace":workspace,"session":uuid::Uuid::new_v4()}),
+            ),
+            (
+                format!("{base}/api/plugins/willdeep-token-stats/runtime-activity/agent-runs"),
+                json!({"workspace":workspace,"session":session.id,"agent_id":agent_id}),
+            ),
+        ] {
+            let result = client.post(path).json(&body).send().await.unwrap();
+            assert_eq!(result.status(), StatusCode::FORBIDDEN, "{body}");
+        }
+
         for (path, expected) in [
             (format!("{plugin}/runtime-activity"), StatusCode::FORBIDDEN),
             (
@@ -229,6 +339,22 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
             activity().send().await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
+        assert_eq!(
+            agent_runs(&workspace, session.id, agent_id)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            workflows(&workspace, session.id)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
         toggle(true)
             .send()
             .await
@@ -236,6 +362,22 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
             .error_for_status()
             .unwrap();
         assert_eq!(activity().send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            agent_runs(&workspace, session.id, agent_id)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            workflows(&workspace, session.id)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
 
         let current_session = session.id.to_string();
         let host_activity: Value = client

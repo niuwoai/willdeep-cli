@@ -32,6 +32,8 @@ import {
   pluginSkills,
   readPluginResource,
   readPluginRuntimeActivity,
+  readPluginRuntimeActivityAgentRuns,
+  readPluginRuntimeActivityWorkflows,
   readPluginStorage,
   RUNTIME_ACTIVITY_PERMISSION,
   RUNTIME_ACTIVITY_PLUGIN_ID,
@@ -99,6 +101,9 @@ type BridgeMessage = {
   streamID?: string;
   sessionID?: string;
   messageID?: string;
+  // Read-only Runtime activity history. The page never supplies a workspace.
+  agentID?: string;
+  afterSequence?: number | null;
 };
 
 /**
@@ -362,8 +367,12 @@ export function PluginPage({
             session: snapshot.session,
             attention: {
               total,
-              items: items.map(({ session_id, title, statuses }) => ({
-                session_id, title, statuses, current: session_id === sessionId,
+              items: items.map((item) => ({
+                session_id: item.session_id,
+                title: item.title,
+                statuses: item.statuses,
+                ...(item.reasons ? { reasons: item.reasons } : {}),
+                current: item.session_id === sessionId,
               })),
             },
           };
@@ -379,6 +388,25 @@ export function PluginPage({
           if (!target || frameRef.current !== frame) throw new Error("runtimeActivityDenied");
           onOpenAttentionSession(id, target.active_turn_id);
           return { ok: true };
+        }
+        case "runtimeActivityAgentRuns": {
+          if (!isActivityPage || !workspace || !sessionId) {
+            throw new Error("runtimeActivityDenied");
+          }
+          const agentID = data.agentID?.trim() ?? "";
+          if (!agentID) throw new Error("runtimeActivityScopeDenied");
+          return readPluginRuntimeActivityAgentRuns(
+            workspace,
+            sessionId,
+            agentID,
+            typeof data.afterSequence === "number" ? data.afterSequence : null
+          );
+        }
+        case "runtimeActivityWorkflows": {
+          if (!isActivityPage || !workspace || !sessionId) {
+            throw new Error("runtimeActivityDenied");
+          }
+          return readPluginRuntimeActivityWorkflows(workspace, sessionId);
         }
         case "aiProviders":
           return pluginProviders(plugin.id);
@@ -519,6 +547,8 @@ export function PluginPage({
         }
         case "runtimeActivityRead":
         case "runtimeActivityOpenAttention":
+        case "runtimeActivityAgentRuns":
+        case "runtimeActivityWorkflows":
         case "aiProviders":
         case "aiComplete":
         case "aiCancel":

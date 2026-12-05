@@ -37,9 +37,34 @@ function send(source: Window, type: string, requestID: string, payload: Record<s
 }
 
 const freshAttention = () => new Response(JSON.stringify({
-  attention: { total: 1, items: [{ session_id: "pending-session", active_turn_id: "host-turn", title: "Approval", statuses: ["waiting_approval"] }] },
+  attention: { total: 1, items: [{
+    session_id: "pending-session", active_turn_id: "host-turn", title: "Approval", statuses: ["waiting_approval"],
+    reasons: [{ status: "waiting_approval", failure_domain: null, exit_code: null }],
+  }] },
   session: null,
 }));
+const agentRuns = () => new Response(JSON.stringify({
+  runs: [{ id: "run-1", label: "inspect", status: "completed", reason: "spawn", usage: { total_tokens: 12, model_calls: 1 } }],
+  next_after_sequence: null,
+}));
+const workflowRuns = () => new Response(JSON.stringify({
+  runs: { total: 1, items: [{ id: "workflow-1", definition_id: "nightly", status: "running" }] },
+}));
+
+function routedFetch() {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/runtime-activity/agent-runs")) return agentRuns();
+    if (url.endsWith("/runtime-activity/workflows")) return workflowRuns();
+    return freshAttention();
+  });
+}
+
+function replyFor(reply: { mock: { calls: unknown[][] } }, requestID: string) {
+  return reply.mock.calls
+    .map((call) => call[0] as { requestID?: string })
+    .find((message) => message.requestID === requestID);
+}
 
 afterEach(() => {
   cleanup();
@@ -63,7 +88,11 @@ it("reads the host scope, omits the turn ID, and opens only a freshly authorized
   expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api/plugins/${RUNTIME_ACTIVITY_PLUGIN_ID}/runtime-activity`,
     expect.objectContaining({ body: JSON.stringify({ workspace: "/host/current", session: "current-session" }) }));
   expect(reply).toHaveBeenCalledWith(expect.objectContaining({ requestID: "read", result: {
-    attention: { total: 1, items: [{ session_id: "pending-session", title: "Approval", statuses: ["waiting_approval"], current: false }] },
+    attention: { total: 1, items: [{
+      session_id: "pending-session", title: "Approval", statuses: ["waiting_approval"],
+      reasons: [{ status: "waiting_approval", failure_domain: null, exit_code: null }],
+      current: false,
+    }] },
     session: null,
   } }), "*");
 
@@ -76,6 +105,47 @@ it("reads the host scope, omits the turn ID, and opens only a freshly authorized
   await send(frame, "runtimeActivityRead", "restore");
   await send(frame, "runtimeActivityOpenAttention", "open", { sessionID: "pending-session", activeTurnId: "forged-turn" });
   expect(open).toHaveBeenCalledExactlyOnceWith("pending-session", "host-turn");
+});
+
+it("reads agent run and workflow history with the host scope and surfaces denials", async () => {
+  const fetch = routedFetch();
+  vi.stubGlobal("fetch", fetch);
+  const view = render(page());
+  const frame = view.container.querySelector("iframe")!.contentWindow!;
+  const reply = vi.spyOn(frame, "postMessage").mockImplementation(noop);
+  const base = `/api/plugins/${RUNTIME_ACTIVITY_PLUGIN_ID}/runtime-activity`;
+
+  await send(window, "runtimeActivityAgentRuns", "foreign-runs", { agentID: "agent-1" });
+  expect(fetch).not.toHaveBeenCalled();
+
+  await send(frame, "runtimeActivityAgentRuns", "runs", {
+    agentID: "agent-1", workspace: "/foreign", sessionID: "foreign-session", afterSequence: 9,
+  });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`${base}/agent-runs`, expect.objectContaining({
+    body: JSON.stringify({ workspace: "/host/current", session: "current-session", agent_id: "agent-1", after_sequence: 9 }),
+  }));
+  expect(replyFor(reply, "runs")).toMatchObject({
+    result: { runs: [expect.objectContaining({ id: "run-1" })], next_after_sequence: null },
+  });
+
+  await send(frame, "runtimeActivityAgentRuns", "missing-agent");
+  expect(replyFor(reply, "missing-agent")).toMatchObject({ error: "runtimeActivityScopeDenied" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  await send(frame, "runtimeActivityWorkflows", "workflows", { workspace: "/foreign", sessionID: "foreign-session" });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenLastCalledWith(`${base}/workflows`, expect.objectContaining({
+    body: JSON.stringify({ workspace: "/host/current", session: "current-session" }),
+  }));
+  expect(replyFor(reply, "workflows")).toMatchObject({ result: { runs: { total: 1 } } });
+
+  fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: "runtimeActivityDenied" }), { status: 403 }));
+  await send(frame, "runtimeActivityAgentRuns", "denied", { agentID: "agent-1" });
+  expect(replyFor(reply, "denied")).toMatchObject({ error: "runtimeActivityDenied" });
+
+  fetch.mockResolvedValueOnce(new Response("{}", { status: 503 }));
+  await send(frame, "runtimeActivityWorkflows", "offline");
+  expect(replyFor(reply, "offline")).toMatchObject({ error: "runtimeActivityUnavailable" });
 });
 
 it("drops in-flight results on workspace changes and rejects the stale frame", async () => {
