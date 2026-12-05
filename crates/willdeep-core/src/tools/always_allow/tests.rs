@@ -91,6 +91,36 @@ fn persist_in_runtime(
         .map(PersistenceReceipt::warn_if_unconfirmed)
 }
 
+#[cfg(unix)]
+#[test]
+fn inherited_descriptor_does_not_extend_the_approval_store_lock() {
+    let fixture = Fixture::new();
+    let owner = LockedStore::acquire(&fixture.store).unwrap();
+    // A duplicated descriptor shares the lock, just as an unrelated child
+    // can inherit the open file description between fork and exec.
+    let inherited = owner.lock.try_clone().unwrap();
+    drop(owner);
+    let mut replacement = LockedStore::open(&fixture.store).unwrap();
+    assert!(
+        replacement.try_acquire().unwrap(),
+        "previous owner released the lock"
+    );
+    drop(inherited);
+    let mut contender = LockedStore::open(&fixture.store).unwrap();
+    assert!(
+        !contender.try_acquire().unwrap(),
+        "replacement still owns the lock"
+    );
+    drop(contender);
+    let mut next = LockedStore::open(&fixture.store).unwrap();
+    assert!(
+        !next.try_acquire().unwrap(),
+        "dropping a non-owner does not unlock the store"
+    );
+    drop(replacement);
+    assert!(next.try_acquire().unwrap());
+}
+
 #[test]
 fn concurrent_registries_merge_their_explicit_additions() {
     let fixture = Fixture::new();
