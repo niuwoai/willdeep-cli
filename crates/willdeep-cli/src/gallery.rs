@@ -222,7 +222,11 @@ impl GalleryFilter {
 
     /// Releases what has been held too long: a bare marker prefix becomes a key again, and an
     /// unterminated frame is abandoned. The forwarder calls this when its poll times out.
-    pub(crate) fn flush_expired(&mut self, now: std::time::Instant) -> Vec<u8> {
+    pub(crate) fn flush_expired(
+        &mut self,
+        now: std::time::Instant,
+        terminal_silent: bool,
+    ) -> Vec<u8> {
         let Some(since) = self.held_since else {
             return Vec::new();
         };
@@ -239,7 +243,9 @@ impl GalleryFilter {
             return Vec::new();
         }
         if self.pending.starts_with(OSC) {
-            if age >= INCOMPLETE_FRAME_TTL {
+            // The terminal writes one frame in one go; a quiet poll means this sequence
+            // was truncated. Drop it before it can swallow the typing that follows.
+            if terminal_silent || age >= INCOMPLETE_FRAME_TTL {
                 self.pending.clear();
                 self.pastes.clear();
                 self.held_since = None;
@@ -573,7 +579,7 @@ fn forward(
                 }
             }
         }
-        let plain = filter.flush_expired(std::time::Instant::now());
+        let plain = filter.flush_expired(std::time::Instant::now(), ready == 0);
         if !plain.is_empty()
             && let Err(error) = output.write_all(&plain)
         {
@@ -1127,7 +1133,7 @@ mod tests {
 
         assert!(filter.push(b"\x1b[<35;49;20").0.is_empty());
         let expired = std::time::Instant::now() + PARTIAL_MARKER_TTL;
-        assert!(filter.flush_expired(expired).is_empty());
+        assert!(filter.flush_expired(expired, false).is_empty());
         assert_eq!(filter.push(b"continue\r").0, b"continue\r");
     }
 
@@ -1164,7 +1170,7 @@ mod tests {
         assert!(filter.push(b"\x1b[<35;49;").0.is_empty());
         assert!(
             filter
-                .flush_expired(std::time::Instant::now() + PARTIAL_MARKER_TTL)
+                .flush_expired(std::time::Instant::now() + PARTIAL_MARKER_TTL, false)
                 .is_empty()
         );
         assert_eq!(filter.push(b"20Mtext").0, b"\x1b[<35;49;20Mtext");
@@ -1244,8 +1250,11 @@ mod tests {
         let (plain, _) = filter.push(b"\x1b");
         assert!(plain.is_empty(), "an Esc might still begin a frame");
         let now = std::time::Instant::now();
-        assert!(filter.flush_expired(now).is_empty());
-        assert_eq!(filter.flush_expired(now + PARTIAL_MARKER_TTL), b"\x1b");
+        assert!(filter.flush_expired(now, false).is_empty());
+        assert_eq!(
+            filter.flush_expired(now + PARTIAL_MARKER_TTL, false),
+            b"\x1b"
+        );
     }
 
     #[test]
@@ -1265,10 +1274,49 @@ mod tests {
         assert!(plain.is_empty());
         assert!(requests.is_empty());
         let now = std::time::Instant::now();
-        assert!(filter.flush_expired(now + PARTIAL_MARKER_TTL).is_empty());
-        assert!(filter.flush_expired(now + INCOMPLETE_FRAME_TTL).is_empty());
+        assert!(
+            filter
+                .flush_expired(now + PARTIAL_MARKER_TTL, false)
+                .is_empty()
+        );
+        assert!(
+            filter
+                .flush_expired(now + INCOMPLETE_FRAME_TTL, false)
+                .is_empty()
+        );
         let (plain, _) = filter.push(b"ok");
         assert_eq!(plain, b"ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unfinished_frame_does_not_hold_later_typing_for_seconds() {
+        let mut filter = GalleryFilter::new();
+        let (plain, requests) = filter.push(b"\x1b]7771;v=1;drop;nonce1;0;2;AAAA");
+        assert!(plain.is_empty());
+        assert!(requests.is_empty());
+        assert!(filter.push("打字".as_bytes()).0.is_empty());
+        // A quiet poll means the terminal stopped writing: the frame was truncated,
+        // so drop it now instead of swallowing typing for the whole fallback window.
+        assert!(
+            filter
+                .flush_expired(std::time::Instant::now(), true)
+                .is_empty()
+        );
+        assert_eq!(filter.push(b"ok").0, b"ok");
+
+        // Bytes still arriving keep a large frame eligible to complete; the slow
+        // fallback stays for the case where the terminal never goes quiet.
+        let mut slow = GalleryFilter::new();
+        slow.push(b"\x1b]7771;v=1;drop;nonce1;0;2;AAAA");
+        assert!(
+            slow.flush_expired(std::time::Instant::now() + PARTIAL_MARKER_TTL, false)
+                .is_empty()
+        );
+        assert!(slow.push(b"ok").0.is_empty(), "a live frame keeps the tail");
+        let expired = std::time::Instant::now() + INCOMPLETE_FRAME_TTL;
+        assert!(slow.flush_expired(expired, false).is_empty());
+        assert_eq!(slow.push(b"ok").0, b"ok");
     }
 
     #[test]
