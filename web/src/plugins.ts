@@ -250,11 +250,19 @@ export function pluginFetch(pluginId: string, payload: unknown) {
 export const RUNTIME_ACTIVITY_PLUGIN_ID = "willdeep-runtime-activity";
 export const RUNTIME_ACTIVITY_PERMISSION = "runtime.activity.read";
 
+type RuntimeAttentionReason = {
+  status: string;
+  failure_domain: string | null;
+  exit_code: number | null;
+};
+
 type RuntimeAttentionRow = {
   session_id: string;
   active_turn_id: string | null;
   title: string | null;
   statuses: string[];
+  /** Optional for older hosts; carries failure domain and exit code when present. */
+  reasons?: RuntimeAttentionReason[];
 };
 
 type RuntimeActivitySnapshot = {
@@ -269,11 +277,53 @@ export async function readPluginRuntimeActivity(workspace: string, sessionId: st
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
-    if (error instanceof PluginRequestError && [400, 401, 403].includes(error.status)) {
-      throw new Error("runtimeActivityDenied", { cause: error });
-    }
-    throw new Error("runtimeActivityUnavailable", { cause: error });
+    throw runtimeActivityError(error);
   }
+}
+
+/**
+ * Agent run history and workflow history are separate read-only routes. The
+ * page cannot choose a workspace or session: the host inserts the ones it
+ * already validated, and Rust re-checks the agent/session ownership.
+ */
+export async function readPluginRuntimeActivityAgentRuns(
+  workspace: string,
+  sessionId: string,
+  agentId: string,
+  afterSequence?: number | null
+) {
+  try {
+    return await request<{ runs: unknown[]; next_after_sequence: number | null }>(
+      `/api/plugins/${RUNTIME_ACTIVITY_PLUGIN_ID}/runtime-activity/agent-runs`,
+      {
+        ...jsonBody({ workspace, session: sessionId, agent_id: agentId, after_sequence: afterSequence ?? null }),
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+  } catch (error) {
+    throw runtimeActivityError(error);
+  }
+}
+
+export async function readPluginRuntimeActivityWorkflows(workspace: string, sessionId: string) {
+  try {
+    return await request<{ runs: { total: number; items: unknown[] } }>(
+      `/api/plugins/${RUNTIME_ACTIVITY_PLUGIN_ID}/runtime-activity/workflows`,
+      {
+        ...jsonBody({ workspace, session: sessionId }),
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+  } catch (error) {
+    throw runtimeActivityError(error);
+  }
+}
+
+function runtimeActivityError(error: unknown) {
+  if (error instanceof PluginRequestError && [400, 401, 403].includes(error.status)) {
+    return new Error("runtimeActivityDenied", { cause: error });
+  }
+  return new Error("runtimeActivityUnavailable", { cause: error });
 }
 
 export function pluginHostAction(pluginId: string, action: string, payload: unknown) {

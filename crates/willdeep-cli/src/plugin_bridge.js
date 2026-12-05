@@ -105,10 +105,21 @@
     return request('openConversation', { sessionID: sessionID || '', messageID: messageID || '' });
   };
   // Web/Desktop only. The host checks the bundled page and supplies the scope.
+  // `agentRuns` and `workflows` are read-only history; they never accept a
+  // workspace or session from the page.
   window.willdeep.runtimeActivity = {
     read: function () { return request('runtimeActivityRead', {}); },
     openAttention: function (sessionID) {
       return request('runtimeActivityOpenAttention', { sessionID: sessionID });
+    },
+    agentRuns: function (agentID, afterSequence) {
+      return request('runtimeActivityAgentRuns', {
+        agentID: agentID || '',
+        afterSequence: typeof afterSequence === 'number' ? afterSequence : null
+      });
+    },
+    workflows: function () {
+      return request('runtimeActivityWorkflows', {});
     }
   };
   // 插件能问模型，但拿不到任何一把 key：provider 与模型都由宿主校验，

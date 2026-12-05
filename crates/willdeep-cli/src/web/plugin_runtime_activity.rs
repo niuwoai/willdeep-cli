@@ -1,7 +1,7 @@
 //! The bundled page's read-only view. The iframe supplies neither a scope nor a
 //! runtime object ID. The browser host supplies its current workspace and session.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use willdeep_core::plugin::{HostError, PluginHost, PluginPermission, PluginSource};
 use willdeep_core::{Session, SessionStore};
-use willdeep_runtime_protocol::{ArtifactKind, ToolStatus};
+use willdeep_runtime_protocol::agent_team::{
+    AgentRun, AgentRunReason, AgentTeamSummary, AgentUsageSummary,
+};
+use willdeep_runtime_protocol::workflow::{WorkflowNodeStatus, WorkflowRun, WorkflowRunStatus};
+use willdeep_runtime_protocol::{AgentRetryWait, AgentStatus, ArtifactKind, ToolStatus};
 
 use super::attention::{self, AttentionStatus};
 use super::{
@@ -21,7 +25,7 @@ use super::{
     select_registered_workspace, web_kernel_event, web_runtime_agent, web_runtime_task,
 };
 use crate::builtin_plugins::runtime_activity_package::{PACKAGE, has_bundled_page};
-use crate::daemon::tui_bridge::RuntimeSnapshot;
+use crate::daemon::tui_bridge::{RuntimeSnapshot, remote_agent_runs, remote_agent_team};
 use crate::plugin_web::PluginWebState;
 
 const ROW_LIMIT: usize = 30;
@@ -30,6 +34,14 @@ const LABEL_LIMIT: usize = 160;
 pub(super) fn routes(state: Arc<WebState>, plugins: Arc<PluginWebState>) -> Router {
     Router::new()
         .route("/api/plugins/{plugin}/runtime-activity", post(read))
+        .route(
+            "/api/plugins/{plugin}/runtime-activity/agent-runs",
+            post(read_agent_runs),
+        )
+        .route(
+            "/api/plugins/{plugin}/runtime-activity/workflows",
+            post(read_workflows),
+        )
         .with_state(state)
         .layer(Extension(plugins))
 }
@@ -39,6 +51,23 @@ pub(super) fn routes(state: Arc<WebState>, plugins: Arc<PluginWebState>) -> Rout
 struct Scope {
     workspace: String,
     session: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentRunsScope {
+    workspace: String,
+    session: Uuid,
+    agent_id: Uuid,
+    #[serde(default)]
+    after_sequence: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowScope {
+    workspace: String,
+    session: Uuid,
 }
 
 #[derive(Serialize)]
@@ -69,7 +98,16 @@ struct AttentionRow {
     session_id: Uuid,
     active_turn_id: Option<Uuid>,
     title: Option<String>,
+    /// Kept for older pages; `reasons` carries the same statuses with detail.
     statuses: Vec<AttentionStatus>,
+    reasons: Vec<AttentionReasonRow>,
+}
+
+#[derive(Serialize)]
+struct AttentionReasonRow {
+    status: AttentionStatus,
+    failure_domain: Option<&'static str>,
+    exit_code: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -79,6 +117,8 @@ struct SessionActivity {
     tools: Rows<ToolRow>,
     artifacts: Rows<ArtifactRow>,
     events: Rows<EventRow>,
+    teams: Rows<TeamRow>,
+    team_statistics_unavailable: bool,
 }
 
 #[derive(Serialize)]
@@ -86,16 +126,27 @@ struct TaskRow {
     id: Uuid,
     status: &'static str,
     elapsed_seconds: u64,
+    profile: Option<String>,
+    exit_code: Option<i32>,
     failure_domain: Option<&'static str>,
 }
 
 #[derive(Serialize)]
 struct AgentRow {
     id: Uuid,
+    parent_id: Option<Uuid>,
     name: Option<String>,
     status: &'static str,
-    elapsed_seconds: u64,
+    profile: Option<String>,
+    model: Option<String>,
+    current_turn: u64,
+    current_tool: Option<String>,
+    retry_wait: Option<AgentRetryWait>,
+    background: bool,
+    dedicated_worktree: bool,
+    worktree_branch: Option<String>,
     total_tokens: Option<u64>,
+    elapsed_seconds: u64,
     workers: usize,
 }
 
@@ -117,10 +168,123 @@ struct ArtifactRow {
 
 #[derive(Serialize)]
 struct EventRow {
-    title: Option<String>,
+    id: Uuid,
+    source: String,
     kind: String,
-    delivery_state: String,
+    priority: String,
+    title: Option<String>,
+    requires_user_action: bool,
+    merge_count: u32,
     created_at: String,
+    delivery_state: String,
+}
+
+#[derive(Serialize)]
+struct TeamRow {
+    parent_session_id: Uuid,
+    family_session_id: Option<Uuid>,
+    policy: Option<TeamPolicyRow>,
+    running: usize,
+    queued: usize,
+    completed_runs: usize,
+    workers: Rows<TeamWorkerRow>,
+    usage: UsageRow,
+    parent_usage: UsageRow,
+    child_usage: UsageRow,
+    auxiliary_usage: UsageRow,
+    compression_usage: UsageRow,
+    family_usage: UsageRow,
+    ledger_incomplete: bool,
+}
+
+#[derive(Serialize)]
+struct TeamPolicyRow {
+    max_concurrent: usize,
+    max_queued: usize,
+    token_budget: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct TeamWorkerRow {
+    agent_id: Uuid,
+    run_count: usize,
+    queue_position: Option<usize>,
+    latest_run: AgentRunRow,
+    cumulative_usage: UsageRow,
+}
+
+#[derive(Serialize)]
+struct AgentRunRow {
+    id: Uuid,
+    sequence: u64,
+    reason: AgentRunReason,
+    status: AgentStatus,
+    label: String,
+    model: Option<String>,
+    queued_at_ms: u64,
+    started_at_ms: Option<u64>,
+    finished_at_ms: Option<u64>,
+    current_turn: u64,
+    current_tool: Option<String>,
+    usage: UsageRow,
+    delivered: bool,
+}
+
+#[derive(Serialize, Default)]
+struct UsageRow {
+    uncertain_execution: bool,
+    model_calls: u64,
+    unknown_usage_calls: u64,
+    input_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    accounted_tokens: u64,
+}
+
+impl UsageRow {
+    fn from_summary(usage: &AgentUsageSummary) -> Self {
+        Self {
+            uncertain_execution: usage.uncertain_execution,
+            model_calls: usage.model_calls,
+            unknown_usage_calls: usage.unknown_usage_calls,
+            input_tokens: usage.input_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            output_tokens: usage.output_tokens,
+            total_tokens: usage.total_tokens,
+            accounted_tokens: usage.accounted_tokens,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct AgentRuns {
+    runs: Vec<AgentRunRow>,
+    next_after_sequence: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct WorkflowRuns {
+    runs: Rows<WorkflowRunRow>,
+}
+
+#[derive(Serialize)]
+struct WorkflowRunRow {
+    id: Uuid,
+    revision: u64,
+    definition_id: String,
+    status: WorkflowRunStatus,
+    created_at_ms: u64,
+    finished_at_ms: Option<u64>,
+    node_total: usize,
+    nodes_completed: usize,
+    nodes_failed: usize,
+    nodes_cancelled: usize,
+    nodes_running: usize,
+    nodes_pending: usize,
+    acknowledged: bool,
+    source_run_id: Option<Uuid>,
+    usage: UsageRow,
 }
 
 async fn read(
@@ -129,14 +293,8 @@ async fn read(
     Path(plugin): Path<String>,
     Json(scope): Json<Scope>,
 ) -> Result<Json<Activity>, WebError> {
-    if plugin != PACKAGE.id {
-        return Err(WebError::forbidden("runtimeActivityDenied"));
-    }
-    let host = plugins.host().await.map_err(|error| {
-        eprintln!("warning: runtime_activity_plugin_host_failed error={error}");
-        WebError::internal("runtimeActivityUnavailable")
-    })?;
-    authorize_request(host.clone()).await?;
+    ensure_plugin(&plugin)?;
+    let host = authorized_host(&plugins).await?;
 
     let allowed = registered_web_workspaces(&state).await?;
     let project = select_registered_workspace(allowed.clone(), Some(&scope.workspace))?.root;
@@ -144,17 +302,7 @@ async fn read(
         let Some(id) = scope.session else {
             return Ok(None);
         };
-        let home = state.home.clone();
-        let allowed = allowed
-            .into_iter()
-            .map(|workspace| workspace.root)
-            .collect();
-        let project = project.clone();
-        let workspace = tokio::task::spawn_blocking(move || {
-            session_workspace(&SessionStore::new(&home), &allowed, &project, id)
-        })
-        .await
-        .map_err(|_| WebError::internal("runtimeActivityUnavailable"))??;
+        let workspace = resolve_session_workspace(&state.home, allowed, &project, id).await?;
         let snapshot =
             crate::daemon::runtime_snapshot(&state.home, &workspace, Some(id), crate::Surface::Web)
                 .await
@@ -165,23 +313,32 @@ async fn read(
                 message: "runtimeActivityUnavailable".to_owned(),
             });
         }
+        let root_agents = session_root_agents(&snapshot, id);
+        let mut activity = project_session(snapshot, id);
         let home = state.home.clone();
         let events = tokio::task::spawn_blocking(move || read_runtime_events(&home, id))
             .await
             .map_err(|_| WebError::internal("runtimeActivityUnavailable"))??;
-        let mut activity = project_session(snapshot, id);
         activity.events = Rows::from_items(
             events
                 .iter()
                 .filter(|event| event.session_id == id && event.audience.user)
                 .map(web_kernel_event)
                 .map(|event| EventRow {
-                    title: event.title_excerpt.map(|title| safe_label(&title)),
+                    id: event.id,
+                    source: safe_label(&event.source),
                     kind: safe_label(&event.kind),
-                    delivery_state: event.delivery_state,
+                    priority: safe_label(&event.priority),
+                    title: event.title_excerpt.map(|title| safe_label(&title)),
+                    requires_user_action: event.requires_user_action,
+                    merge_count: event.merge_count,
                     created_at: safe_label(&event.created_at),
+                    delivery_state: safe_label(&event.delivery_state),
                 }),
         );
+        let (teams, unavailable) = project_teams(&state.home, root_agents).await;
+        activity.teams = Rows::from_items(teams.into_iter());
+        activity.team_statistics_unavailable = unavailable;
         Ok(Some(activity))
     };
     let (attention, session) =
@@ -189,21 +346,99 @@ async fn read(
     // Recheck before publishing, including a concurrent disable or package change.
     authorize_request(host).await?;
     Ok(Json(Activity {
-        attention: Rows::from_items(attention.into_iter().map(|entry| {
-            let statuses = entry
-                .reasons
-                .into_iter()
-                .map(|reason| reason.status)
-                .collect::<std::collections::BTreeSet<_>>();
-            AttentionRow {
-                session_id: entry.session_id,
-                active_turn_id: entry.active_turn_id,
-                title: entry.title,
-                statuses: statuses.into_iter().collect(),
-            }
-        })),
+        attention: project_attention(attention),
         session,
     }))
+}
+
+async fn read_agent_runs(
+    State(state): State<Arc<WebState>>,
+    Extension(plugins): Extension<Arc<PluginWebState>>,
+    Path(plugin): Path<String>,
+    Json(scope): Json<AgentRunsScope>,
+) -> Result<Json<AgentRuns>, WebError> {
+    ensure_plugin(&plugin)?;
+    let host = authorized_host(&plugins).await?;
+    let allowed = registered_web_workspaces(&state).await?;
+    let project = select_registered_workspace(allowed.clone(), Some(&scope.workspace))?.root;
+    let workspace =
+        resolve_session_workspace(&state.home, allowed, &project, scope.session).await?;
+    let snapshot = crate::daemon::runtime_snapshot(
+        &state.home,
+        &workspace,
+        Some(scope.session),
+        crate::Surface::Web,
+    )
+    .await
+    .map_err(WebError::from_anyhow)?;
+    if snapshot.runtime_diagnostic.is_some() {
+        return Err(WebError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "runtimeActivityUnavailable".to_owned(),
+        });
+    }
+    if !session_agent_ids(&snapshot, scope.session).contains(&scope.agent_id) {
+        return Err(WebError::forbidden("runtimeActivityScopeDenied"));
+    }
+    let page = remote_agent_runs(&state.home, scope.agent_id, scope.after_sequence)
+        .await
+        .map_err(|error| {
+            warn_failure("runtime_activity_agent_runs_failed", &error);
+            WebError {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                message: "runtimeActivityUnavailable".to_owned(),
+            }
+        })?;
+    authorize_request(host).await?;
+    Ok(Json(AgentRuns {
+        runs: page.runs.into_iter().map(project_agent_run).collect(),
+        next_after_sequence: page.next_after_sequence,
+    }))
+}
+
+async fn read_workflows(
+    State(state): State<Arc<WebState>>,
+    Extension(plugins): Extension<Arc<PluginWebState>>,
+    Path(plugin): Path<String>,
+    Json(scope): Json<WorkflowScope>,
+) -> Result<Json<WorkflowRuns>, WebError> {
+    ensure_plugin(&plugin)?;
+    let host = authorized_host(&plugins).await?;
+    let allowed = registered_web_workspaces(&state).await?;
+    let project = select_registered_workspace(allowed.clone(), Some(&scope.workspace))?.root;
+    let _ = resolve_session_workspace(&state.home, allowed, &project, scope.session).await?;
+    let home = state.home.clone();
+    let session = scope.session;
+    let runs = tokio::task::spawn_blocking(move || {
+        willdeep_core::workflow::WorkflowStore::new(&home, session).list_runs()
+    })
+    .await
+    .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
+    .map_err(|error| {
+        warn_failure("runtime_activity_workflow_history_failed", &error);
+        WebError::internal("runtimeActivityUnavailable")
+    })?;
+    authorize_request(host).await?;
+    Ok(Json(WorkflowRuns {
+        runs: Rows::from_items(runs.into_iter().map(project_workflow_run)),
+    }))
+}
+
+fn ensure_plugin(plugin: &str) -> Result<(), WebError> {
+    if plugin == PACKAGE.id {
+        Ok(())
+    } else {
+        Err(WebError::forbidden("runtimeActivityDenied"))
+    }
+}
+
+async fn authorized_host(plugins: &PluginWebState) -> Result<Arc<PluginHost>, WebError> {
+    let host = plugins.host().await.map_err(|error| {
+        eprintln!("warning: runtime_activity_plugin_host_failed error={error}");
+        WebError::internal("runtimeActivityUnavailable")
+    })?;
+    authorize_request(host.clone()).await?;
+    Ok(host)
 }
 
 async fn authorize_request(host: Arc<PluginHost>) -> Result<(), WebError> {
@@ -233,6 +468,25 @@ fn authorize(host: &PluginHost) -> Result<(), WebError> {
         return Err(denied());
     }
     Ok(())
+}
+
+async fn resolve_session_workspace(
+    home: &FsPath,
+    allowed: Vec<crate::daemon::RuntimeWorkspace>,
+    project: &FsPath,
+    id: Uuid,
+) -> Result<PathBuf, WebError> {
+    let home = home.to_path_buf();
+    let allowed = allowed
+        .into_iter()
+        .map(|workspace| workspace.root)
+        .collect::<HashSet<_>>();
+    let project = project.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        session_workspace(&SessionStore::new(&home), &allowed, &project, id)
+    })
+    .await
+    .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
 }
 
 fn session_workspace(
@@ -273,6 +527,184 @@ fn safe_label(value: &str) -> String {
         .collect()
 }
 
+fn warn_failure(context: &str, error: &impl std::fmt::Display) {
+    eprintln!(
+        "warning: {context} error={}",
+        willdeep_core::provider::safe_error_detail(&error.to_string())
+    );
+}
+
+fn project_attention(entries: Vec<attention::WebAttentionSession>) -> Rows<AttentionRow> {
+    Rows::from_items(entries.into_iter().map(|entry| {
+        let reasons = entry
+            .reasons
+            .into_iter()
+            .map(|reason| AttentionReasonRow {
+                status: reason.status,
+                failure_domain: reason.failure_domain,
+                exit_code: reason.exit_code,
+            })
+            .collect::<Vec<_>>();
+        let statuses = reasons
+            .iter()
+            .map(|reason| reason.status)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        AttentionRow {
+            session_id: entry.session_id,
+            active_turn_id: entry.active_turn_id,
+            title: entry.title,
+            statuses,
+            reasons,
+        }
+    }))
+}
+
+fn session_agent_ids(snapshot: &RuntimeSnapshot, session: Uuid) -> HashSet<Uuid> {
+    snapshot
+        .tasks
+        .iter()
+        .filter(|task| task.session_id == Some(session))
+        .filter_map(|task| task.agent_id)
+        .collect()
+}
+
+fn session_root_agents(snapshot: &RuntimeSnapshot, session: Uuid) -> Vec<Uuid> {
+    let owned = session_agent_ids(snapshot, session);
+    snapshot
+        .agents
+        .iter()
+        .filter(|agent| agent.parent_id.is_none() && owned.contains(&agent.id))
+        .map(|agent| agent.id)
+        .collect()
+}
+
+async fn project_teams(home: &FsPath, agents: Vec<Uuid>) -> (Vec<TeamRow>, bool) {
+    let mut teams = Vec::new();
+    let mut unavailable = false;
+    for agent in agents {
+        match remote_agent_team(home, agent).await {
+            Ok(team) => teams.push(project_team(team)),
+            Err(error) => {
+                warn_failure("runtime_activity_team_failed", &error);
+                unavailable = true;
+            }
+        }
+    }
+    (teams, unavailable)
+}
+
+fn project_team(team: AgentTeamSummary) -> TeamRow {
+    TeamRow {
+        parent_session_id: team.parent_session_id,
+        family_session_id: team.family_session_id,
+        policy: team.policy.map(|policy| TeamPolicyRow {
+            max_concurrent: policy.max_concurrent,
+            max_queued: policy.max_queued,
+            token_budget: policy.token_budget,
+        }),
+        running: team.running,
+        queued: team.queued,
+        completed_runs: team.completed_runs,
+        workers: Rows::from_items(team.workers.into_iter().map(|worker| TeamWorkerRow {
+            agent_id: worker.agent_id,
+            run_count: worker.run_count,
+            queue_position: worker.queue_position,
+            latest_run: project_agent_run(worker.latest_run),
+            cumulative_usage: UsageRow::from_summary(&worker.cumulative_usage),
+        })),
+        usage: UsageRow::from_summary(&team.usage),
+        parent_usage: UsageRow::from_summary(&team.parent_usage),
+        child_usage: UsageRow::from_summary(&team.child_usage),
+        auxiliary_usage: UsageRow::from_summary(&team.auxiliary_usage),
+        compression_usage: UsageRow::from_summary(&team.compression_usage),
+        family_usage: UsageRow::from_summary(&team.family_usage),
+        ledger_incomplete: team.ledger_incomplete,
+    }
+}
+
+fn project_agent_run(run: AgentRun) -> AgentRunRow {
+    AgentRunRow {
+        id: run.id,
+        sequence: run.sequence,
+        reason: run.reason,
+        status: run.status,
+        label: safe_label(&run.label),
+        model: run.model.map(|model| safe_label(&model)),
+        queued_at_ms: run.queued_at_ms,
+        started_at_ms: run.started_at_ms,
+        finished_at_ms: run.finished_at_ms,
+        current_turn: run.current_turn,
+        current_tool: run.current_tool.map(|tool| safe_label(&tool)),
+        usage: UsageRow::from_summary(&run.usage),
+        delivered: run.delivered,
+    }
+}
+
+fn project_workflow_run(run: WorkflowRun) -> WorkflowRunRow {
+    let mut usage = AgentUsageSummary::default();
+    let mut nodes_completed = 0;
+    let mut nodes_failed = 0;
+    let mut nodes_cancelled = 0;
+    let mut nodes_running = 0;
+    let mut nodes_pending = 0;
+    for node in &run.nodes {
+        add_usage(&mut usage, &node.usage);
+        match node.status {
+            WorkflowNodeStatus::Completed => nodes_completed += 1,
+            WorkflowNodeStatus::Failed | WorkflowNodeStatus::Interrupted => nodes_failed += 1,
+            WorkflowNodeStatus::Blocked | WorkflowNodeStatus::Cancelled => nodes_cancelled += 1,
+            WorkflowNodeStatus::Running
+            | WorkflowNodeStatus::Dispatched
+            | WorkflowNodeStatus::DispatchPending
+            | WorkflowNodeStatus::Stopping => nodes_running += 1,
+            WorkflowNodeStatus::Pending => nodes_pending += 1,
+        }
+    }
+    WorkflowRunRow {
+        id: run.id,
+        revision: run.revision,
+        definition_id: safe_label(&run.definition_id),
+        status: run.status,
+        created_at_ms: run.created_at_ms,
+        finished_at_ms: run.finished_at_ms,
+        node_total: run.nodes.len(),
+        nodes_completed,
+        nodes_failed,
+        nodes_cancelled,
+        nodes_running,
+        nodes_pending,
+        acknowledged: run.acknowledged,
+        source_run_id: run.source_run_id,
+        usage: UsageRow::from_summary(&usage),
+    }
+}
+
+fn add_usage(total: &mut AgentUsageSummary, usage: &AgentUsageSummary) {
+    total.uncertain_execution |= usage.uncertain_execution;
+    total.model_calls = total.model_calls.saturating_add(usage.model_calls);
+    total.unknown_usage_calls = total
+        .unknown_usage_calls
+        .saturating_add(usage.unknown_usage_calls);
+    total.input_tokens = add_optional(total.input_tokens, usage.input_tokens);
+    total.cache_read_tokens = add_optional(total.cache_read_tokens, usage.cache_read_tokens);
+    total.output_tokens = add_optional(total.output_tokens, usage.output_tokens);
+    total.total_tokens = add_optional(total.total_tokens, usage.total_tokens);
+    total.accounted_tokens = total
+        .accounted_tokens
+        .saturating_add(usage.accounted_tokens);
+}
+
+fn add_optional(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.saturating_add(right)),
+        (Some(left), None) => Some(left),
+        (None, Some(right)) => Some(right),
+        (None, None) => None,
+    }
+}
+
 fn project_session(snapshot: RuntimeSnapshot, session: Uuid) -> SessionActivity {
     let owned_tasks = snapshot
         .tasks
@@ -303,6 +735,8 @@ fn project_session(snapshot: RuntimeSnapshot, session: Uuid) -> SessionActivity 
                 id: task.id,
                 status: task.status,
                 elapsed_seconds: task.elapsed_seconds,
+                profile: task.profile.map(|profile| safe_label(&profile)),
+                exit_code: task.exit_code,
                 failure_domain: task.failure_domain,
             }
         })),
@@ -310,10 +744,19 @@ fn project_session(snapshot: RuntimeSnapshot, session: Uuid) -> SessionActivity 
             let agent = web_runtime_agent(agent);
             AgentRow {
                 id: agent.id,
+                parent_id: agent.parent_id,
                 name: agent.label.map(|name| safe_label(&name)),
                 status: agent.status,
-                elapsed_seconds: agent.elapsed_seconds,
+                profile: agent.profile.map(|profile| safe_label(&profile)),
+                model: agent.model.map(|model| safe_label(&model)),
+                current_turn: agent.current_turn,
+                current_tool: agent.current_tool.map(|tool| safe_label(&tool)),
+                retry_wait: agent.retry_wait,
+                background: agent.background,
+                dedicated_worktree: agent.dedicated_worktree,
+                worktree_branch: agent.worktree_branch.map(|branch| safe_label(&branch)),
                 total_tokens: agent.total_tokens,
+                elapsed_seconds: agent.elapsed_seconds,
                 workers: workers.get(&agent.id).copied().unwrap_or_default(),
             }
         })),
@@ -349,6 +792,11 @@ fn project_session(snapshot: RuntimeSnapshot, session: Uuid) -> SessionActivity 
             total: 0,
             items: Vec::new(),
         },
+        teams: Rows {
+            total: 0,
+            items: Vec::new(),
+        },
+        team_statistics_unavailable: false,
     }
 }
 
@@ -356,6 +804,8 @@ fn project_session(snapshot: RuntimeSnapshot, session: Uuid) -> SessionActivity 
 mod tests {
     use super::*;
     use crate::daemon::tui_bridge::RemoteTask;
+    use serde_json::{Value, json};
+    use willdeep_runtime_protocol::workflow::{WorkflowLimits, WorkflowSpecV1};
     use willdeep_runtime_protocol::{RuntimeArtifact, RuntimeTool, TaskStatus};
 
     #[tokio::test]
@@ -394,6 +844,32 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_newer_package_version_is_not_authorized() {
+        let home = std::env::temp_dir().join(format!(
+            "willdeep-runtime-activity-version-test-{}",
+            Uuid::new_v4()
+        ));
+        let shared = PluginHost::shared_root(&home).join(PACKAGE.id);
+        let current = shared.join(PACKAGE.version);
+        crate::builtin_plugins::write_package(&PACKAGE, &current).unwrap();
+        let newer = shared.join("999.0.0");
+        crate::builtin_plugins::write_package(&PACKAGE, &newer).unwrap();
+        let manifest = newer.join(".codex-plugin/plugin.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        value["version"] = json!("999.0.0");
+        std::fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+
+        let host = PluginHost::discover_live(&home).unwrap();
+        assert_eq!(host.package(PACKAGE.id).unwrap().version, "999.0.0");
+        host.approve(PACKAGE.id, 1).await.unwrap();
+        host.set_enabled(PACKAGE.id, true).await.unwrap().unwrap();
+        // A newer installed package is not the version this binary bundles.
+        assert_eq!(authorize(&host).unwrap_err().status, StatusCode::FORBIDDEN);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[test]
     fn session_must_belong_to_the_selected_registered_project() {
         let project = PathBuf::from("project");
@@ -422,6 +898,51 @@ mod tests {
             }))
             .is_err()
         );
+        assert!(
+            serde_json::from_value::<AgentRunsScope>(serde_json::json!({
+                "workspace": "project", "session": Uuid::new_v4(),
+                "agent_id": Uuid::new_v4(), "task_id": Uuid::new_v4(),
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<WorkflowScope>(serde_json::json!({
+                "workspace": "project", "session": Uuid::new_v4(), "agent_id": Uuid::new_v4(),
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn attention_projection_keeps_failure_detail_without_changing_statuses() {
+        let session = Uuid::new_v4();
+        let rows = project_attention(vec![attention::WebAttentionSession {
+            session_id: session,
+            title: Some("Approval".to_owned()),
+            active_turn_id: None,
+            reasons: vec![
+                attention::WebAttentionReason {
+                    status: AttentionStatus::Failed,
+                    failure_domain: Some("provider"),
+                    exit_code: Some(17),
+                },
+                attention::WebAttentionReason {
+                    status: AttentionStatus::WaitingApproval,
+                    failure_domain: None,
+                    exit_code: None,
+                },
+            ],
+        }]);
+        assert_eq!(rows.total, 1);
+        let row = &rows.items[0];
+        assert_eq!(
+            row.statuses,
+            vec![AttentionStatus::WaitingApproval, AttentionStatus::Failed,]
+        );
+        assert_eq!(row.reasons.len(), 2);
+        assert_eq!(row.reasons[0].failure_domain, Some("provider"));
+        assert_eq!(row.reasons[0].exit_code, Some(17));
+        assert_eq!(row.reasons[1].failure_domain, None);
     }
 
     #[test]
@@ -441,7 +962,7 @@ mod tests {
             created_at: 100,
             started_at: Some(100),
             completed_at: Some(105),
-            exit_code: None,
+            exit_code: Some(7),
             failure_domain: None,
         };
         let tool = |task_id, session_id, name: &str| RuntimeTool {
@@ -467,7 +988,32 @@ mod tests {
             RuntimeSnapshot {
                 queue: None,
                 attention: Vec::new(),
-                agents: Vec::new(),
+                agents: vec![crate::daemon::tui_bridge::RemoteAgent {
+                    id: agent,
+                    parent_id: None,
+                    label: Some("worker --api-key TEST_PRIVATE_VALUE".to_owned()),
+                    background: true,
+                    profile: Some("private-provider-profile".to_owned()),
+                    model: Some("private-model".to_owned()),
+                    status: willdeep_core::RuntimeStatus::Working,
+                    current_turn: 2,
+                    current_tool: Some("shell".to_owned()),
+                    retry_wait: Some(AgentRetryWait {
+                        attempt: 1,
+                        delay_ms: 500,
+                    }),
+                    total_tokens: Some(12),
+                    max_turns: None,
+                    token_budget: None,
+                    timeout_seconds: None,
+                    report: Some("PRIVATE_REPORT_VALUE".to_owned()),
+                    workspace: PathBuf::from("project"),
+                    worktree_branch: Some("feature/private".to_owned()),
+                    dedicated_worktree: true,
+                    started_at: Some(100),
+                    created_at: 100,
+                    completed_at: None,
+                }],
                 gates: Vec::new(),
                 runtime_version: None,
                 runtime_diagnostic: None,
@@ -494,6 +1040,22 @@ mod tests {
             session,
         );
         assert_eq!(output.tasks.total, 1);
+        assert_eq!(
+            output.tasks.items[0].profile.as_deref(),
+            Some("private-provider-profile")
+        );
+        assert_eq!(output.tasks.items[0].exit_code, Some(7));
+        assert_eq!(output.agents.total, 1);
+        let agent_row = &output.agents.items[0];
+        assert!(agent_row.background);
+        assert!(agent_row.dedicated_worktree);
+        assert_eq!(agent_row.current_turn, 2);
+        assert_eq!(agent_row.current_tool.as_deref(), Some("shell"));
+        assert_eq!(
+            agent_row.retry_wait.as_ref().map(|wait| wait.attempt),
+            Some(1)
+        );
+        assert_eq!(agent_row.workers, 0);
         assert_eq!(output.tools.total, ROW_LIMIT + 1);
         assert_eq!(output.tools.items.len(), ROW_LIMIT);
         assert_eq!(
@@ -502,17 +1064,113 @@ mod tests {
         );
         let json = serde_json::to_string(&output).unwrap();
         for private in [
-            "private-provider-profile",
-            "private/artifact",
+            "/private/artifact",
             "TEST_PRIVATE_VALUE",
-            "foreign",
-            "unowned",
+            "PRIVATE_REPORT_VALUE",
+            "foreign task name",
+            "foreign session name",
+            "unowned tool name",
         ] {
             assert!(!json.contains(private));
         }
+        assert!(json.contains("private-provider-profile"));
+        assert!(json.contains("private-model"));
         assert_eq!(
             safe_label(&"界".repeat(LABEL_LIMIT + 1)).chars().count(),
             LABEL_LIMIT
         );
+    }
+
+    fn private_agent_run() -> AgentRun {
+        AgentRun {
+            id: Uuid::new_v4(),
+            request_id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(),
+            parent_session_id: Uuid::new_v4(),
+            workflow_owner: None,
+            sequence: 3,
+            reason: AgentRunReason::Retry,
+            status: AgentStatus::Completed,
+            label: "inspect --api-key TEST_PRIVATE_VALUE".to_owned(),
+            model: Some("private-model".to_owned()),
+            queued_at_ms: 10,
+            started_at_ms: Some(20),
+            finished_at_ms: Some(30),
+            max_turns: None,
+            token_budget: None,
+            timeout_seconds: None,
+            current_turn: 2,
+            current_tool: Some("shell".to_owned()),
+            usage: AgentUsageSummary {
+                model_calls: 1,
+                total_tokens: Some(9),
+                ..AgentUsageSummary::default()
+            },
+            report: Some("PRIVATE_REPORT_VALUE".to_owned()),
+            delivered: true,
+        }
+    }
+
+    #[test]
+    fn agent_run_projection_omits_reports_and_redacts_labels() {
+        let run = project_agent_run(private_agent_run());
+        let json = serde_json::to_string(&run).unwrap();
+        assert!(!json.contains("PRIVATE_REPORT_VALUE"));
+        assert!(!json.contains("TEST_PRIVATE_VALUE"));
+        assert!(!json.contains("request_id"));
+        assert!(!json.contains("parent_session_id"));
+        assert_eq!(run.status, AgentStatus::Completed);
+        assert_eq!(run.reason, AgentRunReason::Retry);
+        assert_eq!(run.usage.total_tokens, Some(9));
+    }
+
+    #[test]
+    fn workflow_projection_keeps_only_summary_fields() {
+        let run = WorkflowRun {
+            id: Uuid::new_v4(),
+            revision: 4,
+            parent_session_id: Uuid::new_v4(),
+            definition_id: "definition".to_owned(),
+            spec: WorkflowSpecV1 {
+                version: 1,
+                id: "definition".to_owned(),
+                name: "Private workflow name".to_owned(),
+                input_schema: None,
+                phases: Vec::new(),
+                nodes: Vec::new(),
+                output: json!({"SPEC_OUTPUT": "SPEC_SECRET"}),
+            },
+            input: json!({"INPUT_SECRET": "INPUT_SECRET"}),
+            limits: WorkflowLimits::default(),
+            status: WorkflowRunStatus::Running,
+            nodes: Vec::new(),
+            output: Some(json!({"OUTPUT_SECRET": "OUTPUT_SECRET"})),
+            report: Some("REPORT_SECRET".to_owned()),
+            error: Some("ERROR_SECRET".to_owned()),
+            created_at_ms: 1,
+            finished_at_ms: None,
+            source_run_id: None,
+            acknowledged: false,
+        };
+        let row = project_workflow_run(run);
+        let value: Value = serde_json::to_value(&row).unwrap();
+        let json = value.to_string();
+        for private in [
+            "Private workflow name",
+            "SPEC_SECRET",
+            "INPUT_SECRET",
+            "OUTPUT_SECRET",
+            "REPORT_SECRET",
+            "ERROR_SECRET",
+        ] {
+            assert!(!json.contains(private));
+        }
+        for key in ["spec", "input", "output", "report", "error", "nodes"] {
+            assert!(value.get(key).is_none(), "workflow summary leaked {key}");
+        }
+        assert_eq!(value["status"], json!("running"));
+        assert_eq!(value["definition_id"], json!("definition"));
+        assert_eq!(value["node_total"], json!(0));
+        assert_eq!(value["revision"], json!(4));
     }
 }

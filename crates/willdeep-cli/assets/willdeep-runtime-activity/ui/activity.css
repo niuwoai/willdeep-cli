@@ -84,7 +84,20 @@ summary { padding: .65rem .25rem; font-weight: 600; cursor: pointer; }
 .trace-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .7rem; }
 .metadata { margin-block-start: .15rem; overflow-wrap: anywhere; }
 
+.team > .metadata, .team .worker-list { margin-block-start: .35rem; }
+.worker-list, .run-list {
+  margin-block-start: .4rem;
+  padding-inline-start: .9rem;
+  border-inline-start: 2px solid var(--rule);
+}
+.worker-list li, .run-list li { padding-block: .35rem; }
+.agent-runs { margin-block-start: .5rem; }
+.agent-runs button { min-block-size: 2rem; padding: .3rem .6rem; }
+#load-workflows { margin-block-start: .5rem; }
+#workflows-feedback { margin-block-start: .5rem; }
+
 @media (max-width: 27rem) {
   .attention-list li { flex-direction: column; align-items: start; }
   .trace-list { padding-inline-start: .5rem; }
+  .worker-list, .run-list { padding-inline-start: .45rem; }
 }

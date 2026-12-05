@@ -194,7 +194,7 @@ window.willdeep.events.on(name, cb)                // session.changed / turn.sta
   `example.com` 本身（想要就两条都写）。不自动跟随跳转——跳转要重新过白名单。
 - **`fs.*` 的边界与聊天端是同一份工作区白名单**（同一个对象，不是启动时的副本）。
   路径规范化之后再比对，相对路径按第一个工作区根解释。
-- Web 和 Desktop 内置 Runtime 活动页使用专用桥。Rust 校验随包页面、当前版本及 `runtime.activity.read` 审批，再按工作区和会话裁剪数据。这两个调用仅服务该内置页面，通用插件继续使用上述共享桥契约。详见[内置插件](BUILTIN_PLUGINS.md#runtime-活动-willdeep-runtime-activity)。
+- Web 和 Desktop 内置 Runtime 活动页使用专用桥。Rust 校验随包页面、当前版本及 `runtime.activity.read` 审批，再按工作区和会话裁剪数据。除活动摘要外，Agent 运行历史与工作流运行摘要/历史也走专用只读路由：前者校验 Agent 归属，后者校验父会话归属，均不返回报告、工作流规格、输入输出或错误正文。这些调用仅服务该内置页面，通用插件继续使用上述共享桥契约。详见[内置插件](BUILTIN_PLUGINS.md#runtime-活动-willdeep-runtime-activity)。
 
 `ai.complete` 的三条不变量与 macOS 宿主同值：密钥永不出宿主（页面拿到的只有
 provider id 与模型名，递上来的 baseURL 一律不认）、能力必须在清单里声明、

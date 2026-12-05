@@ -35,8 +35,8 @@ pub(super) enum AttentionStatus {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(super) struct WebAttentionReason {
     pub status: AttentionStatus,
-    failure_domain: Option<&'static str>,
-    exit_code: Option<i32>,
+    pub(super) failure_domain: Option<&'static str>,
+    pub(super) exit_code: Option<i32>,
 }
 
 /// The project scope is independent of the currently selected chat. Reuse the
