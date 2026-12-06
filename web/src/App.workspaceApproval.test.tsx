@@ -8,6 +8,9 @@ import type { ChildProposal } from "./childSessionsApi";
 import { childProposalsKey } from "./childProposalQueries";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
+import * as runCards from "./RunCard";
+import * as streamingMarkdown from "./StreamingMarkdown";
+import * as userMessages from "./UserMessage";
 import { messages } from "./i18n";
 import type { WorkspaceAccess } from "./accessModes";
 import type { WorkspaceSummary } from "./workspaceApprovalApi";
@@ -224,6 +227,59 @@ it("anchors a live proposal when only the tool completion event arrives", async 
   const replayedTitle = screen.getByRole("heading", { name: inlineProposal.params.title });
   expect(replayedTitle.closest(".child-proposal-inline")).not.toBeNull();
   expect(replayedTitle.compareDocumentPosition(replay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it.each([false, true])("skips transcript renders on draft edits during a live turn (Desktop: %s)", async (desktopEnabled) => {
+  desktop.enabled = desktopEnabled;
+  localStorage.setItem("willdeep.web.last-session./other", restored.id);
+  const runCard = vi.spyOn(runCards, "RunCard");
+  const userMessage = vi.spyOn(userMessages, "UserMessage");
+  const streamingMessage = vi.spyOn(streamingMarkdown, "StreamingMarkdown");
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const history: ConversationItem[] = [
+    { role: "user", content: "历史用户消息", attachment_count: 0 },
+    { role: "assistant", content: "历史回复", attachment_count: 0, tools: [{ name: "read_file", completed: true }] },
+  ];
+  const { container } = mount({ workspaces: [focusedWorkspace], sessions: [restored], history,
+    chatResponse: () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } })),
+  });
+  await screen.findByText("历史回复");
+  const composer = container.querySelector<HTMLTextAreaElement>(".composer-shell textarea")!;
+  fireEvent.change(composer, { target: { value: "开始运行" } });
+  fireEvent.click(screen.getByRole("button", { name: t.send }));
+  await waitFor(() => expect(stream).toBeDefined());
+  const event = (value: object) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`));
+  event({ type: "submitted", session_id: restored.id, turn_id: "turn" });
+  event({ type: "tool_requested", name: "read_file", id: "live-tool", label: "读取测试文件" });
+  event({ type: "assistant_text_delta", text: "流式回复" });
+  await screen.findByText("流式回复");
+  const liveTool = screen.getByText("读取测试文件").closest(".run-step");
+  expect(liveTool?.classList.contains("active")).toBe(true);
+  expect(streamingMessage.mock.lastCall?.[0].live).toBe(true);
+  expect(runCard.mock.calls.some(([{ steps }]) => steps.some(({ label }) => label === `${t.toolDone} read_file`))).toBe(true);
+  expect(userMessage.mock.calls.some(([{ content }]) => content === "历史用户消息")).toBe(true);
+  runCard.mockClear();
+  userMessage.mockClear();
+
+  fireEvent.change(composer, { target: { value: "下一条" } });
+  fireEvent.change(composer, { target: { value: "下一条草稿" } });
+  expect(composer.value).toBe("下一条草稿");
+  expect({ toolCards: runCard.mock.calls.length, userRows: userMessage.mock.calls.length }).toEqual({ toolCards: 0, userRows: 0 });
+
+  event({ type: "tool_completed", name: "read_file", id: "live-tool", label: "测试文件已读取" });
+  event({ type: "assistant_text_delta", text: "继续更新" });
+  expect((await screen.findByText("测试文件已读取")).closest(".run-step")?.classList.contains("done")).toBe(true);
+  await screen.findByText("流式回复继续更新");
+  expect(composer.value).toBe("下一条草稿");
+
+  history.push({ role: "assistant", content: "最终回复", attachment_count: 0 });
+  await act(async () => {
+    event({ type: "completed", text: "最终回复", session_id: restored.id, turn_id: "turn" });
+    stream.close();
+  });
+  await screen.findByText("最终回复");
+  await waitFor(() => expect(screen.queryByRole("button", { name: t.stop })).toBeNull());
+  expect(composer.value).toBe("下一条草稿");
 });
 
 it("updates date groups when a session moves to today while project view is active", async () => {

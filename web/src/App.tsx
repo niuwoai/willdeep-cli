@@ -423,13 +423,14 @@ export function App() {
   // 简洁模式还没落进聊天区的最近一段中途文字。轮次收尾时据此去重，中断时补写。
   const conciseLineRef = useRef<ConciseLine | null>(null);
   const [conciseNow, setConciseNow] = useState(() => Date.now());
+  const [error, setError] = useState("");
   const [attachments, updateAttachments] = useState<Attachment[]>([]);
   const attachmentsRef = useRef<Attachment[]>([]);
-  const setAttachments = (value: Attachment[] | ((current: Attachment[]) => Attachment[])) => {
+  const setAttachments = useCallback((value: Attachment[] | ((current: Attachment[]) => Attachment[])) => {
     const next = typeof value === "function" ? value(attachmentsRef.current) : value;
     attachmentsRef.current = next; updateAttachments(next);
-  };
-  const appendAttachment = (payload: AttachmentPayload, onError = setError) => {
+  }, []);
+  const appendAttachment = useCallback((payload: AttachmentPayload, onError = setError) => {
     const reason = attachmentError(payload);
     if (reason) { onError(attachmentText(reason, language)); return; }
     const current = attachmentsRef.current;
@@ -439,7 +440,7 @@ export function App() {
       return;
     }
     setAttachments([...current, { ...payload, id: createRequestId() }]);
-  };
+  }, [language, setAttachments]);
   const [goal, setGoal] = useState("");
   const [goalEnabled, setGoalEnabled] = useState(false);
   const pendingGoalPreference = useRef<GoalPreference | null>(null);
@@ -471,7 +472,6 @@ export function App() {
   const [skillSelected, setSkillSelected] = useState(0);
   const [skillPickerDismissed, setSkillPickerDismissed] = useState(false);
   const [composer, setComposer] = useState<ComposerData>({ commands: defaultCommands, skills: [] });
-  const [error, setError] = useState("");
   const [runtimeFailure, setRuntimeFailure] = useState<RuntimeFailureReference | null>(null);
   const references = useComposerReferences(workspace, sessionId, prompt, t.loadFailed, setError);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -1017,12 +1017,46 @@ export function App() {
   const showChildProposals = canQueryChildProposals && (!childParentId || childProposals.data?.can_delegate === true);
   const proposalAnchors = useMemo(() => indexChildProposalAnchors(groupedChat, showChildProposals ? childProposals.data?.proposals ?? [] : [], sessionId), [groupedChat, childProposals.data, sessionId, showChildProposals]);
   const inlineProposalIds = useMemo(() => new Set(proposalAnchors.keys()), [proposalAnchors]);
-  const inlineChildTasks = useChildTasks(sessionId, proposalAnchors.size > 0);
-  function continueChildProposalHere(proposal: ChildProposal) {
+  const { data: inlineChildTasks } = useChildTasks(sessionId, proposalAnchors.size > 0);
+  const continueChildProposalHere = useCallback((proposal: ChildProposal) => {
     if (sessionIdRef.current !== proposal.params.parent_session_id) return;
     const text = childProposalText(language).continuePrompt.replace("{title}", proposal.params.title).replace("{prompt}", proposal.params.prompt);
     setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));
-  }
+  }, [language]);
+  const liveRunId = busy ? activeRunRef.current : null;
+  const canControlWorkflow = identity !== null && workspacePolicy !== "read_only";
+  // 草稿和光标可以独立更新，聊天行只随聊天、运行状态和行内操作所需的数据更新。
+  const chatRows = useMemo(() => {
+    const childTasks = inlineChildTasks?.pages.flatMap((page) => page.tasks) ?? [];
+    return groupedChat.map((message, index) => {
+      if (message.role === "workflow" && message.workflow) return <WorkflowCard key={message.id} workflow={message.workflow} language={language} messages={t} canControl={canControlWorkflow} />;
+      if (message.role === "plan" || message.role === "system") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
+      if (message.role === "divider") return <Text key={message.id} className="turn-divider">{turnDividerText(message.content, t.yourTurn, index === groupedChat.length - 1)}</Text>;
+      if (message.role === "status" && message.concise) return <Text key={message.id} className="concise-status" role="status"><span className="thinking-pulse" aria-hidden="true" />{message.concise.text} · {formatStepElapsed(Math.max(0, conciseNow - message.concise.startedAt))}</Text>;
+      if (message.role === "activity") return <Box key={message.id}>
+        <RunCard steps={message.steps ?? []} messages={t} afterStep={(step) => {
+          const anchor = step.childProposalId ? proposalAnchors.get(step.childProposalId) : undefined;
+          if (!anchor || anchor.groupId !== message.id || anchor.stepId !== step.id) return null;
+          return <div className="child-proposal-inline">
+            <ChildSessionProposals key={anchor.proposal.id} sessionId={sessionId} proposals={[anchor.proposal]}
+              tasks={childTasks} language={language} onContinueHere={continueChildProposalHere} />
+          </div>;
+        }} />
+        {message.thought?.text && <ThoughtCard thought={message.thought} messages={t} />}
+        {message.content && <Box className="message assistant">
+          {messageModelLabel(message.model, t)}
+          <StreamingMarkdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} live={message.id === liveRunId} />
+        </Box>}
+      </Box>;
+      return <Box key={message.id} className={`message ${message.role}`}>
+        {message.role === "assistant" ? <>
+          {messageModelLabel(message.model, t)}
+          <Markdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} />
+        </> : <UserMessage key={sessionId} content={message.content} messages={t} onToggle={() => { followBottomRef.current = false; }} />}
+        {message.attachmentReference && sessionId && <SentAttachments sessionId={sessionId} reference={message.attachmentReference} language={language} onCopy={item => appendAttachment(attachmentPayload(item))} />}
+      </Box>;
+    });
+  }, [appendAttachment, canControlWorkflow, conciseNow, continueChildProposalHere, groupedChat, inlineChildTasks, language, liveRunId, proposalAnchors, sessionId, t]);
   const hasComposerDraft = Boolean(prompt.trim() || attachments.length || draftReferences.length);
   const ghostSuggestion = inputSuggestion.suggestion && inputSuggestion.suggestion.sessionId === sessionId && !hasComposerDraft && !busy ? inputSuggestion.suggestion.text : null;
   const enqueueButton = enqueueButtonState({ hasDraft: hasComposerDraft, hasSession: Boolean(sessionId) });
@@ -2577,34 +2611,7 @@ export function App() {
         <div ref={chatContentRef}>
         <VStack className="chat-timeline" align="stretch" gap="3">
           {hiddenRounds > 0 && <button type="button" className="chat-archive" onClick={loadEarlierChat}>{t.chatArchive.replace("{count}", String(hiddenRounds))}</button>}
-          {groupedChat.map((message, index, visible) => {
-            if (message.role === "workflow" && message.workflow) return <WorkflowCard key={message.id} workflow={message.workflow} language={language} messages={t} canControl={identity !== null && workspacePolicy !== "read_only"} />;
-            if (message.role === "plan" || message.role === "system") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
-            if (message.role === "divider") return <Text key={message.id} className="turn-divider">{turnDividerText(message.content, t.yourTurn, index === visible.length - 1)}</Text>;
-            if (message.role === "status" && message.concise) return <Text key={message.id} className="concise-status" role="status"><span className="thinking-pulse" aria-hidden="true" />{message.concise.text} · {formatStepElapsed(Math.max(0, conciseNow - message.concise.startedAt))}</Text>;
-            if (message.role === "activity") return <Box key={message.id}>
-              <RunCard steps={message.steps ?? []} messages={t} afterStep={(step) => {
-                const anchor = step.childProposalId ? proposalAnchors.get(step.childProposalId) : undefined;
-                if (!anchor || anchor.groupId !== message.id || anchor.stepId !== step.id) return null;
-                return <div className="child-proposal-inline">
-                  <ChildSessionProposals key={anchor.proposal.id} sessionId={sessionId} proposals={[anchor.proposal]}
-                    tasks={inlineChildTasks.data?.pages.flatMap((page) => page.tasks) ?? []} language={language} onContinueHere={continueChildProposalHere} />
-                </div>;
-              }} />
-              {message.thought?.text && <ThoughtCard thought={message.thought} messages={t} />}
-              {message.content && <Box className="message assistant">
-                {messageModelLabel(message.model, t)}
-                <StreamingMarkdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} live={busy && message.id === activeRunRef.current} />
-              </Box>}
-            </Box>;
-            return <Box key={message.id} className={`message ${message.role}`}>
-              {message.role === "assistant" ? <>
-                {messageModelLabel(message.model, t)}
-                <Markdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} />
-              </> : <UserMessage key={sessionId} content={message.content} messages={t} onToggle={() => { followBottomRef.current = false; }} />}
-              {message.attachmentReference && sessionId && <SentAttachments sessionId={sessionId} reference={message.attachmentReference} language={language} onCopy={item => appendAttachment(attachmentPayload(item))} />}
-            </Box>;
-          })}
+          {chatRows}
         </VStack>
         <RuntimeHumanGates gates={visibleHumanGates} messages={t} language={language} onApproval={resolveRuntimeApproval} onAnswer={answerRuntimeQuestion} />
         <IndependentTasks sessionId={sessionId || null} language={language} />

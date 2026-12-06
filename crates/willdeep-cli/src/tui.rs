@@ -861,8 +861,8 @@ pub async fn run_with_splash(
     startup_mcp_notices: Vec<String>,
     ui: TuiRuntimeInputs,
 ) -> Result<()> {
-    let mut term = match splash.and_then(StartupSplash::into_terminal) {
-        Some(term) => term,
+    let (mut term, startup_input) = match splash.and_then(StartupSplash::into_parts) {
+        Some(parts) => parts,
         None => {
             terminal::enable_raw_mode()?;
             let mut stdout = io::stdout();
@@ -872,7 +872,10 @@ pub async fn run_with_splash(
                 EnableBracketedPaste,
                 EnableMouseCapture
             )?;
-            Terminal::new(CrosstermBackend::new(stdout))?
+            (
+                Terminal::new(CrosstermBackend::new(stdout))?,
+                splash::StartupInput::default(),
+            )
         }
     };
     ui.7.set_session(&session.id.to_string(), Some(session.title.as_str()));
@@ -902,7 +905,7 @@ pub async fn run_with_splash(
         &store,
         &mut runtime,
         ui.6,
-        startup_mcp_notices,
+        (startup_mcp_notices, startup_input),
     )
     .await;
     // 收尾的三行要打在真实终端上：先把它的模式还回去，换行才会被正常处理。
