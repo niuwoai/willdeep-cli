@@ -62,10 +62,11 @@ import chatScrollRocket from "./assets/chat-scroll-rocket.png";
 import { SfIcon } from "./sfSymbols";
 import { replayToolState } from "./replayTools";
 import { enqueueButtonState, queueText, runningInputFeedback } from "./queueMessages";
-import { FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, SquarePen } from "lucide-react";
+import { Folder, FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis } from "lucide-react";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
-import { groupSessionsByLocalDay } from "./sessionDates";
+import { WelcomeProjects } from "./WelcomeProjects";
+import { groupSessionsByDate, type SessionDateGroup } from "./sessionDates";
 import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, NEW_SESSION_PROJECT_PREVIEW, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
 import "./chatWorkspace.css";
 import "./runCard.css";
@@ -344,7 +345,10 @@ export function App() {
     } catch { return {}; }
   });
   const [sessionGrouping, setSessionGrouping] = useState<"project" | "date">(() => localStorage.getItem("willdeep-session-grouping") === "date" ? "date" : "project");
-  const [expandedDays, setExpandedDays] = useState<Set<number> | null>(null);
+  const [collapsedDates, setCollapsedDates] = useState<Set<SessionDateGroup>>(() => new Set());
+  const [showPinned, setShowPinned] = useState(true);
+  const sessionSidebarRef = useRef<HTMLDivElement>(null);
+  const pinFocus = useRef<{ id: string; previous: Element | null } | null>(null);
   const [projectShown, setProjectShown] = useState<Record<string, number>>({});
   const treeInitialized = useRef(false);
   // 轮询闭包里读得到当前会话，而不必把 sessionId 放进依赖数组重开定时器。
@@ -745,6 +749,7 @@ export function App() {
       return;
     }
     const syncLayout = () => {
+      if (viewport.dataset.emptyView === "true") return;
       // StreamingMarkdown can grow after the parent chat effect has already run.
       if (followBottomRef.current && distanceFromBottom(viewport) > 0) viewport.scrollTop = viewport.scrollHeight;
       setShowJumpToLatest(!followBottomRef.current && distanceFromBottom(viewport) >= CHAT_LATEST_BUTTON_DISTANCE);
@@ -759,7 +764,7 @@ export function App() {
 
   function handleChatScroll() {
     const viewport = chatViewportRef.current;
-    if (!viewport) return;
+    if (!viewport || viewport.dataset.emptyView === "true") return;
     const distance = distanceFromBottom(viewport);
     const atBottom = distance < CHAT_FOLLOW_DISTANCE;
     followBottomRef.current = atBottom;
@@ -900,7 +905,13 @@ export function App() {
   }, [workspace, t]);
   useLayoutEffect(() => {
     const viewport = chatViewportRef.current;
-    if (!viewport || !followBottomRef.current) return;
+    if (!viewport) return;
+    if (viewport.dataset.emptyView === "true") {
+      viewport.scrollTop = 0;
+      setShowJumpToLatest(false);
+      return;
+    }
+    if (!followBottomRef.current) return;
     if (distanceFromBottom(viewport) > 0) viewport.scrollTop = viewport.scrollHeight;
     setShowJumpToLatest(false);
   }, [chat, activity, chatScope]);
@@ -920,20 +931,49 @@ export function App() {
     .filter((item) => !item.archived && matchesSessionQuery(item, sessionQuery))
     .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at)
     .slice(0, 50);
-  // 搜索跨所有项目。不搜索时每个项目只露已加载的那几条，置顶的排在前面。
-  const projectSessions = useMemo(() => {
-    const grouped = new Map<string, Session[]>();
+  const { pinnedSessions, historySessions } = useMemo(() => {
+    const pinnedSessions: Session[] = [];
+    const historySessions: Session[] = [];
     for (const item of sessions) {
       if (item.archived) continue;
-      const destination = item.project_workspace;
-      const groupPath = typeof destination === "string" && workspaces.some((project) => project.path === destination) ? destination : item.workspace;
-      const group = grouped.get(groupPath) ?? [];
-      group.push(item);
-      grouped.set(groupPath, group);
+      (item.pinned_at != null ? pinnedSessions : historySessions).push(item);
     }
-    for (const group of grouped.values()) group.sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at);
-    return grouped;
-  }, [sessions, workspaces]);
+    pinnedSessions.sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at);
+    return { pinnedSessions, historySessions };
+  }, [sessions]);
+
+  const { projectSessions, projectPinnedCounts } = useMemo(() => {
+    const projectSessions = new Map<string, Session[]>();
+    const projectPinnedCounts = new Map<string, number>();
+    const projectPaths = new Set(workspaces.map(({ path }) => path));
+    for (const item of [...historySessions, ...pinnedSessions]) {
+      const destination = item.project_workspace;
+      const groupPath = destination !== undefined && projectPaths.has(destination) ? destination : item.workspace;
+      if (item.pinned_at != null) {
+        projectPinnedCounts.set(groupPath, (projectPinnedCounts.get(groupPath) ?? 0) + 1);
+      } else {
+        const group = projectSessions.get(groupPath) ?? [];
+        group.push(item);
+        projectSessions.set(groupPath, group);
+      }
+    }
+    for (const group of projectSessions.values()) group.sort((a, b) => b.updated_at - a.updated_at);
+    return { projectSessions, projectPinnedCounts };
+  }, [historySessions, pinnedSessions, workspaces]);
+  useLayoutEffect(() => {
+    const pending = pinFocus.current;
+    if (!pending) return;
+    pinFocus.current = null;
+    // Pinning moves the row to a different list and unmounts its original menu trigger.
+    const active = document.activeElement;
+    if (active !== document.body && active !== pending.previous) return;
+    const sidebar = sessionSidebarRef.current;
+    const rows = sidebar?.querySelectorAll<HTMLElement>("[data-sidebar-session-id]");
+    const row = rows && Array.from(rows).find((item) => item.dataset.sidebarSessionId === pending.id);
+    const target = row?.querySelector<HTMLButtonElement>(".session-menu-trigger")
+      ?? sidebar?.querySelector<HTMLButtonElement>('.session-grouping button[aria-pressed="true"]');
+    target?.focus();
+  }, [sessions]);
   const projectLatest = useMemo(() => {
     const latest = new Map<string, number>();
     for (const item of sessions) {
@@ -950,20 +990,9 @@ export function App() {
     () => orderWorkspaces(workspaces.map((item) => ({ ...item, latest: projectLatest.get(item.path) ?? 0 }))),
     [workspaces, projectLatest],
   );
-  const datedSessions = useMemo(() => groupSessionsByLocalDay(sessions), [sessions]);
-  useEffect(() => {
-    if (!datedSessions.length) return;
-    setExpandedDays((current) => {
-      if (current === null) return new Set([datedSessions[0].day]);
-      const available = new Set(datedSessions.map(({ day }) => day));
-      const retained = new Set([...current].filter((day) => available.has(day)));
-      // Keep an intentional collapse, but recover when refresh removes every open day.
-      if (retained.size === current.size) return current;
-      return retained.size ? retained : new Set([datedSessions[0].day]);
-    });
-  }, [datedSessions]);
-  function toggleSessionGrouping() {
-    const next = sessionGrouping === "project" ? "date" : "project";
+  const localDay = new Date().setHours(0, 0, 0, 0);
+  const datedSessions = useMemo(() => groupSessionsByDate(historySessions, new Date(localDay)), [historySessions, localDay]);
+  function changeSessionGrouping(next: "project" | "date") {
     localStorage.setItem("willdeep-session-grouping", next);
     setSessionGrouping(next);
   }
@@ -1487,8 +1516,10 @@ export function App() {
     }
   }
 
-  async function refreshSessions() {
-    setSessions(await json<Session[]>("/api/sessions"));
+  async function refreshSessions(focus?: NonNullable<typeof pinFocus.current>) {
+    const next = await json<Session[]>("/api/sessions");
+    if (focus) pinFocus.current = focus;
+    setSessions(next);
   }
 
   function childRelationshipChanged(link: ChildLink) {
@@ -1604,7 +1635,7 @@ export function App() {
     if (workspaces.length <= 1) {
       const only = workspaces.find((item) => item.path === workspaceRef.current) ?? workspaces[0];
       if (only) startProjectSession(only);
-      else if (isDesktop) pickDesktopWorkspace();
+      else addProjectFromPicker();
       return;
     }
     setShowAllPickerProjects(false);
@@ -1676,7 +1707,7 @@ export function App() {
 
   function sessionRow(item: Session, depth: number) {
     const selected = sessionId === item.id;
-    return <Flex key={item.id} className={`session-row${depth ? " nested" : ""}${depth === 2 ? " grandchild" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
+    return <Flex key={item.id} data-sidebar-session-id={item.id} className={`session-row${depth ? " nested" : ""}${depth === 2 ? " grandchild" : ""}${selected ? " selected" : ""}`} opacity={item.archived ? 0.68 : 1}
       onContextMenu={(event) => {
         // 没有插件贡献这个位置时不劫持右键——浏览器自带的菜单仍然该能用。
         if (!sessionContextEntries.length) return;
@@ -1687,10 +1718,13 @@ export function App() {
         if (isDesktop && busy) openRelatedSession(item.id, item.active_turn_id);
         else void loadSession(item.id, item.active_turn_id);
       }}>
-        {item.parent_session_id && !item.delegation_detached && <span className="session-pin" title={childSessionsText(language).title} aria-label={childSessionsText(language).title}><GitFork size={12} /></span>}{item.active && <span className="session-active-dot" aria-hidden="true" />}{item.pinned_at != null && <span className="session-pin" title={t.pinned} aria-label={t.pinned}><Pin size={12} /></span>}
+        <MessageSquare className="session-row-icon" size={14} aria-hidden="true" />
+        {item.parent_session_id && !item.delegation_detached && <span className="session-lineage-icon" title={childSessionsText(language).title}><GitFork size={12} aria-hidden="true" /></span>}
+        {item.active && <span className="session-active-dot" aria-hidden="true" />}
         {/* 标题没生成时后端会带回首条用户消息。显示它而不是一排
             一模一样的 New session——那些会话是有内容的。 */}
-        {item.preview ? <span className="session-untitled">{item.preview}</span> : item.title}
+        <span className={`session-row-label${item.preview ? " session-untitled" : ""}`}>{item.preview || item.title}</span>
+        {item.pinned_at != null && <span className="session-pin" title={t.pinned} aria-label={t.pinned}><Pin size={13} aria-hidden="true" /></span>}
       </button>
       <SessionActionMenu
         title={item.preview || item.title}
@@ -1741,7 +1775,12 @@ export function App() {
 
   async function togglePinSession(target: Session) {
     const action = target.pinned_at != null ? "unpin" : "pin";
-    try { await mutate(`/api/sessions/${encodeURIComponent(target.id)}/${action}`, { method: "POST" }); await refreshSessions(); }
+    const previous = document.activeElement;
+    try {
+      await mutate(`/api/sessions/${encodeURIComponent(target.id)}/${action}`, { method: "POST" });
+      if (action === "pin") setShowPinned(true);
+      await refreshSessions({ id: target.id, previous });
+    }
     catch (reason) { reportSessionActionError(reason); }
   }
 
@@ -2181,62 +2220,81 @@ export function App() {
     {/* 侧栏本身不滚动：只有会话列表滚。这样列表能吃掉全部剩余高度，
         而不是被上面几块设置挤到下半屏。 */}
     {mobileSessionsOpen && <button className="session-sidebar-backdrop" aria-label={t.cancel} onClick={() => setMobileSessionsOpen(false)} />}
-    <Box as="aside" id="chat-session-sidebar" aria-label={t.session} className={`chat-sidebar${mobileSessionsOpen ? " mobile-open" : ""}${projectsHidden ? " desktop-projects-hidden" : ""}`} onKeyDown={(event) => {
+    <Box as="aside" id="chat-session-sidebar" ref={sessionSidebarRef} aria-label={t.session} className={`chat-sidebar${mobileSessionsOpen ? " mobile-open" : ""}${projectsHidden ? " desktop-projects-hidden" : ""}`} onKeyDown={(event) => {
       // Menu and dialog events bubble through the React portal, but Escape closes only that top layer.
       if (event.key === "Escape" && !event.defaultPrevented && event.target instanceof Node && event.currentTarget.contains(event.target)) setMobileSessionsOpen(false);
     }} onClick={(event) => { if (event.target instanceof Element && event.target.closest(".session-title")) setMobileSessionsOpen(false); }} w={{ base: "0", md: "260px" }} display={{ base: "none", md: "flex" }} flexDir="column" borderRight="1px solid" borderColor="var(--border-subtle)" p="5" bg="var(--bg-surface)" overflow="hidden">
-      <Flex justify="space-between" align="flex-start" mb="5">
+      <Flex justify="space-between" align="flex-start" mb="4">
         <Box minW="0">
           <Flex align="center" gap="2">
             <Heading size="md" lineHeight="1.2">{t.appName}</Heading>
             {identity && <button type="button" className="instance-name" title={`${t.instanceRenameHint} · ${identity.id}`} onClick={() => void renameInstance()}>{identity.name}</button>}
           </Flex>
-          <Text color="var(--text-faint)" fontSize="xs">{t.conversation}</Text>
         </Box>
         {!isDesktop && <SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} />}
       </Flex>
-      {/* 项目是一棵树，不再用下拉框切换。加号贴在树的右上角。 */}
-      <Flex className="session-quick-actions" gap="1" align="center">
-        <button type="button" className="session-quick" title={t.newSessionShortcut} aria-label={t.newSessionButton} disabled={busy && !isDesktop} onClick={beginNewSession}>
-          <SquarePen size={15} aria-hidden="true" />
+      <div className="session-primary-actions">
+        <button type="button" className="session-primary-action session-primary-new" title={t.newSessionShortcut} disabled={busy && !isDesktop} onClick={beginNewSession}>
+          <Plus size={18} aria-hidden="true" />{t.sidebarNewChat}
         </button>
-        <button type="button" className="session-quick" title={t.searchShortcut} aria-label={t.searchDialogTitle} onClick={() => setSearchOpen(true)}>
-          <Search size={16} aria-hidden="true" />
+        <button type="button" className="session-primary-action" title={t.searchShortcut} onClick={() => setSearchOpen(true)}>
+          <Search size={17} aria-hidden="true" />{t.sidebarSearch}
         </button>
-        <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={() => { if (isDesktop) pickDesktopWorkspace(); else { setNewWorkspacePath(""); setAddingWorkspace(true); setWorkspaceError(""); } }}>
-          <FolderPlus size={17} aria-hidden="true" />
-        </button>
-        <button type="button" className="session-quick" aria-label={sessionGrouping === "project" ? t.groupByDate : t.groupByProject} title={sessionGrouping === "project" ? t.groupByDate : t.groupByProject} onClick={toggleSessionGrouping}>
-          {sessionGrouping === "project" ? <FolderGit2 size={16} aria-hidden="true" /> : <CalendarDays size={16} aria-hidden="true" />}
-        </button>
-      </Flex>
+      </div>
+      <div className="session-grouping-toolbar">
+        <div className="session-grouping" role="group" aria-label={t.sessionGrouping}>
+          <button type="button" aria-pressed={sessionGrouping === "date"} onClick={() => changeSessionGrouping("date")}>
+            <CalendarDays size={14} aria-hidden="true" />{t.groupByDate}
+          </button>
+          <button type="button" aria-pressed={sessionGrouping === "project"} onClick={() => changeSessionGrouping("project")}>
+            <Folder size={14} aria-hidden="true" />{t.groupByProject}
+          </button>
+        </div>
+      </div>
       {/* 会话区吃掉剩余高度。minH=0 是必须的：没有它，flex 子项的最小高度是
           内容高度，列表撑破容器而不是内部滚动。 */}
-      <Flex direction="column" flex="1" minH="0" mt="4">
+      <Flex direction="column" flex="1" minH="0">
         {sessionActionError && <Text role="alert" className="session-action-error">{sessionActionError}</Text>}
         <Box className="session-list" flex="1" minH="0">
+          {pinnedSessions.length > 0 && <Box className="pinned-sessions">
+            <div className="project-head">
+              <button type="button" className="project-toggle" aria-expanded={showPinned} onClick={() => setShowPinned((open) => !open)}>
+                <span className={`archived-caret${showPinned ? " open" : ""}`} aria-hidden="true">▸</span>
+                <Pin size={15} aria-hidden="true" /><span className="project-name">{t.pinnedSessions}</span>
+              </button>
+            </div>
+            {showPinned && <VStack align="stretch" gap="0">{pinnedSessions.map((item) => sessionRow(item, 0))}</VStack>}
+          </Box>}
           {sessionGrouping === "date" ? <>
-          {!datedSessions.length && <Text color="var(--text-faint)" fontSize="sm">{t.noDatedSessions}</Text>}
-          {datedSessions.map(({ day, sessions: items }) => {
-            const open = expandedDays?.has(day) ?? day === datedSessions[0].day;
-            const now = new Date();
-            const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-            const previous = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
-            const label = day === today ? t.today : day === previous ? t.yesterday : new Intl.DateTimeFormat(language, { year: "numeric", month: "short", day: "numeric" }).format(day);
-            return <Box key={day} className="project-group">
-              <div className="project-head"><button type="button" className="project-toggle" aria-expanded={open} onClick={() => setExpandedDays((current) => {
-                const next = new Set(current ?? [datedSessions[0].day]);
-                if (next.has(day)) next.delete(day); else next.add(day);
+          {!datedSessions.length && !pinnedSessions.length && <Text color="var(--text-faint)" fontSize="sm">{t.noDatedSessions}</Text>}
+          {datedSessions.map(({ group, sessions: items }) => {
+            const open = !collapsedDates.has(group);
+            return <Box key={group} className="project-group session-date-group">
+              <div className="project-head"><button type="button" className="project-toggle" aria-expanded={open} onClick={() => setCollapsedDates((current) => {
+                const next = new Set(current);
+                if (next.has(group)) next.delete(group); else next.add(group);
                 return next;
               })}>
-                <span className={`archived-caret${open ? " open" : ""}`}>▸</span><CalendarDays size={13} /><span className="project-name">{label}</span><span className="project-count">{items.length}</span>
+                <span className={`archived-caret${open ? " open" : ""}`} aria-hidden="true">▸</span>
+                <CalendarDays size={14} aria-hidden="true" /><span className="project-name">{t[group]}</span>
               </button></div>
-              {open && <VStack align="stretch" gap="1" className="project-sessions">{sessionTree(items).map((entry) => sessionRow(entry.session, entry.depth))}</VStack>}
+              {open && <VStack align="stretch" gap="0" className="session-date-rows">
+                {group === "earlier"
+                  ? items.map((item) => sessionRow(item, 0))
+                  : sessionTree(items).map((entry) => sessionRow(entry.session, entry.depth))}
+              </VStack>}
             </Box>;
           })}</> : <>
+          <div className="session-project-header">
+            <h2>{t.projects}</h2>
+            <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={() => { if (isDesktop) pickDesktopWorkspace(); else { setNewWorkspacePath(""); setAddingWorkspace(true); setWorkspaceError(""); } }}>
+              <FolderPlus size={17} aria-hidden="true" />
+            </button>
+          </div>
           {!orderedProjects.length && <Text color="var(--text-faint)" fontSize="sm">{t.noSessions}</Text>}
           {orderedProjects.map((project) => {
             const matched = projectSessions.get(project.path) ?? [];
+            const pinnedCount = projectPinnedCounts.get(project.path) ?? 0;
             const open = expandedProjects.has(project.path);
             const shown = listedSessionCount(matched.length, projectShown[project.path] ?? PROJECT_PREVIEW, false);
             // A newly reassigned session must remain visible even below the normal row cap.
@@ -2251,13 +2309,13 @@ export function App() {
                   <span className={`archived-caret${open ? " open" : ""}`}>▸</span>
                   <FolderGit2 size={13} />
                   <span className="project-name">{project.name}</span>
-                  <span className="project-count">{matched.length}</span>
+                  <span className="project-count">{matched.length + pinnedCount}</span>
                 </button>
                 <button type="button" className="project-new" title={t.newSessionIn} aria-label={t.newSessionIn} disabled={busy && !isDesktop} onClick={() => startProjectSession(project)}><SfIcon name="sf:plus.circle" size={13} /></button>
               </div>
               {open && <VStack align="stretch" gap="1" className="project-sessions">
                 {rows.map((entry) => sessionRow(entry.session, entry.depth))}
-                {!rows.length && <Text color="var(--text-faint)" fontSize="sm" pl="5">{t.noSessions}</Text>}
+                {!rows.length && <Text color="var(--text-faint)" fontSize="sm" pl="5">{pinnedCount ? t.allSessionsPinned : t.noSessions}</Text>}
                 {(canShowMore || canCollapse) && <div className="project-more">
                   {canShowMore && <button type="button" onClick={() => setProjectShown((current) => ({ ...current, [project.path]: afterShowMore(current[project.path] ?? PROJECT_PREVIEW) }))}>{t.showMoreSessions}</button>}
                   {canCollapse && <button type="button" onClick={() => setProjectShown((current) => ({ ...current, [project.path]: PROJECT_PREVIEW }))}>{t.collapseSessions}</button>}
@@ -2506,10 +2564,15 @@ export function App() {
       {sessionId && childParentId && <ChildSessionOrigin key={`origin-${sessionId}`} parentId={childParentId} parentTitle={sessions.find((item) => item.id === childParentId)?.title} childId={sessionId} readOnly={childReadOnly} detached={childDetached} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} />}
       <div className="chat-scroll-frame">
       <Box ref={chatViewportRef} className="chat-viewport" role="region" aria-label={t.chatTranscript} tabIndex={chat.length ? 0 : undefined}
+        data-empty-view={!chat.length && !loadingSessionId ? true : undefined}
         flex="1" minH="0" overflowY="auto" pb="10" onScroll={handleChatScroll}>
         {loadingSessionId && <Text role="status" color="var(--text-dim)" py="12" textAlign="center">{t.sessionLoading}</Text>}
-        {!chat.length && !loadingSessionId && <Box className="chat-welcome" py="24"><span className="welcome-icon"><MessageSquare size={25} /></span><Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>{!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
-          {isDesktop && !workspace && <Button mt="5" variant="outline" onClick={pickDesktopWorkspace}><FolderGit2 size={15} />{t.addWorkspace}</Button>}
+        {!chat.length && !loadingSessionId && <Box className="chat-welcome" py={{ base: "4", md: "16" }}>
+          <span className="welcome-icon"><MessageSquare size={25} /></span>
+          <Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>
+          {!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
+          {!sessionId && !busy && <WelcomeProjects projects={orderedProjects} currentPath={workspace} messages={t}
+            onSelect={startProjectSession} onAdd={addProjectFromPicker} />}
         </Box>}
         <div ref={chatContentRef}>
         <VStack className="chat-timeline" align="stretch" gap="3">

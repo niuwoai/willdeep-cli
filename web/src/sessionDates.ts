@@ -1,17 +1,15 @@
-export type DatedSession = { updated_at: number; archived: boolean; pinned_at: number | null };
+const dateGroups = ["today", "yesterday", "earlier"] as const;
+export type SessionDateGroup = typeof dateGroups[number];
 
-export function groupSessionsByLocalDay<T extends DatedSession>(sessions: T[]): { day: number; sessions: T[] }[] {
-  const groups = new Map<number, T[]>();
+export function groupSessionsByDate<T extends { updated_at: number }>(sessions: T[], now: Date) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime() / 1000;
+  const groups: Record<SessionDateGroup, T[]> = { today: [], yesterday: [], earlier: [] };
   for (const session of sessions) {
-    if (session.archived) continue;
-    const updated = new Date(session.updated_at * 1000);
-    const day = new Date(updated.getFullYear(), updated.getMonth(), updated.getDate()).getTime();
-    const entries = groups.get(day) ?? [];
-    entries.push(session);
-    groups.set(day, entries);
+    const group = session.updated_at >= today ? "today" : session.updated_at >= yesterday ? "yesterday" : "earlier";
+    groups[group].push(session);
   }
-  return [...groups.entries()].sort(([a], [b]) => b - a).map(([day, entries]) => ({
-    day,
-    sessions: entries.sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at),
-  }));
+  return dateGroups
+    .filter((group) => groups[group].length > 0)
+    .map((group) => ({ group, sessions: groups[group].sort((a, b) => b.updated_at - a.updated_at) }));
 }
