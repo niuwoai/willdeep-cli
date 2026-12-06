@@ -306,14 +306,35 @@ impl crate::provider::Provider for ScopedWriter {
                 "new directory instructions must be observed before the write"
             );
             assert!(messages[0].content.contains("Nested exception"));
+            assert!(
+                !messages[0].content.contains("Sibling rule"),
+                "the deferred command must not scan additional scopes"
+            );
+            let outputs: Vec<_> = messages
+                .iter()
+                .filter(|message| message.role == Role::Tool)
+                .collect();
+            assert_eq!(outputs.len(), 2);
+            assert!(outputs.iter().all(|message| {
+                message
+                    .content
+                    .contains("Applicable project instructions changed")
+            }));
         }
         Ok(crate::types::Completion {
             reasoning: None,
             content: "done".to_owned(),
-            tool_calls: if request < 2 {
-                vec![call("src/nested/new.rs")]
-            } else {
-                Vec::new()
+            tool_calls: match request {
+                0 => vec![
+                    call("src/nested/new.rs"),
+                    ToolCall {
+                        id: "shell".into(),
+                        name: "run_command".into(),
+                        arguments: r#"{"command":"pwd"}"#.into(),
+                    },
+                ],
+                1 => vec![call("src/nested/new.rs")],
+                _ => Vec::new(),
             },
             finish_reason: Some("stop".to_owned()),
             usage: None,
@@ -322,9 +343,10 @@ impl crate::provider::Provider for ScopedWriter {
 }
 
 #[tokio::test]
-async fn a_new_scope_defers_the_write_until_the_model_has_seen_its_rules() {
+async fn a_new_scope_defers_the_rest_of_the_batch_without_scanning() {
     let root = workspace();
     std::fs::write(root.join("src/nested/AGENTS.md"), "Nested exception").unwrap();
+    std::fs::write(root.join("other/AGENTS.md"), "Sibling rule").unwrap();
     let path = root.join("src/nested/new.rs");
     let agent = crate::Agent::new(
         std::sync::Arc::new(ScopedWriter {
