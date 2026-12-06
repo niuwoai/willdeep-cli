@@ -988,9 +988,17 @@ pub(crate) async fn build(
     let mut provider_config = selection.config;
     provider_config.policy_context = Some(policy_context);
     let configured_dialect = provider_config.dialect;
+    let interactive = matches!(&frontend, HarnessFrontend::Tui { .. });
+    let mut probe_config = provider_config.clone();
+    if interactive {
+        // Use the cached or configured defaults after one failed attempt. Keep
+        // the discovery deadline: a slow, successful result can determine the
+        // dialect and context window needed by the in-process /local agent.
+        probe_config.allow_request_replay = false;
+    }
     // 网关能力表（some.im / tokenhub 的 /v1/model-capabilities）：取不到时一切照旧。
     let gateway = gateway_adjustments(
-        willdeep_core::provider::capabilities::load_model_capability(home, &provider_config)
+        willdeep_core::provider::capabilities::load_model_capability(home, &probe_config)
             .await
             .as_ref(),
         configured_dialect,
@@ -999,6 +1007,7 @@ pub(crate) async fn build(
     preparation.mark("gateway_capabilities");
     if let Some(dialect) = gateway.dialect {
         provider_config.dialect = dialect;
+        probe_config.dialect = dialect;
     }
     let kind = provider_config.kind;
     let model = provider_config.model.clone();
@@ -1012,7 +1021,7 @@ pub(crate) async fn build(
             .and_then(|session| session.model_context_window)
             .is_none()
     {
-        willdeep_core::provider::model_metadata::load_server_context_window(home, &provider_config)
+        willdeep_core::provider::model_metadata::load_server_context_window(home, &probe_config)
             .await
     } else {
         None
@@ -1197,7 +1206,6 @@ pub(crate) async fn build(
         mcp_servers.retain(|name, _| allowed_mcp_servers.contains(name));
     }
     let mcp_home = home.to_path_buf();
-    let interactive = matches!(&frontend, HarnessFrontend::Tui { .. });
     let mut startup_mcp_notices = Vec::new();
     let mcp_future = async {
         if delegation_read_only {
@@ -1358,13 +1366,13 @@ pub(crate) async fn build(
         .context("prepare workspace skills and sandbox")
     };
     let (mcp_result, local_prep_result) = tokio::join!(mcp_future, local_prep_future);
+    // This is time spent waiting for both branches, not time spent discovering skills alone.
+    preparation.mark("workspace_and_mcp");
     let (skills, sandbox, workspace_sandbox) = local_prep_result?;
-    preparation.mark("skills");
     let mut mcp_registry = mcp_result?;
     let mut plugin_declared_tools_source: Option<
         Arc<dyn willdeep_core::plugin::DeclaredToolSource>,
     > = None;
-    preparation.mark("mcp");
     // 已启用插件的 MCP 工具（docs/PLUGINS.md「聊天里的插件工具」）：定义读持久化
     // 目录，调用时才拉起插件，优先经 Web 进程的插件网关。显式限定了 MCP 服务
     // 白名单的 Runtime 任务不带插件工具——白名单里写的是配置里的服务名。
