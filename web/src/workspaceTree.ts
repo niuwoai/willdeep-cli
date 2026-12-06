@@ -6,6 +6,8 @@ export type WorkspaceNode = {
   latest: number;
 };
 
+/** 新会话空白页直接展示的最近项目数。 */
+export const WELCOME_PROJECT_PREVIEW = 3;
 /** 新会话选择器默认展示的最近项目数。 */
 export const NEW_SESSION_PROJECT_PREVIEW = 5;
 /** 每个项目默认露出的会话数。 */
