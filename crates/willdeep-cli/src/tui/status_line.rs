@@ -82,9 +82,9 @@ impl App {
                     self.language.text("上下文", "context", "コンテキスト"),
                     self.language.text("最近", "latest", "直近"),
                     self.language.text(
-                        "Enter 发送 · Cmd/Ctrl+Enter 入队",
-                        "Enter sends · Cmd/Ctrl+Enter queues",
-                        "Enter で送信 · Cmd/Ctrl+Enter で追加",
+                        "Ctrl+G外部编辑",
+                        "Ctrl+G external editor",
+                        "Ctrl+G 外部エディタ",
                     ),
                     self.language.text("选择", "select", "選択")
                 )
@@ -121,6 +121,28 @@ impl App {
             )
         } else {
             status
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_status_advertises_external_editor_without_send_or_queue_hints() {
+        for (language, expected, replaced) in [
+            (Language::ZhCn, "Ctrl+G外部编辑", "Enter 发送"),
+            (Language::En, "Ctrl+G external editor", "Enter sends"),
+            (Language::Ja, "Ctrl+G 外部エディタ", "Enter で送信"),
+        ] {
+            let mut app = App::new(Vec::new(), language);
+            let status = app.status_line();
+            assert!(status.contains(expected), "{status}");
+            assert!(status.contains("Ctrl+S"), "{status}");
+            assert!(status.ends_with("F1"), "{status}");
+            assert!(!status.contains(replaced), "{status}");
+            assert!(!status.contains("Cmd/Ctrl+Enter"), "{status}");
         }
     }
 }
