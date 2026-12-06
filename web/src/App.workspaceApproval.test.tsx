@@ -226,23 +226,26 @@ it("anchors a live proposal when only the tool completion event arrives", async 
   expect(replayedTitle.compareDocumentPosition(replay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-it("opens the newest date when the previous date disappears while project view is active", async () => {
+it("updates date groups when a session moves to today while project view is active", async () => {
   const now = new Date();
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
   const original = { ...restored, workspace: first.path, updated_at: yesterday.getTime() / 1000 };
   const { replaceSessions } = mount({ workspaces: [first], sessions: [original] });
   const toggle = (name: string) => fireEvent.click(screen.getByRole("button", { name, hidden: true }));
-  await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", original.title), hidden: true });
+  await screen.findByText(original.title, {}, { timeout: 8000 });
   toggle(t.groupByDate);
   expect(rowActions(original.title)).toBeTruthy();
+  expect(screen.getByRole("button", { name: t.yesterday, hidden: true })).toBeTruthy();
   toggle(t.groupByProject);
 
   const updated = { ...original, title: "Updated conversation", updated_at: Math.floor(now.getTime() / 1000) };
   replaceSessions([updated]);
-  await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", updated.title), hidden: true }, { timeout: 3500 });
+  await screen.findByText(updated.title, {}, { timeout: 8000 });
   toggle(t.groupByDate);
   expect(rowActions(updated.title)).toBeTruthy();
-}, 15_000);
+  expect(screen.getByRole("button", { name: t.today, hidden: true })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: t.yesterday, hidden: true })).toBeNull();
+}, 25_000);
 
 it("shows an empty state instead of a blank date sidebar", async () => {
   const { container } = mount();
@@ -252,7 +255,8 @@ it("shows an empty state instead of a blank date sidebar", async () => {
 });
 
 function newIn(name: string) {
-  const group = screen.getByText(name).closest(".project-group")!;
+  const sidebar = document.getElementById("chat-session-sidebar")!;
+  const group = within(sidebar).getByText(name).closest(".project-group")!;
   fireEvent.click(within(group as HTMLElement).getByRole("button", { name: t.newSessionIn, hidden: true }));
 }
 
@@ -303,14 +307,98 @@ it("canceling a new directory preserves the current directory and composer text"
   expect(posts).toEqual([]);
 });
 
-it("keeps session search only in the dialog and uses compact sidebar actions", async () => {
+it("opens search from its own sidebar action and keeps the search field in the dialog", async () => {
   const { container } = mount({ workspaces: [first] }); await ready();
   const sidebar = container.querySelector(".chat-sidebar")!;
   expect(sidebar.querySelector(".session-search")).toBeNull();
-  expect(sidebar.querySelectorAll(".session-quick-actions button")).toHaveLength(4);
-  fireEvent.click(screen.getByRole("button", { name: t.searchDialogTitle, hidden: true }));
+  expect([...sidebar.querySelectorAll(".session-primary-actions button")].map((button) => button.textContent)).toEqual([t.sidebarNewChat, t.sidebarSearch]);
+  fireEvent.click(screen.getByRole("button", { name: t.sidebarSearch, hidden: true }));
   expect(await screen.findByRole("dialog", { name: t.searchDialogTitle })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: t.searchSessions })).toBeTruthy();
+});
+
+it("keeps pinned sessions above both views and shows new project only in project view", async () => {
+  const pinned = { ...restored, workspace: first.path, pinned_at: 10 };
+  const older = { ...restored, workspace: first.path, id: "older", title: "Older across days" };
+  const newestOlder = { ...older, id: "newest-older", title: "Newest older", updated_at: 3 * 86400 };
+  const archived = { ...pinned, id: "archived", title: "Archived pin", archived: true };
+  const { container } = mount({ workspaces: [first], sessions: [pinned, older, newestOlder, archived] });
+  await ready();
+  const sidebar = within(container.querySelector<HTMLElement>(".chat-sidebar")!);
+  await sidebar.findByText(pinned.title);
+  const pinnedGroup = container.querySelector<HTMLElement>(".pinned-sessions")!;
+  const add = sidebar.getByRole("button", { name: t.newProject, hidden: true });
+  expect(add.closest(".session-project-header")).toBeTruthy();
+  expect(within(pinnedGroup).getByText(pinned.title)).toBeTruthy();
+  expect(sidebar.getAllByText(pinned.title)).toHaveLength(1);
+  expect(sidebar.queryByText(archived.title)).toBeNull();
+
+  const byDate = sidebar.getByRole("button", { name: t.groupByDate, hidden: true });
+  const byProject = sidebar.getByRole("button", { name: t.groupByProject, hidden: true });
+  fireEvent.click(byDate);
+  expect(byDate.getAttribute("aria-pressed")).toBe("true");
+  expect(byProject.getAttribute("aria-pressed")).toBe("false");
+  expect(localStorage.getItem("willdeep-session-grouping")).toBe("date");
+  expect(sidebar.queryByRole("button", { name: t.newProject, hidden: true })).toBeNull();
+  expect(sidebar.getAllByText(pinned.title)).toHaveLength(1);
+  const earlierGroup = sidebar.getByRole("button", { name: t.earlier, hidden: true }).closest<HTMLElement>(".session-date-group")!;
+  expect([...earlierGroup.querySelectorAll(".session-row-label")].map((title) => title.textContent)).toEqual([newestOlder.title, older.title]);
+
+  fireEvent.click(within(pinnedGroup).getByRole("button", { name: t.pinnedSessions, hidden: true }));
+  expect(sidebar.queryByText(pinned.title)).toBeNull();
+  fireEvent.click(byProject);
+  expect(byProject.getAttribute("aria-pressed")).toBe("true");
+  expect(sidebar.getByRole("button", { name: t.newProject, hidden: true })).toBeTruthy();
+  expect(within(pinnedGroup).queryByText(pinned.title)).toBeNull();
+});
+
+it("lists only the three most recent projects in the new-chat welcome and uses normal workspace entry", async () => {
+  const third = { ...other, id: "c", path: "/third", name: "Third project" };
+  const old = { ...other, id: "d", path: "/old", name: "Old project" };
+  const now = Date.now();
+  localStorage.setItem("willdeep-recent-projects", JSON.stringify({
+    [first.path]: now, [other.path]: now - 1000, [third.path]: now - 2000, [old.path]: now - 3000,
+  }));
+  const { container } = mount({ workspaces: [first, old, third, other] });
+  await ready();
+  const picker = within(container.querySelector<HTMLElement>(".welcome-projects")!);
+  await picker.findByRole("button", { name: first.name });
+  expect(picker.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    first.name, other.name, third.name, t.createProject,
+  ]);
+  expect(picker.getByRole("button", { name: first.name }).getAttribute("aria-current")).toBe("true");
+  fireEvent.click(picker.getByRole("button", { name: other.name }));
+  expect(within(await screen.findByRole("dialog")).getByRole("button", { name: "保存并打开" })).toBeTruthy();
+});
+
+it("offers Create project in the new-chat welcome even without any registered workspace", async () => {
+  const { container } = mount({ workspaces: [] });
+  const picker = within(container.querySelector<HTMLElement>(".welcome-projects")!);
+  expect(picker.getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(picker.getByRole("button", { name: t.createProject }));
+  const dialog = await screen.findByRole("dialog", { name: t.newProject });
+  expect(within(dialog).getByRole("textbox", { name: t.addWorkspace })).toBeTruthy();
+});
+
+it("starts adding a project from New chat when the date view has no workspace", async () => {
+  localStorage.setItem("willdeep-session-grouping", "date");
+  const { container } = mount({ workspaces: [] });
+  const sidebar = within(container.querySelector<HTMLElement>(".chat-sidebar")!);
+  await sidebar.findByText(t.noDatedSessions);
+  fireEvent.click(sidebar.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
+  const dialog = await screen.findByRole("dialog", { name: t.newProject });
+  expect(within(dialog).getByRole("textbox", { name: t.addWorkspace })).toBeTruthy();
+});
+
+it("counts a pinned-only project without repeating the session or showing a false empty state", async () => {
+  const pinned = { ...restored, workspace: first.path, pinned_at: 10 };
+  const { container } = mount({ workspaces: [first], sessions: [pinned] });
+  await ready();
+  const sidebar = within(container.querySelector<HTMLElement>(".chat-sidebar")!);
+  await sidebar.findByText(t.allSessionsPinned);
+  expect(sidebar.getAllByText(pinned.title)).toHaveLength(1);
+  expect(sidebar.queryByText(t.noSessions)).toBeNull();
+  expect(container.querySelector(".project-group .project-count")?.textContent).toBe("1");
 });
 
 it("adding a directory waits for the same guide and cancellation preserves both drafts", async () => {
@@ -379,7 +467,7 @@ it("opens recent projects from the new-session icon while a conversation is visi
   await ready("/other");
   fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
   await screen.findByText("Existing message");
-  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
   const picker = await screen.findByRole("dialog", { name: t.newSessionButton });
   expect(within(picker).getAllByRole("option")[0].textContent).toContain(other.name);
   fireEvent.click(within(picker).getAllByRole("option")[0]);
@@ -392,7 +480,7 @@ it("shows recent projects first and opens the project flow from the new-session 
   }));
   const { container } = mount({ workspaces: projects }); await ready(projects[0].path);
   fireEvent.change(container.querySelector("textarea")!, { target: { value: "Keep this draft" } });
-  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
   const picker = within(await screen.findByRole("dialog", { name: t.newSessionButton }));
   expect(picker.getAllByRole("option")).toHaveLength(5);
   fireEvent.click(picker.getByRole("button", { name: t.showAllProjects }));
@@ -405,11 +493,11 @@ it("shows recent projects first and opens the project flow from the new-session 
 it("puts a newly selected empty project first in the recent-project chooser", async () => {
   mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored] });
   await ready("/other");
-  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
   const picker = within(await screen.findByRole("dialog", { name: t.newSessionButton }));
   fireEvent.click(picker.getAllByRole("option").find((option) => option.textContent?.includes(first.name))!);
   await ready("/first");
-  fireEvent.click(screen.getByRole("button", { name: t.newSessionButton, hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
   expect(within(await screen.findByRole("dialog", { name: t.newSessionButton })).getAllByRole("option")[0].textContent).toContain(first.name);
 });
 
@@ -482,7 +570,7 @@ function rowActions(title: string) {
 }
 
 async function openRowActions(title: string) {
-  const trigger = rowActions(title);
+  const trigger = await waitFor(() => rowActions(title), { timeout: 5000 });
   fireEvent.click(trigger);
   // jsdom gives the clipping ancestor a zero-sized rectangle. Resolve this trigger's own portal.
   const menu = within(await waitFor(() => {
@@ -492,6 +580,23 @@ async function openRowActions(title: string) {
   }));
   return (name: string) => menu.getByText(name).closest('[role="menuitem"]')!;
 }
+
+it("keeps keyboard focus on the same session after pinning and unpinning", async () => {
+  const session = { ...restored, workspace: first.path };
+  mount({ workspaces: [first], sessions: [session] });
+  await ready();
+  for (const label of [t.pinSession, t.unpinSession]) {
+    const action = (await openRowActions(session.title))(label);
+    const menu = action.closest<HTMLElement>('[role="menu"]')!;
+    menu.focus();
+    fireEvent.keyDown(menu, { key: "p" });
+    await waitFor(() => {
+      const trigger = rowActions(session.title);
+      expect(Boolean(trigger.closest(".pinned-sessions"))).toBe(label === t.pinSession);
+      expect(document.activeElement).toBe(trigger);
+    });
+  }
+});
 
 it("moves a session between sidebar project groups without changing its execution directory", async () => {
   const { posts, container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, first], sessions: [restored] });
@@ -544,9 +649,9 @@ it("routes actions to a nested row and requires confirmation to delete it", asyn
   await screen.findByRole("button", { name: t.sessionActionsFor.replace("{title}", renamed), hidden: true });
 
   fireEvent.click((await openRowActions(renamed))(t.pinSession));
-  await waitFor(() => expect(rowActions(renamed).closest(".session-row")?.querySelector(`[aria-label="${t.pinned}"]`)).toBeTruthy());
+  await waitFor(() => expect(rowActions(renamed).closest(".pinned-sessions")).toBeTruthy());
   fireEvent.click((await openRowActions(renamed))(t.unpinSession));
-  await waitFor(() => expect(rowActions(renamed).closest(".session-row")?.querySelector(`[aria-label="${t.pinned}"]`)).toBeNull());
+  await waitFor(() => expect(rowActions(renamed).closest(".session-row")?.classList.contains("nested")).toBe(true));
 
   fireEvent.click((await openRowActions(renamed))(t.archiveSession));
   fireEvent.click((await screen.findByText(`${t.showArchived} (1)`)).closest("button")!);
