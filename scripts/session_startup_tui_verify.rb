@@ -18,12 +18,30 @@ fresh = File.join(root, 'fresh')
 FileUtils.mkdir_p([File.join(home, 'sessions'), project, other, fresh])
 server = TCPServer.new('127.0.0.1', 0)
 requests = []
+held_metadata = []
+metadata_state = :fail
 metadata_request = ->(line) { line.start_with?('GET /v1/model-capabilities ', 'GET /v1/models ') }
 listener = Thread.new do
   loop do
     socket = server.accept
-    requests << socket.gets
-    socket.write("HTTP/1.1 500 Fixture rejected unexpected model request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    line = socket.gets
+    if line
+      requests << line
+      if metadata_request.call(line) && metadata_state == :hold
+        # Leave each request unanswered so this case exercises the client deadline.
+        held_metadata << socket
+        next
+      elsif metadata_request.call(line) && metadata_state == :available
+        # Give both cold probes a slow but valid response. /models supplies the window.
+        sleep(1.25)
+        body = JSON.generate(data: [{id: 'fixture', max_model_len: 32_768}])
+        socket.write("HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+      elsif metadata_request.call(line)
+        socket.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      else
+        socket.write("HTTP/1.1 500 Fixture rejected unexpected model request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      end
+    end
     socket.close
   end
 rescue IOError, Errno::EBADF
@@ -39,11 +57,12 @@ ids = []
   File.write(File.join(home, 'sessions', "#{id}.json"), JSON.generate(session))
 end
 before = Dir[File.join(home, 'sessions', '*.json')].to_h { |p| [p, JSON.parse(File.read(p))['messages']] }
-env = {'WILLDEEP_HOME' => home, 'TERM' => 'xterm-256color', 'WILLDEEP_TELEMETRY_DISABLED' => '1'}
+env = {'WILLDEEP_HOME' => home, 'TERM' => 'xterm-256color', 'WILLDEEP_TELEMETRY_DISABLED' => '1', 'WILLDEEP_NO_UPDATE_CHECK' => '1'}
 %w[WILLDEEP_API_KEY WILLDEEP_API_BASE WILLDEEP_MODEL OPENAI_API_KEY OPENAI_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_BASE_URL].each { |key| env[key] = nil }
 results = []
 run_case = lambda do |name, args, actions, expected, chooser, minimum = 0|
   bytes = ''.b
+  requests_before = requests.size
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   chosen_at = nil
   stage = 0
@@ -96,6 +115,18 @@ run_case = lambda do |name, args, actions, expected, chooser, minimum = 0|
           if name == 'mcp-warning-resume' && bytes.include?('warning: MCP server probe')
             raise 'raw MCP warning leaked to the terminal'
           end
+          probes = requests.drop(requests_before).select(&metadata_request)
+          raise "#{name}: startup retried a failing metadata GET" unless probes.uniq == probes
+          case name
+          when 'slow-metadata'
+            raise 'expected both metadata requests to remain unanswered' unless held_metadata.size == 2
+            # Each cold probe retains its five-second request deadline.
+            raise "startup waited #{elapsed.round(2)}s on unanswered metadata" if elapsed > 12
+          when 'prime-metadata-cache'
+            raise 'expected both metadata endpoints to be probed' unless probes.size == 2
+          when 'warm-metadata-cache'
+            raise 'warm metadata startup should not send any probes' unless probes.empty?
+          end
           results << {name: name, passed: true, chooser: !!chosen_at, seconds: elapsed.round(2)}
           break
         end
@@ -130,6 +161,12 @@ begin
   system(env, binary, '--config', config, 'config', 'startup', 'new', out: File::NULL) or raise 'save new failed'
   run_case.call('preference-new', [], [], 'Hello,', false)
   run_case.call('override-latest', ['--session-startup', 'latest'], [], 'STARTUP_HISTORY_A', false)
+  metadata_state = :hold
+  run_case.call('slow-metadata', ['--new-session'], [], 'Hello,', false)
+  metadata_state = :available
+  run_case.call('prime-metadata-cache', ['--new-session'], [], 'Hello,', false)
+  metadata_state = :fail
+  run_case.call('warm-metadata-cache', ['--new-session'], [], 'Hello,', false)
   mcp_dir = File.join(home, '.mcp')
   FileUtils.mkdir_p(mcp_dir)
   env['WILLDEEP_PTY_MISSING_MCP_TOKEN'] = nil
@@ -143,8 +180,9 @@ ensure
   system(env, binary, 'daemon', 'stop', out: File::NULL, err: File::NULL)
   server.close
   listener.join
+  held_metadata.each(&:close)
   inference = requests.count { |line| !metadata_request.call(line) }
-  report = {root: root, cases: results, metadata_requests: requests.size - inference, model_requests: inference, passed: results.size == 12 && inference.zero?}
+  report = {root: root, cases: results, metadata_requests: requests.size - inference, model_requests: inference, passed: results.size == 15 && inference.zero?}
   File.write(File.join(root, 'report.json'), JSON.pretty_generate(report))
   File.write(File.join(root, 'report.md'), "# Session startup verification\n\n" + results.map { |r| "- #{r[:name]}: PASS (#{r[:seconds]}s)" }.join("\n") + "\n\nModel inference requests: #{inference}\nMetadata GET requests: #{requests.size - inference}\n")
   puts report.to_json

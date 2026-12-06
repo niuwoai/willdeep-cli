@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -40,6 +41,8 @@ pub use stdio::HOST_REQUEST_MAX_SECONDS;
 /// 我们向服务端声明的协议版本。服务端可以回一个更旧的；HTTP 传输之后的请求按它
 /// 回的那个带 `MCP-Protocol-Version` 头。
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+const MAX_CONCURRENT_SERVER_STARTUPS: usize = 4;
 
 /// 在 `initialize` 的 `capabilities.extensions` 里宣告反向请求能力用的键，
 /// 与 macOS 宿主（`AgentMCPHostRequests.capabilityKey`）同名。
@@ -427,7 +430,7 @@ impl McpRegistry {
         configs: &BTreeMap<String, McpServerConfig>,
         handler: Arc<dyn HostRequestHandler>,
     ) -> Result<Self, McpError> {
-        Self::connect_inner(None, configs, Some(handler), print_startup_warning).await
+        Self::connect_inner(None, configs, Some(handler), false, print_startup_warning).await
     }
 
     /// 带家目录的连接：OAuth token 从 `<home>/mcp-oauth/<name>.json` 取。
@@ -435,97 +438,141 @@ impl McpRegistry {
         home: Option<&Path>,
         configs: &BTreeMap<String, McpServerConfig>,
     ) -> Result<Self, McpError> {
-        Self::connect_in_with_warnings(home, configs, print_startup_warning).await
+        Self::connect_inner(home, configs, None, false, print_startup_warning).await
     }
 
-    /// Connect with a caller-owned destination for recoverable startup warnings.
+    /// Interactive startup batches independent HTTP endpoints and collects
+    /// recoverable warnings for display when the session opens.
     pub async fn connect_in_with_warnings(
         home: Option<&Path>,
         configs: &BTreeMap<String, McpServerConfig>,
         warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
     ) -> Result<Self, McpError> {
-        Self::connect_inner(home, configs, None, warn).await
+        Self::connect_inner(home, configs, None, true, warn).await
     }
 
     async fn connect_inner(
         home: Option<&Path>,
         configs: &BTreeMap<String, McpServerConfig>,
         handler: Option<Arc<dyn HostRequestHandler>>,
+        parallel_http: bool,
         mut warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
     ) -> Result<Self, McpError> {
         let mut registry = Self::configuration_only(configs);
-        for (name, config) in configs.iter().filter(|(_, c)| c.enabled) {
-            let kind = config.validated_transport(name)?;
-            let observation = registry.status[name].observation.clone();
-            let started = McpServer::start(
-                home,
-                name,
-                config,
-                kind,
-                handler.clone(),
-                observation.clone(),
-            )
-            .await;
-            if started.is_err() {
-                observation.record(&started);
-            }
-            let server = match started {
-                Ok(server) => Arc::new(server),
-                // 远程服务连不上、没登录、对方 5xx：都不该让宿主起不来。
-                // 通知调用方，跳过这一个，其余服务照常。
-                Err(error) if kind == McpTransportKind::StreamableHttp => {
-                    warn(McpStartupWarningKind::Unavailable, name, &error);
-                    continue;
+        let enabled = configs
+            .iter()
+            .filter(|(_, config)| config.enabled)
+            .map(|(name, config)| (name, config, config.validated_transport(name)))
+            .collect::<Vec<_>>();
+        let mut enabled = enabled.into_iter().peekable();
+        while let Some((name, config, kind)) = enabled.next() {
+            let kind = kind?;
+            let mut group = vec![(name, config)];
+            // Keep stdio, OAuth and repeated endpoints in serial order. Distinct
+            // names may target a server that only permits one handshake at a time.
+            let endpoint = |config: &McpServerConfig| {
+                if config.oauth.is_some() {
+                    return None;
                 }
-                Err(error) => return Err(error),
+                let mut url = reqwest::Url::parse(config.url.as_deref()?.trim()).ok()?;
+                url.set_fragment(None);
+                Some(url)
             };
-            // 一个只提供 Resource 的 MCP 服务是合法的（插件的声明式侧栏与
-            // MCP App 页面就只用 resources）。它没有 tools/list 不该把整份
-            // 注册表拖垮，但也不能静默——报到 stderr，服务照常注册。
-            let listed = match server.request("tools/list", json!({})).await {
-                Ok(listed) => listed,
-                Err(error) => {
-                    warn(McpStartupWarningKind::ToolListUnavailable, name, &error);
-                    registry.servers.insert(name.clone(), server);
-                    continue;
-                }
-            };
-            registry.listed.insert(name.clone(), listed.clone());
-            for item in listed
-                .get("tools")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
+            if parallel_http
+                && kind == McpTransportKind::StreamableHttp
+                && let Some(first) = endpoint(config)
             {
-                let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let local_name = format!("mcp__{}__{}", sanitize(name), sanitize(remote_name));
-                let definition = ToolDefinition {
-                    name: local_name.clone(),
-                    description: item
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or("MCP tool")
-                        .to_owned(),
-                    parameters: item
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type":"object"})),
-                };
-                registry.tools.insert(
-                    local_name,
-                    McpTool {
-                        server: name.clone(),
-                        remote_name: remote_name.to_owned(),
-                        definition,
-                    },
-                );
+                let mut endpoints = std::collections::HashSet::from([first]);
+                while let Some((name, config, _)) = enabled.next_if(|(_, config, kind)| {
+                    matches!(kind, Ok(McpTransportKind::StreamableHttp))
+                        && endpoint(config).is_some_and(|url| endpoints.insert(url))
+                }) {
+                    group.push((name, config));
+                }
             }
-            registry.servers.insert(name.clone(), server);
+            let mut pending = Vec::with_capacity(group.len());
+            for (name, config) in group {
+                let handler = handler.clone();
+                let observation = registry.status[name].observation.clone();
+                pending.push(async move {
+                    let started =
+                        McpServer::start(home, name, config, kind, handler, observation.clone())
+                            .await;
+                    let discovered = match started {
+                        Ok(server) => {
+                            let listed = server.request("tools/list", json!({})).await;
+                            Ok((Arc::new(server), listed))
+                        }
+                        Err(error) => {
+                            let failed = Err(error);
+                            observation.record(&failed);
+                            failed
+                        }
+                    };
+                    (name, discovered)
+                });
+            }
+            let mut completed = stream::iter(pending)
+                .buffer_unordered(MAX_CONCURRENT_SERVER_STARTUPS)
+                .collect::<Vec<_>>()
+                .await;
+            // Keep warnings and sanitized tool-name collisions in configuration order.
+            completed.sort_unstable_by_key(|(name, _)| *name);
+            for (name, discovered) in completed {
+                let (server, listed) = match discovered {
+                    Ok(connected) => connected,
+                    Err(error) if kind == McpTransportKind::StreamableHttp => {
+                        warn(McpStartupWarningKind::Unavailable, name, &error);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                match listed {
+                    Ok(listed) => registry.register_tool_list(name, listed),
+                    // Resource-only servers are useful even when tools/list fails.
+                    Err(error) => warn(McpStartupWarningKind::ToolListUnavailable, name, &error),
+                }
+                registry.servers.insert(name.clone(), server);
+            }
         }
         Ok(registry)
     }
+
+    fn register_tool_list(&mut self, name: &str, listed: Value) {
+        for item in listed
+            .get("tools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let local_name = format!("mcp__{}__{}", sanitize(name), sanitize(remote_name));
+            let definition = ToolDefinition {
+                name: local_name.clone(),
+                description: item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("MCP tool")
+                    .to_owned(),
+                parameters: item
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type":"object"})),
+            };
+            self.tools.insert(
+                local_name,
+                McpTool {
+                    server: name.to_owned(),
+                    remote_name: remote_name.to_owned(),
+                    definition,
+                },
+            );
+        }
+        self.listed.insert(name.to_owned(), listed);
+    }
+
     /// 挂上一批按需拉起的工具（已启用插件的 MCP 工具）。与配置里的工具重名时
     /// 配置优先：那是用户亲手写的。
     pub fn with_lazy_tools(mut self, source: Arc<dyn LazyToolSource>) -> Self {
