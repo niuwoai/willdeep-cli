@@ -14,8 +14,11 @@ const PLATFORMS = Object.freeze({
 });
 const ARCHIVE_SUFFIX = '.tar.gz';
 const EXPECTED_ENTRY = 'willdeep';
-const MAX_ASSET_BYTES = 128 * 1024 * 1024;
-const MAX_BINARY_BYTES = 128 * 1024 * 1024;
+const MIB = 1024 * 1024;
+const MAX_ASSET_BYTES = 128 * MIB;
+const MAX_BINARY_BYTES = 128 * MIB;
+// The macOS release combines arm64 and x64 in one executable.
+const MAX_MACOS_UNIVERSAL_BINARY_BYTES = 160 * MIB;
 const RELEASE_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com']);
 
 class InstallError extends Error {
@@ -78,7 +81,12 @@ function extractBinary(archivePath, assetName, destination) {
     const source = path.join(output, EXPECTED_ENTRY);
     const metadata = fs.lstatSync(source);
     if (!metadata.isFile()) throw new InstallError('发行包里的程序必须是普通文件。');
-    if (metadata.size > MAX_BINARY_BYTES) throw new InstallError('发行包里的程序超过 128 MiB 上限。');
+    const binaryLimit = assetName === PLATFORMS['darwin-arm64']
+      ? MAX_MACOS_UNIVERSAL_BINARY_BYTES
+      : MAX_BINARY_BYTES;
+    if (metadata.size > binaryLimit) {
+      throw new InstallError(`发行包里的程序超过 ${binaryLimit / MIB} MiB 上限。`);
+    }
     if ((metadata.mode & 0o111) === 0) {
       throw new InstallError('发行包里的程序没有可执行权限。');
     }
