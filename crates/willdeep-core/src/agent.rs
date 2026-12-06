@@ -2052,27 +2052,16 @@ impl Agent {
                     } else if let Some(results) = parallel_results.as_mut() {
                         results.pop_front().expect("one result per parallel read")
                     } else {
-                        match rules.before_call(&call) {
-                            Ok(changed) => {
-                                rules_changed |= changed;
-                                if rules_changed {
-                                    Err(ToolError::HookDenied("Applicable project instructions changed or a new directory scope was discovered. No action was executed. Read the refreshed system instructions and reissue the appropriate tool call on the next round.".to_owned()))
-                                } else {
-                                    if uncertain_calls.needs_approval(&call) {
-                                        match self.tools.approve_uncertain_replay(&call).await {
-                                            Ok(()) => {
-                                                self.execute_planned_tool(&call, &mut tool_plan)
-                                                    .await
-                                            }
-                                            Err(error) => Err(error),
-                                        }
-                                    } else {
-                                        self.execute_planned_tool(&call, &mut tool_plan).await
-                                    }
-                                }
-                            }
-                            Err(error) => Err(ToolError::Io(error)),
+                        // A rule refresh defers the rest of this batch. In particular,
+                        // blocked shell calls must not walk the workspace again.
+                        if rules_changed || rules.before_call(&call).map_err(ToolError::Io)? {
+                            rules_changed = true;
+                            return Err(ToolError::HookDenied("Applicable project instructions changed or a new directory scope was discovered. No action was executed. Read the refreshed system instructions and reissue the appropriate tool call on the next round.".to_owned()));
                         }
+                        if uncertain_calls.needs_approval(&call) {
+                            self.tools.approve_uncertain_replay(&call).await?;
+                        }
+                        self.execute_planned_tool(&call, &mut tool_plan).await
                     }
                 };
                 let result = streaming::StreamEvents::new(

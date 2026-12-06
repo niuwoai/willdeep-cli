@@ -128,6 +128,90 @@ async fn recoverable_http_failure_is_delivered_to_startup_warning_sink() {
     assert!(registry.servers.is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_servers_initialize_concurrently() {
+    use super::test_http::{Response, spawn_http_server};
+    use std::sync::{Mutex, mpsc};
+
+    let (last_started, last_start) = mpsc::channel();
+    let last_start = Mutex::new(last_start);
+    let (address, listener) = spawn_http_server(move |request| {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let (status, result) = match body["method"].as_str() {
+            Some("initialize") => {
+                if request.path == "/a" {
+                    // A waits for the fifth service. Completed handshakes must
+                    // free a slot even when an earlier service is still in flight.
+                    let last_ready = tokio::task::block_in_place(|| {
+                        last_start
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .is_ok()
+                    });
+                    if !last_ready {
+                        return Response {
+                            status: 500,
+                            headers: vec![],
+                            body: vec![],
+                        };
+                    }
+                } else if request.path == "/e" {
+                    last_started.send(()).unwrap();
+                }
+                (200, json!({"protocolVersion": PROTOCOL_VERSION}))
+            }
+            Some("notifications/initialized") => (202, Value::Null),
+            Some("tools/list") => (200, json!({"tools":[{"name":"echo"}]})),
+            method => panic!("unexpected MCP fixture method {method:?}"),
+        };
+        Response {
+            status,
+            headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+            body: if status == 202 {
+                Vec::new()
+            } else {
+                serde_json::to_vec(&json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+                    .unwrap()
+            },
+        }
+    })
+    .await;
+    let configs = ["a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                McpServerConfig {
+                    url: Some(format!("http://{address}/{name}")),
+                    ..McpServerConfig::default()
+                },
+            )
+        })
+        .collect();
+    let registry = McpRegistry::connect_in_with_warnings(None, &configs, |kind, name, error| {
+        panic!("unexpected warning {kind:?} for {name}: {error}")
+    })
+    .await;
+    listener.abort();
+    let tools = registry
+        .unwrap()
+        .definitions()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tools,
+        [
+            "mcp__a__echo",
+            "mcp__b__echo",
+            "mcp__c__echo",
+            "mcp__d__echo",
+            "mcp__e__echo"
+        ]
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn remote_handshake_error_reports_named_server_and_protocol_stage() {
