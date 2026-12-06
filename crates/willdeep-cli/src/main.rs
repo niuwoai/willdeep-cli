@@ -1045,7 +1045,7 @@ async fn run() -> Result<()> {
         )
         .await;
     }
-    let startup_splash = if interactive_tui && std::io::stdout().is_terminal() {
+    let mut startup_splash = if interactive_tui && std::io::stdout().is_terminal() {
         let splash_workspace = harness::resolve_workspace(&cli, resumed.as_ref())?;
         let splash_approval = directory_approval
             .or_else(|| cli.full_auto.then_some(willdeep_core::ApprovalMode::Smart))
@@ -1088,7 +1088,12 @@ async fn run() -> Result<()> {
                     .is_some_and(|args| args.quiet || args.output == RunOutput::Json),
             }
         };
-    let built = harness::build(&cli, &loaded, &home, language, resumed.as_ref(), frontend).await?;
+    let preparation = harness::build(&cli, &loaded, &home, language, resumed.as_ref(), frontend);
+    let built = if let Some(splash) = startup_splash.as_mut() {
+        splash.while_preparing(preparation).await?
+    } else {
+        preparation.await?
+    };
     let agent = built.agent.clone();
     if let Some(mode) = directory_approval {
         agent.approval_mode_handle().set(mode);

@@ -1,11 +1,13 @@
 //! 交互式启动桥接屏：在 `session_startup` / 审批引导结束后、`harness::build` 之前
-//! 先进入 Alternate Screen 画一帧蓝鲸欢迎面，并在 `tui::run` 接管时平滑移交终端，
-//! 避免选择「新建会话」后先退回空白普通终端苦等初始化。
+//! 先进入 Alternate Screen 并接收草稿，再将同一份终端、事件流和草稿移交给正式 TUI。
 
 use super::*;
 
 pub struct StartupSplash {
     term: Option<Terminal<CrosstermBackend<io::Stdout>>>,
+    app: App,
+    session: Session,
+    events: Option<EventStream>,
 }
 
 impl StartupSplash {
@@ -34,14 +36,110 @@ impl StartupSplash {
             }
         };
         let (mut app, session) = prepare_splash_state(workspace, ui, approval_mode, language);
-        let skills = SkillCatalog::default();
-        let _ = redraw::redraw(&mut term, &mut app, &skills, &session);
-        Ok(Self { term: Some(term) })
+        redraw_preparing(&mut term, &mut app, &SkillCatalog::default(), &session);
+        Ok(Self {
+            term: Some(term),
+            app,
+            session,
+            events: Some(EventStream::new()),
+        })
     }
 
-    pub(super) fn into_terminal(mut self) -> Option<Terminal<CrosstermBackend<io::Stdout>>> {
-        self.term.take()
+    pub async fn while_preparing<F: std::future::Future>(&mut self, preparation: F) -> F::Output {
+        tokio::pin!(preparation);
+        let skills = SkillCatalog::default();
+        if let Some(events) = self.events.as_mut() {
+            loop {
+                tokio::select! {
+                    result = &mut preparation => return result,
+                    event = events.next() => {
+                        let Some(Ok(event)) = event else { break; };
+                        if edit_startup_draft(&mut self.app, event)
+                            && let Some(term) = self.term.as_mut()
+                        {
+                            redraw_preparing(term, &mut self.app, &skills, &self.session);
+                        }
+                    }
+                }
+            }
+        }
+        self.events = None;
+        preparation.await
     }
+
+    pub(super) fn into_parts(
+        mut self,
+    ) -> Option<(Terminal<CrosstermBackend<io::Stdout>>, StartupInput)> {
+        let term = self.term.take()?;
+        let input = StartupInput {
+            draft: std::mem::take(&mut self.app.input),
+            events: self.events.take(),
+        };
+        Some((term, input))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StartupInput {
+    pub(super) draft: PromptEditor,
+    pub(super) events: Option<EventStream>,
+}
+
+fn redraw_preparing(
+    term: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+    skills: &SkillCatalog,
+    session: &Session,
+) {
+    // A regular frame consumes one-shot notices; here the state still lasts until handoff.
+    let preparing = app.notice.clone();
+    let _ = redraw::redraw(term, app, skills, session);
+    app.notice = preparing;
+}
+
+fn edit_startup_draft(app: &mut App, event: Event) -> bool {
+    match event {
+        Event::Paste(text) => app.input.insert(&text),
+        Event::Resize(_, _) => {}
+        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+            match key.code {
+                KeyCode::Char(ch)
+                    if !key.modifiers.intersects(
+                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                    ) =>
+                {
+                    app.input.insert(ch.encode_utf8(&mut [0; 4]));
+                }
+                KeyCode::Backspace => app.input.backspace(),
+                KeyCode::Delete => app.input.delete(),
+                KeyCode::Left => app.input.left(),
+                KeyCode::Right => app.input.right(),
+                KeyCode::Home => app.input.home(),
+                KeyCode::End => app.input.end(),
+                KeyCode::Enter
+                    if key
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                {
+                    app.input.insert("\n")
+                }
+                KeyCode::Enter => {
+                    app.notice = Some(
+                        app.language
+                            .text(
+                                "草稿已保留，准备完成后按 Enter 发送。",
+                                "Draft kept. Press Enter to send when the session is ready.",
+                                "下書きを保持しました。準備完了後に Enter で送信できます。",
+                            )
+                            .to_owned(),
+                    );
+                }
+                _ => return false,
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn prepare_splash_state(
