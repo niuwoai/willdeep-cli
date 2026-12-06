@@ -13,6 +13,7 @@ require 'fileutils'
 require 'json'
 require 'minitest/autorun'
 require 'open3'
+require 'rbconfig'
 require 'tmpdir'
 require 'webrick'
 
@@ -116,6 +117,53 @@ class NpmWilldeepTest < Minitest::Test
       _out, err, status = run_installer(directory, 'linux', 'x64')
       refute status.success?
       assert_includes utf8(err), '普通文件'
+    end
+  end
+
+  def test_publisher_and_installer_allow_only_macos_universal_to_exceed_128_mib
+    mib = 1024 * 1024
+    universal = 'willdeep-macos-universal.tar.gz'
+    linux = 'willdeep-linux-amd64.tar.gz'
+    installer = File.join(PACKAGE, 'lib', 'release.js')
+    publisher = File.join(ROOT, 'scripts', 'publish_npm_willdeep.rb')
+    cases = [
+      [160 * mib, [[universal, nil], [linux, 128]]],
+      [160 * mib + 1, [[universal, 160]]]
+    ]
+
+    Dir.mktmpdir do |directory|
+      cases.each do |bytes, assets|
+        binary = File.join(directory, 'willdeep')
+        archive = File.join(directory, 'asset.tar.gz')
+        File.open(binary, 'wb', 0o755) { |file| file.truncate(bytes) }
+        _out, err, packed = Open3.capture3('tar', '-czf', archive, 'willdeep', chdir: directory)
+        assert packed.success?, utf8(err)
+        assert_operator File.size(archive), :<, 128 * mib
+
+        assets.each do |name, rejected_limit|
+          destination = File.join(directory, "installed-#{name}-#{bytes}")
+          publisher_out, publisher_err, published = Open3.capture3(
+            RbConfig.ruby, '-r', publisher, '-e',
+            "puts verify_asset(ARGV[0], 'willdeep', File.binread(ARGV[1])).fetch('sha256')", name, archive
+          )
+          _out, installer_err, installed = Open3.capture3(
+            'node', '-e', 'require(process.argv[1]).extractBinary(...process.argv.slice(2))',
+            installer, archive, name, destination
+          )
+          if rejected_limit
+            refute published.success?, name
+            refute installed.success?, name
+            assert_includes utf8(publisher_err), "超过 #{rejected_limit} MiB"
+            assert_includes utf8(installer_err), "超过 #{rejected_limit} MiB"
+            refute File.exist?(destination)
+          else
+            assert published.success?, utf8(publisher_err)
+            assert installed.success?, utf8(installer_err)
+            assert_equal Digest::SHA256.file(archive).hexdigest, publisher_out.strip
+            assert_equal bytes, File.size(destination)
+          end
+        end
+      end
     end
   end
 

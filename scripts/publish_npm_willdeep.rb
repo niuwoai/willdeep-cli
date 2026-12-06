@@ -21,12 +21,17 @@ PACKAGE = File.join(ROOT, 'npm', 'willdeep')
 NPM_PACKAGE = '@niuwoai/willdeep'
 PUBLISH_TAG = 'rc'
 DIST_TAGS = [PUBLISH_TAG, 'latest'].freeze
+MACOS_UNIVERSAL_ASSET = 'willdeep-macos-universal.tar.gz'
 ASSETS = {
-  'willdeep-macos-universal.tar.gz' => 'willdeep',
+  MACOS_UNIVERSAL_ASSET => 'willdeep',
   'willdeep-linux-amd64.tar.gz' => 'willdeep',
   'willdeep-linux-arm64.tar.gz' => 'willdeep'
 }.freeze
-MAX_BYTES = 128 * 1024 * 1024
+MIB = 1024 * 1024
+MAX_ASSET_BYTES = 128 * MIB
+MAX_BINARY_BYTES = 128 * MIB
+# The macOS release combines arm64 and x64 in one executable.
+MAX_MACOS_UNIVERSAL_BINARY_BYTES = 160 * MIB
 TRUSTED_HOSTS = %w[github.com release-assets.githubusercontent.com].freeze
 
 def read_json(path)
@@ -59,34 +64,37 @@ def follow(uri, limit = 5)
   end
 end
 
+def verify_asset(name, entry, body)
+  abort "#{name} 超过 128 MiB" if body.bytesize > MAX_ASSET_BYTES
+  digest = Digest::SHA256.hexdigest(body)
+  Dir.mktmpdir do |directory|
+    archive = File.join(directory, name)
+    File.binwrite(archive, body)
+    output = File.join(directory, 'out')
+    Dir.mkdir(output)
+    command = ['tar', '-xzf', archive, '-C', output]
+    _out, err, status = Open3.capture3(*command)
+    abort "#{name} 无法解压：#{err}" unless status.success?
+    entries = Dir.children(output)
+    abort "#{name} 内容异常：#{entries.join(', ')}" unless entries == [entry]
+    metadata = File.lstat(File.join(output, entry))
+    abort "#{name} 里的程序不是普通文件" unless metadata.file?
+    binary_limit = name == MACOS_UNIVERSAL_ASSET ? MAX_MACOS_UNIVERSAL_BINARY_BYTES : MAX_BINARY_BYTES
+    abort "#{name} 里的程序超过 #{binary_limit / MIB} MiB" if metadata.size > binary_limit
+    abort "#{name} 里的程序不可执行" if (metadata.mode & 0o111).zero?
+  end
+  { 'name' => name, 'sha256' => digest }
+end
+
 def verify_assets(manifest)
-  assets = {}
-  ASSETS.each do |name, entry|
+  ASSETS.to_h do |name, entry|
     uri = URI("https://github.com/#{manifest['repository']}/releases/download/#{manifest['tag']}/#{name}")
     response = follow(uri)
     abort "#{name} 下载失败：HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
-    body = response.body
-    abort "#{name} 超过 128 MiB" if body.bytesize > MAX_BYTES
-    digest = Digest::SHA256.hexdigest(body)
-    Dir.mktmpdir do |directory|
-      archive = File.join(directory, name)
-      File.binwrite(archive, body)
-      output = File.join(directory, 'out')
-      Dir.mkdir(output)
-      command = ['tar', '-xzf', archive, '-C', output]
-      _out, err, status = Open3.capture3(*command)
-      abort "#{name} 无法解压：#{err}" unless status.success?
-      entries = Dir.children(output)
-      abort "#{name} 内容异常：#{entries.join(', ')}" unless entries == [entry]
-      metadata = File.lstat(File.join(output, entry))
-      abort "#{name} 里的程序不是普通文件" unless metadata.file?
-      abort "#{name} 里的程序超过 128 MiB" if metadata.size > MAX_BYTES
-      abort "#{name} 里的程序不可执行" if (metadata.mode & 0o111).zero?
-    end
-    assets[name] = { 'name' => name, 'sha256' => digest }
-    warn "#{name} #{digest}"
+    asset = verify_asset(name, entry, response.body)
+    warn "#{name} #{asset.fetch('sha256')}"
+    [name, asset]
   end
-  assets
 end
 
 # 本项目的 rc 序号按数字递增；不能采用 SemVer 对 rc10/rc2 的字典顺序。
