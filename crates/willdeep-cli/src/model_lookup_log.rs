@@ -246,10 +246,9 @@ mod tests {
 
     #[test]
     fn toml_errors_do_not_expand_configuration_source_lines() {
-        let error = anyhow::anyhow!(
-            "TOML parse error at line 7, column 12\n  |\n7 | api_key = \"\"\"synthetic-only\"\"\" extra\n  |            ^"
-        )
-        .context("failed to load configuration");
+        let error = toml::from_str::<toml::Value>("api_key = \"\"\"synthetic-only\"\"\" extra")
+            .unwrap_err();
+        let error = anyhow::Error::new(error).context("failed to load configuration");
         let text = detail(error.as_ref());
         assert_eq!(
             text,

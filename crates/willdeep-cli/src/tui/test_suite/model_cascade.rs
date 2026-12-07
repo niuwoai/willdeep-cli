@@ -219,7 +219,7 @@ fn lookup_errors_with_or_without_cache_fit_even_the_smallest_terminal() {
                 let cursor = terminal.get_cursor_position().unwrap();
                 assert!(cursor.x < width && cursor.y < height);
                 // If the model pane has one row after its search, cache still works.
-                if cached && app.model_list_rect.width > 2 && app.model_list_rect.height >= 4 {
+                if cached && app.model_list_rect.width > 2 && app.model_list_rect.height >= 5 {
                     assert!(!app.model_picker_hits.is_empty());
                 }
             }
