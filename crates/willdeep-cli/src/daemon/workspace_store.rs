@@ -1,5 +1,9 @@
 use super::*;
 
+pub(crate) mod project_catalog;
+
+use project_catalog::{FolderCandidate, ProjectCatalog, ProjectError, RuntimeProject, SaveProject};
+
 const WORKSPACE_SCHEMA: u32 = 1;
 const MAX_WORKSPACE_NAME_CHARS: usize = 120;
 /// 档位语义的版本。`1`（字段缺省）时 `workspace_write` 与 `smart` 是同一套
@@ -118,6 +122,9 @@ struct PersistedWorkspaces {
 pub(super) struct WorkspaceStore {
     path: PathBuf,
     state: Mutex<PersistedWorkspaces>,
+    // When both stores are needed, take the legacy lock first. Project saves
+    // may reference legacy rows, but never write to the legacy file.
+    projects: Mutex<ProjectCatalog>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -153,16 +160,21 @@ impl WorkspaceStore {
                 ..PersistedWorkspaces::default()
             }
         };
+        let projects = ProjectCatalog::open(&path)?;
         Ok(Self {
             path,
             state: Mutex::new(state),
+            projects: Mutex::new(projects),
         })
     }
 
     pub fn list(&self) -> Result<Vec<RuntimeWorkspace>> {
         let state = self.lock()?;
+        let projects = self.lock_projects()?;
         let mut items = state.items.clone();
-        mark_active(&mut items, state.active_id);
+        items.extend(projects.managed_workspaces().cloned());
+        let active = active_workspace(&state, &projects);
+        mark_active(&mut items, active);
         items.sort_by(|left, right| {
             right
                 .active
@@ -174,24 +186,50 @@ impl WorkspaceStore {
 
     pub fn get(&self, id: uuid::Uuid) -> Result<Option<RuntimeWorkspace>> {
         let state = self.lock()?;
-        let mut item = state.items.iter().find(|item| item.id == id).cloned();
+        let projects = self.lock_projects()?;
+        let mut item = state
+            .items
+            .iter()
+            .chain(projects.managed_workspaces())
+            .find(|item| item.id == id)
+            .cloned();
         if let Some(item) = item.as_mut() {
-            item.active = state.active_id == Some(id);
+            item.active = active_workspace(&state, &projects) == Some(id);
         }
         Ok(item)
     }
 
     pub fn register(&self, request: RegisterWorkspace) -> Result<(RuntimeWorkspace, bool)> {
+        let mut state = self.lock()?;
+        let mut projects = self.lock_projects()?;
+        projects.validate_root(&request.root)?;
         let root = canonical_directory(&request.root)?;
+        projects.validate_root(&root)?;
         let name = normalize_name(request.name, &root)?;
         let provider_profile = normalize_optional(request.provider_profile);
         let skills = normalize_names(request.skills, "Skill")?;
         let mcp_servers = normalize_names(request.mcp_servers, "MCP server")?;
         let timestamp = now();
-        let mut state = self.lock()?;
+        let active_id = active_workspace(&state, &projects);
+        let managed = projects
+            .managed_workspaces()
+            .find(|item| item.root == root)
+            .cloned();
+        if let Some(mut existing) = managed {
+            existing.name = name;
+            existing.access = request.access;
+            existing.approval_mode_configured = true;
+            existing.provider_profile = provider_profile;
+            existing.skills = skills;
+            existing.mcp_servers = mcp_servers;
+            existing.updated_at = timestamp;
+            existing.active = active_id == Some(existing.id);
+            projects.update_managed(existing.clone())?;
+            return Ok((existing, false));
+        }
         if let Some(index) = state.items.iter().position(|item| item.root == root) {
             let id = state.items[index].id;
-            let active = state.active_id == Some(id);
+            let active = active_id == Some(id);
             {
                 let existing = &mut state.items[index];
                 existing.name = name;
@@ -230,10 +268,19 @@ impl WorkspaceStore {
     }
 
     pub fn ensure_registered(&self, root: &Path) -> Result<RuntimeWorkspace> {
-        let root = canonical_directory(root)?;
         let mut state = self.lock()?;
-        if let Some(mut item) = state.items.iter().find(|item| item.root == root).cloned() {
-            item.active = state.active_id == Some(item.id);
+        let projects = self.lock_projects()?;
+        projects.validate_root(root)?;
+        let root = canonical_directory(root)?;
+        projects.validate_root(&root)?;
+        if let Some(mut item) = state
+            .items
+            .iter()
+            .chain(projects.managed_workspaces())
+            .find(|item| item.root == root)
+            .cloned()
+        {
+            item.active = active_workspace(&state, &projects) == Some(item.id);
             return Ok(item);
         }
         let timestamp = now();
@@ -266,12 +313,21 @@ impl WorkspaceStore {
         mode: willdeep_runtime_protocol::WorkspaceApprovalMode,
         confirm_full_access: bool,
     ) -> std::result::Result<RuntimeWorkspace, WorkspaceApprovalError> {
-        let root = canonical_directory(root)?;
         let mut state = self.lock()?;
-        let Some(index) = state.items.iter().position(|item| item.root == root) else {
-            return Err(WorkspaceApprovalError::NotFound);
-        };
-        if state.items[index].access == WorkspaceAccess::ReadOnly {
+        let mut projects = self.lock_projects()?;
+        projects.validate_root(root)?;
+        let root = canonical_directory(root)?;
+        projects.validate_root(&root)?;
+        let managed = projects
+            .managed_workspaces()
+            .find(|item| item.root == root)
+            .cloned();
+        let legacy = state.items.iter().position(|item| item.root == root);
+        let existing = managed
+            .as_ref()
+            .or_else(|| legacy.map(|index| &state.items[index]))
+            .ok_or(WorkspaceApprovalError::NotFound)?;
+        if existing.access == WorkspaceAccess::ReadOnly {
             return Err(WorkspaceApprovalError::Conflict);
         }
         if mode == willdeep_runtime_protocol::WorkspaceApprovalMode::FullAccess
@@ -290,34 +346,54 @@ impl WorkspaceStore {
                 WorkspaceAccess::FullAccess
             }
         };
-        let active = state.active_id == Some(state.items[index].id);
-        let mut updated_state = (*state).clone();
-        let workspace = &mut updated_state.items[index];
-        workspace.access = access;
-        workspace.approval_mode_configured = true;
-        workspace.updated_at = now();
-        let mut updated = workspace.clone();
-        updated.active = active;
-        persist(&self.path, &updated_state)?;
-        *state = updated_state;
+        let mut updated = existing.clone();
+        updated.active = active_workspace(&state, &projects) == Some(updated.id);
+        updated.access = access;
+        updated.approval_mode_configured = true;
+        updated.updated_at = now();
+        if let Some(index) = legacy.filter(|_| managed.is_none()) {
+            let mut updated_state = (*state).clone();
+            updated_state.items[index] = updated.clone();
+            persist(&self.path, &updated_state)?;
+            *state = updated_state;
+        } else {
+            projects.update_managed(updated.clone())?;
+        }
         Ok(updated)
     }
 
     pub fn activate(&self, id: uuid::Uuid) -> Result<Option<RuntimeWorkspace>> {
         let mut state = self.lock()?;
-        let Some(index) = state.items.iter().position(|item| item.id == id) else {
+        let mut projects = self.lock_projects()?;
+        let legacy = state.items.iter().position(|item| item.id == id);
+        let Some(mut item) = legacy.map(|index| state.items[index].clone()).or_else(|| {
+            projects
+                .managed_workspaces()
+                .find(|item| item.id == id)
+                .cloned()
+        }) else {
             return Ok(None);
         };
-        state.active_id = Some(id);
-        state.items[index].updated_at = now();
-        persist(&self.path, &state)?;
-        let mut item = state.items[index].clone();
+        projects.validate_root(&item.root)?;
         item.active = true;
+        if let Some(index) = legacy.filter(|_| projects.active_id().is_none()) {
+            state.active_id = Some(id);
+            item.updated_at = now();
+            state.items[index] = item.clone();
+            persist(&self.path, &state)?;
+        } else {
+            projects.set_active(id)?;
+        }
         Ok(Some(item))
     }
 
     pub fn remove(&self, id: uuid::Uuid) -> Result<Option<RuntimeWorkspace>> {
         let mut state = self.lock()?;
+        let projects = self.lock_projects()?;
+        anyhow::ensure!(
+            !projects.managed_workspaces().any(|item| item.id == id),
+            "project-managed Workspace registration is retained for session history; edit its project membership instead"
+        );
         let Some(index) = state.items.iter().position(|item| item.id == id) else {
             return Ok(None);
         };
@@ -329,11 +405,79 @@ impl WorkspaceStore {
         Ok(Some(item))
     }
 
+    pub fn projects(&self) -> Result<Vec<RuntimeProject>> {
+        let state = self.lock()?;
+        let projects = self.lock_projects()?;
+        let active = active_workspace(&state, &projects);
+        let mut items = projects.list(&state.items);
+        for project in &mut items {
+            mark_active(&mut project.folders, active);
+        }
+        Ok(items)
+    }
+
+    pub fn prepare_project_folder(
+        &self,
+        root: &Path,
+    ) -> std::result::Result<FolderCandidate, ProjectError> {
+        let state = self.lock()?;
+        self.lock_projects()?.prepare(root, &state.items)
+    }
+
+    pub fn save_project(
+        &self,
+        id: uuid::Uuid,
+        request: SaveProject,
+    ) -> std::result::Result<Option<RuntimeProject>, ProjectError> {
+        let state = self.lock()?;
+        self.lock_projects()?.save(id, request, &state.items)
+    }
+
+    pub fn project_member(
+        &self,
+        project: uuid::Uuid,
+        workspace: uuid::Uuid,
+    ) -> std::result::Result<RuntimeWorkspace, ProjectError> {
+        let state = self.lock()?;
+        self.lock_projects()?
+            .validate_member(project, workspace, &state.items)
+    }
+
+    pub fn validate_project_root(&self, root: &Path) -> Result<()> {
+        self.lock_projects()?.validate_root(root)
+    }
+
+    fn lock_projects(&self) -> Result<std::sync::MutexGuard<'_, ProjectCatalog>> {
+        self.projects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Project catalog lock poisoned"))
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, PersistedWorkspaces>> {
         self.state
             .lock()
             .map_err(|_| anyhow::anyhow!("Workspace registry lock poisoned"))
     }
+}
+
+fn active_workspace(state: &PersistedWorkspaces, projects: &ProjectCatalog) -> Option<uuid::Uuid> {
+    projects
+        .active_id()
+        .filter(|id| {
+            state
+                .items
+                .iter()
+                .chain(projects.managed_workspaces())
+                .any(|item| item.id == *id)
+        })
+        .or(state.active_id)
+        .or_else(|| projects.managed_workspaces().next().map(|item| item.id))
+}
+
+/// Local Harness entries need the same fail-closed check as daemon tasks. This
+/// reads only the host-owned catalog, never configuration from the candidate root.
+pub(crate) fn validate_local_project_root(home: &Path, root: &Path) -> Result<()> {
+    ProjectCatalog::open(&home.join("runtime").join("workspaces.json"))?.validate_root(root)
 }
 
 pub(super) async fn list_handler(

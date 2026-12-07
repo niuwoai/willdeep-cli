@@ -84,6 +84,7 @@ pub(crate) use schedule_client::{
     read_session_attachments, schedule_operation, schedule_policy, schedule_response,
 };
 mod deferred_gates;
+pub(crate) mod project_api;
 #[cfg(test)]
 pub(crate) mod reasoning_test_support;
 pub(crate) mod session_store;
@@ -125,9 +126,10 @@ pub(crate) use tui_bridge::{
     update_remote_session_provider, update_remote_session_reasoning_level,
 };
 pub(crate) use workspace_store::WorkspaceAccess;
+pub(crate) use workspace_store::project_catalog::{RuntimeProject, SaveProject};
 pub(crate) use workspace_store::{
     RuntimeWorkspace, WorkspaceApprovalError, activate_remote_workspace, ensure_remote_workspace,
-    remote_workspaces, set_remote_workspace_approval_mode,
+    remote_workspaces, set_remote_workspace_approval_mode, validate_local_project_root,
 };
 pub(crate) use worktree_review::{WorktreeReview, remote_merge, remote_review};
 

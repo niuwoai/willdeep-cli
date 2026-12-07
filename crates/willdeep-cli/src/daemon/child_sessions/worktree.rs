@@ -23,6 +23,7 @@ pub(in crate::daemon) async fn ensure_for_claim(
     state: &ServerState,
     request: &mut crate::daemon::SubmitTask,
 ) -> Result<()> {
+    state.workspaces.validate_project_root(&request.workspace)?;
     let Some(child) = request.session_id else {
         return Ok(());
     };
@@ -49,6 +50,9 @@ pub(in crate::daemon) async fn ensure_for_claim(
         .worktree
         .clone()
         .context("worktree relation is missing its binding")?;
+    state
+        .workspaces
+        .validate_project_root(Path::new(&spec.root_workspace))?;
     if !spec.base_commit.is_empty() && Path::new(&spec.path).exists() {
         request.workspace = PathBuf::from(&spec.path);
         return Ok(());
@@ -196,6 +200,7 @@ fn prepare_for_user_open(home: &Path, parent: Uuid, child: Uuid, workspace: &Pat
     let Some(spec) = original.worktree else {
         return Ok(false);
     };
+    crate::daemon::validate_local_project_root(home, Path::new(&spec.root_workspace))?;
     anyhow::ensure!(
         spec.base_commit.is_empty() || workspace.exists(),
         "previously prepared child worktree is missing; recover it before opening the conversation"

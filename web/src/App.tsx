@@ -66,6 +66,8 @@ import { Folder, FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, 
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { WelcomeProjects } from "./WelcomeProjects";
+import { ProjectEditor, ProjectFolderChooser, type ProjectSummary } from "./ProjectEditor";
+import { listProjects as apiListProjects, prepareProjectFolder, saveProject as apiSaveProject, type RuntimeProject } from "./projectApi";
 import { groupSessionsByDate, type SessionDateGroup } from "./sessionDates";
 import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
 import "./chatWorkspace.css";
@@ -611,9 +613,12 @@ export function App() {
     pendingChatScroll.current = null;
     loadEarlierRef.current = false;
   }, [visibleChat]);
-  const [addingWorkspace, setAddingWorkspace] = useState(false);
-  const [newWorkspacePath, setNewWorkspacePath] = useState("");
-  const [workspaceError, setWorkspaceError] = useState("");
+  const projectQuery = useQuery({ queryKey: ["projects"], queryFn: apiListProjects });
+  const [editorTarget, setEditorTarget] = useState<{ project: ProjectSummary; creating: boolean; initialPath?: string } | null>(null);
+  const [chooserTarget, setChooserTarget] = useState<RuntimeProject | null>(null);
+  const folderPickerReply = useRef<((path: string | null) => void) | null>(null);
+  const draftProjectMember = useRef<{ project_id: string; workspace_id: string } | null>(null);
+  const projectsWritable = projectQuery.data?.writable === true;
   const pluginsQuery = useQuery({
     queryKey: ["plugins", language],
     queryFn: () => fetchPlugins(language),
@@ -939,24 +944,33 @@ export function App() {
     return { pinnedSessions, historySessions };
   }, [sessions]);
 
+  const projects = useMemo(() => {
+    const catalog = projectQuery.data?.projects;
+    // 旧服务端没有项目接口时仍可显示原工作区；成功返回的空项目列表不可回填。
+    return Array.isArray(catalog) ? catalog : workspaces.map((folder) => ({ id: folder.id, name: folder.name, revision: 0, folders: [folder] }));
+  }, [projectQuery.data, workspaces]);
+  const projectsByPath = useMemo(() => new Map(projects.flatMap((project) =>
+    project.folders.map((folder) => [folder.path, project] as const))), [projects]);
+  const projectGroup = useCallback((path: string, destination?: string) =>
+    (destination ? projectsByPath.get(destination)?.id : undefined) ?? projectsByPath.get(path)?.id,
+  [projectsByPath]);
+
   const { projectSessions, projectPinnedCounts } = useMemo(() => {
     const projectSessions = new Map<string, Session[]>();
     const projectPinnedCounts = new Map<string, number>();
-    const projectPaths = new Set(workspaces.map(({ path }) => path));
     for (const item of [...historySessions, ...pinnedSessions]) {
-      const destination = item.project_workspace;
-      const groupPath = destination !== undefined && projectPaths.has(destination) ? destination : item.workspace;
+      const groupId = projectGroup(item.workspace, item.project_workspace) ?? "";
       if (item.pinned_at != null) {
-        projectPinnedCounts.set(groupPath, (projectPinnedCounts.get(groupPath) ?? 0) + 1);
+        projectPinnedCounts.set(groupId, (projectPinnedCounts.get(groupId) ?? 0) + 1);
       } else {
-        const group = projectSessions.get(groupPath) ?? [];
+        const group = projectSessions.get(groupId) ?? [];
         group.push(item);
-        projectSessions.set(groupPath, group);
+        projectSessions.set(groupId, group);
       }
     }
     for (const group of projectSessions.values()) group.sort((a, b) => b.updated_at - a.updated_at);
     return { projectSessions, projectPinnedCounts };
-  }, [historySessions, pinnedSessions, workspaces]);
+  }, [historySessions, pinnedSessions, projectGroup]);
   useLayoutEffect(() => {
     const pending = pinFocus.current;
     if (!pending) return;
@@ -974,19 +988,19 @@ export function App() {
   const projectLatest = useMemo(() => {
     const latest = new Map<string, number>();
     for (const item of sessions) {
-      const destination = item.project_workspace;
-      const groupPath = typeof destination === "string" && workspaces.some((project) => project.path === destination) ? destination : item.workspace;
-      latest.set(groupPath, Math.max(latest.get(groupPath) ?? 0, item.updated_at * 1000));
+      const id = projectGroup(item.workspace, item.project_workspace);
+      if (id) latest.set(id, Math.max(latest.get(id) ?? 0, item.updated_at * 1000));
     }
     for (const [path, visited] of Object.entries(recentProjects)) {
-      if (workspaces.some((project) => project.path === path)) latest.set(path, Math.max(latest.get(path) ?? 0, visited));
+      const id = projectGroup(path);
+      if (id) latest.set(id, Math.max(latest.get(id) ?? 0, visited));
     }
     return latest;
-  }, [sessions, workspaces, recentProjects]);
-  const orderedProjects = useMemo(
-    () => orderWorkspaces(workspaces.map((item) => ({ ...item, latest: projectLatest.get(item.path) ?? 0 }))),
-    [workspaces, projectLatest],
-  );
+  }, [sessions, recentProjects, projectGroup]);
+  const orderedProjects = useMemo(() => orderWorkspaces(projects.flatMap((project) => {
+    const first = project.folders[0];
+    return first ? [{ ...project, path: first.path, latest: projectLatest.get(project.id) ?? 0 }] : [];
+  })), [projects, projectLatest]);
   const localDay = new Date().setHours(0, 0, 0, 0);
   const datedSessions = useMemo(() => groupSessionsByDate(historySessions, new Date(localDay)), [historySessions, localDay]);
   function changeSessionGrouping(next: "project" | "date") {
@@ -995,10 +1009,10 @@ export function App() {
   }
   // 第一次拿到项目名单时只展开最近更新的那个。之后新加进来的项目保持收起。
   useEffect(() => {
-    if (treeInitialized.current || !orderedProjects.length) return;
+    if (treeInitialized.current || projectQuery.isPending || !orderedProjects.length) return;
     treeInitialized.current = true;
-    setExpandedProjects(new Set([orderedProjects[0].path]));
-  }, [orderedProjects]);
+    setExpandedProjects(new Set([orderedProjects[0].id]));
+  }, [orderedProjects, projectQuery.isPending]);
   const archivedSessions = useMemo(() => {
     return sessions
       .filter((item) => item.archived && item.workspace === workspace)
@@ -1436,6 +1450,7 @@ export function App() {
   function enterWorkspace(target: Workspace, entry: WorkspaceEntry) {
     ++workspaceEntryRevision.current;
     const changed = target.path !== workspaceRef.current;
+    draftProjectMember.current = entry.project ?? null;
     if (changed || entry.fresh) switchDesktopDraft(target.path, entry.session?.id ?? "");
     if (entry.fresh) {
       setLoadingSessionId("");
@@ -1454,7 +1469,6 @@ export function App() {
     pendingWorkspaceSession.current = entry.session ? { ...entry.session, workspace: target.path } : null;
     skipWorkspaceRestore.current = entry.fresh ?? false;
     if (entry.fresh) localStorage.removeItem(`${lastSessionPrefix}${target.path}`);
-    if (entry.added) { setNewWorkspacePath(""); setAddingWorkspace(false); }
     setWorkspace(target.path);
     if (!changed && entry.session) {
       pendingWorkspaceSession.current = null;
@@ -1612,7 +1626,8 @@ export function App() {
       await mutate(`/api/sessions/${encodeURIComponent(moveTarget.id)}/project-group`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace: target }) });
       const id = moveTarget.id;
       setSessions((current) => current.map((item) => item.id === id ? { ...item, project_workspace: target === item.workspace ? undefined : target } : item));
-      setExpandedProjects((current) => new Set([...current, target]));
+      const targetProjectId = projectsByPath.get(target)?.id;
+      if (targetProjectId) setExpandedProjects((current) => new Set([...current, targetProjectId]));
       setMoveTarget(null);
     } catch (reason) { setMoveFailure(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); }
   }
@@ -1631,32 +1646,24 @@ export function App() {
   const [rewindFiles, setRewindFiles] = useState(true);
   const [rewindNotice, setRewindNotice] = useState("");
 
-  // 加进来的工作区只影响这个浏览器视图能看到什么，不改 Runtime 的全局默认。
-  // 非回环监听时后端会拒绝并说明理由——那条边界留在启动命令里。
-  async function addWorkspace(requested = newWorkspacePath) {
-    const path = requested.trim();
-    if (!path || (busy && !isDesktop)) return;
-    const revision = ++workspaceEntryRevision.current;
-    setWorkspaceError("");
-    try {
-      const added = await workspaceApproval.addWorkspace(path);
-      if (revision === workspaceEntryRevision.current) {
-        setAddingWorkspace(false);
-        const enter = () => requestWorkspaceEntry(added, { fresh: true, added: true });
-        if (isDesktop) navigateInDesktop(enter);
-        else enter();
-      }
-    } catch (reason) {
-      if (revision === workspaceEntryRevision.current) {
-        const message = reason instanceof Error ? reason.message : String(reason);
-        setWorkspaceError(message);
-        if (isDesktop) setSessionActionError(`${t.sessionActionFailed}: ${message}`);
-      }
-    }
+  function pickProjectFolder() {
+    return new Promise<string | null>((resolve) => {
+      folderPickerReply.current = resolve;
+      pickDesktopWorkspace();
+    });
   }
 
-  function startProjectSession(project: Workspace) {
-    const enter = () => requestWorkspaceEntry(project, { fresh: true });
+  function startProjectSession(project: RuntimeProject) {
+    if (project.folders.length > 1) setChooserTarget(project);
+    else if (project.folders[0]) startProjectSessionInFolder(project, project.folders[0]);
+  }
+
+  function startProjectSessionInFolder(project: RuntimeProject, folder: Workspace) {
+    setChooserTarget(null);
+    const current = workspaces.find((item) => item.id === folder.id) ?? folder;
+    const member = Array.isArray(projectQuery.data?.projects) && projectQuery.data.supported !== false
+      ? { project_id: project.id, workspace_id: folder.id } : undefined;
+    const enter = () => requestWorkspaceEntry(current, { fresh: true, project: member });
     if (isDesktop) navigateInDesktop(enter);
     else enter();
   }
@@ -1666,19 +1673,43 @@ export function App() {
     setRail({ kind: "conversation" });
     setMobileSessionsOpen(false);
     // 项目选择在空白页内完成；已登记的当前项目仍是新会话的默认项目。
-    const project = workspaces.find((item) => item.path === workspaceRef.current)
-      ?? workspaces.find((item) => item.active)
-      ?? workspaces[0];
-    if (project) startProjectSession(project);
+    const visible = projects.flatMap((project) => project.folders);
+    const current = visible.find((item) => item.path === workspaceRef.current)
+      ?? visible.find((item) => item.active)
+      ?? visible[0];
+    const project = current && projectsByPath.get(current.path);
+    if (project) startProjectSessionInFolder(project, current);
   }
 
-  function openAddProject() {
-    if (isDesktop) pickDesktopWorkspace();
-    else {
-      setNewWorkspacePath("");
-      setWorkspaceError("");
-      setAddingWorkspace(true);
+  function openNewProject(initialPath?: string) {
+    if (!projectsWritable) return;
+    setEditorTarget({ project: { id: createRequestId(), name: "", revision: 0, folders: [] }, creating: true, initialPath });
+  }
+
+  async function prepareEditorFolder(path: string) {
+    const { candidate } = await prepareProjectFolder(path);
+    return candidate;
+  }
+
+  async function persistProjectEditor(request: import("./projectApi").ProjectSave) {
+    if (!editorTarget) return;
+    const id = editorTarget.project.id;
+    const { project: saved } = await apiSaveProject(id, request);
+    await Promise.all([projectQuery.refetch(), workspaceApproval.query.refetch()]);
+    if (editorTarget.creating && saved) {
+      if (saved.folders.length > 1) setChooserTarget(saved);
+      else if (saved.folders[0]) {
+        const first = saved.folders[0];
+        const enter = () => requestWorkspaceEntry(first, { fresh: true, project: { project_id: saved.id, workspace_id: first.id } });
+        if (isDesktop) navigateInDesktop(enter);
+        else enter();
+      }
     }
+  }
+
+  function beginAddProject() {
+    // 新建项目统一走项目编辑器（含信任流程），不再有旧的即时登记路径。
+    openNewProject();
   }
 
   // ⌘K 始终打开会话搜索。有插件命令时再在搜索弹窗里给一处入口去命令面板，
@@ -1713,14 +1744,17 @@ export function App() {
     else void loadSession(item.id, item.active_turn_id);
   }
 
-  const desktopActionHandlers = useRef({ addWorkspace, beginNewSession });
-  desktopActionHandlers.current = { addWorkspace, beginNewSession };
+  const desktopActionHandlers = useRef({ openNewProject, beginNewSession });
+  desktopActionHandlers.current = { openNewProject, beginNewSession };
   useEffect(() => {
     if (!isDesktop) return;
     const openFolder = (event: Event) => {
-      if (event instanceof CustomEvent && typeof event.detail === "string") {
-        void desktopActionHandlers.current.addWorkspace(event.detail);
-      }
+      if (!(event instanceof CustomEvent)) return;
+      const path = typeof event.detail === "string" ? event.detail : null;
+      const reply = folderPickerReply.current;
+      folderPickerReply.current = null;
+      if (reply) reply(path);
+      else if (path) desktopActionHandlers.current.openNewProject(path);
     };
     const newSession = () => desktopActionHandlers.current.beginNewSession();
     const toggleChanges = () => setChangesOpen((open) => !open);
@@ -2075,6 +2109,7 @@ export function App() {
     // 新会话第一条消息顺便把开局选好的模型与档位带上：会话是这条消息建的，
     // 不带上它们就只能等建好之后再补一次，中间那一轮已经按默认跑掉了。
     const draftChoices = sessionId ? {} : {
+      ...(draftProjectMember.current ? { project: draftProjectMember.current } : {}),
       model: draftModel?.model ?? null,
       provider_id: draftModel?.providerId ?? null,
       approval_mode: approvalMode,
@@ -2316,43 +2351,49 @@ export function App() {
           })}</> : <>
           <div className="session-project-header">
             <h2>{t.projects}</h2>
-            <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={() => { if (isDesktop) pickDesktopWorkspace(); else { setNewWorkspacePath(""); setAddingWorkspace(true); setWorkspaceError(""); } }}>
+            {projectsWritable && <button type="button" className="workspace-add" title={t.newProject} aria-label={t.newProject} onClick={beginAddProject}>
               <FolderPlus size={17} aria-hidden="true" />
-            </button>
+            </button>}
           </div>
-          {!orderedProjects.length && <Text color="var(--text-faint)" fontSize="sm">{t.noSessions}</Text>}
+          {!orderedProjects.length && !projectSessions.get("")?.length && <Text color="var(--text-faint)" fontSize="sm">{t.noSessions}</Text>}
           {orderedProjects.map((project) => {
-            const matched = projectSessions.get(project.path) ?? [];
-            const pinnedCount = projectPinnedCounts.get(project.path) ?? 0;
-            const open = expandedProjects.has(project.path);
-            const shown = listedSessionCount(matched.length, projectShown[project.path] ?? PROJECT_PREVIEW, false);
+            const matched = projectSessions.get(project.id) ?? [];
+            const pinnedCount = projectPinnedCounts.get(project.id) ?? 0;
+            const open = expandedProjects.has(project.id);
+            const shown = listedSessionCount(matched.length, projectShown[project.id] ?? PROJECT_PREVIEW, false);
             // A newly reassigned session must remain visible even below the normal row cap.
-            const movedBeyondLimit = matched.slice(shown).filter((item) => item.project_workspace === project.path && item.workspace !== project.path);
+            const movedBeyondLimit = matched.slice(shown).filter((item) => item.project_workspace && projectGroup(item.project_workspace) === project.id && projectGroup(item.workspace) !== project.id);
             const rows = sessionTree([...matched.slice(0, shown), ...movedBeyondLimit]);
             const canShowMore = shown < Math.min(matched.length, PROJECT_CAP);
             const canCollapse = shown > PROJECT_PREVIEW;
             const capped = shown >= PROJECT_CAP && matched.length > PROJECT_CAP && movedBeyondLimit.length === 0;
             return <Box key={project.id} className="project-group">
-              <div className={`project-head${project.path === workspace ? " current" : ""}`}>
-                <button type="button" className="project-toggle" aria-expanded={open} title={project.path} onClick={() => setExpandedProjects((current) => { const next = new Set(current); if (next.has(project.path)) next.delete(project.path); else next.add(project.path); return next; })}>
+              <div className={`project-head${projectGroup(workspace) === project.id ? " current" : ""}`}>
+                <button type="button" className="project-toggle" aria-expanded={open} title={project.path} onClick={() => setExpandedProjects((current) => { const next = new Set(current); if (next.has(project.id)) next.delete(project.id); else next.add(project.id); return next; })}>
                   <span className={`archived-caret${open ? " open" : ""}`}>▸</span>
                   <FolderGit2 size={13} />
                   <span className="project-name">{project.name}</span>
                   <span className="project-count">{matched.length + pinnedCount}</span>
                 </button>
                 <button type="button" className="project-new" title={t.newSessionIn} aria-label={t.newSessionIn} disabled={busy && !isDesktop} onClick={() => startProjectSession(project)}><SfIcon name="sf:plus.circle" size={13} /></button>
+                {projectsWritable && <button type="button" className="project-edit" title={t.editProject} aria-label={t.editProject} onClick={() => setEditorTarget({ project, creating: false })}><Ellipsis size={14} aria-hidden="true" /></button>}
               </div>
               {open && <VStack align="stretch" gap="1" className="project-sessions">
                 {rows.map((entry) => sessionRow(entry.session, entry.depth))}
                 {!rows.length && <Text color="var(--text-faint)" fontSize="sm" pl="5">{pinnedCount ? t.allSessionsPinned : t.noSessions}</Text>}
                 {(canShowMore || canCollapse) && <div className="project-more">
-                  {canShowMore && <button type="button" onClick={() => setProjectShown((current) => ({ ...current, [project.path]: afterShowMore(current[project.path] ?? PROJECT_PREVIEW) }))}>{t.showMoreSessions}</button>}
-                  {canCollapse && <button type="button" onClick={() => setProjectShown((current) => ({ ...current, [project.path]: PROJECT_PREVIEW }))}>{t.collapseSessions}</button>}
+                  {canShowMore && <button type="button" onClick={() => setProjectShown((current) => ({ ...current, [project.id]: afterShowMore(current[project.id] ?? PROJECT_PREVIEW) }))}>{t.showMoreSessions}</button>}
+                  {canCollapse && <button type="button" onClick={() => setProjectShown((current) => ({ ...current, [project.id]: PROJECT_PREVIEW }))}>{t.collapseSessions}</button>}
                 </div>}
                 {capped && <Text color="var(--text-ghost)" fontSize="2xs" pl="5">{t.sessionLimit.replace("{count}", String(PROJECT_CAP))}</Text>}
               </VStack>}
             </Box>;
-          })}</>}
+          })}
+          {!!projectSessions.get("")?.length && <Box className="project-group">
+            <div className="session-project-header"><h2>{t.unassignedSessions}</h2></div>
+            {sessionTree(projectSessions.get("") ?? []).map((entry) => sessionRow(entry.session, entry.depth))}
+          </Box>}
+          </>}
         </Box>
         {/* 已归档会话固定在列表下方，不跟着滚动。会话多的项目会把滚动区顶得很长，
             收在滚动区底部就等于藏起来了——用户看不到这个入口。展开后的归档列表
@@ -2370,24 +2411,17 @@ export function App() {
       {/* closeOnInteractOutside 必须显式写：zag 对 role="alertdialog" 默认关掉外部点击，
           于是这个框只认 Esc，点旁边的输入框什么也不发生。删除仍要点「删除」才发生，
           点外面等同取消，没有误删风险。 */}
-      <Dialog.Root open={addingWorkspace} onOpenChange={({ open }) => { setAddingWorkspace(open); if (!open) setWorkspaceError(""); }}>
-        <Portal>
-          <Dialog.Backdrop bg="var(--shadow)" />
-          <Dialog.Positioner>
-            <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
-              <Dialog.Header><Dialog.Title fontSize="md">{t.newProject}</Dialog.Title></Dialog.Header>
-              <Dialog.Body>
-                {isDesktop ? <Button variant="outline" onClick={() => { pickDesktopWorkspace(); setAddingWorkspace(false); }}><FolderPlus size={16} />{t.chooseProjectFolder}</Button> : <>
-                  <Input value={newWorkspacePath} placeholder={t.addWorkspacePlaceholder} aria-label={t.addWorkspace} color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} bg="var(--bg-page)" borderColor="var(--border-strong)" onChange={(event) => setNewWorkspacePath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void addWorkspace(); }} />
-                  <Text fontSize="xs" color="var(--text-faint)" mt="2">{t.addWorkspaceHint}</Text>
-                  {workspaceError && <Text role="alert" fontSize="xs" color="var(--danger-text)" mt="2">{workspaceError}</Text>}
-                </>}
-              </Dialog.Body>
-              {!isDesktop && <Dialog.Footer><Button variant="ghost" onClick={() => setAddingWorkspace(false)}>{t.cancel}</Button><Button disabled={!newWorkspacePath.trim()} onClick={() => void addWorkspace()}>{t.addWorkspace}</Button></Dialog.Footer>}
-            </Dialog.Content>
-          </Dialog.Positioner>
-        </Portal>
-      </Dialog.Root>
+      {editorTarget && <ProjectEditor
+        project={editorTarget.project}
+        creating={editorTarget.creating}
+        key={editorTarget.project.id}
+        language={language}
+        initialPath={editorTarget.initialPath}
+        pickFolder={isDesktop && !editorTarget.initialPath ? pickProjectFolder : undefined}
+        prepare={prepareEditorFolder}
+        save={persistProjectEditor}
+        close={() => setEditorTarget(null)}
+      />}
       <Dialog.Root open={moveTarget !== null} onOpenChange={({ open }) => { if (!open) setMoveTarget(null); }}>
         <Portal>
           <Dialog.Backdrop bg="var(--shadow)" />
@@ -2568,6 +2602,15 @@ export function App() {
     </div></header>
     <Container className="conversation-stage" flex="1" minW="0" minH="0" maxW="860px" px={{ base: "4", md: "8" }} py="6" display="flex" flexDir="column">
       {sessionId && childParentId && <ChildSessionOrigin key={`origin-${sessionId}`} parentId={childParentId} parentTitle={sessions.find((item) => item.id === childParentId)?.title} childId={sessionId} readOnly={childReadOnly} detached={childDetached} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} />}
+      {chooserTarget && <ProjectFolderChooser
+        project={chooserTarget}
+        language={language}
+        onSelect={(folderId) => {
+          const folder = chooserTarget.folders.find((item) => item.id === folderId);
+          if (folder) startProjectSessionInFolder(chooserTarget, folder);
+        }}
+        close={() => setChooserTarget(null)}
+      />}
       <div className="chat-scroll-frame">
       <Box ref={chatViewportRef} className="chat-viewport" role="region" aria-label={t.chatTranscript} tabIndex={chat.length ? 0 : undefined}
         data-empty-view={!chat.length && !loadingSessionId ? true : undefined}
@@ -2577,8 +2620,8 @@ export function App() {
           <span className="welcome-icon"><MessageSquare size={25} /></span>
           <Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>
           {!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
-          {!sessionId && !busy && <WelcomeProjects projects={orderedProjects} currentPath={workspace} messages={t}
-            onSelect={startProjectSession} onAdd={openAddProject} />}
+          {!sessionId && !busy && <WelcomeProjects projects={orderedProjects} currentProjectId={projectGroup(workspace)} messages={t}
+            onSelect={startProjectSession} onAdd={projectsWritable ? beginAddProject : undefined} />}
         </Box>}
         <div ref={chatContentRef}>
         <VStack className="chat-timeline" align="stretch" gap="3">

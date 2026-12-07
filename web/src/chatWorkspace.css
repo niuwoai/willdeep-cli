@@ -32,6 +32,10 @@
 .project-head:hover .project-new, .project-head:focus-within .project-new { opacity: 1; }
 .project-new:hover { background: var(--bg-elevated); color: var(--text); }
 .project-new:disabled { opacity: .3; cursor: default; }
+.project-edit { display: grid; place-items: center; flex: none; width: 22px; height: 24px; margin-right: 4px; border: 0; border-radius: 6px; background: transparent; color: var(--text-ghost); cursor: pointer; opacity: 0; }
+.project-head:hover .project-edit, .project-head:focus-within .project-edit { opacity: 1; }
+.project-edit:hover { background: var(--bg-elevated); color: var(--text); }
+@media (hover: none) { .project-edit, .project-new:not(:disabled) { opacity: 1; } }
 .project-sessions { margin: 1px 0 6px 9px; padding-left: 8px; border-left: 1px solid var(--border-subtle); }
 .project-more { display: flex; gap: 10px; padding: 3px 5px 3px 9px; }
 .project-more button { border: 0; background: transparent; color: var(--text-faint); font-size: 12px; cursor: pointer; padding: 2px 0; }

@@ -309,6 +309,35 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
         "workspace.set_approval_mode" => workspace_set_approval_mode(state, &request),
         "workspace.activate" => workspace_activate(state, &request),
         "workspace.remove" => workspace_remove(state, &request),
+        "project.list" => json_result(state.workspaces.projects()),
+        "project.prepare_folder" => (|| {
+            let params = params::<super::project_api::PrepareProjectFolder>(&request)?;
+            json(
+                state
+                    .workspaces
+                    .prepare_project_folder(&params.path)
+                    .map_err(project_failure)?,
+            )
+        })(),
+        "project.save" => (|| {
+            let params = params::<super::project_api::SaveRuntimeProject>(&request)?;
+            json(
+                state
+                    .workspaces
+                    .save_project(params.id, params.change)
+                    .map_err(project_failure)?,
+            )
+        })(),
+        "project.member" => (|| {
+            let member = params::<super::project_api::ProjectMember>(&request)?;
+            json(
+                state
+                    .workspaces
+                    .project_member(member.project_id, member.workspace_id)
+                    .map_err(project_failure)?,
+            )
+        })(),
+        "project.session_create" => project_session_create(state, &request).await,
         "session.list" => json_result(
             state
                 .sessions
@@ -928,6 +957,8 @@ fn is_work_producing_operation(operation: &str) -> bool {
     matches!(
         operation,
         "turn.submit"
+            | "project.save"
+            | "project.session_create"
             | "session.create_registered"
             | "session.child.start"
             | "session.child.proposal.start"
@@ -1475,7 +1506,33 @@ async fn session_create(state: &ServerState, request: &ApiRequest) -> ApiResult 
         .workspaces
         .ensure_registered(Path::new(&params.workspace))
         .map_err(|error| ApiFailure::invalid(format!("invalid Session Workspace: {error}")))?;
-    create_session_in_workspace(state, workspace, params).await
+    create_session_in_workspace(state, workspace, params, None, None).await
+}
+
+fn project_failure(error: workspace_store::project_catalog::ProjectError) -> ApiFailure {
+    ApiFailure::conflict(error.to_string())
+}
+
+async fn project_session_create(state: &ServerState, request: &ApiRequest) -> ApiResult {
+    let params = params::<super::project_api::CreateProjectSession>(request)?;
+    let workspace = state
+        .workspaces
+        .project_member(params.member.project_id, params.member.workspace_id)
+        .map_err(project_failure)?;
+    create_session_in_workspace(
+        state,
+        workspace,
+        willdeep_runtime_protocol::CreateSessionParams {
+            id: Some(params.id),
+            workspace: String::new(),
+            profile: params.profile,
+            model: params.model,
+            title: None,
+        },
+        params.config,
+        Some(state.events.latest_sequence()),
+    )
+    .await
 }
 
 async fn session_create_registered(state: &ServerState, request: &ApiRequest) -> ApiResult {
@@ -1497,6 +1554,8 @@ async fn session_create_registered(state: &ServerState, request: &ApiRequest) ->
             model: None,
             title: None,
         },
+        None,
+        None,
     )
     .await
 }
@@ -1505,13 +1564,19 @@ async fn create_session_in_workspace(
     state: &ServerState,
     workspace: workspace_store::RuntimeWorkspace,
     params: willdeep_runtime_protocol::CreateSessionParams,
+    config: Option<PathBuf>,
+    web_cursor: Option<u64>,
 ) -> ApiResult {
+    state
+        .workspaces
+        .validate_project_root(&workspace.root)
+        .map_err(|error| ApiFailure::conflict(error.to_string()))?;
     let mut create = session_store::CreateRuntimeSession {
         id: params.id,
         workspace: workspace.root,
         profile: params.profile,
         model: params.model,
-        config: None,
+        config,
         title: params.title,
     };
     let integration =
@@ -1520,7 +1585,7 @@ async fn create_session_in_workspace(
             .map_err(|error| ApiFailure::invalid(error.to_string()))?;
     let (session, created) = state
         .sessions
-        .ensure_pinned(create, integration)
+        .ensure_pinned_with_web_cursor(create, integration, web_cursor)
         .map_err(|error| ApiFailure::invalid(format!("cannot create Session: {error}")))?;
     if created {
         state
