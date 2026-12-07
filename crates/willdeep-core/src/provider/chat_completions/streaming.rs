@@ -97,6 +97,7 @@ impl State {
             )));
         }
         let mut updates = Vec::new();
+        let previous_usage = self.usage.clone();
         if let Some(usage) = value.get("usage").filter(|value| !value.is_null()) {
             let usage: ChatUsage = serde_json::from_value(usage.clone())
                 .map_err(|error| invalid(error.to_string()))?;
@@ -105,10 +106,31 @@ impl State {
                 output_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
                 cache_read_tokens: usage.cache_read_tokens(),
+                server_timing: self
+                    .usage
+                    .as_ref()
+                    .and_then(|usage| usage.server_timing.clone()),
                 ..Usage::default()
             };
-            self.usage = Some(usage.clone());
-            updates.push(ProviderEvent::Usage(usage));
+            self.usage = Some(usage);
+        }
+        if let Some(timing) = value.get("timings").and_then(super::timings::parse) {
+            let current = self
+                .usage
+                .get_or_insert_default()
+                .server_timing
+                .get_or_insert_default();
+            if let Some(prefill) = timing.prefill {
+                current.prefill = Some(prefill);
+            }
+            if let Some(decode) = timing.decode {
+                current.decode = Some(decode);
+            }
+        }
+        if self.usage != previous_usage
+            && let Some(usage) = &self.usage
+        {
+            updates.push(ProviderEvent::Usage(usage.clone()));
         }
         let choices = value
             .get("choices")

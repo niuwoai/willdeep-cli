@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::NaiveDate;
 use serde::Serialize;
 use uuid::Uuid;
+use willdeep_core::types::InferencePhase;
 use willdeep_core::usage_ledger::{ClientKind, Outcome, UsageKind};
 
 use super::shards::Row;
@@ -77,6 +78,10 @@ struct Totals {
     output: Option<u128>,
     cache_read: Option<u128>,
     cache_rate: Option<f64>,
+    prefill_tps: Option<f64>,
+    decode_tps: Option<f64>,
+    prefill_calls: u64,
+    decode_calls: u64,
     calls: u64,
     sessions: usize,
     active_days: usize,
@@ -96,11 +101,42 @@ struct Bucket {
     runs: HashSet<Uuid>,
     paired_input: u128,
     paired_cache: u128,
+    prefill: PhaseBucket,
+    decode: PhaseBucket,
+}
+
+#[derive(Default)]
+struct PhaseBucket {
+    tokens: u128,
+    duration_us: u128,
+    calls: u64,
+}
+
+impl PhaseBucket {
+    fn record(&mut self, phase: Option<&InferencePhase>) {
+        if let Some(phase) = phase.filter(|phase| phase.duration_us > 0) {
+            self.tokens += u128::from(phase.tokens);
+            self.duration_us += u128::from(phase.duration_us);
+            self.calls += 1;
+        }
+    }
+
+    fn tokens_per_second(&self) -> Option<f64> {
+        const MICROS_PER_SECOND: f64 = 1_000_000.0;
+        (self.duration_us > 0)
+            .then(|| self.tokens as f64 * MICROS_PER_SECOND / self.duration_us as f64)
+    }
 }
 
 impl Bucket {
     fn record(&mut self, date: NaiveDate, record: &Row, worker: bool) {
         let usage = &record.usage;
+        if matches!(record.outcome, Outcome::Ok)
+            && let Some(timing) = &usage.server_timing
+        {
+            self.prefill.record(timing.prefill.as_ref());
+            self.decode.record(timing.decode.as_ref());
+        }
         let totals = &mut self.totals;
         add_known(&mut totals.tokens, usage.total_tokens);
         add_known(&mut totals.input, usage.input_tokens);
@@ -140,6 +176,10 @@ impl Bucket {
         self.totals.sessions = self.sessions.len();
         self.totals.active_days = self.days.len();
         self.totals.worker_runs = self.runs.len();
+        self.totals.prefill_tps = self.prefill.tokens_per_second();
+        self.totals.decode_tps = self.decode.tokens_per_second();
+        self.totals.prefill_calls = self.prefill.calls;
+        self.totals.decode_calls = self.decode.calls;
         if self.paired_input > 0 {
             self.totals.cache_rate = Some(self.paired_cache as f64 / self.paired_input as f64);
         }

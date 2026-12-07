@@ -321,6 +321,19 @@ impl Completion {
     }
 }
 
+/// A provider-reported inference phase, independent of billable token counts.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InferencePhase {
+    pub tokens: u64,
+    pub duration_us: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ServerTiming {
+    pub prefill: Option<InferencePhase>,
+    pub decode: Option<InferencePhase>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
@@ -340,6 +353,9 @@ pub struct Usage {
     /// 没断开，不省略键；旧行缺这个字段时按未知读出。
     #[serde(default)]
     pub prefix_cache_break: Option<bool>,
+    /// Native server inference timing only; absent on legacy or unsupported providers.
+    #[serde(default)]
+    pub server_timing: Option<ServerTiming>,
 }
 
 impl Usage {

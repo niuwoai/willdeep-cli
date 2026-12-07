@@ -28,6 +28,45 @@ fn push(
 }
 
 #[test]
+fn native_timings_merge_with_usage_regardless_of_chunk_order() {
+    for timing_first in [true, false] {
+        let mut state = State::default();
+        let timing = json!({"choices": [], "timings": {
+            "prompt_n": 100, "prompt_ms": 20.5
+        }});
+        let usage = json!({"choices": [], "usage": {
+            "prompt_tokens": 1000, "completion_tokens": 25,
+            "prompt_tokens_details": {"cached_tokens": 900}
+        }});
+        let chunks = if timing_first {
+            [timing, usage]
+        } else {
+            [usage, timing]
+        };
+        for chunk in chunks {
+            let (_, updates) = push(&mut state, chunk).unwrap();
+            assert!(
+                updates
+                    .iter()
+                    .any(|event| matches!(event, ProviderEvent::Usage(_)))
+            );
+        }
+        push(
+            &mut state,
+            json!({"choices": [{"index": 0, "delta": {"content": "ready"},
+            "finish_reason": "stop"}], "timings": {"predicted_n": 25, "predicted_ms": 500}}),
+        )
+        .unwrap();
+        let usage = state.finish().unwrap().usage.unwrap();
+        assert_eq!(usage.input_tokens, Some(1000));
+        assert_eq!(usage.cache_read_tokens, Some(900));
+        let timing = usage.server_timing.unwrap();
+        assert_eq!(timing.prefill.unwrap().tokens, 100);
+        assert_eq!(timing.decode.unwrap().tokens, 25);
+    }
+}
+
+#[test]
 fn interleaved_calls_are_assembled_by_index_and_usage_is_preserved() {
     let mut state = State::default();
     push(

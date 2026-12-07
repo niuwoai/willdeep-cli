@@ -40,6 +40,7 @@ const SPEC_KEYS: &[&str] = &[
     // 0.148.0-rc3：窗口收紧次数与前缀是否断开，未发生也输出 null；旧行缺省按未知读。
     "context_window_tightens",
     "prefix_cache_break",
+    "server_timing",
     "latency_ms",
     "outcome",
     "event_sequence",
@@ -135,6 +136,29 @@ fn serialized_keys_are_exactly_the_spec_set_and_carry_no_content() {
         let parsed: UsageLedgerRecord = serde_json::from_slice(&line).unwrap();
         assert_eq!(parsed, record);
     }
+}
+
+#[test]
+fn server_timing_round_trips_and_old_records_remain_unknown() {
+    let mut record = full_record();
+    record.usage.server_timing = Some(crate::types::ServerTiming {
+        prefill: Some(crate::types::InferencePhase {
+            tokens: 100,
+            duration_us: 20_500,
+        }),
+        decode: None,
+    });
+    let value = serde_json::to_value(&record).unwrap();
+    assert_eq!(value["server_timing"]["prefill"]["tokens"], 100);
+    assert_eq!(
+        serde_json::from_value::<UsageLedgerRecord>(value).unwrap(),
+        record
+    );
+    let mut legacy = serde_json::to_value(full_record()).unwrap();
+    legacy.as_object_mut().unwrap().remove("server_timing");
+    let parsed: UsageLedgerRecord = serde_json::from_value(legacy).unwrap();
+    assert!(parsed.usage.server_timing.is_none());
+    assert!(serde_json::to_value(parsed).unwrap()["server_timing"].is_null());
 }
 
 #[test]

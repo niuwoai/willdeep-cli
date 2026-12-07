@@ -67,7 +67,12 @@ pub(crate) fn ensure_web_packages_installed(home: &Path) {
         &token_stats_package::PACKAGE,
         &runtime_activity_package::PACKAGE,
     ] {
-        if let Err(error) = ensure_installed(home, package) {
+        let result = if package.id == token_stats_package::PACKAGE.id {
+            token_stats_package::ensure_installed(home)
+        } else {
+            ensure_installed(home, package)
+        };
+        if let Err(error) = result {
             eprintln!(
                 "warning: builtin_plugin_install_failed plugin={} error={error:#}",
                 package.id
