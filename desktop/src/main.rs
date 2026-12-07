@@ -262,14 +262,11 @@ fn select_folder(window: WebviewWindow) {
         .file()
         .set_parent(&window)
         .pick_folder(move |picked| {
-            let Some(path) = picked.and_then(|path| path.into_path().ok()) else {
-                return;
-            };
-            let Some(path) = path.to_str() else { return };
+            let path = picked.and_then(|path| path.into_path().ok());
             dispatch(
                 &window,
                 "willdeep-desktop-workspace",
-                serde_json::json!(path),
+                serde_json::json!(path.as_ref().and_then(|path| path.to_str())),
             );
         });
 }

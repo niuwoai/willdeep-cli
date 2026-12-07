@@ -2222,6 +2222,11 @@ pub(super) async fn event_loop(
                             if let PromptExecution::Local(local_prompt)=prompt_execution(&prompt) {
                                 if local_prompt.is_empty(){app.append_transcript(format!("System: {}",language.text("用法：/local <任务>","Usage: /local <task>","使用法: /local <タスク>")));continue;}
                                 if session.workspace.canonicalize()?!=runtime.local_workspace.canonicalize()?{app.append_transcript(format!("System: {}",language.text("切换工作区后 /local 已禁用；请使用 Runtime，或从目标目录重新启动 TUI","/local is disabled after switching Workspace; use Runtime or restart the TUI from the target directory","ワークスペース切替後は /local を使用できません。Runtime を使うか対象ディレクトリから TUI を再起動してください")));continue;}
+                                if let Err(error) = crate::daemon::validate_local_project_root(&runtime.home, &session.workspace) {
+                                    submitted_draft.restore(&mut app);
+                                    app.append_transcript(format!("Error: {}: {error}", language.text("无法打开工作目录", "Cannot open the working folder", "作業フォルダーを開けません")));
+                                    continue;
+                                }
                                 dispatch_prompt(&mut app,session,store,runtime,&agent,&runtime.tx,local_prompt)?;
                                 continue;
                             }

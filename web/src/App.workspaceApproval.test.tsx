@@ -42,6 +42,8 @@ const first: WorkspaceSummary = { id: "a", path: "/first", name: "First project"
 const other: WorkspaceSummary = { ...first, id: "b", path: "/other", name: "Other project", active: false, approval_mode_configured: false };
 const restored = { id: "restored", title: "Remembered conversation", workspace: "/other", created_at: 1, updated_at: 1, pinned_at: null as number | null, archived: false, active: false, active_turn_id: null };
 const t = messages["zh-CN"];
+import { projectEditorMessages } from "./projectEditorMessages";
+const editorT = projectEditorMessages["zh-CN"];
 
 beforeEach(() => {
   localStorage.clear(); localStorage.setItem("willdeep.language", "zh-CN");
@@ -51,7 +53,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -68,6 +70,9 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
       deletes.push({ url, body });
       sessions = sessions.filter(({ id }) => url !== `/api/sessions/${id}`);
       return new Response(null, { status: 204 });
+    }
+    if (init?.method === "PUT" && /^\/api\/projects\/[^/]+$/.test(url)) {
+      return Response.json({ project: null });
     }
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
@@ -101,6 +106,11 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
         proposals = proposals.filter((proposal) => proposal.id !== dismissal[2]);
         return Response.json({ proposal_id: dismissal[2], status: "dismissed" });
       }
+      if (url === "/api/projects") {
+        // POST /api/projects = prepare a candidate folder (validates, no trust yet).
+        const path = String(body.path);
+        return Response.json({ candidate: { candidate_id: `candidate-${path}`, path, name: path.split("/").filter(Boolean).pop() ?? "folder", } });
+      }
       if (url === "/api/workspaces") {
         workspaces = [...workspaces, other];
         return Response.json(other);
@@ -123,6 +133,7 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
       }
       return Response.json({});
     }
+    if (url === "/api/projects") return Response.json({ writable: true, projects: options.projects ?? workspaces.map((folder) => ({ id: folder.id, name: folder.name, revision: 0, folders: [folder] })) });
     if (url === "/api/workspaces") return Response.json(workspaces);
     if (url === "/api/sessions") return Response.json([...sessions, ...(fork ? [fork] : [])]);
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
@@ -427,13 +438,15 @@ it("lists only the three most recent projects in the new-chat welcome and uses n
   expect(within(await screen.findByRole("dialog")).getByRole("button", { name: "保存并打开" })).toBeTruthy();
 });
 
-it("offers Create project in the new-chat welcome even without any registered workspace", async () => {
+it("offers Create a project in the new-chat welcome even without any registered workspace", async () => {
   const { container } = mount({ workspaces: [] });
   const picker = within(container.querySelector<HTMLElement>(".welcome-projects")!);
+  const create = await picker.findByRole("button", { name: t.createProject });
   expect(picker.getAllByRole("button")).toHaveLength(1);
-  fireEvent.click(picker.getByRole("button", { name: t.createProject }));
-  const dialog = await screen.findByRole("dialog", { name: t.newProject });
-  expect(within(dialog).getByRole("textbox", { name: t.addWorkspace })).toBeTruthy();
+  fireEvent.click(create);
+  const dialog = await screen.findByRole("dialog", { name: editorT.createTitle });
+  expect(within(dialog).getByRole("textbox", { name: editorT.folderPath })).toBeTruthy();
+  expect(within(dialog).getByRole("button", { name: editorT.addFolder })).toBeTruthy();
 });
 
 it("leaves the inline project entry visible when New chat has no workspace", async () => {
@@ -444,6 +457,24 @@ it("leaves the inline project entry visible when New chat has no workspace", asy
   fireEvent.click(sidebar.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(within(container.querySelector<HTMLElement>(".welcome-projects")!).getByRole("button", { name: t.createProject })).toBeTruthy();
+});
+
+it("groups both directories under one project and binds the first message to the selected member", async () => {
+  const folder = { ...other, approval_mode_configured: true };
+  const project = { id: "bundle", name: "Two folders", revision: 1, folders: [first, folder] };
+  const { container, posts } = mount({ workspaces: [first, folder], projects: [project], sessions: [restored] });
+  const sidebar = within(container.querySelector<HTMLElement>(".chat-sidebar")!);
+  await sidebar.findByText(project.name);
+  expect(container.querySelectorAll(".project-head")).toHaveLength(1);
+  expect(sidebar.getByText(restored.title)).toBeTruthy();
+  fireEvent.click(sidebar.getByRole("button", { name: t.newSessionIn, hidden: true }));
+  const chooser = await screen.findByRole("region", { name: editorT.chooseSessionFolder });
+  fireEvent.click(within(chooser).getByRole("button", { name: /Other project/ }));
+  fireEvent.change(container.querySelector("textarea")!, { target: { value: "Run in the second folder" } });
+  fireEvent.click(screen.getByRole("button", { name: t.send }));
+  await waitFor(() => expect(posts.find((item) => item.url === "/api/chat/stream")?.body).toMatchObject({
+    workspace: folder.path, project: { project_id: project.id, workspace_id: folder.id }, session_id: null,
+  }));
 });
 
 it("counts a pinned-only project without repeating the session or showing a false empty state", async () => {
@@ -457,20 +488,22 @@ it("counts a pinned-only project without repeating the session or showing a fals
   expect(container.querySelector(".project-group .project-count")?.textContent).toBe("1");
 });
 
-it("adding a directory waits for the same guide and cancellation preserves both drafts", async () => {
+it("adding a folder asks for trust and canceling it preserves both the editor and the Web draft", async () => {
   const { posts, container } = mount({ workspaces: [first] }); await ready();
   fireEvent.change(container.querySelector("textarea")!, { target: { value: "Keep conversation draft" } });
   fireEvent.click(screen.getByRole("button", { name: t.newProject, hidden: true }));
-  const projectDialog = await screen.findByRole("dialog", { name: t.newProject });
-  const path = within(projectDialog).getByRole("textbox", { name: t.addWorkspace }) as HTMLInputElement;
+  const editor = await screen.findByRole("dialog", { name: editorT.createTitle });
+  const path = within(editor).getByRole("textbox", { name: editorT.folderPath }) as HTMLInputElement;
   fireEvent.change(path, { target: { value: "/other" } });
-  fireEvent.keyDown(path, { key: "Enter" });
-  await screen.findByRole("button", { name: "保存并打开" });
-  fireEvent.click(screen.getAllByRole("button", { name: t.cancel }).at(-1)!);
-  await ready();
-  expect(path.value).toBe("/other");
+  fireEvent.click(within(editor).getByRole("button", { name: editorT.addFolder }));
+  const trust = await screen.findByRole("alertdialog", { name: editorT.trustTitle });
+  expect(within(trust).getByText("/other")).toBeTruthy();
+  fireEvent.click(within(trust).getByRole("button", { name: editorT.cancel }));
+  // 取消信任：不登记，编辑器保持打开，Web 草稿保留。
+  expect(await screen.findByRole("dialog", { name: editorT.createTitle })).toBeTruthy();
   expect(container.querySelector("textarea")?.value).toBe("Keep conversation draft");
-  expect(posts.map((item) => item.url)).toEqual(["/api/workspaces"]);
+  expect(posts.map((item) => item.url).every((item) => item.startsWith("/api/projects"))).toBe(true);
+  expect(posts.every((item) => !item.url.startsWith("/api/workspaces"))).toBe(true);
 });
 
 it("keeps a failed selection open without replacing the original directory", async () => {
@@ -570,7 +603,7 @@ it("keeps the Web draft when opening a new chat and adding a project from the we
   const welcome = within(container.querySelector<HTMLElement>(".welcome-projects")!);
   expect(welcome.getByRole("button", { name: first.name }).getAttribute("aria-current")).toBe("true");
   fireEvent.click(welcome.getByRole("button", { name: t.createProject }));
-  expect(await screen.findByRole("dialog", { name: t.newProject })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: editorT.createTitle })).toBeTruthy();
   expect(container.querySelector("textarea")?.value).toBe("Keep this draft");
 });
 

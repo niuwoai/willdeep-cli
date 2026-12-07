@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { WorkspaceAccess } from "./accessModes";
 import { addWorkspacePath, listWorkspaces, saveWorkspaceApproval, workspaceListKey, type WorkspaceSummary } from "./workspaceApprovalApi";
 
-export type WorkspaceEntry = { session?: { id: string; turnId: string | null }; fresh?: boolean; added?: boolean; approvalMode?: WorkspaceAccess };
+export type WorkspaceEntry = { session?: { id: string; turnId: string | null }; fresh?: boolean; added?: boolean; approvalMode?: WorkspaceAccess; project?: { project_id: string; workspace_id: string } };
 type PendingEntry = { workspace: WorkspaceSummary; entry: WorkspaceEntry; revision: number };
 
 export function needsWorkspaceApproval(workspace: WorkspaceSummary): boolean {

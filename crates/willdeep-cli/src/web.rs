@@ -38,6 +38,7 @@ mod intake;
 mod mcp_tokens;
 mod peer_sessions;
 mod plugin_runtime_activity;
+mod project_catalog;
 mod reasoning;
 mod runtime_chat;
 mod schedules;
@@ -143,6 +144,7 @@ struct ChatRequest {
     prompt: String,
     session_id: Option<String>,
     workspace: Option<String>,
+    project: Option<crate::daemon::project_api::ProjectMember>,
     language: Option<String>,
     #[serde(default)]
     attachments: Vec<MessageAttachment>,
@@ -591,11 +593,12 @@ async fn serve_internal(
             "/api/sessions/{id}/independent",
             get(turn_queue::independent),
         )
-        .route("/api/workspaces", get(workspaces).post(add_workspace))
+        .route("/api/workspaces", get(workspaces))
         .route(
             "/api/workspaces/approval-mode",
             post(set_workspace_approval_mode),
         )
+        .merge(project_catalog::routes())
         .route("/api/runtime/activity", get(runtime_activity))
         .route("/api/runtime/events", get(runtime_events))
         .route(
@@ -817,56 +820,6 @@ async fn workspaces(
         .map(WorkspaceSummary::from)
         .collect();
     Ok(Json(values))
-}
-
-#[derive(Deserialize)]
-struct AddWorkspaceRequest {
-    path: String,
-}
-
-/// 往浏览器端的工作区白名单里加一个目录。
-///
-/// 只在回环监听时开放，与模型路由设置同一条既有语义：Web 模式没有应用层鉴权，
-/// 能连到端口的人就是「这个用户」。对外暴露的实例上，能加工作区就等于能让
-/// Agent 去读写机器上任意目录——那条边界必须留在启动命令里（`--web-workspace`）。
-async fn add_workspace(
-    State(state): State<Arc<WebState>>,
-    Json(request): Json<AddWorkspaceRequest>,
-) -> Result<Json<WorkspaceSummary>, WebError> {
-    if !state.settings_writable {
-        return Err(WebError::bad_request(
-            "adding a workspace from the browser is only available when the Web server \
-             listens on a loopback address; start it with --web-workspace <path> instead",
-        ));
-    }
-    let requested = PathBuf::from(shellexpand_home(request.path.trim()));
-    if requested.as_os_str().is_empty() {
-        return Err(WebError::bad_request("workspace path cannot be empty"));
-    }
-    // 先规范化再注册：符号链接与 `..` 在这里解掉，之后 allowlist 比对的是
-    // 真实路径，不是用户打进来的那串字。
-    let root = requested.canonicalize().map_err(|error| {
-        WebError::bad_request(format!("cannot resolve {}: {error}", requested.display()))
-    })?;
-    if !root.is_dir() {
-        return Err(WebError::bad_request(format!(
-            "{} is not a directory",
-            root.display()
-        )));
-    }
-    let workspace = crate::daemon::ensure_remote_workspace(&state.home, &root)
-        .await
-        .map_err(WebError::from_anyhow)?;
-    {
-        let mut allowed = state
-            .workspaces
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
-        if !allowed.contains(&workspace.root) {
-            allowed.push(workspace.root.clone());
-        }
-    }
-    Ok(Json(WorkspaceSummary::from(workspace)))
 }
 
 #[derive(Deserialize)]
@@ -2371,6 +2324,26 @@ async fn validate_chat(
         .map_err(|error| WebError::bad_request(error.to_string()))?;
     validate_attachments(&input.attachments)?;
     let workspace = select_workspace(state, input.workspace.as_deref()).await?;
+    if let Some(member) = input.project {
+        if input.session_id.is_some()
+            || input.workspace.is_none()
+            || workspace.id != member.workspace_id
+        {
+            return Err(WebError::bad_request(
+                "select an available project folder for this new session",
+            ));
+        }
+        let selected = crate::daemon::project_api::member(&state.home, member)
+            .await
+            .map_err(project_catalog::web_error)?;
+        if selected.root != workspace.root {
+            return Err(WebError::conflict(
+                "project folder changed; select it again",
+            ));
+        }
+    }
+    crate::daemon::validate_local_project_root(&state.home, &workspace.root)
+        .map_err(|error| WebError::conflict(error.to_string()))?;
     if let Some(raw_id) = input.session_id.as_deref() {
         let id = uuid::Uuid::parse_str(raw_id)
             .map_err(|_| WebError::bad_request("session_id must be a UUID"))?;

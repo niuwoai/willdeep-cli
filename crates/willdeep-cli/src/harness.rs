@@ -407,6 +407,7 @@ pub(crate) async fn execute_runtime(
     use willdeep_core::usage_ledger::ClientKind;
 
     let mut preparation = willdeep_core::preparation::PreparationTrace::new("runtime_execution");
+    crate::daemon::validate_local_project_root(home, &request.workspace)?;
     let loaded = LoadedConfig::load_runtime(request.config.as_deref())?;
     let language = Language::parse(loaded.file.agent.language.as_deref())?;
     let cli = Cli {
@@ -965,7 +966,14 @@ pub(crate) async fn build(
     }
     let loaded = &effective;
     // Resolve and validate ownership before any capability/model-directory probe.
+    if let Some(path) = cli.workspace.as_deref() {
+        crate::daemon::validate_local_project_root(home, path)?;
+    }
+    if let Some(session) = resumed {
+        crate::daemon::validate_local_project_root(home, &session.workspace)?;
+    }
     let workspace = resolve_workspace(cli, resumed)?;
+    crate::daemon::validate_local_project_root(home, &workspace)?;
     let policy_context = match resumed {
         Some(session) => willdeep_core::SessionStore::new(home).model_policy_context(session)?,
         None => willdeep_core::provider::ModelPolicyContext::for_workspace(&workspace)?,

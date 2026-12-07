@@ -417,6 +417,7 @@ impl TaskManager {
     }
 
     pub(super) async fn submit(self: &Arc<Self>, mut request: SubmitTask) -> Result<RuntimeTask> {
+        self.workspaces.validate_project_root(&request.workspace)?;
         if request.team_control.is_none()
             && request.prompt.trim().is_empty()
             && request.attachments.is_empty()

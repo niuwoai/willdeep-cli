@@ -372,6 +372,7 @@ pub(super) struct CancelRuntimeTurn {
 pub(super) struct RuntimeSessionStore {
     pub(in crate::daemon) children: super::child_sessions::ChildStore,
     independent_core: willdeep_core::SessionStore,
+    home: PathBuf,
     path: PathBuf,
     turns_path: PathBuf,
     core: willdeep_core::SessionStore,
@@ -501,6 +502,7 @@ impl RuntimeSessionStore {
         Ok(Self {
             children,
             independent_core: willdeep_core::SessionStore::new(home.join("independent")),
+            home: home.to_path_buf(),
             path,
             turns_path,
             core,
@@ -532,9 +534,19 @@ impl RuntimeSessionStore {
 
     pub fn ensure_pinned(
         &self,
-        mut request: CreateRuntimeSession,
+        request: CreateRuntimeSession,
         magpie_integration: bool,
     ) -> Result<(RuntimeSession, bool)> {
+        self.ensure_pinned_with_web_cursor(request, magpie_integration, None)
+    }
+
+    pub(super) fn ensure_pinned_with_web_cursor(
+        &self,
+        mut request: CreateRuntimeSession,
+        magpie_integration: bool,
+        web_cursor: Option<u64>,
+    ) -> Result<(RuntimeSession, bool)> {
+        super::validate_local_project_root(&self.home, &request.workspace)?;
         request.profile = normalized_optional("Provider profile", request.profile)?;
         request.model = normalized_model(request.model, request.profile.as_deref())?;
         let workspace = request
@@ -601,6 +613,10 @@ impl RuntimeSessionStore {
             core.magpie_integration = magpie_integration;
             core.model = request.model.clone();
             core.config = request.config.clone();
+            if let Some(cursor) = web_cursor {
+                core.runtime_managed = true;
+                core.runtime_event_cursor = cursor;
+            }
             self.core.save(&mut core)?;
             core
         };
@@ -1283,6 +1299,15 @@ impl RuntimeSessionStore {
         let session = self.get(session_id)?.context("Runtime Session not found")?;
         if session.status == RuntimeSessionStatus::Archived {
             bail!("Runtime Session is archived");
+        }
+        super::validate_local_project_root(&self.home, &session.workspace)?;
+        if let Some(spec) = ledger
+            .links
+            .values()
+            .find(|link| link.child_session_id == session_id)
+            .and_then(|link| link.worktree.as_ref())
+        {
+            super::validate_local_project_root(&self.home, Path::new(&spec.root_workspace))?;
         }
         self.turns_lock()?
             .reject_delivered(session_id, request.request_id)?;

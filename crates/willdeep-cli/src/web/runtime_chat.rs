@@ -88,7 +88,12 @@ pub(super) async fn run_runtime_turn_inner(
     if session.runtime_event_cursor == 0 {
         session.runtime_event_cursor = event_head;
     }
-    if needs_adoption_save {
+    let project_member = input
+        .session_id
+        .is_none()
+        .then_some(input.project)
+        .flatten();
+    if needs_adoption_save && project_member.is_none() {
         store
             .save(&mut session)
             .map_err(|error| WebError::internal(error.to_string()))?;
@@ -115,16 +120,18 @@ pub(super) async fn run_runtime_turn_inner(
             let session_model = session_model.clone();
             let prompt = prompt.clone();
             let attachments = input.attachments.clone();
+            let project_config = (!state.integration_default).then(|| state.config_path.clone());
 
             async move {
-                let remote_session = crate::daemon::ensure_runtime_session(
-                    &home,
-                    session_id,
-                    &workspace,
-                    session_profile.clone(),
-                    session_model.clone(),
-                )
-                .await?;
+                let remote_session = if let Some(member) = project_member {
+                    crate::daemon::project_api::create_session(
+                        &home, member, session_id, session_profile.clone(), session_model.clone(), project_config,
+                    ).await?
+                } else {
+                    crate::daemon::ensure_runtime_session(
+                        &home, session_id, &workspace, session_profile.clone(), session_model.clone(),
+                    ).await?
+                };
                 // `ensure` 对已经存在的 Runtime 会话只回原样，不看这次带的内容。
                 // 会话文件里有模型而 Runtime 那边还空着（先改模型后领养、或者重试
                 // 打到了上一次建好的会话）时，得显式补一次，否则这一轮又按默认模型跑。

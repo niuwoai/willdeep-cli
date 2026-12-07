@@ -1,0 +1,244 @@
+.project-editor,
+.project-folder-chooser {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+}
+
+.project-editor {
+  --project-editor-inset: 20px;
+  width: min(510px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 24px);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.project-editor-header {
+  padding: 16px var(--project-editor-inset) 12px;
+}
+
+.project-editor-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.project-editor-body {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-height: 0;
+  padding: 4px var(--project-editor-inset) 16px;
+  overscroll-behavior: contain;
+}
+
+.project-editor-body p,
+.project-folder-chooser p {
+  margin: 0;
+}
+
+.project-editor-field,
+.project-editor-folders,
+.project-editor-confirmation {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.project-editor-field label,
+.project-editor-folders h3 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.project-editor-path-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.project-editor-path-entry input {
+  flex: 1 1 180px;
+}
+
+.project-editor-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  color: inherit;
+  font-size: inherit;
+}
+
+.project-editor-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-editor-folder,
+.project-folder-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+
+.project-editor-folder-details,
+.project-folder-choice {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-editor-path {
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.project-editor-list .project-editor-path,
+.project-editor-confirm-path {
+  white-space: pre-wrap;
+}
+
+.project-editor-confirm-path {
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  color: var(--text);
+}
+
+.project-editor-muted {
+  color: var(--text-muted);
+}
+
+.project-editor-error {
+  display: grid;
+  gap: 4px;
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+}
+
+.project-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px var(--project-editor-inset);
+  border-top: 1px solid var(--border);
+}
+
+.project-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.project-editor-button,
+.project-folder-choice {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.project-editor-button {
+  justify-self: start;
+  flex-shrink: 0;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-panel);
+  font-weight: 600;
+}
+
+.project-editor-button:hover:not(:disabled, [aria-disabled="true"]),
+.project-folder-choice:hover {
+  border-color: var(--accent-dim);
+  background: var(--bg-panel-hover);
+}
+
+.project-editor-button:focus-visible,
+.project-editor-field input:focus-visible,
+.project-folder-choice:focus-visible,
+.project-folder-chooser .project-editor-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.project-editor-button-primary,
+.project-editor-button-primary:hover:not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+
+.project-editor-button-primary:hover:not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--accent);
+}
+
+.project-editor-button-danger,
+.project-editor-button-danger:hover:not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.project-editor-button-danger:hover:not(:disabled, [aria-disabled="true"]) {
+  background: var(--danger-surface);
+}
+
+.project-editor-button:disabled,
+.project-editor-button[aria-disabled="true"],
+.project-editor-field input:disabled {
+  cursor: default;
+  opacity: .65;
+}
+
+.project-folder-chooser {
+  display: grid;
+  gap: 12px;
+  width: min(460px, 100%);
+  margin-inline: auto;
+}
+
+.project-folder-choice {
+  justify-content: start;
+  width: 100%;
+  text-align: start;
+}
+
+@media (max-width: 420px) {
+  .project-editor {
+    --project-editor-inset: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-editor,
+  .project-editor-backdrop {
+    animation: none;
+  }
+}
