@@ -996,35 +996,57 @@ pub(crate) async fn build(
         // dialect and context window needed by the in-process /local agent.
         probe_config.allow_request_replay = false;
     }
-    // 网关能力表（some.im / tokenhub 的 /v1/model-capabilities）：取不到时一切照旧。
-    let gateway = gateway_adjustments(
-        willdeep_core::provider::capabilities::load_model_capability(home, &probe_config)
-            .await
-            .as_ref(),
-        configured_dialect,
-        api_pinned(cli, profile),
-    );
-    preparation.mark("gateway_capabilities");
+    let kind = provider_config.kind;
+    let model = provider_config.model.clone();
+    let may_need_server_window = kind == ProviderKind::OpenAiCompatible
+        && provider_config.context_window.is_none()
+        && resumed
+            .and_then(|session| session.model_context_window)
+            .is_none();
+    // Both metadata requests use the same endpoint and auth regardless of the selected
+    // chat dialect. In the TUI, overlap cold requests but still prefer the gateway window.
+    let gateway_probe = async {
+        gateway_adjustments(
+            willdeep_core::provider::capabilities::load_model_capability(home, &probe_config)
+                .await
+                .as_ref(),
+            configured_dialect,
+            api_pinned(cli, profile),
+        )
+    };
+    let (gateway, prefetched_window) = if interactive && may_need_server_window {
+        let server_probe = willdeep_core::provider::model_metadata::load_server_context_window(
+            home,
+            &probe_config,
+        );
+        tokio::pin!(gateway_probe, server_probe);
+        tokio::select! {
+            gateway = &mut gateway_probe => {
+                let server = if gateway.context_window.is_none() { server_probe.await } else { None };
+                (gateway, server)
+            }
+            server = &mut server_probe => (gateway_probe.await, server),
+        }
+    } else {
+        (gateway_probe.await, None)
+    };
+    preparation.mark(if interactive && may_need_server_window {
+        "parallel_model_metadata"
+    } else {
+        "gateway_capabilities"
+    });
     if let Some(dialect) = gateway.dialect {
         provider_config.dialect = dialect;
         probe_config.dialect = dialect;
     }
-    let kind = provider_config.kind;
-    let model = provider_config.model.clone();
-    // 普通 OpenAI 兼容端点没有能力表扩展，但 vLLM / OpenRouter 会在
-    // `/v1/models` 里报每个模型的真实窗口。用户没显式钉死窗口时用它兜底，
-    // 免得启动时按 128K 估算、第一次请求就吃服务端的 400。
-    let server_window = if kind == ProviderKind::OpenAiCompatible
-        && provider_config.context_window.is_none()
-        && gateway.context_window.is_none()
-        && resumed
-            .and_then(|session| session.model_context_window)
-            .is_none()
-    {
+    // Ordinary compatible endpoints can report the real window through `/v1/models`.
+    let server_window = if !may_need_server_window || gateway.context_window.is_some() {
+        None
+    } else if interactive {
+        prefetched_window
+    } else {
         willdeep_core::provider::model_metadata::load_server_context_window(home, &probe_config)
             .await
-    } else {
-        None
     };
     preparation.mark("server_models");
     let context_window = resumed

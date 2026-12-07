@@ -529,8 +529,9 @@ pub(super) async fn event_loop(
     store: &SessionStore,
     runtime: &mut TuiRuntime,
     language: Language,
-    startup_mcp_notices: Vec<String>,
+    startup: (Vec<String>, splash::StartupInput),
 ) -> Result<()> {
+    let (startup_mcp_notices, startup_input) = startup;
     // 先跟运行时对齐，再渲染。`runtime_event_head` 会在 CLI 版本变化时停掉旧
     // 守护进程、起一个新的，而新守护在恢复阶段会重写会话文件；把这一步放在
     // 组装 transcript 之后，屏幕上就是一份守护进程刚刚改过的过期记录。
@@ -583,6 +584,7 @@ pub(super) async fn event_loop(
     // 有就用它。判断首屏要不要补欢迎语也在这条路径里，读 [ui] 之后才算得准。
     let display = crate::daemon::turn_queue::display_session(&runtime.home, session).ok();
     app.load_transcript(display.as_ref().unwrap_or(session));
+    app.input = startup_input.draft;
     // 首次使用与旧写法都在开屏说清楚，不让配置静默改变行为。
     app.transcript.extend(startup_notices(runtime, language));
     app.transcript.extend(startup_mcp_notices);
@@ -629,7 +631,7 @@ pub(super) async fn event_loop(
     let (_update_worker, mut update_rx) =
         update_notice::spawn(runtime.home.clone(), app.ui.check_updates);
     let mut background_rx = runtime.background_tasks.subscribe();
-    let mut events = EventStream::new();
+    let mut events = startup_input.events.unwrap_or_else(EventStream::new);
     // The terminal sends gallery bytes only after it has seen this hello. The filtered pty that
     // answers them was installed in `main`, before anything read stdin; without it there is no
     // hello, so a build that cannot filter never receives a frame.

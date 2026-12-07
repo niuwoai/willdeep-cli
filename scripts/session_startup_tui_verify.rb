@@ -65,6 +65,11 @@ run_case = lambda do |name, args, actions, expected, chooser, minimum = 0|
   requests_before = requests.size
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   chosen_at = nil
+  early_marker = name == 'slow-metadata' ? 'STARTUP_EARLY_DRAFT' : nil
+  # When the draft notice is replaced, some cells in "Ready" can stay unchanged.
+  ready_marker = early_marker ? 'Focus:' : 'Ready '
+  early_sent = false
+  early_echo = nil
   stage = 0
   workspace_args = args.include?('--workspace') ? [] : ['--workspace', project]
   PTY.spawn(env, binary, '--config', config, *workspace_args, '--language', 'en', *args) do |reader, writer, pid|
@@ -81,12 +86,20 @@ run_case = lambda do |name, args, actions, expected, chooser, minimum = 0|
             writer.write("\e[6;18;9t\e[0n") if part.include?("\e[16t") || part.include?("\e[5n")
           end
         end
+        # The terminal emits changed cells, so words can be split by cursor escapes.
+        if early_marker && !early_sent && bytes.include?('Preparing')
+          writer.write("\e[200~#{early_marker}\e[201~\r")
+          early_sent = true
+        end
+        if early_sent && !early_echo && !bytes.include?(ready_marker) && bytes.include?(early_marker)
+          early_echo = elapsed
+        end
         relative = elapsed - (chosen_at || 0)
         if stage < actions.length && chosen_at && relative >= actions[stage][0]
           writer.write(actions[stage][1])
           stage += 1
         end
-        if bytes.include?(expected) && bytes.include?('Ready ') && elapsed >= minimum
+        if bytes.include?(expected) && bytes.include?(ready_marker) && elapsed >= minimum
           raise "#{name}: wrong chooser visibility" unless !!chosen_at == chooser
           raise "#{name}: restored another project's history" if bytes.include?('STARTUP_HISTORY_B') && expected != 'STARTUP_HISTORY_B'
           if name == 'timeout'
@@ -120,14 +133,18 @@ run_case = lambda do |name, args, actions, expected, chooser, minimum = 0|
           case name
           when 'slow-metadata'
             raise 'expected both metadata requests to remain unanswered' unless held_metadata.size == 2
-            # Each cold probe retains its five-second request deadline.
-            raise "startup waited #{elapsed.round(2)}s on unanswered metadata" if elapsed > 12
+            raise 'startup must echo a draft within 2 seconds, before Ready' unless early_echo && early_echo < 2
+            raise 'Enter during preparation must keep the draft' unless bytes.include?('kept.')
+            # Both cold probes retain their five-second deadlines but must overlap.
+            raise "startup waited #{elapsed.round(2)}s on unanswered metadata" if elapsed > 8
           when 'prime-metadata-cache'
             raise 'expected both metadata endpoints to be probed' unless probes.size == 2
           when 'warm-metadata-cache'
             raise 'warm metadata startup should not send any probes' unless probes.empty?
           end
-          results << {name: name, passed: true, chooser: !!chosen_at, seconds: elapsed.round(2)}
+          result = {name: name, passed: true, chooser: !!chosen_at, seconds: elapsed.round(2)}
+          result[:early_echo_seconds] = early_echo.round(3) if early_echo
+          results << result
           break
         end
         raise "#{name}: timed out" if elapsed > 16
