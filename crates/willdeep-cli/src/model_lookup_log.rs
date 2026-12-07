@@ -14,10 +14,21 @@ const MAX_LOG_BYTES: u64 = 1 << 20;
 
 /// 把错误链汇总成一条脱敏、去重、限长的诊断文本，根因在前。
 pub(crate) fn detail(error: &(dyn std::error::Error + 'static)) -> String {
-    if error.chain().any(|cause| cause.is::<toml::de::Error>()) {
+    if has_source::<toml::de::Error>(error) {
         return "Cannot parse model configuration; check the configuration file".to_owned();
     }
     chain_detail(error, safe_error_detail)
+}
+
+fn has_source<T: std::error::Error + 'static>(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(cause) = current {
+        if cause.is::<T>() {
+            return true;
+        }
+        current = cause.source();
+    }
+    false
 }
 
 fn chain_detail(error: &(dyn std::error::Error + 'static), sanitize: fn(&str) -> String) -> String {
