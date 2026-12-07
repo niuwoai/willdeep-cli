@@ -176,9 +176,21 @@ async fn models(config_path: Option<&Path>, name: Option<&str>, json: bool) -> R
     let mut provider = crate::provider_config_from_profile(&loaded.file, &profile_name)
         .with_context(|| format!("resolve provider profile `{profile_name}`"))?;
     provider.request_timeout_secs = 30;
-    let models = willdeep_core::provider::list_models(&provider)
-        .await
-        .with_context(|| format!("list models for provider `{profile_name}`"))?;
+    let models = match willdeep_core::provider::list_models(&provider).await {
+        Ok(models) => models,
+        Err(error) => {
+            let detail = crate::model_lookup_log::detail(&error);
+            crate::model_lookup_log::record_failure(
+                config_path,
+                Some(&profile_name),
+                &provider.base_url,
+                &provider.model,
+                &detail,
+            );
+            return Err(anyhow::Error::new(error)
+                .context(format!("list models for provider `{profile_name}`")));
+        }
+    };
     if json {
         println!(
             "{}",
