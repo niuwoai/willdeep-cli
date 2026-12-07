@@ -134,6 +134,10 @@ section + section, .metrics + section { margin-top: 20px; }
 .execution-metric small { display: block; }
 .execution-table td { vertical-align: middle; }
 .metric .execution-value { white-space: normal; }
+.model-speeds table { min-width: 900px; }
+.model-speeds td { white-space: nowrap; }
+.inference-speed { display: block; white-space: nowrap; }
+.inference-speed small { display: block; font-size: 11px; font-weight: 400; }
 
 .month-grid { width: 100%; table-layout: fixed; border-spacing: 4px; }
 .month-grid th { color: var(--muted); font-weight: 500; padding-block: 2px; }

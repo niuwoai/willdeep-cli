@@ -6,6 +6,7 @@ use super::common::{client, endpoint, openai_auth, send_retrying};
 use super::{Provider, ProviderConfig, ProviderError};
 use crate::types::{Completion, Message, MessageAttachment, Role, ToolCall, ToolDefinition, Usage};
 mod streaming;
+mod timings;
 
 pub struct ChatCompletionsProvider {
     config: ProviderConfig,
@@ -283,6 +284,7 @@ struct WireFunctionDefinition<'a> {
 struct ChatResponse {
     choices: Vec<ChatChoice>,
     usage: Option<ChatUsage>,
+    timings: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -621,6 +623,33 @@ mod attachment_tests {
 mod usage_tests {
     use super::*;
 
+    #[test]
+    fn native_timings_survive_buffered_responses_without_using_billing_counts() {
+        let wire = serde_json::json!({
+            "choices": [{"message": {"content": "ready"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 25,
+                "prompt_tokens_details": {"cached_tokens": 900}},
+            "timings": {"prompt_n": 100, "prompt_ms": 20.5,
+                "predicted_n": 25, "predicted_ms": 500}
+        });
+        let result = decode_completion(&serde_json::to_vec(&wire).unwrap()).unwrap();
+        let usage = result.usage.unwrap();
+        assert_eq!(usage.input_tokens, Some(1000));
+        assert_eq!(usage.cache_read_tokens, Some(900));
+        let timing = usage.server_timing.unwrap();
+        assert_eq!(timing.prefill.unwrap().tokens, 100);
+        assert_eq!(timing.decode.unwrap().duration_us, 500_000);
+
+        let mut timing_only = wire;
+        timing_only.as_object_mut().unwrap().remove("usage");
+        let usage = decode_completion(&serde_json::to_vec(&timing_only).unwrap())
+            .unwrap()
+            .usage
+            .unwrap();
+        assert!(usage.input_tokens.is_none());
+        assert!(usage.server_timing.is_some());
+    }
+
     /// OpenAI 兼容网关各报各的缓存字段，两种写法都得认。
     #[test]
     fn cache_hits_are_read_from_either_wire_shape() {
@@ -652,13 +681,23 @@ mod usage_tests {
 fn decode_completion(bytes: &[u8]) -> Result<Completion, ProviderError> {
     let response: ChatResponse = serde_json::from_slice(bytes)
         .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
-    let usage = response.usage.map(|usage| Usage {
-        input_tokens: usage.prompt_tokens,
-        output_tokens: usage.completion_tokens,
-        total_tokens: usage.total_tokens,
-        cache_read_tokens: usage.cache_read_tokens(),
-        ..Usage::default()
-    });
+    let server_timing = response.timings.as_ref().and_then(timings::parse);
+    let usage = response
+        .usage
+        .map(|usage| Usage {
+            input_tokens: usage.prompt_tokens,
+            output_tokens: usage.completion_tokens,
+            total_tokens: usage.total_tokens,
+            cache_read_tokens: usage.cache_read_tokens(),
+            server_timing: server_timing.clone(),
+            ..Usage::default()
+        })
+        .or_else(|| {
+            server_timing.map(|timing| Usage {
+                server_timing: Some(timing),
+                ..Usage::default()
+            })
+        });
     let Some(choice) = response.choices.into_iter().next() else {
         return Err(ProviderError::empty_response(usage));
     };

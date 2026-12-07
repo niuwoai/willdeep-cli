@@ -39,6 +39,7 @@
     return Object.assign(node('span', 'execution-value', value), { title: t('milliseconds', { ms: num(ms, true) }) });
   }
   const rate = (value) => Number.isFinite(value) ? percent.format(value) : t('dash');
+  const speedNumber = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const cost = (totals) => totals?.calls > 0 ? t('unpriced') : t('dash');
   function executionCoverage(value, count, calls) {
     if (!(count < calls)) return value;
@@ -399,6 +400,14 @@
       t('executionCoverage', { count: num(samples), total: num(total) }))) : formatted;
   }
 
+  function inferenceSpeed(totals, phase) {
+    const value = totals[`${phase}_tps`];
+    const samples = totals[`${phase}_calls`];
+    const known = Number.isFinite(value) && value >= 0 && samples > 0;
+    return node('span', 'inference-speed', known ? speedNumber.format(value) : t('dash'),
+      node('small', 'muted', known ? t('speedCoverage', { known: num(samples), calls: num(totals.calls) }) : t('speedUnknown')));
+  }
+
   function profileReport(profiles) {
     const rows = profiles.map((row) => [
       node('span', 'profile-id', row.profile || t('unknownProfile')), amount(row.runs), amount(row.completed),
@@ -608,12 +617,15 @@
     section.append(metrics(metric('tokens', amount(totals.tokens)), metric('sessions', amount(totals.sessions)),
       metric('calls', amount(totals.calls)), metric('cost', cost(totals), pricing)), sharePanel);
     const parts = [section];
-    const columns = ['model', 'input', 'output', 'cache_read', 'cache_rate', 'calls', 'cost'];
+    const columns = ['model', 'input', 'output', 'cache_read', 'cache_rate', 'prefillSpeed', 'decodeSpeed', 'calls', 'cost'];
     if (response.models.length) {
       const rows = [...response.models].sort((a, b) => (b.totals.tokens ?? -1) - (a.totals.tokens ?? -1))
         .map((row) => [groupName(row), amount(row.totals.input), amount(row.totals.output), amount(row.totals.cache_read),
-          rate(row.totals.cache_rate), amount(row.totals.calls), cost(row.totals)]);
-      parts.push(region(t('modelDetails'), node('div', 'panel', table(t('modelDetails'), columns, rows)), notice(t('cacheHelp'))));
+          rate(row.totals.cache_rate), inferenceSpeed(row.totals, 'prefill'), inferenceSpeed(row.totals, 'decode'),
+          amount(row.totals.calls), cost(row.totals)]);
+      const modelTable = table(t('modelDetails'), columns, rows);
+      modelTable.classList.add('model-speeds');
+      parts.push(region(t('modelDetails'), node('div', 'panel', modelTable), notice(t('cacheHelp')), notice(t('speedHelp'))));
     }
     if (response.compressions) parts.push(compressionSection(response));
     parts.push(executionSection(response));

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
+use willdeep_core::types::{InferencePhase, ServerTiming};
 use willdeep_core::usage_ledger::{
     ClientKind, Execution, MAX_LINE_BYTES, Outcome, UsageKind, UsageLedgerRecord, append_record,
     parse_ts,
@@ -629,6 +630,7 @@ fn rolls_up_usage_independently_and_filters_source() {
         result["totals"],
         json!({
             "tokens": 310, "input": 400, "output": 0, "cache_read": 25, "cache_rate": 0.25,
+            "prefill_tps": null, "decode_tps": null, "prefill_calls": 0, "decode_calls": 0,
             "calls": 2, "sessions": 1, "active_days": 2, "known_usage_calls": 2,
             "unpriced_calls": 2, "worker_runs": 0, "unknown_run_calls": 0,
             "errors": 1, "cancelled": 0
@@ -653,6 +655,87 @@ fn rolls_up_usage_independently_and_filters_source() {
     assert_eq!(tui["totals"]["cancelled"], 1);
     assert_eq!(tui["totals"]["known_usage_calls"], 0);
     assert!(tui["totals"]["cache_rate"].is_null());
+}
+
+#[test]
+fn inference_speeds_are_weighted_deduplicated_and_source_filtered() {
+    let fixture = Fixture::new();
+    for (index, client, tokens, seconds) in
+        [(0, ClientKind::Cli, 100, 1), (1, ClientKind::Tui, 900, 3)]
+    {
+        let mut sample = row("2026-09-01T12:00:00Z", UsageKind::Main);
+        sample.client = client;
+        sample.usage.input_tokens = Some(10_000);
+        sample.usage.cache_read_tokens = Some(9_000);
+        sample.usage.server_timing = Some(ServerTiming {
+            prefill: Some(InferencePhase {
+                tokens,
+                duration_us: seconds * 1_000_000,
+            }),
+            decode: Some(InferencePhase {
+                tokens: tokens / 10,
+                duration_us: seconds * 1_000_000,
+            }),
+        });
+        fixture.add(&sample);
+        if index == 1 {
+            fixture.add(&sample);
+        }
+        let mut unsuccessful = sample.clone();
+        unsuccessful.id = Uuid::new_v4();
+        unsuccessful.outcome = if index == 0 {
+            Outcome::Error
+        } else {
+            Outcome::Cancelled
+        };
+        fixture.add(&unsuccessful);
+    }
+    let result = fixture.report("2026-09-01", "2026-09-01", "UTC", "all", "day");
+    let totals = &result["models"][0]["totals"];
+    assert_eq!(totals["calls"], 4);
+    assert_eq!(totals["prefill_calls"], 2);
+    assert_eq!(totals["decode_calls"], 2);
+    assert_eq!(totals["prefill_tps"].as_f64(), Some(250.0));
+    assert_eq!(totals["decode_tps"].as_f64(), Some(25.0));
+    let filtered = fixture.report("2026-09-01", "2026-09-01", "UTC", "cli", "day");
+    assert_eq!(
+        filtered["models"][0]["totals"]["prefill_tps"].as_f64(),
+        Some(100.0)
+    );
+    assert_eq!(filtered["models"][0]["totals"]["prefill_calls"], 1);
+}
+
+#[test]
+fn inference_phases_have_independent_coverage_and_legacy_rows_stay_unknown() {
+    let fixture = Fixture::new();
+    let legacy = row("2026-09-01T12:00:00Z", UsageKind::Main);
+    fixture.add(&legacy);
+    let mut partial = legacy.clone();
+    partial.id = Uuid::new_v4();
+    partial.usage.server_timing = Some(ServerTiming {
+        prefill: Some(InferencePhase {
+            tokens: 100,
+            duration_us: 0,
+        }),
+        decode: Some(InferencePhase {
+            tokens: 0,
+            duration_us: 1_000_000,
+        }),
+    });
+    fixture.add(&partial);
+    let mut other = legacy;
+    other.id = Uuid::new_v4();
+    other.provider = Some("provider-b".to_owned());
+    fixture.add(&other);
+    let result = fixture.report("2026-09-01", "2026-09-01", "UTC", "all", "day");
+    let first = &result["models"][0]["totals"];
+    assert!(first["prefill_tps"].is_null());
+    assert_eq!(first["prefill_calls"], 0);
+    assert_eq!(first["decode_tps"].as_f64(), Some(0.0));
+    assert_eq!(first["decode_calls"], 1);
+    let second = &result["models"][1]["totals"];
+    assert!(second["prefill_tps"].is_null());
+    assert!(second["decode_tps"].is_null());
 }
 
 #[test]

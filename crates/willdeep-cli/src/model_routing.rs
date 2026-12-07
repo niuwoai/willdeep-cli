@@ -65,6 +65,8 @@ pub struct ProfileRoutingSettings {
     pub id: String,
     pub provider_profile: Option<String>,
     pub model: Option<String>,
+    pub models: Vec<String>,
+    pub model_selection: willdeep_core::subagent::ModelSelection,
     pub context_window: u64,
     pub automatic: bool,
     pub effective_provider: String,
@@ -104,6 +106,9 @@ pub struct ProfileRoutingUpdate {
     pub id: String,
     pub provider_profile: Option<String>,
     pub model: Option<String>,
+    /// Omitted by older clients: preserve the stored pool and selection mode.
+    pub models: Option<Vec<String>>,
+    pub model_selection: Option<willdeep_core::subagent::ModelSelection>,
     pub context_window: u64,
 }
 
@@ -123,6 +128,8 @@ impl ModelRoutingSettings {
                     id: profile.id.clone(),
                     provider_profile: profile.provider_profile.clone(),
                     model: profile.model.clone(),
+                    models: Some(profile.models.clone()),
+                    model_selection: Some(profile.model_selection),
                     context_window: profile.context_window,
                 })
                 .collect(),
@@ -215,8 +222,41 @@ pub fn save(
             &patched,
             Some(&section),
             "model",
-            profile.model.as_deref().map(str::trim).map(toml_string),
+            profile
+                .model
+                .as_deref()
+                .filter(|_| profile.models.as_ref().is_none_or(Vec::is_empty))
+                .map(str::trim)
+                .map(toml_string),
         );
+        if let Some(models) = &profile.models {
+            patched = patch_key(
+                &patched,
+                Some(&section),
+                "models",
+                (!models.is_empty()).then(|| {
+                    format!(
+                        "[{}]",
+                        models
+                            .iter()
+                            .map(|m| toml_string(m))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }),
+            );
+        }
+        if let Some(mode) = profile.model_selection {
+            patched = patch_key(
+                &patched,
+                Some(&section),
+                "model_selection",
+                match mode {
+                    willdeep_core::subagent::ModelSelection::RoundRobin => None,
+                    willdeep_core::subagent::ModelSelection::Random => Some(toml_string("random")),
+                },
+            );
+        }
         patched = patch_key(
             &patched,
             Some(&section),
@@ -385,6 +425,12 @@ fn profile_settings(
     let configured = crate::config::subagent_settings(file, id);
     let provider_profile = configured.and_then(|settings| settings.provider_profile.clone());
     let model = configured.and_then(|settings| settings.model.clone());
+    let models = configured
+        .map(|settings| settings.models.clone())
+        .unwrap_or_default();
+    let model_selection = configured
+        .map(|settings| settings.model_selection)
+        .unwrap_or_default();
     let effective_provider = provider_profile
         .clone()
         .unwrap_or_else(|| root_provider.to_owned());
@@ -393,7 +439,7 @@ fn profile_settings(
         .get(&effective_provider)
         .with_context(|| format!("provider profile not found in config: {effective_provider}"))?;
     let is_some_im = provider.provider.as_deref() == Some("some-im");
-    let automatic = provider_profile.is_none() && model.is_none();
+    let automatic = provider_profile.is_none() && model.is_none() && models.is_empty();
     let recommended_model = (automatic && is_some_im)
         .then(|| willdeep_core::subagent::hosted_worker_model(id))
         .flatten();
@@ -403,16 +449,22 @@ fn profile_settings(
         Some(_) => provider.model.as_deref().unwrap_or(root_model),
         None => root_model,
     };
-    let effective_model = model.clone().unwrap_or_else(|| {
-        recommended_model
-            .clone()
-            .unwrap_or_else(|| inherited_model.to_owned())
-    });
+    let effective_model = models
+        .first()
+        .cloned()
+        .or(model.clone())
+        .unwrap_or_else(|| {
+            recommended_model
+                .clone()
+                .unwrap_or_else(|| inherited_model.to_owned())
+        });
     Ok(ProfileRoutingSettings {
         id: id.to_owned(),
         automatic,
         provider_profile,
         model,
+        models,
+        model_selection,
         context_window: configured
             .and_then(|settings| settings.context_window)
             .unwrap_or_else(|| default_context_window(id)),
@@ -444,6 +496,9 @@ fn validate_update(file: &ConfigFile, update: &ModelRoutingUpdate) -> Result<()>
         }
         if let Some(model) = profile.model.as_deref() {
             validate_model(&profile.id, model)?;
+        }
+        if let Some(models) = &profile.models {
+            willdeep_core::subagent::validate_models(models).map_err(anyhow::Error::msg)?;
         }
         if !(4_000..=1_000_000).contains(&profile.context_window) {
             bail!(
@@ -835,6 +890,74 @@ context_window = 49152
 future_desktop_field = "preserved"
 "#
         .to_owned()
+    }
+
+    #[test]
+    fn pools_round_trip_and_older_clients_preserve_them() {
+        let root = std::env::temp_dir().join(format!("routing-pool-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.toml");
+        let text = patch_key(
+            &sample(),
+            Some("subagents.reader"),
+            "model",
+            Some(toml_string("legacy")),
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut update = load(&path, None).unwrap().to_update();
+        let role = update
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "generalist")
+            .unwrap();
+        role.models = Some(vec!["private-a".into(), "private-b".into()]);
+        role.model_selection = Some(willdeep_core::subagent::ModelSelection::Random);
+        let saved = save(&path, None, &update).unwrap();
+        let role = saved
+            .profiles
+            .iter()
+            .find(|p| p.id == "generalist")
+            .unwrap();
+        assert_eq!(role.models, ["private-a", "private-b"]);
+        assert_eq!(role.effective_model, "private-a");
+        assert!(role.model.is_none());
+        let mut old_client = saved.to_update();
+        for role in &mut old_client.profiles {
+            role.models = None;
+            role.model_selection = None;
+        }
+        let saved = save(&path, None, &old_client).unwrap();
+        let role = saved
+            .profiles
+            .iter()
+            .find(|p| p.id == "generalist")
+            .unwrap();
+        assert_eq!(role.models, ["private-a", "private-b"]);
+        assert_eq!(
+            role.model_selection,
+            willdeep_core::subagent::ModelSelection::Random
+        );
+        let mut clear = saved.to_update();
+        let role = clear
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "generalist")
+            .unwrap();
+        role.models = Some(vec![]);
+        role.model = None;
+        let saved = save(&path, None, &clear).unwrap();
+        let role = saved
+            .profiles
+            .iter()
+            .find(|p| p.id == "generalist")
+            .unwrap();
+        assert!(role.models.is_empty() && role.model.is_none());
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[subagents.generalist]")
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

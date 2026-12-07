@@ -132,7 +132,7 @@ willdeep --profile anthropic --workspace . "检查当前项目"
 
 聊天允许编辑的范围是 `[agent]` 中的 `compressor_model`、`compressor_profile`、`compressor_context_window`、`compressor_candidate_timeout_seconds`、`compressor_timeout_seconds`，支持设置与取消设置。Provider 档案的创建、端点和凭据维护仍通过配置工作台或手动配置完成；聊天只能查看档案名、模型和窗口，无法读取密钥。
 
-快照同时返回每个 `[subagents.<职责>]` 的 `provider_profile` 与 `model`，供模型回答「这个工种绑定了什么模型」。字段为 null 表示沿用会话模型，不是没有这个工种。这与智能体库安装项的 `binding` 是两处配置：内置职责读 `[subagents.*]`，安装的专家定义读 `agent_library_read`。工种的预算、超时、重试等其余字段不进快照，也不能通过聊天修改。
+快照同时返回每个 `[subagents.<职责>]` 的 `provider_profile`、旧单模型 `model`、有序 `models` 与 `model_selection`，供模型回答「这个工种绑定了什么模型」。非空列表优先，每个新任务按顺序或随机选择一次；空列表回退旧单模型或原有默认解析，详见 [子代理模型列表](SUBAGENTS.md#每个职责的模型列表)。字段为 null 且无列表表示沿用默认模型，不是没有这个工种。这与智能体库安装项的 `binding` 是两处配置：内置职责读 `[subagents.*]`，安装的专家定义读 `agent_library_read`。工种的预算、超时、重试等其余字段不进快照，也不能通过聊天修改。
 
 | 步骤 | 工具及参数 | 行为 |
 |---|---|---|
