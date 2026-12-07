@@ -48,7 +48,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -125,7 +125,7 @@ function mount(options: { workspaces?: WorkspaceSummary[]; sessions?: (typeof re
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
     if (/^\/api\/sessions\/[^/]+\/children\/proposals$/.test(url)) return Response.json({ proposals, can_delegate: options.canDelegate });
     if (/^\/api\/sessions\/[^/]+\/children\/tasks/.test(url)) return Response.json({ tasks: [], next_cursor: null });
-    if (url === "/api/sessions/restored") return Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
+    if (url === "/api/sessions/restored") return options.restoredDetail ?? Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
     if (url.startsWith("/api/composer?")) return Response.json({ commands: [], skills: [], references: options.references ?? [] });
@@ -380,14 +380,14 @@ it("offers Create project in the new-chat welcome even without any registered wo
   expect(within(dialog).getByRole("textbox", { name: t.addWorkspace })).toBeTruthy();
 });
 
-it("starts adding a project from New chat when the date view has no workspace", async () => {
+it("leaves the inline project entry visible when New chat has no workspace", async () => {
   localStorage.setItem("willdeep-session-grouping", "date");
   const { container } = mount({ workspaces: [] });
   const sidebar = within(container.querySelector<HTMLElement>(".chat-sidebar")!);
   await sidebar.findByText(t.noDatedSessions);
   fireEvent.click(sidebar.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
-  const dialog = await screen.findByRole("dialog", { name: t.newProject });
-  expect(within(dialog).getByRole("textbox", { name: t.addWorkspace })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(container.querySelector<HTMLElement>(".welcome-projects")!).getByRole("button", { name: t.createProject })).toBeTruthy();
 });
 
 it("counts a pinned-only project without repeating the session or showing a false empty state", async () => {
@@ -462,43 +462,69 @@ it("shows saved conversation messages when a session is selected", async () => {
   expect(within(view.container.querySelector(".chat-viewport") as HTMLElement).getByText("已保存的对话正文")).toBeTruthy();
 });
 
-it("opens recent projects from the new-session icon while a conversation is visible", async () => {
-  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored], history: [{ role: "user", content: "Existing message", attachment_count: 0 }] });
+it.each(["sidebar", "shortcut", "desktop menu"] as const)("opens a new chat in the current workspace without a project dialog (%s)", async (entry) => {
+  desktop.enabled = entry === "desktop menu";
+  const { container, posts } = mount({
+    workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }],
+    sessions: [restored], history: [{ role: "user", content: "Existing message", attachment_count: 0 }],
+  });
   await ready("/other");
   fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
   await screen.findByText("Existing message");
-  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
-  const picker = await screen.findByRole("dialog", { name: t.newSessionButton });
-  expect(within(picker).getAllByRole("option")[0].textContent).toContain(other.name);
-  fireEvent.click(within(picker).getAllByRole("option")[0]);
+  if (entry === "sidebar") fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
+  else if (entry === "shortcut") fireEvent.keyDown(window, { key: "n", metaKey: true });
+  else fireEvent(window, new CustomEvent("willdeep-desktop-new-session"));
   await waitFor(() => expect(state().sessionId).toBeNull());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(container.querySelector<HTMLElement>(".welcome-projects")!).getByRole("button", { name: other.name }).getAttribute("aria-current")).toBe("true");
+  expect(posts).toEqual([]);
 });
 
-it("shows recent projects first and opens the project flow from the new-session picker", async () => {
-  const projects = Array.from({ length: 7 }, (_, index) => ({
-    ...first, id: `project-${index}`, path: `/project-${index}`, name: `Project ${index}`, active: index === 0,
-  }));
-  const { container } = mount({ workspaces: projects }); await ready(projects[0].path);
+it("opens the same-project welcome while a conversation detail is still loading", async () => {
+  let finishDetail!: (response: Response) => void;
+  const restoredDetail = new Promise<Response>((resolve) => { finishDetail = resolve; });
+  const session = { ...restored, workspace: first.path };
+  const { container, posts } = mount({ sessions: [session], restoredDetail });
+  await ready();
+  fireEvent.click(await screen.findByRole("button", { name: session.title, hidden: true }));
+  await screen.findByText(t.sessionLoading);
+
+  newIn(first.name);
+  const welcome = within(container.querySelector<HTMLElement>(".welcome-projects")!);
+  expect(welcome.getByRole("button", { name: first.name }).getAttribute("aria-current")).toBe("true");
+  expect(screen.queryByText(t.sessionLoading)).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await act(async () => finishDetail(Response.json({
+    ...session, messages: [{ role: "user", content: "Late conversation", attachment_count: 0 }],
+  })));
+  await ready();
+  expect(state().sessionId).toBeNull();
+  expect(screen.queryByText("Late conversation")).toBeNull();
+  expect(screen.queryByText(t.sessionLoading)).toBeNull();
+  expect(posts).toEqual([]);
+});
+
+it("keeps the Web draft when opening a new chat and adding a project from the welcome page", async () => {
+  const { container } = mount({ workspaces: [first] });
+  await ready();
   fireEvent.change(container.querySelector("textarea")!, { target: { value: "Keep this draft" } });
   fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
-  const picker = within(await screen.findByRole("dialog", { name: t.newSessionButton }));
-  expect(picker.getAllByRole("option")).toHaveLength(5);
-  fireEvent.click(picker.getByRole("button", { name: t.showAllProjects }));
-  expect(picker.getAllByRole("option")).toHaveLength(7);
-  fireEvent.click(picker.getByRole("button", { name: t.newProject }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const welcome = within(container.querySelector<HTMLElement>(".welcome-projects")!);
+  expect(welcome.getByRole("button", { name: first.name }).getAttribute("aria-current")).toBe("true");
+  fireEvent.click(welcome.getByRole("button", { name: t.createProject }));
   expect(await screen.findByRole("dialog", { name: t.newProject })).toBeTruthy();
   expect(container.querySelector("textarea")?.value).toBe("Keep this draft");
 });
 
-it("puts a newly selected empty project first in the recent-project chooser", async () => {
-  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored] });
+it("puts a newly selected empty project first in the inline recent-project list", async () => {
+  const { container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, active: false }], sessions: [restored] });
   await ready("/other");
-  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
-  const picker = within(await screen.findByRole("dialog", { name: t.newSessionButton }));
-  fireEvent.click(picker.getAllByRole("option").find((option) => option.textContent?.includes(first.name))!);
+  const welcome = within(container.querySelector<HTMLElement>(".welcome-projects")!);
+  fireEvent.click(welcome.getByRole("button", { name: first.name }));
   await ready("/first");
-  fireEvent.click(screen.getByRole("button", { name: t.sidebarNewChat, hidden: true }));
-  expect(within(await screen.findByRole("dialog", { name: t.newSessionButton })).getAllByRole("option")[0].textContent).toContain(first.name);
+  expect(welcome.getAllByRole("button")[0].textContent).toContain(first.name);
 });
 
 it("cross-directory session navigation guides first and preserves the session override", async () => {
@@ -742,7 +768,7 @@ async function mountRunning(activity = runningActivity, queueFailures = 0) {
   return { ...view, composer: view.container.querySelector("textarea")! };
 }
 
-it("switches Desktop sessions after submission without opening a window or losing the draft", async () => {
+it.each(["existing session", "new chat"] as const)("navigates Desktop after submission without opening a window or losing the draft (%s)", async (entry) => {
   desktop.enabled = true;
   localStorage.setItem("willdeep.web.last-session./other", restored.id);
   const second = { ...restored, id: "second", title: "Other conversation" };
@@ -768,11 +794,13 @@ it("switches Desktop sessions after submission without opening a window or losin
   await waitFor(() => expect(activeSignal).toBeDefined());
 
   fireEvent.change(composer, { target: { value: "Keep this new draft" } });
-  fireEvent.click(screen.getByRole("button", { name: second.title, hidden: true }));
+  if (entry === "new chat") fireEvent(window, new CustomEvent("willdeep-desktop-new-session"));
+  else fireEvent.click(screen.getByRole("button", { name: second.title, hidden: true }));
   expect(activeSignal?.aborted).toBe(false);
   expect(state().sessionId).toBe(restored.id);
   stream?.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "submitted", session_id: restored.id, turn_id: "turn" })}\n\n`));
-  await waitFor(() => expect(state().sessionId).toBe(second.id));
+  await waitFor(() => expect(state().sessionId).toBe(entry === "new chat" ? null : second.id));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(activeSignal?.aborted).toBe(true);
   expect(composer.value).toBe("");
 

@@ -67,7 +67,7 @@ import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { WelcomeProjects } from "./WelcomeProjects";
 import { groupSessionsByDate, type SessionDateGroup } from "./sessionDates";
-import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, NEW_SESSION_PROJECT_PREVIEW, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
+import { afterShowMore, listedSessionCount, matchesSessionQuery, orderWorkspaces, PROJECT_CAP, PROJECT_PREVIEW } from "./workspaceTree";
 import "./chatWorkspace.css";
 import "./runCard.css";
 import { RuntimeQueue, IndependentTasks } from "./RuntimeQueue";
@@ -361,9 +361,6 @@ export function App() {
   // 搜索查询只在独立弹窗中编辑。
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSelection, setSearchSelection] = useState(0);
-  // 新会话先开一张空白聊天，项目在聊天区中间选，而不是先在侧栏里点项目。
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
-  const [showAllPickerProjects, setShowAllPickerProjects] = useState(false);
   const [attentionOpen, setAttentionOpen] = useState(false);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
   const [skillSearch, setSkillSearch] = useState("");
@@ -1406,7 +1403,10 @@ export function App() {
     ++workspaceEntryRevision.current;
     const changed = target.path !== workspaceRef.current;
     if (changed || entry.fresh) switchDesktopDraft(target.path, entry.session?.id ?? "");
-    if (entry.fresh) saveDesktopSelection(target.path, null);
+    if (entry.fresh) {
+      setLoadingSessionId("");
+      saveDesktopSelection(target.path, null);
+    }
     if (isDesktop) setError("");
     workspaceRef.current = target.path;
     setRecentProjects((current) => {
@@ -1622,28 +1622,23 @@ export function App() {
   }
 
   function startProjectSession(project: Workspace) {
-    setProjectPickerOpen(false);
     const enter = () => requestWorkspaceEntry(project, { fresh: true });
     if (isDesktop) navigateInDesktop(enter);
     else enter();
   }
 
-  // 新会话先到对话页，再让人在聊天区中间选项目。只有一个项目时没有可选项，直接开。
   function beginNewSession() {
+    if (busy && !isDesktop) return;
     setRail({ kind: "conversation" });
     setMobileSessionsOpen(false);
-    if (workspaces.length <= 1) {
-      const only = workspaces.find((item) => item.path === workspaceRef.current) ?? workspaces[0];
-      if (only) startProjectSession(only);
-      else addProjectFromPicker();
-      return;
-    }
-    setShowAllPickerProjects(false);
-    setProjectPickerOpen(true);
+    // 项目选择在空白页内完成；已登记的当前项目仍是新会话的默认项目。
+    const project = workspaces.find((item) => item.path === workspaceRef.current)
+      ?? workspaces.find((item) => item.active)
+      ?? workspaces[0];
+    if (project) startProjectSession(project);
   }
 
-  function addProjectFromPicker() {
-    setProjectPickerOpen(false);
+  function openAddProject() {
     if (isDesktop) pickDesktopWorkspace();
     else {
       setNewWorkspacePath("");
@@ -1664,7 +1659,7 @@ export function App() {
       } else if (modifier && event.key.toLowerCase() === "n" && !event.shiftKey && !event.altKey) {
         // 浏览器拦不住 Ctrl+N，但 Web 上按钮与 ⌘N 走同一条路；桌面壳的菜单也走这里。
         event.preventDefault();
-        beginNewSession();
+        desktopActionHandlers.current.beginNewSession();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -2379,29 +2374,6 @@ export function App() {
           </Dialog.Positioner>
         </Portal>
       </Dialog.Root>
-      <Dialog.Root open={projectPickerOpen} onOpenChange={({ open }) => setProjectPickerOpen(open)}>
-        <Portal>
-          <Dialog.Backdrop bg="var(--shadow)" />
-          <Dialog.Positioner>
-            <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="480px" w="92vw">
-              <Dialog.Header><Dialog.Title fontSize="md">{t.newSessionButton}</Dialog.Title></Dialog.Header>
-              <Dialog.Body>
-                <div className="project-picker" role="listbox" aria-label={t.workspace}>
-                  {(showAllPickerProjects ? orderedProjects : orderedProjects.slice(0, NEW_SESSION_PROJECT_PREVIEW)).map((project) => <button key={project.id} type="button" role="option" aria-selected={project.path === workspace} onClick={() => startProjectSession(project)}>
-                    <FolderGit2 size={15} aria-hidden="true" />
-                    <span className="project-picker-name">{project.name}</span>
-                    <span className="project-picker-path">{project.path}</span>
-                  </button>)}
-                </div>
-                <div className="project-picker-actions">
-                  {!showAllPickerProjects && orderedProjects.length > NEW_SESSION_PROJECT_PREVIEW && <button type="button" onClick={() => setShowAllPickerProjects(true)}>{t.showAllProjects}</button>}
-                  <button type="button" onClick={addProjectFromPicker}><FolderPlus size={15} aria-hidden="true" />{t.newProject}</button>
-                </div>
-              </Dialog.Body>
-            </Dialog.Content>
-          </Dialog.Positioner>
-        </Portal>
-      </Dialog.Root>
       <Dialog.Root open={attentionOpen} onOpenChange={({ open }) => setAttentionOpen(open)}>
         <Portal>
           <Dialog.Backdrop bg="var(--shadow)" />
@@ -2572,7 +2544,7 @@ export function App() {
           <Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>
           {!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
           {!sessionId && !busy && <WelcomeProjects projects={orderedProjects} currentPath={workspace} messages={t}
-            onSelect={startProjectSession} onAdd={addProjectFromPicker} />}
+            onSelect={startProjectSession} onAdd={openAddProject} />}
         </Box>}
         <div ref={chatContentRef}>
         <VStack className="chat-timeline" align="stretch" gap="3">
