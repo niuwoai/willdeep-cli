@@ -11,6 +11,7 @@ import { attentionMessages } from "./attentionMessages";
 import { Markdown } from "./Markdown";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { UserMessage } from "./UserMessage";
+import { ChatMessageRow, type MessageMetadata } from "./ChatMessageRow";
 import { markdownCopy } from "./markdownCopy";
 import { readEventStream } from "./readEventStream";
 import { ConversationCard, type ConversationItem, type Plan } from "./ConversationCard";
@@ -120,7 +121,7 @@ function settleActiveSteps(steps: RunStep[], now: number): RunStep[] {
     ? { ...step, status: "done" as const, elapsedMs: step.elapsedMs ?? now - step.startedAt }
     : step);
 }
-type ChatMessage = { id: string; role: ConversationItem["role"] | "activity" | "divider" | "status"; content: string; steps?: RunStep[]; thinking?: string; thought?: ThoughtRecord; attachmentReference?: string; plan?: Plan; details?: string[]; concise?: ConciseLine; workflow?: WorkflowRun; model?: string };
+type ChatMessage = { id: string; role: ConversationItem["role"] | "activity" | "divider" | "status"; content: string; steps?: RunStep[]; thinking?: string; thought?: ThoughtRecord; attachmentReference?: string; plan?: Plan; details?: string[]; concise?: ConciseLine; workflow?: WorkflowRun; model?: string; metadata?: MessageMetadata };
 /// 记下了模型名的消息才带这一小行；没记下的什么都不渲染，不用会话当前模型补。
 function messageModelLabel(model: string | undefined, t: Messages) {
   const name = model?.trim();
@@ -147,7 +148,7 @@ function sessionChat(detail: SessionDetail, t: Messages): ChatMessage[] {
     if (!message.content && !message.plan && !message.workflow && !message.details?.length) return;
     chat.push({
       id, role: message.role, attachmentReference: message.attachment_reference, plan: message.plan, workflow: message.workflow, details: message.details,
-      model: message.model,
+      model: message.model, metadata: message.metadata,
       content: `${message.content}${message.attachment_count ? `\n[${message.attachment_count} ${t.attachmentCount}]` : ""}`,
     });
   });
@@ -189,6 +190,8 @@ type RuntimeStreamEvent = {
   text?: string;
   /// 产出这段文字的模型名，只有事件确实带了才有。
   model?: string;
+  metadata?: MessageMetadata;
+  occurred_at_ms?: number;
   label?: string;
   /// 这一步具体在干什么：命令的前几个词，或 Worker 的职责与标签。服务端已经
   /// 收敛并打码过，前端只负责淡色显示。
@@ -1027,7 +1030,10 @@ export function App() {
     const childTasks = inlineChildTasks?.pages.flatMap((page) => page.tasks) ?? [];
     return groupedChat.map((message, index) => {
       if (message.role === "workflow" && message.workflow) return <WorkflowCard key={message.id} workflow={message.workflow} language={language} messages={t} canControl={canControlWorkflow} />;
-      if (message.role === "plan" || message.role === "system") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
+      if (message.role === "plan") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
+      if (message.role === "system") return <ChatMessageRow key={message.id} role="system" metadata={message.metadata} language={language}>
+        <ConversationCard details={message.details} messages={t} />
+      </ChatMessageRow>;
       if (message.role === "divider") return <Text key={message.id} className="turn-divider">{turnDividerText(message.content, t.yourTurn, index === groupedChat.length - 1)}</Text>;
       if (message.role === "status" && message.concise) return <Text key={message.id} className="concise-status" role="status"><span className="thinking-pulse" aria-hidden="true" />{message.concise.text} · {formatStepElapsed(Math.max(0, conciseNow - message.concise.startedAt))}</Text>;
       if (message.role === "activity") return <Box key={message.id}>
@@ -1040,18 +1046,23 @@ export function App() {
           </div>;
         }} />
         {message.thought?.text && <ThoughtCard thought={message.thought} messages={t} />}
-        {message.content && <Box className="message assistant">
-          {messageModelLabel(message.model, t)}
-          <StreamingMarkdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} live={message.id === liveRunId} />
-        </Box>}
+        {message.content && <ChatMessageRow role="assistant" metadata={message.metadata} language={language}>
+          <Box className="message assistant">
+            {messageModelLabel(message.model, t)}
+            <StreamingMarkdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} live={message.id === liveRunId} />
+          </Box>
+        </ChatMessageRow>}
       </Box>;
-      return <Box key={message.id} className={`message ${message.role}`}>
-        {message.role === "assistant" ? <>
-          {messageModelLabel(message.model, t)}
-          <Markdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} />
-        </> : <UserMessage key={sessionId} content={message.content} messages={t} onToggle={() => { followBottomRef.current = false; }} />}
-        {message.attachmentReference && sessionId && <SentAttachments sessionId={sessionId} reference={message.attachmentReference} language={language} onCopy={item => appendAttachment(attachmentPayload(item))} />}
-      </Box>;
+      if (message.role !== "assistant" && message.role !== "user") return null;
+      return <ChatMessageRow key={message.id} role={message.role} metadata={message.metadata} language={language}>
+        <Box className={`message ${message.role}`}>
+          {message.role === "assistant" ? <>
+            {messageModelLabel(message.model, t)}
+            <Markdown content={message.content} copy={markdownCopy(t)} language={language} sessionId={sessionId} />
+          </> : <UserMessage key={sessionId} content={message.content} messages={t} onToggle={() => { followBottomRef.current = false; }} />}
+          {message.attachmentReference && sessionId && <SentAttachments sessionId={sessionId} reference={message.attachmentReference} language={language} onCopy={item => appendAttachment(attachmentPayload(item))} />}
+        </Box>
+      </ChatMessageRow>;
     });
   }, [appendAttachment, canControlWorkflow, conciseNow, continueChildProposalHere, groupedChat, inlineChildTasks, language, liveRunId, proposalAnchors, sessionId, t]);
   const hasComposerDraft = Boolean(prompt.trim() || attachments.length || draftReferences.length);
@@ -1185,7 +1196,7 @@ export function App() {
         const thought = message.thought && !message.thought.elapsedMs
           ? { ...message.thought, elapsedMs: now - message.thought.startedAt }
           : message.thought;
-        return { ...message, content: "", thinking: "", thought };
+        return { ...message, content: "", thinking: "", thought, metadata: undefined };
       }));
       setActiveRuntimeSessionId("");
       activeSessionRef.current = null;
@@ -1210,7 +1221,8 @@ export function App() {
           ? { ...message.thought, elapsedMs: now - message.thought.startedAt }
           : message.thought;
         const model = event.model?.trim() ? event.model.trim() : message.model;
-        return { ...message, content: message.content + (event.text || ""), thinking: "", thought, model };
+        const metadata = message.metadata ?? { sent_at_ms: event.occurred_at_ms ?? now };
+        return { ...message, content: message.content + (event.text || ""), thinking: "", thought, model, metadata };
       }));
     }
     else if (event.type === "reasoning_delta") {
@@ -1225,6 +1237,8 @@ export function App() {
     else if (["provider_retry_wait", "subagent_retry_wait", "provider_retry_started", "subagent_retry_started", "runtime_handoff_wait"].includes(event.type)) setActivity(event.label || t.thinking);
     else if (event.type === "thought") {
       const text = (event.text || "").trim();
+      const metadata = event.metadata ?? { sent_at_ms: event.occurred_at_ms ?? Date.now() };
+      setChat((current) => current.map((message) => message.id === runId && message.content ? { ...message, metadata } : message));
       // 计划围栏两种模式都原位更新卡片，不进状态行，也不落成一段正文。
       if (narrationDecision(replyStyleRef.current, text) === "hold") {
         const startedAt = conciseLineRef.current?.startedAt ?? Date.now();
@@ -1235,7 +1249,7 @@ export function App() {
         });
       } else if (narrationDecision(replyStyleRef.current, text) === "append") {
         const model = event.model?.trim() || undefined;
-        setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: text, model }]);
+        setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: text, model, metadata }]);
       }
       setActivity(event.text || t.thinking);
     }
@@ -1246,7 +1260,7 @@ export function App() {
         const thought = message.thought && !message.thought.elapsedMs
           ? { ...message.thought, elapsedMs: now - message.thought.startedAt }
           : message.thought;
-        return { ...message, content: "", thinking: "", thought };
+        return { ...message, content: "", thinking: "", thought, metadata: undefined };
       }));
       setActivity(event.label || t.thinking);
       const stepId = event.id || `turn-${event.cursor ?? nextId("turn")}`;
@@ -2093,7 +2107,11 @@ export function App() {
     followBottomRef.current = true;
     setError(""); setRuntimeFailure(null); setActivity(t.thinking); setBusy(true);
     inputSuggestion.clear();
-    setChat((current) => [...current, { id: nextId("user"), role: "user", content: `${content}${outgoing.hasAttachments ? `\n[${outgoing.attachments.length} ${t.attachmentCount}]` : ""}` }, { id: runId, role: "activity", content: "", steps: [] }]);
+    const userMessageId = nextId("user");
+    setChat((current) => [...current, {
+      id: userMessageId, role: "user", metadata: { sent_at_ms: startedAt },
+      content: `${content}${outgoing.hasAttachments ? `\n[${outgoing.attachments.length} ${t.attachmentCount}]` : ""}`,
+    }, { id: runId, role: "activity", content: "", steps: [] }]);
     let terminalFailure = false;
     let terminalFailureMessage = "";
     try {
@@ -2104,6 +2122,9 @@ export function App() {
       let terminal = false;
       await readEventStream<RuntimeStreamEvent>(response, async (event) => {
         if (event.type === "submitted" && event.turn_id) {
+          const sentAt = event.occurred_at_ms;
+          if (sentAt !== undefined) setChat((current) => current.map((message) =>
+            message.id === userMessageId ? { ...message, metadata: { sent_at_ms: sentAt } } : message));
           if (outgoing.request.current === request) outgoing.request.current = null;
           outgoing.accepted();
         }
