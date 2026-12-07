@@ -15,6 +15,7 @@ import { markdownCopy } from "./markdownCopy";
 import { readEventStream } from "./readEventStream";
 import { ConversationCard, type ConversationItem, type Plan } from "./ConversationCard";
 import { SidebarSettings } from "./SidebarSettings";
+import { SessionSidebarResize } from "./SessionSidebarResize";
 import { QuickSettings } from "./QuickSettings";
 import { GoalModeControl } from "./GoalModeControl";
 import { applyThemeMode, storedThemeMode, useResolvedColorScheme, type ThemeMode } from "./theme";
@@ -2287,7 +2288,7 @@ export function App() {
     <Box as="aside" id="chat-session-sidebar" ref={sessionSidebarRef} aria-label={t.session} className={`chat-sidebar${mobileSessionsOpen ? " mobile-open" : ""}${projectsHidden ? " desktop-projects-hidden" : ""}`} onKeyDown={(event) => {
       // Menu and dialog events bubble through the React portal, but Escape closes only that top layer.
       if (event.key === "Escape" && !event.defaultPrevented && event.target instanceof Node && event.currentTarget.contains(event.target)) setMobileSessionsOpen(false);
-    }} onClick={(event) => { if (event.target instanceof Element && event.target.closest(".session-title")) setMobileSessionsOpen(false); }} w={{ base: "0", md: "260px" }} display={{ base: "none", md: "flex" }} flexDir="column" borderRight="1px solid" borderColor="var(--border-subtle)" p="5" bg="var(--bg-surface)" overflow="hidden">
+    }} onClick={(event) => { if (event.target instanceof Element && event.target.closest(".session-title")) setMobileSessionsOpen(false); }} w={{ base: "0", md: "var(--session-sidebar-width, 260px)" }} display={{ base: "none", md: "flex" }} flexDir="column" borderRight="1px solid" borderColor="var(--border-subtle)" p="5" bg="var(--bg-surface)" overflow="hidden">
       <Flex justify="space-between" align="flex-start" mb="4">
         <Box minW="0">
           <Flex align="center" gap="2">
@@ -2575,6 +2576,7 @@ export function App() {
         </Portal>
       </Dialog.Root>
     </Box>
+    <SessionSidebarResize sidebarRef={sessionSidebarRef} hidden={isDesktop && projectsHidden} messages={t} />
     <Flex flex="1" minW="0" className="conversation-with-schedules">
     <header className="conversation-toolbar">
       <button className="mobile-session-toggle" aria-label={t.session} title={t.session} aria-expanded={mobileSessionsOpen} aria-controls="chat-session-sidebar" onClick={() => setMobileSessionsOpen((open) => !open)}><PanelLeft size={18} /></button>

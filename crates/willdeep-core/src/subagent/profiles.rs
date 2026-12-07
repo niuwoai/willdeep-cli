@@ -365,6 +365,8 @@ fn profile(provider: Arc<dyn Provider>, spec: ProfileSpec<'_>) -> SubagentProfil
         id: spec.id.to_owned(),
         purpose: spec.purpose.to_owned(),
         model: None,
+        models: Vec::new(),
+        model_selection: super::types::ModelSelection::default(),
         provider,
         tool_names: spec.tools.iter().map(|value| (*value).to_owned()).collect(),
         capability_prompt: spec.prompt.to_owned(),

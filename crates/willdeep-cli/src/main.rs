@@ -854,6 +854,7 @@ async fn run() -> Result<()> {
     }
     let administrative =
         cli.list_projects || cli.list_sessions || cli.list_approvals || cli.clear_approvals;
+    let mut startup_trace = willdeep_core::preparation::PreparationTrace::new("cli_startup");
     if !administrative
         && !cli.onboarding
         && !magpie_integration::claims_configuration(&cli)
@@ -861,6 +862,7 @@ async fn run() -> Result<()> {
     {
         eprintln!("Local Provider discovery: {error}");
     }
+    startup_trace.mark("local_provider_discovery");
     // 没有配置文件不等于要先设置：环境里有认得出的钥匙（或命令行给全了）就直接跑。
     let browser_setup = if cli.onboarding {
         onboarding::run(cli.config.as_deref()).await?
@@ -880,6 +882,7 @@ async fn run() -> Result<()> {
     } else {
         LoadedConfig::load(cli.config.as_deref())?
     };
+    startup_trace.mark("config_load");
     let language = i18n::Language::parse(
         cli.language
             .as_deref()
@@ -897,6 +900,7 @@ async fn run() -> Result<()> {
         favorites_plugin::ensure_installed(&home).await?;
         video_studio_plugin::ensure_installed(&home).await?;
     }
+    startup_trace.mark("builtin_plugins");
     // 匿名产品遥测。配置默认开启，WILLDEEP_TELEMETRY_DISABLED=1 可整体关掉。
     // 只写本地队列，实际发送在进程退出前一次性做（见 main）。
     telemetry::install(telemetry::Telemetry::new(
@@ -930,6 +934,7 @@ async fn run() -> Result<()> {
             }
         }
         let listen = config::resolve_web_listen(cli.listen, None, &loaded.file.web.listen)?;
+        drop(startup_trace);
         return web::serve(web::WebConfig {
             listen,
             config_path: std::path::absolute(
@@ -1028,6 +1033,7 @@ async fn run() -> Result<()> {
         &mut resumed,
     )
     .await?;
+    startup_trace.mark("session_startup");
     if should_use_headless_runtime(
         &cli,
         run_args.as_ref(),
@@ -1035,6 +1041,7 @@ async fn run() -> Result<()> {
         web_input.is_some(),
     ) {
         let prompt = prompt.context("provide a prompt argument or pipe one on stdin")?;
+        drop(startup_trace);
         return run_with_runtime(
             &cli,
             &home,
@@ -1055,6 +1062,7 @@ async fn run() -> Result<()> {
     } else {
         None
     };
+    startup_trace.mark("splash_screen");
     let frontend =
         if let Some(connection) = web_input.as_ref().and_then(|input| input.runtime.clone()) {
             harness::HarnessFrontend::Runtime {
@@ -1095,6 +1103,8 @@ async fn run() -> Result<()> {
     } else {
         preparation.await?
     };
+    startup_trace.mark("harness_build");
+    drop(startup_trace);
     let agent = built.agent.clone();
     if let Some(mode) = directory_approval {
         agent.approval_mode_handle().set(mode);

@@ -854,6 +854,10 @@ pub(crate) const COMPRESSION_TIMEOUT_MAX_SECONDS: u64 = 3_600;
 pub struct SubagentProfileSettings {
     pub provider_profile: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub model_selection: willdeep_core::subagent::ModelSelection,
     pub max_turns: Option<usize>,
     pub context_window: Option<u64>,
     pub token_budget: Option<u64>,
@@ -1739,6 +1743,8 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
         }
     }
     for (name, subagent) in &file.subagents {
+        willdeep_core::subagent::validate_models(&subagent.models)
+            .map_err(|error| anyhow::anyhow!("subagents.{name}: {error}"))?;
         if !matches!(
             name.as_str(),
             // 五个公开职责 + 改名前的公开名 + 内部专门工种。旧名保留是为了

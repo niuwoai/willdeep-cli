@@ -140,6 +140,18 @@ pub(super) fn save(home: &Path, record: &DispatchRecord) -> Result<(), AgentErro
     Ok(())
 }
 
+/// Roll back only an unaccepted rotating dispatch's exact preparation payload.
+/// The caller verifies that no Run or live background task accepted this ID.
+pub(super) fn discard_unaccepted(home: &Path, record: &DispatchRecord) -> Result<(), AgentError> {
+    let path = home.join("dispatches").join(format!("{}.json", record.id));
+    if let Some(bytes) = read_bytes(&path)?
+        && bytes == serde_json::to_vec(record).map_err(failure)?
+    {
+        std::fs::remove_file(path).map_err(failure)?;
+    }
+    Ok(())
+}
+
 fn write_once(directory: &Path, filename: &str, bytes: &[u8]) -> Result<(), AgentError> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);

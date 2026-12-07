@@ -58,8 +58,10 @@ impl RoutingSettingsState {
                     .get(index)
                     .map_or_else(String::new, |profile| {
                         profile
-                            .model
-                            .clone()
+                            .models
+                            .first()
+                            .cloned()
+                            .or(profile.model.clone())
                             .unwrap_or_else(|| profile.effective_model.clone())
                     })
             }
@@ -145,6 +147,7 @@ impl App {
                             Row::Profile(index) => {
                                 if let Some(profile) = state.settings.profiles.get_mut(index) {
                                     profile.model = Some(model);
+                                    profile.models.clear();
                                     profile.automatic = false;
                                 }
                             }
@@ -206,6 +209,7 @@ impl App {
                         if let Some(profile) = state.settings.profiles.get_mut(index) {
                             profile.provider_profile = None;
                             profile.model = None;
+                            profile.models.clear();
                             profile.automatic = true;
                         }
                     }
@@ -286,8 +290,9 @@ fn cycle_provider(
                 if let Some(profile) = settings.profiles.get_mut(index) {
                     let next = wrapped_index(position(&profile.provider_profile), count, delta);
                     profile.provider_profile = next.checked_sub(1).map(|index| ids[index].clone());
-                    profile.automatic =
-                        profile.provider_profile.is_none() && profile.model.is_none();
+                    profile.automatic = profile.provider_profile.is_none()
+                        && profile.model.is_none()
+                        && profile.models.is_empty();
                 }
             }
             Row::Tier(index) => {
@@ -360,15 +365,22 @@ fn refresh_effective(settings: &mut crate::model_routing::ModelRoutingSettings) 
         profile.recommended_model = (profile.provider_profile.is_none() && some_im)
             .then(|| willdeep_core::subagent::hosted_worker_model(&profile.id))
             .flatten();
-        profile.effective_model = profile.model.clone().unwrap_or_else(|| {
-            profile.recommended_model.clone().unwrap_or_else(|| {
-                provider
-                    .map(|provider| provider.model.clone())
-                    .filter(|model| !model.is_empty())
-                    .unwrap_or_else(|| settings.root_model.clone())
-            })
-        });
-        profile.automatic = profile.provider_profile.is_none() && profile.model.is_none();
+        profile.effective_model = profile
+            .models
+            .first()
+            .cloned()
+            .or(profile.model.clone())
+            .unwrap_or_else(|| {
+                profile.recommended_model.clone().unwrap_or_else(|| {
+                    provider
+                        .map(|provider| provider.model.clone())
+                        .filter(|model| !model.is_empty())
+                        .unwrap_or_else(|| settings.root_model.clone())
+                })
+            });
+        profile.automatic = profile.provider_profile.is_none()
+            && profile.model.is_none()
+            && profile.models.is_empty();
     }
     for tier in &mut settings.tiers {
         let provider_id = tier
@@ -681,6 +693,8 @@ mod tests {
                 id: "scout".to_owned(),
                 provider_profile: Some("some-im".to_owned()),
                 model: Some("custom".to_owned()),
+                models: Vec::new(),
+                model_selection: Default::default(),
                 context_window: 32_768,
                 automatic: false,
                 effective_provider: "some-im".to_owned(),
@@ -815,6 +829,8 @@ mod tests {
                 id: "scout".to_owned(),
                 provider_profile: None,
                 model: None,
+                models: Vec::new(),
+                model_selection: Default::default(),
                 context_window: 32_768,
                 automatic: true,
                 effective_provider: "some-im".to_owned(),

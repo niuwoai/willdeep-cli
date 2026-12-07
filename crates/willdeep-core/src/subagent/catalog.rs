@@ -33,6 +33,7 @@ use super::types::{
 
 mod control;
 mod enqueue;
+mod model_selection;
 mod run_control;
 pub(super) mod snapshot;
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub struct SubagentCatalog {
     profiles: Arc<std::sync::RwLock<Arc<BTreeMap<String, SubagentProfile>>>>,
     definition_bindings: Option<Arc<snapshot::BindingResolver>>,
     dispatch_admission: Arc<tokio::sync::Mutex<()>>,
+    model_rotation: Arc<tokio::sync::Mutex<model_selection::ModelRotation>>,
     background: Arc<BackgroundTaskRegistry>,
     sink: Arc<dyn EventSink>,
     failures: Arc<Mutex<BTreeMap<String, CircuitState>>>,
@@ -139,6 +141,9 @@ impl SubagentCatalog {
             ))),
             definition_bindings: None,
             dispatch_admission: Arc::new(tokio::sync::Mutex::new(())),
+            model_rotation: Arc::new(tokio::sync::Mutex::new(
+                model_selection::ModelRotation::default(),
+            )),
             background,
             sink: Arc::new(SubagentNoopSink),
             failures: Arc::new(Mutex::new(BTreeMap::new())),
@@ -271,6 +276,7 @@ impl SubagentCatalog {
 
     /// 一次派工会跑在哪个模型上，与 `run_with_id` 的兑现规则同一条：有档位
     /// 绑定就用绑定，否则是工种自己的模型。给事件与提示用，不改变派工。
+    /// 列表尚未选择时返回 `model: None`，实际模型由派工事件报告。
     ///
     /// 要了贵一档（非 standard）却没有绑定时，`fallback` 说明「只放宽了预算，
     /// 模型没换」——以前这件事是静默的。
@@ -278,10 +284,14 @@ impl SubagentCatalog {
         let Some(resolved) = self.profile(Some(profile)) else {
             return DispatchModel::default();
         };
-        let own = resolved
-            .model
-            .clone()
-            .or_else(|| crate::provider::provider_model(resolved.provider.as_ref()));
+        let own = if resolved.models.is_empty() || resolved.definition_model_bound {
+            resolved
+                .model
+                .clone()
+                .or_else(|| crate::provider::provider_model(resolved.provider.as_ref()))
+        } else {
+            None
+        };
         if resolved.definition_model_bound {
             return DispatchModel {
                 model: own,
@@ -654,41 +664,44 @@ impl SubagentCatalog {
         let selected = self.profile(Some(&profile_id)).ok_or_else(|| {
             AgentError::Subagent(format!("subagent profile not found: {profile_id}"))
         })?;
-        const READ_ONLY_TOOLS: &[&str] = &[
-            "search_files",
-            "grep_files",
-            "list_directory",
-            "read_file",
-            "git_status",
-            "git_diff",
-            "git_log",
-            "git_blame",
-        ];
-        if selected.write_scope.writes()
-            || selected
-                .tool_names
-                .iter()
-                .any(|name| !READ_ONLY_TOOLS.contains(&name.as_str()))
-        {
-            return Err(AgentError::Subagent(format!(
-                "profile {profile_id} is not eligible for external read-only spawn"
-            )));
+        enqueue::validate_external_profile(&selected)?;
+        let args = SpawnAgentArgs {
+            prompt,
+            label,
+            profile: Some(profile_id),
+            run_in_background: Some(true),
+            ..SpawnAgentArgs::default()
+        };
+        if self.background.agent_run_store().is_some() {
+            self.enqueue_checked(id, id, args, (None, None), true)
+                .await?;
+        } else {
+            // Embedded hosts can omit the durable run store. Serialize acceptance
+            // and still validate any frozen dispatch before reusing its identity.
+            let _admission = self.dispatch_admission.lock().await;
+            let restored = self
+                .state_home
+                .as_ref()
+                .map(|home| super::dispatch_store::load(home, id))
+                .transpose()?
+                .flatten();
+            if let Some(dispatch) = &restored {
+                let intent = enqueue::dispatch_intent(&args, &None, &None)?;
+                self.validate_external_replay(dispatch, &intent).await?;
+                if self.background.task_for_agent(id).is_some() {
+                    return Ok(());
+                }
+            }
+            self.run_with_id(
+                id,
+                args,
+                None,
+                None,
+                restored,
+                Some((id, AgentRunReason::Spawn)),
+            )
+            .await?;
         }
-        self.run_with_id(
-            id,
-            SpawnAgentArgs {
-                prompt,
-                label,
-                profile: Some(profile_id),
-                run_in_background: Some(true),
-                ..SpawnAgentArgs::default()
-            },
-            None,
-            None,
-            None,
-            Some((id, AgentRunReason::Spawn)),
-        )
-        .await?;
         Ok(())
     }
 
@@ -752,13 +765,13 @@ impl SubagentCatalog {
                     profile.definition.is_none() && binding.hosted_job_prompt;
             }
         }
-        if let Some(model) = self
+        let model_override = self
             .model_overrides
             .lock()
             .expect("subagent model overrides")
             .get(&agent_id)
-            .cloned()
-        {
+            .cloned();
+        if let Some(model) = model_override.clone() {
             if profile.model.as_deref() != Some(model.as_str()) {
                 profile.provider = profile.provider.with_model(&model)?;
             }
@@ -932,6 +945,11 @@ impl SubagentCatalog {
         let prompt = args.prompt;
         let profile_id = profile.id.clone();
         let background = args.run_in_background.unwrap_or(false);
+        let requested_run = if background {
+            Some(requested_run.unwrap_or_else(|| (uuid::Uuid::new_v4(), AgentRunReason::Spawn)))
+        } else {
+            requested_run
+        };
         let prepared = if let Some(prepared) = restored_dispatch
             .as_ref()
             .map(|record| record.prepared.clone())
@@ -946,6 +964,24 @@ impl SubagentCatalog {
             self.plan_workspace(agent_id, profile.worktree).await?
         } else {
             self.prepare_workspace(agent_id, profile.worktree).await?
+        };
+        // Hold only dispatch acceptance, never worker execution. Selection happens
+        // after authorization/workspace checks and is committed only on acceptance.
+        let mut rotation = if !recovering
+            && !profile.models.is_empty()
+            && !profile.definition_model_bound
+            && execution_tier.is_none()
+            && model_override.is_none()
+        {
+            let rotation = self.model_rotation.clone().lock_owned().await;
+            let model = rotation.choose(&profile)?;
+            profile.provider = profile.provider.with_model(&model)?;
+            profile.hosted_job_prompt =
+                profile.definition.is_none() && crate::hosts_job_prompt(&model);
+            profile.model = Some(model);
+            Some(rotation)
+        } else {
+            None
         };
         let dispatch_record = super::dispatch_store::DispatchRecord {
             version: 1,
@@ -970,6 +1006,20 @@ impl SubagentCatalog {
                 .and_then(|d| d.intent.clone())
                 .or(Some(intent)),
             prepared: prepared.clone(),
+        };
+        let mut pending_selection = if rotation.is_some()
+            && background
+            && let (Some(home), Some((request_id, _))) = (&self.state_home, requested_run)
+            && super::dispatch_store::load(home, agent_id)?.is_none()
+        {
+            Some(model_selection::PendingSelection::new(
+                home.clone(),
+                self.background.clone(),
+                request_id,
+                dispatch_record.clone(),
+            ))
+        } else {
+            None
         };
         if !recovering && let Some(home) = &self.state_home {
             super::dispatch_store::save(home, &dispatch_record)?;
@@ -1319,6 +1369,13 @@ impl SubagentCatalog {
                     },
                 )
                 .map_err(AgentError::Subagent)?;
+            if let Some(pending) = pending_selection.as_mut() {
+                pending.accept();
+            }
+            if let Some(rotation) = rotation.as_mut() {
+                rotation.accept(&profile);
+            }
+            drop(rotation);
             Ok(format!(
                 "Subagent accepted: agent_id={agent_id}, background_task={id}. It may be queued; its report will be delivered automatically to the main harness."
             ))
@@ -1353,6 +1410,10 @@ impl SubagentCatalog {
                         Some(timer),
                     )
                 });
+            if let Some(rotation) = rotation.as_mut() {
+                rotation.accept(&profile);
+            }
+            drop(rotation);
             self.sink
                 .emit(AgentEvent::SubagentStarted {
                     id: agent_id,

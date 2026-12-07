@@ -20,6 +20,10 @@ struct WorkflowSnapshot {
 struct WorkflowProfile {
     execution: ExecutionSnapshot,
     definition: Option<AgentDefinition>,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default)]
+    model_selection: crate::subagent::ModelSelection,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +72,8 @@ impl SubagentCatalog {
                         WorkflowProfile {
                             execution: ExecutionSnapshot::capture(profile, None),
                             definition: profile.definition.clone(),
+                            models: profile.models.clone(),
+                            model_selection: profile.model_selection,
                         },
                     )
                 })
@@ -106,7 +112,10 @@ impl SubagentCatalog {
             } else if id != saved.execution.base_profile {
                 return Err(snapshot_error("base responsibility identity mismatch"));
             }
-            let profile = self.restore_execution(&saved.execution, saved.definition)?;
+            crate::subagent::validate_models(&saved.models).map_err(snapshot_error)?;
+            let mut profile = self.restore_execution(&saved.execution, saved.definition)?;
+            profile.models = saved.models;
+            profile.model_selection = saved.model_selection;
             profiles.insert(id, profile);
         }
         let mut tiers = BTreeMap::new();

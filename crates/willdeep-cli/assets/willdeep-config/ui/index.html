@@ -363,6 +363,8 @@ const I18N = {
     'models.pickProvider': '请选择提供商，或使用手动输入',
     'models.unavailable': '提供商不存在或将被删除，可保留当前模型或手动输入',
     'models.source': '模型列表来自提供商 {provider}；留空使用默认设置',
+    'models.add': '添加模型', 'models.remove': '移除 {value}',
+    'models.invalid': '模型名须为 1 到 256 字节，且不含控制字符。',
     'models.manual': '手动输入模型', 'models.choose': '从列表选择',
     'models.manualPlaceholder': '输入自定义或未公开的模型名',
     'models.savedAs': '保存到 [providers.{provider}] 的 model',
@@ -495,6 +497,8 @@ const I18N = {
     'models.pickProvider': 'Choose a provider or enter a model manually',
     'models.unavailable': 'The provider is missing or being deleted; keep the current model or enter one manually',
     'models.source': 'Models from provider {provider}; leave empty to use the defaults',
+    'models.add': 'Add model', 'models.remove': 'Remove {value}',
+    'models.invalid': 'Model IDs must contain 1 to 256 bytes without control characters.',
     'models.manual': 'Enter a model manually', 'models.choose': 'Choose from the list',
     'models.manualPlaceholder': 'Enter a custom or unlisted model name',
     'models.savedAs': 'Saved as [providers.{provider}] model',
@@ -673,7 +677,11 @@ const I18N_SCHEMA_EN = {
   'mcp_servers.startup_timeout_seconds': ['Startup timeout (s)', '1 to 300'],
   'mcp_servers.enabled': ['Enabled'],
   'subagents.provider_profile': ['Provider'],
-  'subagents.model': ['Model'],
+  'subagents.model': ['Legacy model'],
+  'subagents.models': ['Models', 'Selected in addition order, using one provider per role. Leave empty to use the default model.'],
+  'subagents.model_selection': ['Selection mode', 'Choose once per new task; execution and recovery keep that model.'],
+  'option.model_selection.round_robin': 'Round robin',
+  'option.model_selection.random': 'Random for each new task',
   'subagents.max_turns': ['Max turns', '1 to 1000; otherwise the role’s built-in default'],
   'subagents.context_window': ['Context window', '4000 to 1048576'],
   'subagents.token_budget': ['Token budget', '1000 to 10000000; a spent budget returns partial work instead of failing'],
@@ -1288,7 +1296,8 @@ function modelProviderSection(sec, field) {
   let profile;
   if (sec.groupID === 'root' && field.key === 'default_model') {
     profile = currentDefaultProvider();
-  } else if (['subagents', 'worker_tiers'].includes(sec.groupID) && field.key === 'model') {
+  } else if (['subagents', 'worker_tiers'].includes(sec.groupID) &&
+      (field.key === 'model' || (sec.groupID === 'subagents' && field.key === 'models'))) {
     profile = providerValue(sec, 'provider_profile') || currentDefaultProvider();
   } else if (sec.groupID === 'agent' && field.key === 'compressor_model') {
     profile = String(providerValue(sec, 'compressor_profile') || '').trim() || currentDefaultProvider();
@@ -1296,6 +1305,57 @@ function modelProviderSection(sec, field) {
     return null;
   }
   return profile ? 'providers.' + profile : '';
+}
+
+function selectedModels(sec) {
+  const models = providerValue(sec, 'models');
+  if (Array.isArray(models) && models.length) return models;
+  const legacy = providerValue(sec, 'model');
+  return legacy ? [legacy] : [];
+}
+
+function renderModelPool(sec, id, disabled, source) {
+  const selected = selectedModels(sec);
+  const available = source && S.sections.has(source) && !S.removed.has(source);
+  const state = available ? S.models.get(source) : null;
+  const choices = Array.from(new Set(selected.concat(state && state.models || [])));
+  const tags = selected.map(value => '<button type="button" class="btn btn-sm" style="max-width:100%;white-space:normal;overflow-wrap:anywhere;min-height:32px" data-act="remove-model" data-value="' +
+    esc(value) + '" aria-label="' + esc(t('models.remove', { value })) + '"' + disabled + '>' + esc(value) + ' ×</button>').join(' ');
+  const options = choices.map(value => '<label style="display:flex;gap:8px;align-items:center;padding:6px;overflow-wrap:anywhere">' +
+    '<input type="checkbox" data-model-choice value="' + esc(value) + '"' + (selected.includes(value) ? ' checked' : '') +
+    disabled + '>' + esc(value) + '</label>').join('');
+  const message = !available ? t('models.pickProvider') : !state ? t('models.idle') : state.loading ? t('models.loading') :
+    state.error ? t('models.failed', { msg: state.error }) : !state.models.length ? t('models.empty') :
+    t('models.source', { provider: source.replace(/^providers\./, '') });
+  return '<div style="display:flex;flex-wrap:wrap;gap:6px" role="group" aria-label="' + esc(t('models.choose')) + '">' + tags + '</div>' +
+    '<details><summary>' + esc(t('models.choose')) + '</summary><div style="max-height:220px;overflow:auto">' + options + '</div></details>' +
+    '<input type="text" id="' + id + '" data-model-add spellcheck="false" autocomplete="off" aria-label="' +
+    esc(t('models.manual')) + '" placeholder="' + esc(t('models.manualPlaceholder')) + '"' + disabled + '>' +
+    '<button type="button" class="btn btn-sm" data-act="add-model"' + disabled + '>' + esc(t('models.add')) + '</button> ' +
+    '<button type="button" class="btn btn-sm" data-act="refresh-models" data-section="' + esc(source) + '"' +
+    (disabled || !available || (state && state.loading) ? ' disabled' : '') + '>' + esc(t('models.refresh')) + '</button>' +
+    '<div role="status" class="muted">' + esc(message) + '</div>';
+}
+
+function editModelPool(row, value, remove) {
+  if (!row || parseLocked() || S.busy) return;
+  const section = row.getAttribute('data-section');
+  const sec = S.sections.get(section);
+  if (!sec || !sec.editable || S.removed.has(section)) return;
+  value = String(value || '').trim();
+  if (!value) return;
+  if (new TextEncoder().encode(value).length > 256 || /[\x00-\x1f\x7f-\x9f]/.test(value)) {
+    toast('error', t('models.invalid')); return;
+  }
+  let models = selectedModels(sec);
+  models = remove ? models.filter(model => model !== value) : models.includes(value) ? models : models.concat(value);
+  const info = S.fields.get(ekOf(section, 'models'));
+  commitValue(section, 'models', 'stringArray', models.join('\n'), originalOf(ekOf(section, 'models')), info && info.field);
+  // Once edited, the list owns this setting, including when its last tag is removed.
+  commitValue(section, 'model', 'string', '', originalOf(ekOf(section, 'model')));
+  const input = row.querySelector('[data-model-add]');
+  if (input) input.value = '';
+  afterRowChange(section, 'models');
 }
 
 function renderModelControl(field, ek, id, disabled, cur, unsetLabel, section) {
@@ -1358,6 +1418,7 @@ function renderControl(sec, field, ek, id, disabled) {
     return renderModelProtocol(sec, field, id, disabled, cur, unsetLabel);
   }
   const modelSource = modelProviderSection(sec, field);
+  if (sec.groupID === 'subagents' && field.key === 'models') return renderModelPool(sec, id, disabled, modelSource);
   if (modelSource !== null) return renderModelControl(field, ek, id, disabled, cur, unsetLabel, modelSource);
 
   if (field.ref) {
@@ -1475,7 +1536,8 @@ function renderRow(sec, field) {
   const id = domId('f', ek);
   const readonly = !sec.editable || sec.kind === 'unknown' || parseLocked() || S.removed.has(sec.name) || S.busy;
   const disabled = readonly ? ' disabled' : '';
-  const dirty = edits.has(ek) && !S.removed.has(sec.name);
+  const poolEdited = sec.groupID === 'subagents' && field.key === 'models' && edits.has(ekOf(sec.name, 'model'));
+  const dirty = (edits.has(ek) || poolEdited) && !S.removed.has(sec.name);
   const invalid = drafts.has(ek);
   const cls = 'row' + (dirty ? ' dirty' : '') + (invalid ? ' invalid' : '');
   const showDefault = !field.hasValue && !dirty && !invalid && field.type !== 'secret' && sec.kind !== 'unknown' && !sec.isNew;
@@ -1509,7 +1571,22 @@ function rerenderRow(section, key) {
   const active = document.activeElement;
   const editingModel = active && active.hasAttribute('data-model-manual') && el.contains(active);
   const selection = editingModel ? [active.selectionStart, active.selectionEnd] : null;
+  const pool = el.querySelector('[data-model-add]');
+  const poolState = pool && { text: pool.value, open: !!el.querySelector('details[open]'),
+    focused: el.contains(active), cursor: [pool.selectionStart, pool.selectionEnd],
+    choice: active && active.hasAttribute('data-model-choice') ? active.value : null };
   el.outerHTML = renderRow(sec, field);
+  if (poolState) {
+    const next = document.getElementById(domId('row', ekOf(section, key)));
+    const input = next.querySelector('[data-model-add]');
+    input.value = poolState.text;
+    next.querySelector('details').open = poolState.open;
+    if (poolState.focused) {
+      const choice = Array.from(next.querySelectorAll('[data-model-choice]')).find(el => el.value === poolState.choice);
+      (choice || input).focus();
+      if (!choice) input.setSelectionRange(poolState.cursor[0], poolState.cursor[1]);
+    }
+  }
   if (editingModel) {
     const input = document.getElementById(domId('f', ekOf(section, key)));
     if (input) {
@@ -1575,7 +1652,10 @@ function renderCard(sec) {
   if (window.willdeep?.builtinSettings && sec.kind === 'static' && sec.name === '') {
     html += '<div data-builtin-setting="identity"></div>';
   }
-  for (const f of sec.fields || []) html += renderRow(sec, f);
+  for (const f of sec.fields || []) {
+    if (sec.groupID === 'subagents' && f.key === 'model') continue;
+    html += renderRow(sec, f);
+  }
   if (window.willdeep?.builtinSettings && sec.kind === 'collection' && sec.groupID === 'providers' && sec.editable && !sec.isNew && !removing && !parseLocked()) {
     html += '<div data-builtin-setting="reasoning" data-provider="' + esc(sec.name.slice('providers.'.length)) + '"></div>';
   }
@@ -1878,6 +1958,10 @@ function revertField(section, key) {
   const ek = ekOf(section, key);
   edits.delete(ek);
   drafts.delete(ek);
+  if (key === 'models' && section.startsWith('subagents.')) {
+    edits.delete(ekOf(section, 'model'));
+    drafts.delete(ekOf(section, 'model'));
+  }
   secretVisible.delete(ek);
   if (!plaintexts.has(ek)) secretOpen.delete(ek);
   afterRowChange(section, key);
@@ -2392,6 +2476,8 @@ function onClick(event) {
     case 'reveal': revealSecret(section, key); break;
     case 'refresh-models': loadModels(el.getAttribute('data-section') || section); break;
     case 'toggle-model-input': toggleModelInput(section, key); break;
+    case 'add-model': editModelPool(row, row.querySelector('[data-model-add]').value, false); break;
+    case 'remove-model': editModelPool(row, el.getAttribute('data-value'), true); break;
     case 'preset': applyPreset(row, el.getAttribute('data-value')); break;
     case 'replace': replaceSecret(section, key); break;
     case 'collapse-secret': collapseSecret(section, key); break;
@@ -2427,6 +2513,9 @@ function onClick(event) {
 
 function onChange(event) {
   const el = event.target;
+  if (el.hasAttribute && el.hasAttribute('data-model-choice') && !el.disabled) {
+    editModelPool(el.closest('.row'), el.value, !el.checked); return;
+  }
   if (!el.hasAttribute || !el.hasAttribute('data-input')) return;
   handleFieldCommit(el);
 }
@@ -2464,6 +2553,9 @@ function onInput(event) {
 }
 
 function onKeydown(event) {
+  if (event.key === 'Enter' && event.target.hasAttribute && event.target.hasAttribute('data-model-add') && !event.target.disabled) {
+    event.preventDefault(); editModelPool(event.target.closest('.row'), event.target.value, false); return;
+  }
   if (event.key === 'Escape' && S.dialog) { event.preventDefault(); closeDialog(); return; }
   if (event.key === 'Enter' && S.dialog && S.dialog.submitOnEnter && event.target.tagName === 'INPUT') {
     event.preventDefault();

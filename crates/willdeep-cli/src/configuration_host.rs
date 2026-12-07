@@ -282,14 +282,17 @@ impl ConfigurationHost for ChatConfigurationHost {
     }
 }
 
-/// 模型能看见的字段。`[subagents.*]` 只放 provider 与 model：工种的模型绑定
+/// 模型能看见的字段。`[subagents.*]` 只放 provider 与模型列表/选用模式：工种的模型绑定
 /// 就写在这里，漏掉的话模型只能看到智能体库里那个默认空的 binding，会说成
 /// 「没有绑定模型」。预算、超时这些运行参数不进快照，写入范围仍只有压缩字段。
 fn visible_field(section: &str, key: &str) -> bool {
     match section {
         "agent" => COMPRESSOR_KEYS.contains(&key),
         name if name.starts_with("providers.") => matches!(key, "model" | "context_window"),
-        name if name.starts_with("subagents.") => matches!(key, "provider_profile" | "model"),
+        name if name.starts_with("subagents.") => matches!(
+            key,
+            "provider_profile" | "model" | "models" | "model_selection"
+        ),
         _ => false,
     }
 }

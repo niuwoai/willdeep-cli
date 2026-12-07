@@ -26,6 +26,47 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn model_pools_are_optional_and_validate_entries_and_selection_mode() {
+    for suffix in [
+        "model='legacy'",
+        "models=[]\nmodel='legacy'",
+        "models=['a','私有/model']",
+        "models=['a']\nmodel_selection='random'",
+    ] {
+        let file: ConfigFile =
+            toml::from_str(&format!("version=1\n[subagents.reader]\n{suffix}\n")).unwrap();
+        validate(&file, Path::new("fixture.toml")).unwrap();
+        assert_eq!(
+            subagent_settings(&file, "generalist").unwrap().models,
+            file.subagents["reader"].models
+        );
+    }
+    for suffix in [
+        "models=['a','a']",
+        "models=['']",
+        "models=[' a']",
+        "models=[\"a\\nb\"]",
+        "model_selection='shuffle'",
+        "models=[1]",
+    ] {
+        let parsed =
+            toml::from_str::<ConfigFile>(&format!("version=1\n[subagents.generalist]\n{suffix}\n"));
+        assert!(
+            parsed.is_err() || validate(&parsed.unwrap(), Path::new("fixture.toml")).is_err(),
+            "{suffix}"
+        );
+    }
+    let file: ConfigFile =
+        toml::from_str("version=1\n[subagents.generalist]\nmodel='legacy'\n").unwrap();
+    let settings = &file.subagents["generalist"];
+    assert!(settings.models.is_empty());
+    assert_eq!(
+        settings.model_selection,
+        willdeep_core::subagent::ModelSelection::RoundRobin
+    );
+}
+
+#[test]
 fn unknown_subagent_points_to_config_section_and_library_commands() {
     for (language, explanation) in [
         ("zh-CN", "仅覆盖内置工种参数"),

@@ -251,7 +251,7 @@ async fn snapshot_includes_each_subagent_provider_and_model() {
     let (root, path, host) = fixture();
     std::fs::write(
         &path,
-        "version = 1\n[providers.some-im]\nprovider = \"openai-compatible\"\napi_base = \"http://127.0.0.1:1/v1\"\napi_key = \"synthetic-fixture\"\nmodel = \"qwen3.8-27b\"\n[subagents.implementer]\nprovider_profile = \"some-im\"\nmodel = \"qwen3.8-27b\"\nmax_turns = 9\n[subagents.reviewer]\nprovider_profile = \"some-im\"\n",
+        "version = 1\n[providers.some-im]\nprovider = \"openai-compatible\"\napi_base = \"http://127.0.0.1:1/v1\"\napi_key = \"synthetic-fixture\"\nmodel = \"qwen3.8-27b\"\n[subagents.implementer]\nprovider_profile = \"some-im\"\nmodel = \"qwen3.8-27b\"\nmodels = [\"private-a\", \"private-b\"]\nmodel_selection = \"random\"\nmax_turns = 9\n[subagents.reviewer]\nprovider_profile = \"some-im\"\n",
     )
     .unwrap();
     #[cfg(unix)]
@@ -279,6 +279,8 @@ async fn snapshot_includes_each_subagent_provider_and_model() {
     };
     assert_eq!(field("provider_profile")["value"], "some-im");
     assert_eq!(field("model")["value"], "qwen3.8-27b");
+    assert_eq!(field("models")["value"], json!(["private-a", "private-b"]));
+    assert_eq!(field("model_selection")["value"], "random");
     let reviewer = snapshot["sections"]
         .as_array()
         .unwrap()

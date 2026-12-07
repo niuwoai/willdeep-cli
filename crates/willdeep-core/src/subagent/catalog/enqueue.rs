@@ -13,7 +13,53 @@ pub(super) fn dispatch_intent(
         .map_err(|error| AgentError::Checkpoint(error.to_string()))
 }
 
+pub(super) fn validate_external_profile(profile: &SubagentProfile) -> Result<(), AgentError> {
+    const READ_ONLY_TOOLS: &[&str] = &[
+        "search_files",
+        "grep_files",
+        "list_directory",
+        "read_file",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "git_blame",
+    ];
+    if profile.write_scope.writes()
+        || profile
+            .tool_names
+            .iter()
+            .any(|name| !READ_ONLY_TOOLS.contains(&name.as_str()))
+    {
+        return Err(AgentError::Subagent(format!(
+            "profile {} is not eligible for external read-only spawn",
+            profile.id
+        )));
+    }
+    Ok(())
+}
+
 impl SubagentCatalog {
+    pub(super) async fn validate_external_replay(
+        &self,
+        dispatch: &super::super::dispatch_store::DispatchRecord,
+        intent: &serde_json::Value,
+    ) -> Result<(), AgentError> {
+        if dispatch.parent_session != self.parent_session
+            || dispatch.workflow_owner.is_some()
+            // The original intent retains the caller's alias; saved args may use
+            // the canonical role ID, so comparing those spellings would reject replay.
+            || dispatch.intent.as_ref() != Some(intent)
+            || dispatch.approved_targets.is_some()
+            || dispatch.approved_command.is_some()
+        {
+            return Err(AgentError::Subagent(
+                "Agent identity was already used for a different dispatch intent".into(),
+            ));
+        }
+        validate_external_profile(&self.restored_profile(dispatch)?)?;
+        super::super::dispatch_store::validate_workspace(&dispatch.prepared, &self.workspace).await
+    }
+
     /// Instantaneous shared-team headroom. Final admission is still atomic and can return full.
     pub fn available_dispatch_capacity(&self) -> Result<usize, AgentError> {
         let live = self
@@ -63,10 +109,30 @@ impl SubagentCatalog {
         &self,
         request_id: uuid::Uuid,
         agent_id: uuid::Uuid,
-        mut args: SpawnAgentArgs,
+        args: SpawnAgentArgs,
         approved_targets: Option<BTreeSet<PathBuf>>,
         approved_command: Option<String>,
     ) -> Result<AgentRun, AgentError> {
+        self.enqueue_checked(
+            request_id,
+            agent_id,
+            args,
+            (approved_targets, approved_command),
+            false,
+        )
+        .await
+    }
+
+    /// External dispatch shares stable acceptance, but must recheck the frozen policy.
+    pub(super) async fn enqueue_checked(
+        &self,
+        request_id: uuid::Uuid,
+        agent_id: uuid::Uuid,
+        mut args: SpawnAgentArgs,
+        approved: (Option<BTreeSet<PathBuf>>, Option<String>),
+        external_read_only: bool,
+    ) -> Result<AgentRun, AgentError> {
+        let (approved_targets, approved_command) = approved;
         args.run_in_background = Some(true);
         let store = self.background.agent_run_store().ok_or_else(|| {
             AgentError::Checkpoint("stable dispatch requires the parent's Agent run store".into())
@@ -87,6 +153,9 @@ impl SubagentCatalog {
                 return Err(AgentError::Subagent(
                     "Agent request ID was already used for a different dispatch intent".into(),
                 ));
+            }
+            if external_read_only {
+                self.validate_external_replay(&dispatch, &intent).await?;
             }
             if saved.record.status == AgentStatus::Queued
                 && self
@@ -130,6 +199,9 @@ impl SubagentCatalog {
             return Err(AgentError::Subagent(
                 "Agent identity was already used for a different dispatch intent".into(),
             ));
+        }
+        if external_read_only && let Some(dispatch) = &prepared_dispatch {
+            self.validate_external_replay(dispatch, &intent).await?;
         }
         self.run_with_id(
             agent_id,
