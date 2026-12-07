@@ -431,16 +431,16 @@ impl ToolRegistry {
     }
 
     async fn ask_for_command(&self, command: &str, description: &str) -> Result<(), ToolError> {
+        let review = crate::safety::classify_with_workspace_write(command, false)
+            == CommandSafety::AlwaysSafe;
+        let action = format!("run command: {description}");
         match command_signature(command) {
             Some(signature) => {
-                self.require_rememberable_approval(
-                    &format!("run command: {description}"),
-                    signature,
-                )
-                .await
+                self.require_rememberable_with_review(&action, signature, review)
+                    .await
             }
             None => {
-                self.require_approval(&format!("run command: {description}"), false)
+                self.require_approval_with_review(&action, false, review)
                     .await
             }
         }
@@ -505,9 +505,19 @@ impl ToolRegistry {
         description: &str,
         always_allow_available: bool,
     ) -> ApprovalDecision {
+        self.resolve_approval_with_review(description, always_allow_available, false)
+            .await
+    }
+
+    async fn resolve_approval_with_review(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        allow_delayed_review: bool,
+    ) -> ApprovalDecision {
         let decision = self
             .approver
-            .approve(description, always_allow_available)
+            .approve_with_review(description, always_allow_available, allow_delayed_review)
             .await;
         let outcome = match decision {
             ApprovalDecision::AllowOnce => "allow_once",
@@ -550,6 +560,16 @@ impl ToolRegistry {
         description: &str,
         workspace_write: bool,
     ) -> Result<(), ToolError> {
+        self.require_approval_with_review(description, workspace_write, false)
+            .await
+    }
+
+    async fn require_approval_with_review(
+        &self,
+        description: &str,
+        workspace_write: bool,
+        allow_delayed_review: bool,
+    ) -> Result<(), ToolError> {
         let workspace_write_allowed = workspace_write
             && matches!(
                 self.approval_mode(),
@@ -558,7 +578,10 @@ impl ToolRegistry {
         if workspace_write_allowed {
             return Ok(());
         }
-        match self.resolve_approval(description, false).await {
+        match self
+            .resolve_approval_with_review(description, false, allow_delayed_review)
+            .await
+        {
             ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllow => Ok(()),
             ApprovalDecision::Deny => Err(ToolError::ApprovalDenied(description.to_owned())),
         }
@@ -587,6 +610,16 @@ impl ToolRegistry {
         description: &str,
         signature: String,
     ) -> Result<(), ToolError> {
+        self.require_rememberable_with_review(description, signature, false)
+            .await
+    }
+
+    async fn require_rememberable_with_review(
+        &self,
+        description: &str,
+        signature: String,
+        allow_delayed_review: bool,
+    ) -> Result<(), ToolError> {
         if self
             .always_allowed
             .lock()
@@ -595,7 +628,10 @@ impl ToolRegistry {
         {
             return Ok(());
         }
-        match self.resolve_approval(description, true).await {
+        match self
+            .resolve_approval_with_review(description, true, allow_delayed_review)
+            .await
+        {
             ApprovalDecision::AllowOnce => Ok(()),
             ApprovalDecision::AlwaysAllow => {
                 // Only pre-commit failures deny this attempt. A committed rule

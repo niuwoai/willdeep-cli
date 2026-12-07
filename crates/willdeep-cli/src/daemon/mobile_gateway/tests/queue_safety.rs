@@ -146,6 +146,7 @@ async fn send_now_leaves_existing_approval_and_answer_waiters_pending() {
             InteractionKind::Approval {
                 description: "approve the original operation".into(),
                 always_allow_available: false,
+                allow_delayed_review: false,
             },
             RuntimeTurnStatus::WaitingApproval,
             None,

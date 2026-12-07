@@ -8,6 +8,7 @@ pub(crate) enum RemoteGate {
         task_id: uuid::Uuid,
         description: String,
         always_allow_available: bool,
+        allow_delayed_review: bool,
     },
     Question {
         parked: bool,
@@ -1132,6 +1133,7 @@ pub(crate) async fn runtime_snapshot(
             task_id: approval.task_id,
             description: approval.description.clone(),
             always_allow_available: approval.always_allow_available,
+            allow_delayed_review: approval.allow_delayed_review,
         });
         let item = willdeep_core::AttentionItem::approval(approval.description);
         attention.push(willdeep_core::AttentionItem {

@@ -20,6 +20,7 @@ impl App {
             approval: None,
             approval_selected: 0,
             approval_queue: VecDeque::new(),
+            approval_intent: approval_intent::IntentState::default(),
             question: None,
             question_queue: VecDeque::new(),
             scroll_from_bottom: 0,
@@ -948,6 +949,7 @@ impl App {
         self.prompt_history = None;
         let had_input = !self.input.is_empty();
         edit(&mut self.input);
+        self.note_approval_draft();
         if had_input && self.input.is_empty() {
             self.composer_placeholder_dismissed = false;
         }
@@ -1634,17 +1636,14 @@ impl App {
             + usize::from(self.question.is_some())
             + self.question_queue.len();
         self.approval_queue
-            .retain(|(_, _, sender)| !sender.is_closed());
+            .retain(|((_, _, sender), _)| !sender.is_closed());
         if self
             .approval
             .as_ref()
             .is_some_and(|(_, _, sender)| sender.is_closed())
         {
-            self.approval = self.approval_queue.pop_front();
-            self.approval_action_hits.clear();
-            self.approval_rect = Rect::default();
-            self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
-            self.approval_selected = 0;
+            let next = self.approval_queue.pop_front();
+            self.present_approval(next);
         }
         let mut withdrawn = Vec::new();
         self.question_queue.retain(|dialog| {
@@ -1739,9 +1738,8 @@ impl App {
         if let Some(request) = self.approval.take() {
             pending.push(request);
         }
-        pending.extend(self.approval_queue.drain(..));
-        self.approval_action_hits.clear();
-        self.approval_rect = Rect::default();
+        pending.extend(self.approval_queue.drain(..).map(|(request, _)| request));
+        self.present_approval(None);
         if pending.is_empty() {
             return;
         }

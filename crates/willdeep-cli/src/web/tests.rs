@@ -660,6 +660,7 @@ fn runtime_actions_require_the_target_in_the_selected_workspace_snapshot() {
                 task_id: uuid::Uuid::new_v4(),
                 description: "approval".to_owned(),
                 always_allow_available: true,
+                allow_delayed_review: false,
             },
             crate::daemon::RemoteGate::Question {
                 id: question_id,

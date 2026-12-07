@@ -96,6 +96,7 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
         parked: true,
         description: "private command is not projected".to_owned(),
         always_allow_available: false,
+        allow_delayed_review: false,
         created_at: NOW,
     });
     for task_id in [approval_task.id, answer_task.id] {

@@ -1398,8 +1398,8 @@ pub(super) fn open_remote_gate(
     }
     if let Some(dialog) = app.parked_remote_dialogs.remove(&id) {
         match dialog {
-            super::runtime_queue::ParkedRemoteDialog::Approval(request) => {
-                app.enqueue_approval(request);
+            super::runtime_queue::ParkedRemoteDialog::Approval(request, review) => {
+                app.enqueue_approval_with_review(request, review);
             }
             super::runtime_queue::ParkedRemoteDialog::Question(dialog) => {
                 app.enqueue_question(dialog);
@@ -1417,10 +1417,14 @@ pub(super) fn open_remote_gate(
             task_id: _,
             description,
             always_allow_available,
+            allow_delayed_review,
         } => {
             let language = app.language;
             let (sender, receiver) = oneshot::channel();
-            let visible = app.enqueue_approval((description, always_allow_available, sender));
+            let visible = app.enqueue_approval_with_review(
+                (description, always_allow_available, sender),
+                allow_delayed_review,
+            );
             let (cancel, cancelled) = oneshot::channel::<()>();
             app.remote_gate_waiters.insert(id, cancel);
             tokio::spawn(async move {

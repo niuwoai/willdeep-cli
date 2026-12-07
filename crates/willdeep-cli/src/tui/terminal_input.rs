@@ -30,6 +30,9 @@ impl TerminalInput {
         output: &mut impl io::Write,
         app: &mut App,
     ) -> io::Result<FrameAction> {
+        if app.approval.is_some() && app.native_selection_mode {
+            app.exit_selection_mode();
+        }
         if !native_selection_allowed(app) {
             if app.selection_mode || app.native_selection_mode || app.chat_selection.is_some() {
                 app.exit_selection_mode();

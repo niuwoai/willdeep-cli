@@ -118,7 +118,6 @@ impl App {
                 self.mobile_qr_rect,
             )),
             (self.question.is_some()).then_some(OverlayLayer::Blocking),
-            (self.approval.is_some()).then_some(OverlayLayer::Blocking),
             (self.media.is_open()).then_some(OverlayLayer::Dismissible(
                 DismissibleOverlay::Media,
                 self.media.rect,
@@ -369,10 +368,9 @@ mod tests {
         assert!(app.search.is_some(), "下面那层不该被同一次点击一起带走");
     }
 
-    /// 审批弹层的 `Esc` 等于「拒绝」，一次手滑不该替命令签字；
-    /// 它盖着的时候，下面那层也不许被点掉。
+    /// Dismissing unrelated help never decides a nonmodal approval.
     #[tokio::test]
-    async fn an_open_approval_shields_itself_and_whatever_sits_under_it() {
+    async fn an_open_approval_does_not_intercept_dismissing_help() {
         let mut app = app_with_layout();
         let (sender, receiver) = oneshot::channel();
         app.approval = Some(("Run deploy".to_owned(), false, sender));
@@ -382,10 +380,9 @@ mod tests {
         app.overlay_close_hits
             .push((DismissibleOverlay::Help, Rect::new(12, 2, 10, 1)));
 
-        assert!(!app.dismiss_overlay_on_close_click(13, 2));
-        assert!(!app.dismiss_overlay_on_outside_click(10, 22));
+        assert!(app.dismiss_overlay_on_close_click(13, 2));
         assert!(app.approval.is_some());
-        assert!(app.help_visible);
+        assert!(!app.help_visible);
         drop(app);
         assert!(receiver.await.is_err(), "不该替用户做出任何审批决定");
     }

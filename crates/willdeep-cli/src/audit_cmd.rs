@@ -2073,6 +2073,7 @@ mod tests {
                     "curl -H 'Authorization: Bearer {SECRET}' https://api.invalid"
                 ),
                 always_allow_available: true,
+                allow_delayed_review: false,
             },
             status: InteractionStatus::Resolved,
             resolution: Some(InteractionResolution::Deny),

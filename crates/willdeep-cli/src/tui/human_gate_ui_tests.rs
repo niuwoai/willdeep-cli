@@ -25,34 +25,25 @@ fn control(app: &App, action: human_gate_ui::QuestionAction) -> Rect {
 fn paint(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
-        .draw(|frame| human_gate_ui::render(frame, app))
+        .draw(|frame| human_gate_ui::render_for_test(frame, app))
         .unwrap();
     terminal
 }
 
 #[tokio::test]
-async fn approval_single_rows_resolve_the_displayed_action_and_gap_does_nothing() {
+async fn approval_strip_resolves_the_displayed_horizontal_action() {
     for always in [false, true] {
         for (index, expected) in approval_decisions(always).iter().copied().enumerate() {
             let mut app = App::new(Vec::new(), Language::ZhCn);
-            let (tx, mut rx) = oneshot::channel();
+            let (tx, rx) = oneshot::channel();
             app.approval = Some(("run_command: 探测实例健康与版本".into(), always, tx));
             let terminal = paint(&mut app, 100, 30);
             let (button, _) = app.approval_action_hits[index];
             assert_eq!(button.height, 1);
             if index > 0 {
                 let previous = app.approval_action_hits[index - 1].0;
-                assert_eq!(button.y - previous.bottom(), 1);
-                app.handle_mouse(
-                    button.x + 2,
-                    previous.bottom(),
-                    &BackgroundTaskRegistry::default(),
-                    &SkillCatalog::default(),
-                );
-                assert!(matches!(
-                    rx.try_recv(),
-                    Err(oneshot::error::TryRecvError::Empty)
-                ));
+                assert_eq!(button.y, previous.y);
+                assert_eq!(button.x, previous.right());
             }
             assert!(terminal.backend().buffer()[(button.x + 3, button.y)].symbol() != " ");
             app.handle_mouse(
@@ -95,7 +86,7 @@ fn long_approval_requires_scroll_before_allow() {
 
 #[test]
 fn small_approval_windows_keep_all_actions_inside_the_border() {
-    for height in [5, 6, 8, 12, 20] {
+    for height in [8, 12, 20] {
         let mut app = App::new(Vec::new(), Language::En);
         let (tx, _rx) = oneshot::channel();
         app.approval = Some(("Run tests".into(), true, tx));
@@ -357,7 +348,7 @@ fn question_scroll_and_hits_reset_when_the_next_dialog_is_promoted_or_withdrawn(
 }
 
 #[test]
-fn approvals_consume_outside_mouse_and_take_precedence_over_search() {
+fn approval_strip_does_not_consume_input_or_override_search() {
     let mut app = App::new(Vec::new(), Language::En);
     let (tx, mut rx) = oneshot::channel();
     app.approval = Some(("Run tests".into(), false, tx));
@@ -390,9 +381,10 @@ fn approvals_consume_outside_mouse_and_take_precedence_over_search() {
         MouseEventKind::Drag(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
-        assert!(mouse(&mut app, kind, 1, 1));
+        assert!(!mouse(&mut app, kind, 1, 1));
     }
     assert_eq!(app.scroll_from_bottom, 7);
+    app.search = None;
     let button = app.approval_action_hits[0].0;
     app.handle_mouse(
         button.x,
@@ -582,4 +574,42 @@ fn answer_clicks_use_editor_rows_with_localized_prefix_unicode_and_newlines() {
             }
         }
     }
+}
+
+#[test]
+fn review_delay_is_bound_to_visible_low_risk_one_time_approval() {
+    let mut app = App::new(Vec::new(), Language::En);
+    let (tx, mut rx) = oneshot::channel();
+    let body = (0..40)
+        .map(|_| "long, read-only command detail")
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.enqueue_approval_with_review((body, true, tx), true);
+    assert!(human_gate_ui::approval_decision_blocked(
+        ApprovalDecision::AllowOnce,
+        &app.approval_view
+    ));
+    paint(&mut app, 60, 22);
+    assert!(app.approval_view.deadline().is_some());
+    app.approval_view.visible_since = Some(Instant::now() - Duration::from_secs(6));
+    assert!(!human_gate_ui::approval_decision_blocked(
+        ApprovalDecision::AllowOnce,
+        &app.approval_view
+    ));
+    assert!(human_gate_ui::approval_decision_blocked(
+        ApprovalDecision::AlwaysAllow,
+        &app.approval_view
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    let (tx, _rx) = oneshot::channel();
+    app.enqueue_approval_with_review(("another command".repeat(40), false, tx), false);
+    app.resolve_approval(|_| ApprovalDecision::Deny);
+    assert!(app.approval_view.visible_since.is_none());
+    assert!(human_gate_ui::approval_decision_blocked(
+        ApprovalDecision::AllowOnce,
+        &app.approval_view
+    ));
 }

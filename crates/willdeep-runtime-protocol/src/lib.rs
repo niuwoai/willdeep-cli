@@ -852,6 +852,8 @@ pub struct PendingApproval {
     pub task_id: uuid::Uuid,
     pub description: String,
     pub always_allow_available: bool,
+    #[serde(default)]
+    pub allow_delayed_review: bool,
     pub created_at: u64,
 }
 
@@ -2118,6 +2120,7 @@ mod tests {
             task_id: task.id,
             description: "run tests".to_owned(),
             always_allow_available: true,
+            allow_delayed_review: false,
             created_at: 1,
         };
         let json = serde_json::to_value(&approval).unwrap();

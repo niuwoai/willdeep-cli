@@ -984,6 +984,7 @@ async fn runtime_activity(
                     task_id,
                     description,
                     always_allow_available,
+                    ..
                 } => WebRuntimeGate::Approval {
                     parked,
                     id,

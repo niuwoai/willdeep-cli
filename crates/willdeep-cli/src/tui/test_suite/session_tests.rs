@@ -256,6 +256,10 @@ async fn approval_keyboard_ignores_ime_text_and_supports_menu_and_shortcuts() {
     let mut app = App::new(Vec::new(), Language::ZhCn);
     let (menu_sender, menu_receiver) = oneshot::channel();
     app.approval = Some(("Run tests".to_owned(), true, menu_sender));
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
+        .unwrap();
 
     app.handle_approval_key(KeyEvent::new(KeyCode::Char('中'), KeyModifiers::NONE));
     assert!(app.approval.is_some(), "IME text must not decide approval");
@@ -266,6 +270,10 @@ async fn approval_keyboard_ignores_ime_text_and_supports_menu_and_shortcuts() {
 
     let (allow_sender, allow_receiver) = oneshot::channel();
     app.approval = Some(("Run build".to_owned(), false, allow_sender));
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
+        .unwrap();
     app.handle_approval_key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT));
     assert_eq!(allow_receiver.await.unwrap(), ApprovalDecision::AllowOnce);
 
@@ -283,6 +291,9 @@ async fn mouse_can_resolve_approval_and_single_choice_question() {
     let (approval_sender, approval_receiver) = oneshot::channel();
     app.approval = Some(("Run tests".to_owned(), true, approval_sender));
     app.approval_rect = Rect::new(10, 10, 60, 9);
+    app.approval_view.body = Rect::new(11, 11, 58, 2);
+    app.approval_view.total_lines = 1;
+    app.approval_view.visible_since = Some(Instant::now());
     app.approval_action_hits = vec![
         (Rect::new(11, 15, 58, 1), ApprovalDecision::AllowOnce),
         (Rect::new(11, 16, 58, 1), ApprovalDecision::AlwaysAllow),
@@ -308,7 +319,7 @@ async fn mouse_can_resolve_approval_and_single_choice_question() {
     });
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
-        .draw(|frame| human_gate_ui::render(frame, &mut app))
+        .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
         .unwrap();
     let row = app
         .question_hits
@@ -339,6 +350,7 @@ fn runtime_attention_selects_remote_gate_and_task_actions() {
         task_id,
         description: "run tests".to_owned(),
         always_allow_available: true,
+        allow_delayed_review: false,
     });
     assert_eq!(app.selected_remote_gate().unwrap().id(), interaction_id);
 
@@ -1103,7 +1115,7 @@ async fn mouse_can_toggle_and_submit_multi_choice_question() {
     });
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
-        .draw(|frame| human_gate_ui::render(frame, &mut app))
+        .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
         .unwrap();
     let row = app
         .question_hits
