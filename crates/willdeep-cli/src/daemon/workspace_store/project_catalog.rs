@@ -368,16 +368,16 @@ impl ProjectCatalog {
             Some(project)
         };
 
-        if let Some(workspace) = implicit {
-            if !project.as_ref().is_some_and(|project| {
+        if let Some(workspace) = implicit
+            && !project.as_ref().is_some_and(|project| {
                 project
                     .folders
                     .iter()
                     .any(|member| member.id == workspace.id)
-            }) {
-                changed_paths.insert(workspace.root.clone());
-                next.hidden.insert(workspace.root.clone());
-            }
+            })
+        {
+            changed_paths.insert(workspace.root.clone());
+            next.hidden.insert(workspace.root.clone());
         }
         if let Some(current) = current {
             for removed in &current.members {
@@ -1012,15 +1012,15 @@ fn replace_file(path: &Path, content: &[u8]) -> Result<()> {
     drop(file);
     let result = result.and_then(|()| replace_state_file(&temporary, path));
     if let Err(error) = result {
-        if let Err(cleanup) = fs::remove_file(&temporary) {
-            if cleanup.kind() != io::ErrorKind::NotFound {
-                return Err(error).with_context(|| {
-                    format!(
-                        "write {}; temporary file cleanup failed: {cleanup}",
-                        path.display()
-                    )
-                });
-            }
+        if let Err(cleanup) = fs::remove_file(&temporary)
+            && cleanup.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error).with_context(|| {
+                format!(
+                    "write {}; temporary file cleanup failed: {cleanup}",
+                    path.display()
+                )
+            });
         }
         return Err(error).with_context(|| format!("write {} atomically", path.display()));
     }
