@@ -21,14 +21,14 @@ paths = if staged_only
 else
   IO.popen(['git', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], &:read).split("\0").uniq
 end
-files = paths.filter_map do |relative|
+files = paths.each_with_object([]) do |relative, files|
   next unless SOURCE_EXTENSIONS.include?(File.extname(relative))
   next if relative.split('/').any? { |segment| %w[node_modules target dist].include?(segment) }
 
   path = File.join(root, relative)
   next unless File.file?(path)
 
-  { path: relative, lines: File.foreach(path).count }
+  files << { path: relative, lines: File.foreach(path).count }
 end
 violations = files.select { |file| file[:lines] > MAX_LINES }
 review = files.select { |file| file[:lines] > REVIEW_LINES }.sort_by { |file| -file[:lines] }

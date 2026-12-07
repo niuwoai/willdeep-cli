@@ -323,18 +323,22 @@ impl App {
                         .parts
                         .insert((stream_id, source::SourcePart::Body), cache.body.clone());
                     (cache.text.clone(), cache.lines.clone())
+                } else if self.compression.is_none()
+                    && self.transient_thought.is_none()
+                    && let Some(held) = &self.held_narration
+                {
+                    sources
+                        .parts
+                        .insert((stream_id, source::SourcePart::Body), held.text.clone());
+                    let (lines, _, mappings) = source::assistant(
+                        &held.text,
+                        self.transcript_width,
+                        &self.assistant_name(),
+                        stream_id,
+                    );
+                    (Text::from(lines), mappings)
                 } else {
-                    let colored = if self.compression.is_none()
-                        && self.transient_thought.is_none()
-                        && self.held_narration.is_some()
-                    {
-                        Text::from(Line::from(render_inline_markdown(
-                            &row,
-                            Style::default().fg(Color::Yellow),
-                        )))
-                    } else {
-                        colored_transcript_at_width(&[row], None, self.transcript_width)
-                    };
+                    let colored = colored_transcript_at_width(&[row], None, self.transcript_width);
                     let mappings = colored
                         .lines
                         .iter()
@@ -807,6 +811,80 @@ mod tool_row_style_tests {
         assert_eq!(line.spans[0].content, "滚小滚");
         assert_eq!(line.spans[0].style.fg, Some(Color::Cyan));
         assert_eq!(line.spans[1].style.fg, Some(Color::Yellow));
+    }
+
+    #[test]
+    fn finalized_reply_uses_body_style_while_background_status_stays_in_footer() {
+        let mut app = App::new(Vec::new(), Language::En);
+        app.assistant_name = "demo".to_owned();
+        app.begin_turn(true, "working".to_owned());
+        app.stream_transient(StreamKind::Reply, "The reply is");
+        let body = "The reply is **complete**.\n\nTests continue in the background.";
+        app.note_narration(body);
+        app.set_background_wait(true);
+        let (transient, _, _) = app.prepare_transcript_frame();
+        let (expected, _) = render_assistant_entry_with_code_blocks(
+            &format!("{ASSISTANT_ROW_PREFIX}{body}"),
+            None,
+            app.transcript_width,
+            "demo",
+        );
+        assert_eq!(transient, expected);
+        assert!(app.transient_thought.is_none());
+        assert!(app.streaming_markdown.is_none());
+        assert_eq!(
+            app.live_transcript_row(),
+            Some(format!("{ASSISTANT_ROW_PREFIX}{body}"))
+        );
+        assert!(
+            app.essential_turn_status()
+                .unwrap()
+                .contains("Background running")
+        );
+        assert!(app.running && app.waiting_background);
+        assert_eq!(app.note_reply(body).as_deref(), Some(body));
+        app.finish_turn();
+        let (transient, _, _) = app.prepare_transcript_frame();
+        assert!(transient.lines.is_empty());
+        assert_eq!(app.transcript, [format!("{ASSISTANT_ROW_PREFIX}{body}")]);
+    }
+
+    #[test]
+    fn finalized_reply_retains_full_multiline_body_and_sources_across_resize() {
+        let mut app = App::new(Vec::new(), Language::En);
+        app.begin_turn(true, "working".to_owned());
+        let body = format!(
+            "**Opening**\n{}\n\nClosing marker",
+            "长段落 text ".repeat(200)
+        );
+        app.note_narration(&body);
+        app.set_background_wait(true);
+        for width in [80, 28, 100] {
+            app.transcript_width = width;
+            let (transient, _, _) = app.prepare_transcript_frame();
+            let (expected, _) = render_assistant_entry_with_code_blocks(
+                &format!("{ASSISTANT_ROW_PREFIX}{body}"),
+                None,
+                width,
+                &app.assistant_name(),
+            );
+            assert_eq!(transient, expected);
+            let id = app.viewport_stream_id();
+            assert_eq!(
+                app.viewport
+                    .frame
+                    .parts
+                    .get(&(id, source::SourcePart::Body)),
+                Some(&body)
+            );
+            let point = source::SourcePoint {
+                id,
+                part: source::SourcePart::Body,
+                byte: body.find("Closing marker").unwrap(),
+            };
+            let resolved = app.viewport.frame.resolve(point).unwrap();
+            assert_eq!(app.viewport.frame.point_at(resolved), Some(point));
+        }
     }
 
     #[test]
@@ -1971,7 +2049,8 @@ fn render_inline_markdown(value: &str, base: Style) -> Vec<Span<'static>> {
     spans
 }
 
-/// 流式回复预览只留最后这么多字符，进程内与 Runtime 轮次共用。
+/// 回归用例覆盖旧预览上限之外的正文。
+#[cfg(test)]
 pub(super) const THOUGHT_PREVIEW_CHARS: usize = 1200;
 
 /// 「本轮结束」分隔线的前缀。按账目行的灰色画，紧贴上一轮输出，不另占空行。

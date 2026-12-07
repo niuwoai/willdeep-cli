@@ -404,7 +404,7 @@ impl App {
     pub(super) fn live_transcript_row(&self) -> Option<String> {
         self.compression_notice_row()
             .or_else(|| self.transient_row())
-            .or_else(|| self.concise_status_row())
+            .or_else(|| self.held_reply_row())
     }
 
     /// 压缩开始：在聊天区底部显示临时的 System 状态，读秒从这一刻起。
@@ -501,9 +501,9 @@ impl App {
         })
     }
 
-    /// 简洁模式的那一行状态：旋转符、最近一段中途文字、已运行时长。
-    /// 计划卡片走记录，不从这里过。轮次没在跑（比如中断后补写之前的那一帧）不画。
-    fn concise_status_row(&self) -> Option<String> {
+    /// 简洁模式暂存的完整段落按正文展示；运行状态与计时只留在底栏。
+    /// 计划卡片直接进入记录。轮次收尾时由去重逻辑补写这一段。
+    fn held_reply_row(&self) -> Option<String> {
         if !self.running || !willdeep_core::ResponseStyle::uses_short(self.response_style) {
             return None;
         }
@@ -511,25 +511,7 @@ impl App {
         if held.is_empty() {
             return None;
         }
-        let elapsed = self
-            .turn_started
-            .map_or(Duration::ZERO, |started| started.elapsed());
-        let mut one_line = String::new();
-        for character in held.chars() {
-            one_line.push(if character.is_whitespace() {
-                ' '
-            } else {
-                character
-            });
-            if one_line.chars().count() >= THOUGHT_PREVIEW_CHARS {
-                break;
-            }
-        }
-        Some(format!(
-            "{} {one_line} · {}",
-            progress_spinner(elapsed),
-            format_elapsed_span(elapsed.as_secs_f32(), 0)
-        ))
+        Some(format!("{ASSISTANT_ROW_PREFIX}{held}"))
     }
 
     /// 流式增量进临时行；完整正文留作阅读与选区的稳定源文本，不按尾部裁剪。
@@ -2462,7 +2444,7 @@ mod tests {
         app.note_narration("再改这一行");
         assert_eq!(app.transcript, [format!("{ASSISTANT_ROW_PREFIX}先看日志")]);
         let row = app.live_transcript_row().unwrap();
-        assert!(row.contains("再改这一行") && row.contains('s'), "{row}");
+        assert_eq!(row, format!("{ASSISTANT_ROW_PREFIX}再改这一行"));
         assert!(!row.contains("先看日志"), "{row}");
 
         app.stream_transient(StreamKind::Reply, "正在写");
