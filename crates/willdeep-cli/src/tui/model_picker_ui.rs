@@ -252,8 +252,9 @@ fn render_models(
     };
     if list.height > 0 && (picker.loading || picker.error.is_some()) {
         let status = match &picker.error {
+            // The root cause must survive a short window; the retry hint comes after it.
             Some(error) => format!(
-                "{}: {error}",
+                "{error}\n{}",
                 language.text(
                     "获取失败 · F5 重试",
                     "Lookup failed · F5 retry",
@@ -264,12 +265,26 @@ fn render_models(
                 .text("正在刷新模型…", "Refreshing models…", "モデルを更新中…")
                 .to_owned(),
         };
+        let status = Paragraph::new(status)
+            .style(Style::default().fg(Color::LightCyan))
+            .wrap(Wrap { trim: true });
+        let status_height = if picker.error.is_some() {
+            // Reserve one row for a cached match or the manual-entry hint whenever
+            // the list has more than one row to give.
+            let available = list.height.saturating_sub(u16::from(list.height > 1));
+            status.line_count(list.width).min(available as usize) as u16
+        } else {
+            1
+        };
         f.render_widget(
-            Paragraph::new(status).style(Style::default().fg(Color::LightCyan)),
-            Rect { height: 1, ..list },
+            status,
+            Rect {
+                height: status_height,
+                ..list
+            },
         );
-        list.y += 1;
-        list.height -= 1;
+        list.y += status_height;
+        list.height -= status_height;
     }
     let visible = list.height as usize;
     let start = picker.selected.saturating_sub(visible.saturating_sub(1));

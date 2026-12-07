@@ -48,6 +48,7 @@ mod magpie_integration;
 mod mcp_cmd;
 mod mobile;
 mod model_defaults;
+mod model_lookup_log;
 mod model_routing;
 mod notify;
 mod onboarding;

@@ -79,20 +79,20 @@ pub(super) async fn handle(
                 picker.choosing_provider = false;
             }
             if let Err(error) = browse(app, runtime, profile) {
-                app.set_model_picker_result(Err(error.to_string()));
+                app.set_model_picker_result(Err(crate::model_lookup_log::detail(error.as_ref())));
             }
             return Ok(());
         }
         ModelPickerAction::Preview(profile) => {
             if let Err(error) = browse(app, runtime, Some(profile)) {
-                app.set_model_picker_result(Err(error.to_string()));
+                app.set_model_picker_result(Err(crate::model_lookup_log::detail(error.as_ref())));
             }
             return Ok(());
         }
         ModelPickerAction::Refresh => {
             discover_local(runtime);
             if let Err(error) = refresh_models(app, runtime) {
-                app.set_model_picker_result(Err(error.to_string()));
+                app.set_model_picker_result(Err(crate::model_lookup_log::detail(error.as_ref())));
             }
             return Ok(());
         }
@@ -232,11 +232,21 @@ pub(super) fn initialize(app: &mut App, runtime: &TuiRuntime) -> Result<()> {
         .collect();
     picker.profiles.sort();
     app.refresh_provider_matches();
-    load_models(app, runtime.provider_config.clone(), &runtime.tx);
+    load_models(
+        app,
+        runtime.provider_config.clone(),
+        runtime.runtime_submit.config.clone(),
+        &runtime.tx,
+    );
     Ok(())
 }
 
-fn load_models(app: &mut App, mut config: willdeep_core::provider::ProviderConfig, tx: &TuiSender) {
+fn load_models(
+    app: &mut App,
+    mut config: willdeep_core::provider::ProviderConfig,
+    config_path: Option<std::path::PathBuf>,
+    tx: &TuiSender,
+) {
     let picker = app.model_picker.as_mut().unwrap();
     drop(picker.load_task.take());
     picker.request_id = uuid::Uuid::new_v4();
@@ -250,14 +260,26 @@ fn load_models(app: &mut App, mut config: willdeep_core::provider::ProviderConfi
         .unwrap_or_default();
     picker.filtered.clear();
     picker.selected = 0;
+    let profile = picker.profile.clone();
     config.request_timeout_secs = 20;
     let tx = tx.clone();
     picker.load_task = Some(model_commands::ModelLookupTask(tokio::spawn(async move {
         // Rapid keyboard navigation only requests the last highlighted Provider.
         tokio::time::sleep(MODEL_LOOKUP_DEBOUNCE).await;
-        let result = willdeep_core::provider::list_models(&config)
-            .await
-            .map_err(|error| error.to_string());
+        let result = match willdeep_core::provider::list_models(&config).await {
+            Ok(models) => Ok(models),
+            Err(error) => {
+                let detail = crate::model_lookup_log::detail(&error);
+                crate::model_lookup_log::record_failure(
+                    config_path.as_deref(),
+                    profile.as_deref(),
+                    &config.base_url,
+                    &config.model,
+                    &detail,
+                );
+                Err(detail)
+            }
+        };
         let _ = tx.send(UiMessage::ModelsLoaded { request_id, result });
     })));
     app.refresh_model_picker_matches();
@@ -278,7 +300,12 @@ fn refresh_models(app: &mut App, runtime: &TuiRuntime) -> Result<()> {
         )?
     };
     config.policy_context = runtime.provider_config.policy_context.clone();
-    load_models(app, config, &runtime.tx);
+    load_models(
+        app,
+        config,
+        runtime.runtime_submit.config.clone(),
+        &runtime.tx,
+    );
     Ok(())
 }
 
@@ -313,7 +340,12 @@ pub(super) fn browse(app: &mut App, runtime: &TuiRuntime, profile: Option<String
             .context("model picker is closed")?;
         picker.profile = Some(profile);
         app.refresh_provider_matches();
-        load_models(app, config, &runtime.tx);
+        load_models(
+            app,
+            config,
+            runtime.runtime_submit.config.clone(),
+            &runtime.tx,
+        );
     } else {
         let picker = app
             .model_picker
