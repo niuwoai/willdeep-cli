@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { Box, Button, Dialog, Flex, Input, NativeSelect, Portal, Text } from "@chakra-ui/react";
 import type { Messages } from "./i18n";
+import { ModelPoolInput } from "./ModelPoolInput";
 
 type ProviderOption = { id: string; provider: string; model: string };
 type ProfileSetting = {
   id: string;
   provider_profile: string | null;
   model: string | null;
+  models: string[];
+  model_selection: "round_robin" | "random";
   context_window: number;
   automatic: boolean;
   effective_provider: string;
@@ -83,7 +86,8 @@ export function ModelRoutingSettings({
         if (itemIndex !== index) return profile;
         const providerProfile = Object.hasOwn(patch, "provider_profile") ? patch.provider_profile ?? null : profile.provider_profile;
         const model = Object.hasOwn(patch, "model") ? patch.model ?? null : profile.model;
-        return { ...profile, ...patch, automatic: providerProfile === null && model === null };
+        const models = patch.models ?? profile.models;
+        return { ...profile, ...patch, automatic: providerProfile === null && model === null && models.length === 0 };
       }),
     } : current);
   }
@@ -123,7 +127,7 @@ export function ModelRoutingSettings({
           small_model_routing: settings.small_model_routing,
           auto_dispatch_read_only: settings.auto_dispatch_read_only,
           max_deep_calls_per_harness: settings.max_deep_calls_per_harness,
-          profiles: settings.profiles.map(({ id, provider_profile, model, context_window }) => ({ id, provider_profile, model, context_window })),
+          profiles: settings.profiles.map(({ id, provider_profile, model, models, model_selection, context_window }) => ({ id, provider_profile, model, models, model_selection, context_window })),
           // automatic 的档不写 context_window：写了就等于把当前默认值钉死，
           // 以后档位预算改了这里也跟不上。
           tiers: settings.tiers.map(({ id, provider_profile, model, context_window, automatic }) => ({
@@ -194,9 +198,13 @@ export function ModelRoutingSettings({
                 <Box overflowX="auto"><table className="routing-table"><thead><tr><th>{t.routingProfile}</th><th>{t.routingRecommended}</th><th>{t.routingProvider}</th><th>{t.routingModel}</th><th>{t.routingContext}</th><th>{t.routingEffective}</th></tr></thead><tbody>
                   {settings.profiles.map((profile, index) => <tr key={profile.id}>
                     <td>{profileLabel(profile.id)}</td>
-                    <td><input aria-label={`${t.routingRecommended} ${profileLabel(profile.id)}`} type="checkbox" checked={profile.automatic} onChange={(event) => updateProfile(index, event.target.checked ? { provider_profile: null, model: null, automatic: true } : { model: profile.effective_model, automatic: false })} /></td>
+                    <td><input aria-label={`${t.routingRecommended} ${profileLabel(profile.id)}`} type="checkbox" checked={profile.automatic} onChange={(event) => updateProfile(index, event.target.checked ? { provider_profile: null, model: null, models: [], automatic: true } : { models: [profile.effective_model], model: null, automatic: false })} /></td>
                     <td><select value={profile.provider_profile || ""} onChange={(event) => updateProfile(index, { provider_profile: event.target.value || null })}><option value="">{t.routingInheritRoot}</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id}</option>)}</select></td>
-                    <td><input value={profile.model || ""} placeholder={profile.recommended_model || t.routingProviderDefault} onChange={(event) => updateProfile(index, { model: event.target.value.trim() ? event.target.value : null })} /></td>
+                    <td><ModelPoolInput messages={t} models={profile.models.length ? profile.models : profile.model ? [profile.model] : []}
+                      onChange={models => updateProfile(index, { models, model: null })} />
+                      <label>{t.routingSelection}<select value={profile.model_selection} onChange={event => updateProfile(index, { model_selection: event.target.value === "random" ? "random" : "round_robin" })}>
+                        <option value="round_robin">{t.routingRoundRobin}</option><option value="random">{t.routingRandom}</option>
+                      </select></label><Text fontSize="xs">{t.routingPoolHint}</Text></td>
                     <td><input type="number" min={4000} max={1000000} value={profile.context_window} onChange={(event) => updateProfile(index, { context_window: Number(event.target.value) })} /></td>
                     <td><Text fontSize="xs" color="var(--text-dim)">{profile.effective_provider} · {profile.effective_model}</Text></td>
                   </tr>)}

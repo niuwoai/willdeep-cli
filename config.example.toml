@@ -291,6 +291,11 @@ max_consecutive_failures = 3
 context_window = 49152
 
 [subagents.generalist]
+# 可选有序多模型，全部使用本职责同一个 provider_profile。
+# 非空列表优先于旧 model；空列表沿用旧 model 或原有默认解析。
+# models = ["model-a", "model-b", "private/model-c"]
+# model_selection = "round_robin" # 或 "random"；每个新任务只选一次
+# 游标按职责隔离，仅在进程内保存；新 Harness / 重启后从首项开始。
 # 兜底通用工种。旧名 `[subagents.deep]`（以及 `[subagents.reader]`）仍然能被
 # 运行时和设置面板读到，但新写的 config 请用正名。它不带「最贵的模型」这层
 # 含义——那层含义在 worker_tier=expert，准入也跟着档位走。

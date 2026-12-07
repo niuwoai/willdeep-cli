@@ -6,13 +6,14 @@ const page = readFileSync(new URL('../../crates/willdeep-cli/assets/willdeep-con
 const body = page.match(/<body>([\s\S]*?)<script>/)[1];
 const { window } = new JSDOM('<!doctype html><body>' + body + '</body>', { runScripts: 'outside-only' });
 const { document } = window;
+window.TextEncoder = TextEncoder;
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const startup = script.lastIndexOf("\nif (typeof document !== 'undefined' && document.readyState");
 if (startup < 0) throw new Error('Config page startup boundary not found');
-window.eval(script.slice(0, startup) + '\nwindow.__wd = { parseInput, commitValue, renderControl, applyPreset, currentDefaultProvider, renderLibraries, setRuleEnabled, edits, S, Lib, renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, modelProviderSection };');
+window.eval(script.slice(0, startup) + '\nwindow.__wd = { parseInput, commitValue, renderControl, applyPreset, currentDefaultProvider, renderLibraries, setRuleEnabled, edits, S, Lib, renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, onKeydown, modelProviderSection };');
 
 const { parseInput, commitValue, renderControl, applyPreset, currentDefaultProvider, renderLibraries, setRuleEnabled, edits, S, Lib,
-  renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, modelProviderSection } = window.__wd;
+  renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, onKeydown, modelProviderSection } = window.__wd;
 
 let failed = 0;
 let checked = 0;
@@ -120,7 +121,7 @@ window.willdeep = {
     return new Promise(resolve => requests.push({ args, resolve }));
   },
 };
-for (const [name, listener] of [['input', onInput], ['change', onChange], ['click', onClick]]) {
+for (const [name, listener] of [['input', onInput], ['change', onChange], ['click', onClick], ['keydown', onKeydown]]) {
   document.addEventListener(name, listener);
 }
 const stringField = (key, value = null) => ({ key, type: 'string', value, hasValue: value !== null });
@@ -132,8 +133,8 @@ const sections = [
   section('providers.some-im', 'providers', [stringField('api_base', 'https://one.example/v1'),
     stringField('model', 'private-default'), stringField('vision_model', 'private-vision')]),
   section('providers.other', 'providers', [stringField('api_base', 'https://two.example/v1'), stringField('model', 'other-model')]),
-  section('subagents.tester', 'subagents', [stringField('provider_profile', 'some-im'), stringField('model', 'private-tester')]),
-  section('subagents.reviewer', 'subagents', [stringField('provider_profile'), stringField('model')]),
+  section('worker_tiers.standard', 'worker_tiers', [stringField('provider_profile', 'some-im'), stringField('model', 'private-tester')]),
+  section('worker_tiers.expert', 'worker_tiers', [stringField('provider_profile'), stringField('model')]),
   section('worker_tiers.advanced', 'worker_tiers', [stringField('provider_profile'), stringField('model')]),
   section('agent', 'agent', [stringField('compressor_profile', 'other'), stringField('compressor_model')]),
   section('local_model', 'local_model', [stringField('summary_model', 'local-summary')]),
@@ -158,15 +159,15 @@ function editField(name, key, value) {
   afterRowChange(name, key);
 }
 check('models load automatically and share provider requests', requests.length === 2);
-check('tester shows a model select while loading', !!modelRow('subagents.tester').querySelector('select'));
-check('tester loading state is visible', modelRow('subagents.tester').textContent.includes('正在加载'));
+check('tester shows a model select while loading', !!modelRow('worker_tiers.standard').querySelector('select'));
+check('tester loading state is visible', modelRow('worker_tiers.standard').textContent.includes('正在加载'));
 requests.find(request => request.args.section === 'providers.some-im').resolve({ ok: true, models: ['listed', 'vision-listed'] });
 requests.find(request => request.args.section === 'providers.other').resolve({ ok: true, models: ['other-model'] });
 await settle();
-check('tester uses its explicitly selected provider', options('subagents.tester').includes('listed'));
-check('unlisted saved model remains selected', modelRow('subagents.tester').querySelector('select').value === 'private-tester');
+check('tester uses its explicitly selected provider', options('worker_tiers.standard').includes('listed'));
+check('unlisted saved model remains selected', modelRow('worker_tiers.standard').querySelector('select').value === 'private-tester');
 check('worker tier without a profile uses the default provider', options('worker_tiers.advanced').includes('listed'));
-check('subagent without a profile uses the default provider', options('subagents.reviewer').includes('listed'));
+check('subagent without a profile uses the default provider', options('worker_tiers.expert').includes('listed'));
 check('compressor uses its own profile', options('agent', 'compressor_model').includes('other-model') &&
   !options('agent', 'compressor_model').includes('listed'));
 check('vision model uses the containing provider', options('providers.some-im', 'vision_model').includes('vision-listed'));
@@ -174,12 +175,12 @@ check('default model refreshes with provider candidates', options('', 'default_m
 check('local summary keeps its own address and input', !!modelRow('local_model', 'summary_model').querySelector('input'));
 check('loading and displaying candidates do not create edits', buildEdits().length === 0);
 check('empty model remains empty rather than selecting a candidate', modelRow('worker_tiers.advanced').querySelector('select').value === '');
-change('subagents.tester', 'model', 'listed');
-change('subagents.tester', 'provider_profile', 'other');
-check('switching the provider changes candidates', options('subagents.tester').includes('other-model') &&
-  !options('subagents.tester').includes('vision-listed'));
-check('switching provider preserves a dirty model', modelRow('subagents.tester').querySelector('select').value === 'listed' &&
-  edits.get('subagents.tester\u0000model').value === 'listed');
+change('worker_tiers.standard', 'model', 'listed');
+change('worker_tiers.standard', 'provider_profile', 'other');
+check('switching the provider changes candidates', options('worker_tiers.standard').includes('other-model') &&
+  !options('worker_tiers.standard').includes('vision-listed'));
+check('switching provider preserves a dirty model', modelRow('worker_tiers.standard').querySelector('select').value === 'listed' &&
+  edits.get('worker_tiers.standard\u0000model').value === 'listed');
 change('', 'default_provider', 'other');
 check('default provider changes inherited worker candidates', options('worker_tiers.advanced').includes('other-model') &&
   !options('worker_tiers.advanced').includes('listed'));
@@ -191,9 +192,9 @@ change('agent', 'compressor_profile', 'some-im');
 check('compressor profile change refreshes its model candidates', options('agent', 'compressor_model').includes('listed'));
 change('agent', 'compressor_profile', '');
 check('clearing compressor profile uses the default provider', options('agent', 'compressor_model').includes('other-model'));
-change('subagents.tester', 'model', '');
-check('clearing a saved model keeps the original unset semantics', edits.get('subagents.tester\u0000model').op === 'unset');
-check('a cleared model is still blank after rerender', modelRow('subagents.tester').querySelector('select').value === '');
+change('worker_tiers.standard', 'model', '');
+check('clearing a saved model keeps the original unset semantics', edits.get('worker_tiers.standard\u0000model').op === 'unset');
+check('a cleared model is still blank after rerender', modelRow('worker_tiers.standard').querySelector('select').value === '');
 
 // 端点变更使旧请求失效；新回包先完成时，旧回包不能覆盖缓存及依赖行。
 const oldLoad = loadModels('providers.other');
@@ -206,20 +207,20 @@ await settle();
 stale.resolve({ ok: true, models: ['stale-model'] });
 await oldLoad;
 check('stale responses cannot replace the current provider cache', S.models.get('providers.other').models.join() === 'fresh-model');
-check('stale responses cannot replace dependent candidates', options('subagents.tester').includes('fresh-model') &&
-  !options('subagents.tester').includes('stale-model'));
+check('stale responses cannot replace dependent candidates', options('worker_tiers.standard').includes('fresh-model') &&
+  !options('worker_tiers.standard').includes('stale-model'));
 
 const switchedLoad = loadModels('providers.other');
-change('subagents.tester', 'provider_profile', 'some-im');
+change('worker_tiers.standard', 'provider_profile', 'some-im');
 requests.at(-1).resolve({ ok: true, models: ['late-other-model'] });
 await switchedLoad;
-check('a response for the previous provider cannot change the current list', options('subagents.tester').includes('listed') &&
-  !options('subagents.tester').includes('late-other-model'));
-change('subagents.tester', 'provider_profile', 'other');
+check('a response for the previous provider cannot change the current list', options('worker_tiers.standard').includes('listed') &&
+  !options('worker_tiers.standard').includes('late-other-model'));
+change('worker_tiers.standard', 'provider_profile', 'other');
 
 // 手输每次 input 都记编辑，异步列表刷新不会丢失尚未失焦的自定义模型和光标。
-modelRow('subagents.tester').querySelector('[data-act="toggle-model-input"]').click();
-let manual = modelRow('subagents.tester').querySelector('[data-model-manual]');
+modelRow('worker_tiers.standard').querySelector('[data-act="toggle-model-input"]').click();
+let manual = modelRow('worker_tiers.standard').querySelector('[data-model-manual]');
 manual.focus();
 manual.value = 'hidden-virtual-model';
 manual.setSelectionRange(6, 6);
@@ -227,27 +228,27 @@ manual.dispatchEvent(new window.Event('input', { bubbles: true }));
 const failingLoad = loadModels('providers.other');
 requests.at(-1).resolve({ ok: false, message: 'upstream unavailable' });
 await failingLoad;
-manual = modelRow('subagents.tester').querySelector('[data-model-manual]');
+manual = modelRow('worker_tiers.standard').querySelector('[data-model-manual]');
 check('failed lookup keeps an active custom-model edit', manual.value === 'hidden-virtual-model' &&
-  edits.get('subagents.tester\u0000model').value === 'hidden-virtual-model');
+  edits.get('worker_tiers.standard\u0000model').value === 'hidden-virtual-model');
 check('async refresh preserves manual focus and cursor', document.activeElement === manual && manual.selectionStart === 6);
-check('lookup failure is explicit', modelRow('subagents.tester').textContent.includes('upstream unavailable'));
-modelRow('subagents.tester').querySelector('[data-act="toggle-model-input"]').click();
-check('custom model remains selectable after returning to the list', modelRow('subagents.tester').querySelector('select').value === 'hidden-virtual-model');
+check('lookup failure is explicit', modelRow('worker_tiers.standard').textContent.includes('upstream unavailable'));
+modelRow('worker_tiers.standard').querySelector('[data-act="toggle-model-input"]').click();
+check('custom model remains selectable after returning to the list', modelRow('worker_tiers.standard').querySelector('select').value === 'hidden-virtual-model');
 const emptyLoad = loadModels('providers.other');
 requests.at(-1).resolve({ ok: true, models: [] });
 await emptyLoad;
-check('an empty response is explicit and has a manual fallback', modelRow('subagents.tester').textContent.includes('接口未返回可用模型') &&
-  !modelRow('subagents.tester').querySelector('[data-act="toggle-model-input"]').disabled);
+check('an empty response is explicit and has a manual fallback', modelRow('worker_tiers.standard').textContent.includes('接口未返回可用模型') &&
+  !modelRow('worker_tiers.standard').querySelector('[data-act="toggle-model-input"]').disabled);
 S.removed.add('providers.other');
 afterRowChange('', 'default_provider');
-check('removed providers do not leave cached candidates on dependents', !options('subagents.tester').includes('fresh-model') &&
-  modelRow('subagents.tester').textContent.includes('提供商不存在'));
+check('removed providers do not leave cached candidates on dependents', !options('worker_tiers.standard').includes('fresh-model') &&
+  modelRow('worker_tiers.standard').textContent.includes('提供商不存在'));
 S.removed.clear();
-const tester = sections.find(sec => sec.name === 'subagents.tester');
+const tester = sections.find(sec => sec.name === 'worker_tiers.standard');
 tester.editable = false;
 renderAll();
-check('read-only model controls and actions stay disabled', Array.from(modelRow('subagents.tester').querySelectorAll('select, button')).every(control => control.disabled));
+check('read-only model controls and actions stay disabled', Array.from(modelRow('worker_tiers.standard').querySelectorAll('select, button')).every(control => control.disabled));
 check('unknown model names outside supported settings remain ordinary fields', modelProviderSection({ groupID: 'other' }, stringField('model')) === null);
 
 const nav = document.getElementById('toc');
@@ -306,6 +307,51 @@ change(baseSection, 'provider', 'anthropic');
 check('native Anthropic roots do not get an OpenAI-compatible hint', !!baseHint() && baseHint().hidden);
 change(baseSection, 'provider', 'openai-compatible');
 check('switching back to OpenAI-compatible restores the suggestion', !!baseHint() && !baseHint().hidden);
+
+S.snapshot = { sections, collections: [{ id: 'providers' }, { id: 'subagents' }], unknownKeys: [] };
+// The subagent model field migrates the legacy value into an ordered pool.
+const poolSection = section('subagents.generalist', 'subagents', [stringField('provider_profile', 'some-im'),
+  stringField('model', 'private-legacy'), { key: 'models', type: 'stringArray', hasValue: false, value: [] },
+  { key: 'model_selection', type: 'enum', hasValue: false, value: 'round_robin', options: ['round_robin', 'random'] }]);
+sections.push(poolSection);
+edits.clear();
+S.models.set('providers.some-im', { models: ['listed', 'another'], protocols: {}, loading: false });
+renderAll();
+const poolRow = () => modelRow('subagents.generalist', 'models');
+const poolEdit = () => edits.get('subagents.generalist\u0000models');
+check('legacy model is visible as a removable tag', poolRow().querySelector('[data-act="remove-model"]').textContent.includes('private-legacy'));
+check('legacy scalar control is hidden', modelRow('subagents.generalist') === null);
+const choice = value => Array.from(poolRow().querySelectorAll('[data-model-choice]')).find(el => el.value === value);
+choice('listed').checked = true;
+choice('listed').dispatchEvent(new window.Event('change', { bubbles: true }));
+check('checking appends after the legacy model', poolEdit().value.join() === 'private-legacy,listed');
+check('editing a list removes the obsolete scalar value', edits.get('subagents.generalist\u0000model').op === 'unset');
+let poolInput = poolRow().querySelector('[data-model-add]');
+poolInput.value = ' custom/private ';
+poolInput.focus();
+poolInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+check('Enter adds a trimmed custom model', poolEdit().value.join() === 'private-legacy,listed,custom/private');
+poolRow().querySelector('[data-model-add]').value = 'listed';
+poolRow().querySelector('[data-act="add-model"]').click();
+check('adding a duplicate leaves its original position', poolEdit().value.join() === 'private-legacy,listed,custom/private');
+const customTag = Array.from(poolRow().querySelectorAll('[data-act="remove-model"]')).find(el => el.dataset.value === 'custom/private');
+customTag.click();
+check('removing one tag preserves other selections and order', poolEdit().value.join() === 'private-legacy,listed');
+poolRow().querySelector('details').open = true;
+poolInput = poolRow().querySelector('[data-model-add]');
+poolInput.value = 'pending-private'; poolInput.focus();
+afterRowChange('subagents.generalist', 'provider_profile');
+check('rerenders preserve pending manual input and focus', poolRow().querySelector('[data-model-add]').value === 'pending-private' && document.activeElement.hasAttribute('data-model-add'));
+check('rerenders preserve the open model checklist', poolRow().querySelector('details').open);
+poolRow().querySelector('[data-act="revert"]').click();
+check('reverting the pool restores the old scalar too', !poolEdit() && !edits.has('subagents.generalist\u0000model') && poolRow().textContent.includes('private-legacy'));
+poolRow().querySelector('[data-act="remove-model"]').click();
+check('clearing the final tag cannot resurrect the old scalar', !poolRow().querySelector('[data-act="remove-model"]') && edits.get('subagents.generalist\u0000model').op === 'unset');
+check('clearing only the legacy scalar still marks the pool dirty and offers undo', poolRow().classList.contains('dirty') && !!poolRow().querySelector('[data-act="revert"]'));
+change('subagents.generalist', 'model_selection', 'random');
+check('selection mode is saved independently', edits.get('subagents.generalist\u0000model_selection').value === 'random');
+poolSection.editable = false; renderAll();
+check('read-only pools disable tags, checkboxes and manual input', Array.from(poolRow().querySelectorAll('input, button')).every(el => el.disabled));
 
 if (failed) {
   console.error(failed + ' page check(s) failed');

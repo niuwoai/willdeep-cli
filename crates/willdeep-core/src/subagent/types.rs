@@ -149,6 +149,33 @@ impl SubagentWriteScope {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSelection {
+    #[default]
+    RoundRobin,
+    Random,
+}
+
+/// Model IDs are opaque: unlisted/private models remain valid, but malformed or
+/// duplicate entries must never bias selection or reach a provider request.
+pub fn validate_models(models: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for model in models {
+        if model.is_empty()
+            || model.trim() != model
+            || model.len() > 256
+            || model.chars().any(char::is_control)
+        {
+            return Err("models must contain 1 to 256 bytes without control characters or surrounding whitespace".into());
+        }
+        if !seen.insert(model) {
+            return Err("models must not contain duplicates".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SubagentProfile {
     /// Immutable specialist definition used by this execution instance.
@@ -158,6 +185,8 @@ pub struct SubagentProfile {
     pub id: String,
     pub purpose: String,
     pub model: Option<String>,
+    pub models: Vec<String>,
+    pub model_selection: ModelSelection,
     pub provider: Arc<dyn Provider>,
     pub tool_names: Vec<String>,
     pub capability_prompt: String,

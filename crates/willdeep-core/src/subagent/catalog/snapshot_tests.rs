@@ -5,6 +5,8 @@ use crate::provider::{ProviderError, ProviderIdentity};
 use crate::types::{Completion, Message, ToolDefinition};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "model_selection_tests.rs"]
+mod model_selection_tests;
 #[path = "workflow_snapshot_tests.rs"]
 mod workflow_tests;
 

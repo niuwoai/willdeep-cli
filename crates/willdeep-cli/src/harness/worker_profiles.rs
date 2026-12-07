@@ -137,16 +137,21 @@ pub(super) fn configure_worker_profiles(
         // 段落按正名找，找不到再认改名前的旧名（`[subagents.deep]` →
         // generalist、`[subagents.judge]` → reviewer），与设置面板同一个解析。
         if let Some(settings) = crate::config::subagent_settings(file, &subagent.id) {
+            subagent.models = settings.models.clone();
+            subagent.model_selection = settings.model_selection;
+            // A pool uses the same connection as the single-model override. The
+            // actual entry is chosen only when a new dispatch is accepted.
+            let model = settings.models.first().or(settings.model.as_ref());
             if let Some(provider_name) = settings.provider_profile.as_deref() {
                 let mut configured = provider_config_from_profile(file, provider_name)?;
                 configured.policy_context = parent.policy_context.clone();
-                if let Some(model) = &settings.model {
+                if let Some(model) = model {
                     configured.model = model.clone();
                 }
                 subagent.model = Some(configured.model.clone());
                 subagent.provider = build_provider(configured)
                     .with_context(|| format!("initialize subagent profile {}", subagent.id))?;
-            } else if let Some(model) = &settings.model {
+            } else if let Some(model) = model {
                 subagent.model = Some(model.clone());
                 follow_main
                     .with_model(model)
@@ -247,6 +252,26 @@ model = "glm-5"
         let profiles = configure_worker_profiles(&file, &parent, &main_model.follower(), kind)
             .expect("configure worker profiles");
         (profiles, main_model)
+    }
+
+    #[test]
+    fn pools_take_priority_over_legacy_models_and_empty_lists_fall_back() {
+        let source = format!(
+            "{SOMEIM_CONFIG}\n[subagents.reader]\nmodel='stale'\nmodels=['first','private-second']\nmodel_selection='random'\n[subagents.tester]\nmodels=[]\nmodel='legacy'\n"
+        );
+        let (profiles, main) = build(&source, ProviderKind::SomeIm, "parent");
+        assert_eq!(effective(&profiles, "generalist"), "first");
+        let role = profiles.iter().find(|p| p.id == "generalist").unwrap();
+        assert_eq!(role.models, ["first", "private-second"]);
+        assert_eq!(
+            role.model_selection,
+            willdeep_core::subagent::ModelSelection::Random
+        );
+        assert_eq!(effective(&profiles, "tester"), "legacy");
+        assert_eq!(
+            provider_model(main.follower().as_ref()).as_deref(),
+            Some("parent")
+        );
     }
 
     #[test]

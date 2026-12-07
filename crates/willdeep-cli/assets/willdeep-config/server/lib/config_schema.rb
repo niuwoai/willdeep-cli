@@ -214,7 +214,13 @@ module ConfigSchema
       suggestions: %w[generalist implementer tester reviewer ops_runner],
       fields: [
         { key: "provider_profile", label: "提供商", type: "string", default: nil, ref: "providers" },
-        { key: "model", label: "模型", type: "string", default: nil },
+        { key: "model", label: "旧版单模型", type: "string", default: nil },
+        { key: "models", label: "模型", type: "stringArray", default: [], format: "model_list",
+          description: "按添加顺序选择，同一角色共用一个提供商；留空沿用默认模型" },
+        { key: "model_selection", label: "选用模式", type: "enum", default: "round_robin",
+          options: %w[round_robin random],
+          optionLabels: { "round_robin" => "按顺序轮换", "random" => "每个新任务随机选择" },
+          description: "每个新任务只选择一次，执行和恢复期间保持不变" },
         { key: "max_turns", label: "最大回合数", type: "int", default: nil, min: 1, max: 1000,
           description: "1 到 1000；不写时用这个职责的内置默认" },
         { key: "context_window", label: "上下文窗口", type: "int", default: nil, min: 4000, max: 1_048_576,
@@ -453,8 +459,12 @@ module ConfigSchema
         (field[:options] || []).include?(value) ? [] : ["取值必须是 #{field[:options].inspect} 之一"]
       when "stringArray"
         return ["期望字符串数组，得到 #{value.class}"] unless value.is_a?(Array)
-        bad = value.find { |v| !v.is_a?(String) }
-        bad ? ["数组元素必须是字符串，得到 #{bad.class}"] : []
+        return ["数组元素必须是字符串"] unless value.all? { |v| v.is_a?(String) }
+        if field[:format] == "model_list"
+          return ["模型名须为 1 到 256 字节，不含控制字符或首尾空白"] if value.any? { |v| v.empty? || v.match?(/\A[[:space:]]|[[:space:]]\z/) || v.bytesize > 256 || v.match?(/[[:cntrl:]]/) }
+          return ["模型列表不能重复"] unless value.uniq.length == value.length
+        end
+        []
       else
         []
       end

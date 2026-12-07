@@ -48,8 +48,8 @@ pub use profiles::{
     WORKER_WINDOW_WIDE, builtin_profiles, hosted_worker_model,
 };
 pub use types::{
-    PUBLIC_SUBAGENT_IDS, SubagentProfile, SubagentShell, SubagentWriteScope, TaskPacket,
-    TaskVerifier, public_profile_id, public_trade_contract,
+    ModelSelection, PUBLIC_SUBAGENT_IDS, SubagentProfile, SubagentShell, SubagentWriteScope,
+    TaskPacket, TaskVerifier, public_profile_id, public_trade_contract, validate_models,
 };
 
 pub use types::{SpawnAgentArgs, WorkflowDispatchIdentity, WorkflowExecutionLimits};
