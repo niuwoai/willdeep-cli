@@ -108,7 +108,12 @@ pub(crate) struct Reporter {
 
 impl Reporter {
     pub(crate) fn from_env() -> Self {
-        let Some(path) = std::env::var_os("QTERM_AGENT_CONTEXT") else {
+        // MuseTerm renamed this variable; older releases still export the QTERM
+        // spelling for the same protocol, so both open the same bridge.
+        let Some(path) = ["MUSETERM_AGENT_CONTEXT", "QTERM_AGENT_CONTEXT"]
+            .iter()
+            .find_map(std::env::var_os)
+        else {
             return Self::default();
         };
         let Ok(endpoint) = transport::Endpoint::open(std::path::Path::new(&path)) else {
@@ -121,7 +126,7 @@ impl Reporter {
         let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
         let worker = shared.clone();
         let Ok(handle) = std::thread::Builder::new()
-            .name("qterm-status".into())
+            .name("museterm-status".into())
             .spawn(move || run_worker(endpoint, worker))
         else {
             return Self::default();
@@ -343,6 +348,11 @@ fn run_worker(mut endpoint: transport::Endpoint, shared: Arc<(Mutex<Shared>, Con
     let mut sent = None;
     let mut next = Instant::now();
     let mut disconnected = false;
+    // Status reporting is an optional convenience. A host that never answered
+    // (stale `MUSETERM_AGENT_CONTEXT` inherited by a nested shell, a terminal that
+    // does not speak this bridge) stays silent; only losing an established link
+    // is worth a one-line notice.
+    let mut ever_connected = false;
     loop {
         let mut slot = shared
             .0
@@ -396,10 +406,11 @@ fn run_worker(mut endpoint: transport::Endpoint, shared: Arc<(Mutex<Shared>, Con
             Ok(()) => {
                 sent = Some(revision);
                 next = Instant::now() + HEARTBEAT;
+                ever_connected = true;
                 disconnected = false;
             }
             Err(_) => {
-                if !disconnected {
+                if ever_connected && !disconnected {
                     shared
                         .0
                         .lock()

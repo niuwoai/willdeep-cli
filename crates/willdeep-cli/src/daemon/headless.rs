@@ -37,7 +37,7 @@ pub(crate) async fn execute_headless_turn(
     request: HeadlessRuntimeRequest,
     on_event: impl FnMut(serde_json::Value),
 ) -> Result<Result<HeadlessRuntimeOutcome, HeadlessRuntimeStatus>> {
-    let reporter = crate::qterm::Reporter::from_env();
+    let reporter = crate::museterm::Reporter::from_env();
     let session = request.session_id;
     reporter.update(
         session,
@@ -58,7 +58,7 @@ async fn execute_reported_turn(
     home: &Path,
     request: HeadlessRuntimeRequest,
     mut on_event: impl FnMut(serde_json::Value),
-    reporter: &crate::qterm::Reporter,
+    reporter: &crate::museterm::Reporter,
 ) -> Result<Result<HeadlessRuntimeOutcome, HeadlessRuntimeStatus>> {
     let mut cursor = runtime_event_head(home).await?;
     ensure_runtime_session(
@@ -225,7 +225,7 @@ async fn execute_reported_turn(
 }
 
 async fn report_headless_status(
-    reporter: &crate::qterm::Reporter,
+    reporter: &crate::museterm::Reporter,
     client: &willdeep_runtime_client::RuntimeClient,
     turn: &willdeep_runtime_protocol::RuntimeTurn,
 ) {

@@ -50,6 +50,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/plan",
             "/tools",
             "/thinking [show|hide]",
+            "/effort",
             "/reasoning [show|<等级>|set <等级>|default|auto|reset]",
             "/compress",
             "/model [模型名]",
@@ -90,6 +91,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/plan",
             "/tools",
             "/thinking [show|hide]",
+            "/effort",
             "/reasoning [show|<level>|set <level>|default|auto|reset]",
             "/compress",
             "/model [model]",
@@ -130,6 +132,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/plan",
             "/tools",
             "/thinking [show|hide]",
+            "/effort",
             "/reasoning [show|<レベル>|set <レベル>|default|auto|reset]",
             "/compress",
             "/model [モデル名]",
@@ -305,11 +308,19 @@ pub(super) fn command_candidates(language: Language) -> Vec<(&'static str, &'sta
             ),
         ),
         (
+            "/effort",
+            language.text(
+                "打开分档选择器：轨道标出当前档位，左右键调整，Enter 应用",
+                "Open the level picker: a track marks the current level; arrows adjust, Enter applies",
+                "レベル選択画面。トラックが現在の段階を示し、左右キーで調整、Enter で適用",
+            ),
+        ),
+        (
             "/reasoning",
             language.text(
-                "查看或切换等级；set 可选择与子命令同名的等级；default 恢复默认",
-                "Show or change the level; set selects command-named levels; default resets it",
-                "レベルを表示・切替。コマンドと同名のレベルは set、既定に戻すには default",
+                "打开分档选择器（也可用 /effort）；show 查看，set 选同名等级，default 恢复默认",
+                "Open the level picker (alias /effort); show reads it, set picks command-named levels, default resets",
+                "レベル選択画面（別名 /effort）。show で表示、set で同名レベル、default で既定に戻す",
             ),
         ),
         (

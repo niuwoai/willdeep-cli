@@ -23,6 +23,7 @@ pub(super) enum DismissibleOverlay {
     AgentDetail,
     RoutingSettings,
     ModelPicker,
+    ReasoningPicker,
     WorkspacePicker,
     GroupPicker,
     SessionPicker,
@@ -150,6 +151,10 @@ impl App {
                 DismissibleOverlay::ModelPicker,
                 self.model_picker_rect,
             )),
+            (self.reasoning_picker.is_some()).then_some(OverlayLayer::Dismissible(
+                DismissibleOverlay::ReasoningPicker,
+                self.reasoning_picker_rect,
+            )),
             (self.workspace_picker.is_some()).then_some(OverlayLayer::Dismissible(
                 DismissibleOverlay::WorkspacePicker,
                 self.workspace_picker_rect,
@@ -246,6 +251,7 @@ impl App {
                 }
             }
             DismissibleOverlay::ModelPicker => self.model_picker = None,
+            DismissibleOverlay::ReasoningPicker => self.reasoning_picker = None,
             DismissibleOverlay::WorkspacePicker => self.workspace_picker = None,
             DismissibleOverlay::GroupPicker => self.group_picker = None,
             DismissibleOverlay::SessionPicker => self.session_picker = None,

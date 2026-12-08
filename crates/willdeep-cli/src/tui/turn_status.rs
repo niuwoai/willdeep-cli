@@ -118,8 +118,80 @@ pub(super) fn format_working_summary(
     elapsed: Duration,
     idle: Duration,
 ) -> String {
-    let phase_separator = if activity_line.is_empty() { "" } else { " " };
-    let silence = if idle >= PROGRESS_STALE_AFTER {
+    match working_status_parts(language, activity_line, elapsed, idle) {
+        (None, rest) => format!("{}{rest}", progress_spinner(elapsed)),
+        (Some(activity), rest) => format!("{} {activity}{rest}", progress_spinner(elapsed)),
+    }
+}
+
+impl App {
+    /// The current phase when the turn is genuinely working; the footer animates
+    /// this span. Human gates and finished turns return `None`.
+    pub(super) fn working_activity(&self) -> Option<String> {
+        if !self.running || !self.animation_allowed() {
+            return None;
+        }
+        if self.human_turn_wait().is_some() {
+            return None;
+        }
+        if self.compression_in_progress() {
+            return Some(TurnPhase::Compressing.label(self.language));
+        }
+        if self.waiting_background {
+            let label = TurnPhase::Background.label(self.language);
+            return Some(match &self.worker_progress {
+                Some(progress) => format!("{label} · {progress}"),
+                None => label,
+            });
+        }
+        Some(self.turn_phase.label(self.language))
+    }
+
+    /// Only phases where the model or a tool is actually working animate. Waiting
+    /// for the user, background polling and a finished turn stay static, so motion
+    /// always means "still working" instead of starting a new request.
+    pub(super) fn animation_allowed(&self) -> bool {
+        self.running
+            && self.turn_started.is_some()
+            && matches!(
+                self.turn_phase,
+                TurnPhase::Preparing
+                    | TurnPhase::WaitingModel
+                    | TurnPhase::Reasoning
+                    | TurnPhase::ReceivingReply
+                    | TurnPhase::Tool(_)
+            )
+            && !self.waiting_background
+            && !self.compression_in_progress()
+            && self.approval.is_none()
+            && self.question.is_none()
+            && self.notice.is_none()
+    }
+
+    /// Start the in-process sweep on the first animated frame.
+    pub(super) fn request_animation_frame(&mut self) {
+        self.status_shimmer_epoch.get_or_insert_with(Instant::now);
+    }
+}
+
+fn working_status_parts(
+    language: Language,
+    activity_line: &str,
+    elapsed: Duration,
+    idle: Duration,
+) -> (Option<String>, String) {
+    let silence = format_idle_silence(language, idle);
+    let tail = format!(
+        "{silence} · {} {}",
+        language.text("已运行", "elapsed", "経過"),
+        format_elapsed_span(elapsed.as_secs_f32(), 1)
+    );
+    let activity = (!activity_line.is_empty()).then(|| activity_line.to_owned());
+    (activity, tail)
+}
+
+fn format_idle_silence(language: Language, idle: Duration) -> String {
+    if idle >= PROGRESS_STALE_AFTER {
         format!(
             " · {} {}",
             format_elapsed_span(idle.as_secs_f32(), 0),
@@ -136,13 +208,7 @@ pub(super) fn format_working_summary(
         )
     } else {
         String::new()
-    };
-    format!(
-        "{}{phase_separator}{activity_line}{silence} · {} {}",
-        progress_spinner(elapsed),
-        language.text("已运行", "elapsed", "経過"),
-        format_elapsed_span(elapsed.as_secs_f32(), 1),
-    )
+    }
 }
 
 impl App {
