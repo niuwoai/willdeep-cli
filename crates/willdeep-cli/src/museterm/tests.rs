@@ -10,7 +10,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("willdeep-qterm-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("willdeep-museterm-{}", Uuid::new_v4()));
         fs::create_dir_all(root.join("requests")).unwrap();
         fs::create_dir_all(root.join("responses")).unwrap();
         let context = root.join("context.json");
@@ -299,6 +299,27 @@ async fn frontend_shutdown_delivers_final_result_before_exited_and_keeps_result(
     server.join().unwrap();
 }
 
+#[tokio::test]
+async fn a_host_that_never_answered_never_raises_the_disconnect_notice() {
+    let fixture = Fixture::new();
+    let reporter = Reporter::start(transport::Endpoint::open(&fixture.context).unwrap());
+    // A stale context whose request directory is gone fails every send. This is
+    // the common "inherited env var, no bridge" case: stay silent.
+    fs::remove_dir_all(fixture.root.join("requests")).unwrap();
+    reporter.update(
+        Uuid::new_v4(),
+        Some("task".into()),
+        None,
+        RuntimeStatus::Working,
+        None,
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !reporter.take_error(),
+        "an unconnected host must degrade silently"
+    );
+}
+
 fn state(reporter: &Reporter) -> State {
     reporter
         .shared
@@ -548,7 +569,8 @@ fn final_result_is_not_lost_when_a_local_gate_closes_at_completion() {
 #[test]
 fn missing_endpoint_keeps_cli_behavior_optional() {
     assert!(
-        transport::Endpoint::open(std::path::Path::new("/nonexistent/qterm-context.json")).is_err()
+        transport::Endpoint::open(std::path::Path::new("/nonexistent/museterm-context.json"))
+            .is_err()
     );
     let reporter = Reporter::default();
     reporter.update(Uuid::new_v4(), None, None, RuntimeStatus::Working, None);

@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReasoningCommand {
+    Picker,
     Show,
     Default,
     Set(String),
@@ -10,13 +11,16 @@ pub(super) enum ReasoningCommand {
 
 pub(super) fn parse(prompt: &str) -> Option<ReasoningCommand> {
     let value = prompt.trim();
-    let arguments = value.strip_prefix("/reasoning")?;
+    let arguments = value
+        .strip_prefix("/reasoning")
+        .or_else(|| value.strip_prefix("/effort"))?;
     if !arguments.is_empty() && !arguments.starts_with(char::is_whitespace) {
         return None;
     }
     let mut words = arguments.split_whitespace();
     let Some(action) = words.next() else {
-        return Some(ReasoningCommand::Show);
+        // 裸命令直接打开分档选择器；文字摘要仍可用 `/reasoning show`。
+        return Some(ReasoningCommand::Picker);
     };
     if action.eq_ignore_ascii_case("set") {
         return Some(match (words.next(), words.next()) {
@@ -304,7 +308,12 @@ mod tests {
     #[test]
     fn explicit_set_supports_names_that_are_also_commands() {
         for (input, expected) in [
-            ("/reasoning", ReasoningCommand::Show),
+            ("/reasoning", ReasoningCommand::Picker),
+            (" /effort ", ReasoningCommand::Picker),
+            ("/effort show", ReasoningCommand::Show),
+            ("/effort high", ReasoningCommand::Set("high".into())),
+            ("/effort default", ReasoningCommand::Default),
+            ("/effort set high extra", ReasoningCommand::Usage),
             ("/reasoning show", ReasoningCommand::Show),
             ("/reasoning deep", ReasoningCommand::Set("deep".into())),
             ("/reasoning default", ReasoningCommand::Default),

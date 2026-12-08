@@ -86,6 +86,7 @@ mod prompt_selection;
 mod question_input;
 mod quiet_mode;
 mod reasoning_commands;
+mod reasoning_picker;
 mod redraw;
 mod reference_menu;
 mod rendering;
@@ -99,6 +100,7 @@ mod session_picker_ui;
 mod sidebar;
 mod splash;
 mod status_line;
+mod status_shimmer;
 mod terminal_input;
 mod tool_visuals;
 mod transcript_order;
@@ -341,7 +343,7 @@ struct App {
     archive_floor: usize,
     message_times: message_time::MessageTimes,
     running: bool,
-    qterm_gate_generation: u64,
+    museterm_gate_generation: u64,
     approval: Option<ApprovalRequest>,
     approval_selected: usize,
     /// Approvals that arrived while another one was on screen. Without this
@@ -471,6 +473,8 @@ struct App {
     runtime_submitted_task: Option<uuid::Uuid>,
     turn_started: Option<Instant>,
     last_progress_at: Option<Instant>,
+    /// 状态栏阶段文字扫光的进程起点；`None` 表示本进程还没画过动画帧。
+    status_shimmer_epoch: Option<Instant>,
     turn_phase: turn_status::TurnPhase,
     last_turn_outcome: Option<turn_status::TurnOutcome>,
     runtime_turn: bool,
@@ -504,8 +508,8 @@ struct App {
     /// A version mismatch is announced once in the transcript; the sidebar
     /// warning then stays up on its own.
     runtime_version_warned: bool,
-    /// QTerm 状态上报连不上时只往记录里写一次 System，别每秒占住 notice（#200/#206）。
-    qterm_link_warned: bool,
+    /// MuseTerm 状态上报连不上时只往记录里写一次 System，别每秒占住 notice（#200/#206）。
+    museterm_link_warned: bool,
     /// 通知渠道投递失败同样只提示一次，避免被当成「一进会话就报错」（#206）。
     notifier_delivery_warned: bool,
     /// Runtime 比客户端旧、本会话还没试过自动升级：事件循环据此发起一次。
@@ -635,6 +639,9 @@ struct App {
     model_picker: Option<ModelPickerState>,
     model_picker_rect: Rect,
     model_picker_hits: Vec<(Rect, usize)>,
+    /// `/reasoning` 或 `/effort` 打开的分档选择器。
+    reasoning_picker: Option<reasoning_picker::ReasoningPickerState>,
+    reasoning_picker_rect: Rect,
     model_provider_hits: Vec<(Rect, usize)>,
     model_provider_rect: Rect,
     model_list_rect: Rect,
@@ -1899,7 +1906,10 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             f.set_cursor_position((cursor_x, cursor_y));
         }
         let status = app.status_line();
-        f.render_widget(Paragraph::new(status), areas[4]);
+        f.render_widget(
+            Paragraph::new(status_shimmer::line(app, &status, Style::default())),
+            areas[4],
+        );
         areas
         };
         // 代码块徽标画在聊天区之上、弹层之下：只覆盖正文右上角的一小块。
@@ -1992,6 +2002,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         render_session_picker(f, app);
         render_rewind_picker(f, app);
         render_model_picker(f, app);
+        reasoning_picker::render(f, app);
         render_workspace_picker(f, app);
         render_group_picker(f, app);
         render_permission_picker(f, app);
