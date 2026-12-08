@@ -104,7 +104,10 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
             .find(|package| package["id"] == PLUGIN)
             .expect("discover bundled activity without a separate install");
         assert_eq!(package["enabled"], false);
-        assert_eq!(package["permissions"], json!(["runtime.activity.read"]));
+        assert_eq!(
+            package["permissions"],
+            json!(["runtime.activity.read", "runtime.activity.control"])
+        );
         assert_eq!(package["mcp_servers"], json!([]));
         assert_eq!(
             activity().send().await.unwrap().status(),
