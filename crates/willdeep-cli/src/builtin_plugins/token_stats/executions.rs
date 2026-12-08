@@ -98,6 +98,15 @@ impl ProfileBucket {
 }
 
 impl Executions {
+    /// The short, redacted task label retained for a delegated run.
+    pub(super) fn label_for(&self, agent: Uuid) -> Option<String> {
+        self.runs
+            .iter()
+            .find(|row| row.run.agent_id == agent)
+            .map(|row| row.run.label.clone())
+            .filter(|label| !label.is_empty())
+    }
+
     fn from_rows(mut runs: Vec<ExecutionRow>) -> Self {
         runs.sort_unstable_by_key(|row| (std::cmp::Reverse(row.run.finished_at_ms), row.run.id));
         let mut summary = ExecutionSummary::default();

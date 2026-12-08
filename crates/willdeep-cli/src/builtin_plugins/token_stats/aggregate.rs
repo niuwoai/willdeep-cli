@@ -17,6 +17,8 @@ pub(super) struct Report {
     // Retained for older installed versions of the plugin UI.
     agents: Vec<AgentGroup>,
     pub(super) executions: super::executions::Executions,
+    /// Main-session versus delegated usage, grouped by parent session.
+    pub(super) sessions: Vec<SessionUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) compressions: Option<super::compressions::Report>,
     models: Vec<Group>,
@@ -63,6 +65,58 @@ struct AgentGroup {
     model: Option<String>,
     provider: Option<String>,
     totals: Totals,
+}
+
+#[derive(Default, Serialize, Clone)]
+pub(super) struct SessionTokens {
+    input: Option<u128>,
+    output: Option<u128>,
+    total: Option<u128>,
+    calls: u64,
+}
+
+impl SessionTokens {
+    fn add(&mut self, record: &Row) {
+        add_known(&mut self.input, record.usage.input_tokens);
+        add_known(&mut self.output, record.usage.output_tokens);
+        add_known(&mut self.total, record.usage.total_tokens);
+        self.calls += 1;
+    }
+
+    fn known_total(&self) -> u128 {
+        self.total.unwrap_or_else(|| {
+            self.input
+                .unwrap_or(0)
+                .saturating_add(self.output.unwrap_or(0))
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct SessionUsage {
+    session: Uuid,
+    main: SessionTokens,
+    subagents: SessionTokens,
+    /// Delegated tokens per main-session token; `None` when either side is unknown.
+    ratio: Option<f64>,
+    agents: Vec<SessionAgent>,
+}
+
+#[derive(Serialize)]
+pub(super) struct SessionAgent {
+    agent: String,
+    model: Option<String>,
+    /// Short redacted task label joined from execution records, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    tokens: SessionTokens,
+}
+
+#[derive(Default)]
+struct SessionBucket {
+    main: SessionTokens,
+    subagents: SessionTokens,
+    agents: BTreeMap<String, (Option<String>, SessionTokens)>,
 }
 
 #[derive(Serialize)]
@@ -220,6 +274,7 @@ pub(super) struct ReportBuilder {
     period: Bucket,
     groups: BTreeMap<ModelKey, Bucket>,
     agents: BTreeMap<AgentKey, Bucket>,
+    sessions: BTreeMap<Uuid, SessionBucket>,
 }
 
 impl ReportBuilder {
@@ -235,6 +290,7 @@ impl ReportBuilder {
             period: Bucket::default(),
             groups: BTreeMap::new(),
             agents: BTreeMap::new(),
+            sessions: BTreeMap::new(),
         }
     }
 
@@ -267,6 +323,29 @@ impl ReportBuilder {
                 .entry(key)
                 .or_default()
                 .record(date, &record, true);
+        }
+        // Per-session main-versus-delegated totals answer "what did this chat
+        // cost in delegations"; only the agents view needs them.
+        if self.detail == Detail::Agents
+            && let Some(session) = record.session_id
+        {
+            let bucket = self.sessions.entry(session).or_default();
+            if worker {
+                bucket.subagents.add(&record);
+                let agent = record
+                    .agent_id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| "unknown".to_owned());
+                bucket
+                    .agents
+                    .entry(agent)
+                    .or_insert_with(|| (record.model.clone(), SessionTokens::default()))
+                    .1
+                    .add(&record);
+            } else {
+                bucket.main.add(&record);
+            }
         }
     }
 
@@ -301,6 +380,41 @@ impl ReportBuilder {
                 .collect(),
             Detail::Summary | Detail::Agents | Detail::Compressions => Vec::new(),
         };
+        let sessions = match self.detail {
+            Detail::Agents => self
+                .sessions
+                .into_iter()
+                .map(|(session, bucket)| {
+                    let main_total = bucket.main.known_total();
+                    let sub_total = bucket.subagents.known_total();
+                    // Without delegated calls there is no ratio to show; "—" says
+                    // "not applicable" while 0.0 would read as "measured zero".
+                    let ratio = (main_total > 0
+                        && bucket.main.total.is_some()
+                        && bucket.subagents.calls > 0)
+                        .then(|| sub_total as f64 / main_total as f64);
+                    let mut agents: Vec<_> = bucket
+                        .agents
+                        .into_iter()
+                        .map(|(agent, (model, tokens))| SessionAgent {
+                            agent,
+                            model,
+                            label: None,
+                            tokens,
+                        })
+                        .collect();
+                    agents.sort_by_key(|row| std::cmp::Reverse(row.tokens.known_total()));
+                    SessionUsage {
+                        session,
+                        main: bucket.main,
+                        subagents: bucket.subagents,
+                        ratio,
+                        agents,
+                    }
+                })
+                .collect(),
+            Detail::Summary | Detail::Day | Detail::Compressions => Vec::new(),
+        };
         Report {
             days: self
                 .days
@@ -314,10 +428,26 @@ impl ReportBuilder {
             totals: self.period.finish(),
             agents,
             executions: Default::default(),
+            sessions,
             compressions: None,
             models,
             skills,
             skipped_rows,
+        }
+    }
+}
+
+impl Report {
+    /// Join bounded task labels from execution records. Labels are optional: a
+    /// session may have ledger rows without a retained execution record.
+    pub(super) fn attach_labels(&mut self, executions: &super::executions::Executions) {
+        for session in &mut self.sessions {
+            for agent in &mut session.agents {
+                let Ok(id) = Uuid::parse_str(&agent.agent) else {
+                    continue;
+                };
+                agent.label = executions.label_for(id);
+            }
         }
     }
 }

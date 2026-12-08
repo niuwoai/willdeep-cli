@@ -465,7 +465,40 @@
     return section;
   }
 
-  const agents = (response) => [executionSection(response)];
+  const shortId = (value) => String(value || '').replace(/-/g, '').slice(0, 8) || t('dash');
+
+  // Main-session versus delegated spend. Each row is one parent session; the
+  // agent table beneath lists the delegated runs with their retained labels.
+  function sessionUsageSection(sessions) {
+    const section = region(t('sessionUsage'));
+    if (!sessions?.length) {
+      section.append(node('div', 'panel', notice(t('noSessions'))));
+      return section;
+    }
+    const shown = sessions.slice(0, 50);
+    const summaryRows = shown.map((row) => [shortId(row.session), amount(row.main.total),
+      amount(row.subagents.total), row.ratio == null ? t('dash') : `1 : ${row.ratio.toFixed(1)}`,
+      amount(row.agents.length)]);
+    const agentRows = [];
+    for (const session of shown) {
+      for (const agent of session.agents.slice(0, 20)) {
+        agentRows.push([shortId(session.session), agent.label || shortId(agent.agent),
+          agent.model || t('modelUnknown'), amount(agent.tokens.input), amount(agent.tokens.output),
+          amount(agent.tokens.total)]);
+      }
+    }
+    section.append(notice(t('sessionUsageHelp')));
+    section.append(node('div', 'panel', table(t('sessionUsage'), ['sessionId', 'mainTokens',
+      'subagentTokens', 'subagentRatio', 'agentCount'], summaryRows)));
+    if (agentRows.length) {
+      section.append(node('div', 'panel', table(t('sessionAgents'), ['sessionId', 'agentTask',
+        'model', 'input', 'output', 'tokens'], agentRows)));
+    }
+    if (sessions.length > shown.length) section.append(notice(t('sessionUsageTruncated', { count: num(sessions.length - shown.length) })));
+    return section;
+  }
+
+  const agents = (response) => [sessionUsageSection(response.sessions), executionSection(response)];
 
   const compressionLocation = (row) => t(row.subagent ? 'compSubagent' : 'compMain');
   const compressionOutcome = (outcome) => t({ ok: 'compOk', error: 'compError', cancelled: 'compCancelled' }[outcome] || 'dash');
