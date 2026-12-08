@@ -328,10 +328,14 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
             .json()
             .await
             .unwrap();
+        // The page lists every registered Workspace: a scope naming another
+        // directory does not narrow the pending list anymore.
+        assert_eq!(other_scope["attention"]["total"], json!(1));
         assert_eq!(
-            other_scope,
-            json!({"attention":{"total":0,"items":[]},"session":null})
+            other_scope["attention"]["items"][0]["project"],
+            json!("workspace")
         );
+        assert_eq!(other_scope["session"], Value::Null);
         toggle(false)
             .send()
             .await
