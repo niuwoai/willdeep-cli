@@ -220,7 +220,10 @@ it("reports a gate that disappeared and requires the control permission", async 
   expect(fetch.mock.calls.some(([url]) => String(url).includes("/approvals/"))).toBe(false);
   cleanup();
 
-  const readOnly = vi.fn(async (_url: string) => freshAttention());
+  const readOnly = vi.fn(async (url: string) => {
+    void url;
+    return freshAttention();
+  });
   vi.stubGlobal("fetch", readOnly);
   const guarded = render(page({ plugin: { ...plugin, permissions: ["runtime.activity.read"] } }));
   const guardedFrame = guarded.container.querySelector("iframe")!.contentWindow!;
