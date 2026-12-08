@@ -647,6 +647,13 @@ pub(super) async fn event_loop(
     }
     let mut terminal_input = terminal_input::TerminalInput::default();
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
+    // Status sweep refresh only; deliberately separate from `refresh`, whose tick
+    // performs Runtime snapshots, disk writes and notification work.
+    let mut animation = tokio::time::interval(status_shimmer::FRAME_PERIOD);
+    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Set by the animation branch; the next pass redraws the footer and nothing
+    // else, so 100ms frames never repeat disk writes or Runtime snapshots.
+    let mut animation_frame = false;
     let mut interrupt_esc_deadline: Option<Instant> = None;
     // 滚轮合并时被打断出来的非滚轮事件。下一圈先消化完，再画帧。
     let mut deferred_events: VecDeque<Event> = VecDeque::new();
@@ -669,27 +676,34 @@ pub(super) async fn event_loop(
     let mut presence = crate::daemon::tui_presence::TuiPresence::acquire(&runtime.home, session.id)
         .inspect_err(|error| eprintln!("TUI presence record unavailable: {error:#}"))
         .ok();
-    let mut qterm = crate::qterm::ViewState::from_env();
+    let mut museterm = crate::museterm::ViewState::from_env();
     loop {
-        qterm.observe(
+        if std::mem::take(&mut animation_frame) {
+            if app.animation_allowed() {
+                app.request_animation_frame();
+                terminal_input.redraw(term, &mut app, &runtime.skills, session)?;
+            }
+            continue;
+        }
+        museterm.observe(
             session.id,
             session.title.as_str(),
-            crate::qterm::ObserveInputs {
+            crate::museterm::ObserveInputs {
                 running: app.running,
                 runtime_turn: app.runtime_turn,
                 approval: app.approval.is_some(),
                 question: app.question.is_some(),
-                generation: app.qterm_gate_generation,
+                generation: app.museterm_gate_generation,
             },
         );
-        if qterm.reporter.take_error() && !app.qterm_link_warned {
-            app.qterm_link_warned = true;
+        if museterm.reporter.take_error() && !app.museterm_link_warned {
+            app.museterm_link_warned = true;
             app.append_transcript(format!(
                 "System: {}",
                 language.text(
-                    "QTerm 状态连接暂不可用；任务继续运行",
-                    "QTerm status connection unavailable; task continues",
-                    "QTerm 状態接続を利用できません。タスクは継続します",
+                    "MuseTerm 状态连接已断开；任务继续运行",
+                    "MuseTerm status link dropped; the task keeps running",
+                    "MuseTerm の状態接続が切れました。タスクは継続します",
                 )
             ));
         }
@@ -1024,6 +1038,9 @@ pub(super) async fn event_loop(
                 }
             } => { app.expire_queue_feedback(Instant::now()); },
             Some(release)=update_rx.recv()=>{app.update_available=Some(release);},
+            _=animation.tick(), if app.animation_allowed()=>{
+                animation_frame = true;
+            },
             _=refresh.tick()=>{
                 app.save_message_times();
                 if let Err(error)=peer_commands::refresh_badge(&mut app,session.id,&runtime.home) {
@@ -1113,7 +1130,7 @@ pub(super) async fn event_loop(
                         continue;
                     }
                 };
-                qterm.runtime_snapshot(&snapshot, session.id, app.runtime_event_cursor, app.running);
+                museterm.runtime_snapshot(&snapshot, session.id, app.runtime_event_cursor, app.running);
                 if let Some((id, items)) = snapshot.queue
                     && id == session.id {
                     app.sync_runtime_queue(items);
@@ -1674,6 +1691,18 @@ pub(super) async fn event_loop(
                         }
                         continue;
                     }
+                    if app.reasoning_picker.is_some(){
+                        match app.handle_reasoning_picker_key(key) {
+                            reasoning_picker::ReasoningPickerAction::None=>{},
+                            reasoning_picker::ReasoningPickerAction::Close=>app.reasoning_picker=None,
+                            reasoning_picker::ReasoningPickerAction::Apply(level)=>{
+                                app.reasoning_picker=None;
+                                let result = reasoning_commands::set(level, &mut app, session, store, runtime, &agent).await;
+                                reasoning_commands::record_outcome(&mut app, result, language.text("切换思考等级失败", "Set reasoning level failed", "思考レベルの設定に失敗"));
+                            },
+                        }
+                        continue;
+                    }
                     if app.model_picker.is_some(){
                         let action = app.handle_model_picker_key(key);
                         model_provider::handle(action, &mut app, session, store, runtime, &agent, term).await?;
@@ -2056,6 +2085,9 @@ pub(super) async fn event_loop(
                             }
                             if let Some(reasoning_command) = reasoning_commands::parse(&prompt) {
                                 match reasoning_command {
+                                    reasoning_commands::ReasoningCommand::Picker => {
+                                        reasoning_picker::open(&mut app, runtime);
+                                    }
                                     reasoning_commands::ReasoningCommand::Show => {
                                         match reasoning_commands::show(&mut app, session, runtime, &agent).await {
                                             Ok(message) => app.append_transcript(format!("System: {message}")),
@@ -2351,8 +2383,8 @@ pub(super) async fn event_loop(
                 UiMessage::Agent(AgentEvent::GoalBudgetLimited{reason})=>app.record_progress(format!("{} · {reason:?}",language.text("目标预算耗尽 · 转入收尾","Goal budget exhausted · wrapping up","目標の予算を使い切りました · まとめに移ります"))),
                 UiMessage::Approval(v,a,s)=>{let detail=v.clone();if app.enqueue_approval((v,a,s)){runtime.notifier.attention_required(RuntimeStatus::WaitingApproval,"tool_approval",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
                 UiMessage::Question(request,sender)=>{let checked=vec![false;request.options.len()];let detail=request.question.clone();if app.enqueue_question(AskDialog{request,selected:0,checked,answer:PromptEditor::default(),sender}){runtime.notifier.attention_required(RuntimeStatus::WaitingAnswer,"ask_user",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
-                UiMessage::Finished(Ok(mut outcome), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::from_stop_reason(outcome.stop_reason));qterm.finished(session.id, if outcome.stop_reason.is_complete() { RuntimeStatus::Done } else { RuntimeStatus::Partial });crate::harness::present_partial_outcome(&mut outcome, language);runtime.notifier.task_stopped(&outcome);if let Some(text)=crate::harness::partial_outcome_status_text(outcome.stop_reason,outcome.turns,language){app.append_transcript(format!("System: {text}"));}app.note_reply(&outcome.final_text);if matches!(outcome.stop_reason,willdeep_core::AgentStopReason::GoalComplete){app.note_goal_completed();}app.append_turn_stats(Some(&outcome));persist_finished_outcome(session,store,outcome)?;drop(ownership);dispatch_retitle(session,&agent,&runtime.tx,false);requeue_undelivered_steering(&mut app,&agent);app.finish_turn();wake_for_kernel_events(&mut app,session,store,&agent,runtime)?;dispatch_input_suggestion(&app,session,&agent,&runtime.tx);},
-                UiMessage::Finished(Err(e), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::Failed);qterm.finished(session.id, RuntimeStatus::Failed);store.refresh_execution(session)?;drop(ownership);app.append_transcript(format!("Error: {e}"));requeue_undelivered_steering(&mut app,&agent);app.finish_turn();},
+                UiMessage::Finished(Ok(mut outcome), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::from_stop_reason(outcome.stop_reason));museterm.finished(session.id, if outcome.stop_reason.is_complete() { RuntimeStatus::Done } else { RuntimeStatus::Partial });crate::harness::present_partial_outcome(&mut outcome, language);runtime.notifier.task_stopped(&outcome);if let Some(text)=crate::harness::partial_outcome_status_text(outcome.stop_reason,outcome.turns,language){app.append_transcript(format!("System: {text}"));}app.note_reply(&outcome.final_text);if matches!(outcome.stop_reason,willdeep_core::AgentStopReason::GoalComplete){app.note_goal_completed();}app.append_turn_stats(Some(&outcome));persist_finished_outcome(session,store,outcome)?;drop(ownership);dispatch_retitle(session,&agent,&runtime.tx,false);requeue_undelivered_steering(&mut app,&agent);app.finish_turn();wake_for_kernel_events(&mut app,session,store,&agent,runtime)?;dispatch_input_suggestion(&app,session,&agent,&runtime.tx);},
+                UiMessage::Finished(Err(e), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::Failed);museterm.finished(session.id, RuntimeStatus::Failed);store.refresh_execution(session)?;drop(ownership);app.append_transcript(format!("Error: {e}"));requeue_undelivered_steering(&mut app,&agent);app.finish_turn();},
                 UiMessage::Compressed(Ok(messages), ownership)=>{store.refresh_execution(session)?;let changed=session.replace_with_compressed_messages(messages);persist_turn_result(session,store)?;drop(ownership);app.note_turn_outcome(turn_status::TurnOutcome::Completed);app.append_transcript(format!("System: {}",if changed{language.text("上下文已压缩","Context compressed","コンテキストを圧縮しました")}else{language.text("上下文过短，无需压缩","Context is too short to compress","コンテキストが短いため圧縮は不要です")}));requeue_undelivered_steering(&mut app,&agent);app.finish_turn();},
                 UiMessage::Compressed(Err(e), ownership)=>{store.refresh_execution(session)?;drop(ownership);app.note_turn_outcome(turn_status::TurnOutcome::Failed);app.append_transcript(format!("Error: {}: {e}",language.text("上下文压缩失败","Context compression failed","コンテキストの圧縮に失敗")));requeue_undelivered_steering(&mut app,&agent);app.finish_turn();},
                 UiMessage::RuntimeNotice(notice)=>app.notice=Some(notice),
@@ -2423,7 +2455,7 @@ pub(super) async fn event_loop(
         runtime_ui::sync_runtime_session(&mut app, session, store)?;
     }
     app.save_message_times();
-    qterm.reporter.finish(false).await;
+    museterm.reporter.finish(false).await;
     Ok(())
 }
 

@@ -18,7 +18,7 @@ impl App {
         self.approval_action_hits.clear();
         self.approval_rect = Rect::default();
         self.approval_view = human_gate_ui::ApprovalViewport::default();
-        self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
+        self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
         self.approval_selected = 0;
         true
     }
@@ -137,7 +137,7 @@ impl App {
         self.approval_action_hits.clear();
         self.approval_rect = Rect::default();
         self.approval_view = human_gate_ui::ApprovalViewport::default();
-        self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
+        self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
         self.approval_selected = 0;
     }
 }

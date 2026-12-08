@@ -173,8 +173,10 @@ pub(super) fn render(
     app.render_reading_indicator(frame);
     app.render_prompt_selection(frame);
     if show_status {
+        let status = app.status_line();
         frame.render_widget(
-            Paragraph::new(app.status_line()).style(style.fg(Color::Gray)),
+            Paragraph::new(status_shimmer::line(app, &status, style.fg(Color::Gray)))
+                .style(style.fg(Color::Gray)),
             areas[4],
         );
     }

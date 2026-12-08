@@ -16,7 +16,7 @@ impl App {
             archive_floor: 0,
             message_times: message_time::MessageTimes::default(),
             running: false,
-            qterm_gate_generation: 0,
+            museterm_gate_generation: 0,
             approval: None,
             approval_selected: 0,
             approval_queue: VecDeque::new(),
@@ -87,6 +87,7 @@ impl App {
             runtime_submitted_task: None,
             turn_started: None,
             last_progress_at: None,
+            status_shimmer_epoch: None,
             turn_phase: turn_status::TurnPhase::default(),
             last_turn_outcome: None,
             runtime_turn: false,
@@ -110,7 +111,7 @@ impl App {
             runtime_diagnostic: None,
             runtime_auto_start_tried: false,
             runtime_version_warned: false,
-            qterm_link_warned: false,
+            museterm_link_warned: false,
             notifier_delivery_warned: false,
             runtime_auto_upgrade_pending: false,
             runtime_auto_upgrade_tried: false,
@@ -214,6 +215,8 @@ impl App {
             model_picker: None,
             model_picker_rect: Rect::default(),
             model_picker_hits: Vec::new(),
+            reasoning_picker: None,
+            reasoning_picker_rect: Rect::default(),
             model_provider_hits: Vec::new(),
             model_provider_rect: Rect::default(),
             model_list_rect: Rect::default(),
@@ -362,6 +365,7 @@ impl App {
         self.session_picker = None;
         self.rewind_picker = None;
         self.model_picker = None;
+        self.reasoning_picker = None;
         self.workspace_picker = None;
         self.group_picker = None;
         self.pending_session_switch = None;
@@ -1608,7 +1612,7 @@ impl App {
         }
         self.question = Some(dialog);
         self.reset_question_view();
-        self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
+        self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
         true
     }
 
@@ -1622,7 +1626,7 @@ impl App {
     pub(super) fn promote_next_question(&mut self) {
         self.question = self.question_queue.pop_front();
         self.reset_question_view();
-        self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
+        self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
     }
 
     /// 收起已经没人等着回答的对话框：接收端被丢掉了（gate 在手机或别的终端上
@@ -1643,7 +1647,7 @@ impl App {
             self.approval = self.approval_queue.pop_front();
             self.approval_action_hits.clear();
             self.approval_rect = Rect::default();
-            self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
+            self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
             self.approval_selected = 0;
         }
         let mut withdrawn = Vec::new();
