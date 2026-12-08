@@ -604,6 +604,76 @@ fn deduplicates_calls_and_counts_complete_bad_rows() {
 }
 
 #[test]
+fn groups_main_and_delegated_usage_by_parent_session() {
+    let fixture = Fixture::new();
+    let session = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let mut main = row("2026-09-02T12:00:00Z", UsageKind::Main);
+    main.session_id = Some(session);
+    main.client = ClientKind::Cli;
+    main.usage.input_tokens = Some(1_000);
+    main.usage.output_tokens = Some(500);
+    main.usage.total_tokens = Some(1_500);
+    fixture.add(&main);
+    let mut delegated = row("2026-09-02T12:05:00Z", UsageKind::Subagent);
+    delegated.session_id = Some(session);
+    delegated.agent_id = Some(agent.to_string());
+    delegated.model = Some("worker-model".into());
+    delegated.client = ClientKind::Cli;
+    delegated.usage.input_tokens = Some(2_000);
+    delegated.usage.output_tokens = Some(1_000);
+    delegated.usage.total_tokens = Some(3_000);
+    fixture.add(&delegated);
+    let mut other = row("2026-09-02T13:00:00Z", UsageKind::Main);
+    other.session_id = Some(Uuid::new_v4());
+    other.client = ClientKind::Cli;
+    other.usage.total_tokens = Some(700);
+    fixture.add(&other);
+    let result = fixture.report("2026-09-02", "2026-09-02", "UTC", "all", "agents");
+    let sessions = result["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    let pair = sessions
+        .iter()
+        .find(|row| row["session"] == session.to_string())
+        .unwrap();
+    assert_eq!(pair["main"]["input"], 1_000);
+    assert_eq!(pair["main"]["output"], 500);
+    assert_eq!(pair["subagents"]["total"], 3_000);
+    assert_eq!(pair["ratio"].as_f64(), Some(2.0));
+    assert_eq!(pair["agents"][0]["agent"], agent.to_string());
+    assert_eq!(pair["agents"][0]["tokens"]["total"], 3_000);
+    let solo = sessions
+        .iter()
+        .find(|row| row["session"] != session.to_string())
+        .unwrap();
+    assert_eq!(solo["subagents"]["calls"], 0);
+    assert!(solo["ratio"].is_null());
+}
+
+#[test]
+fn session_usage_respects_the_source_filter() {
+    let fixture = Fixture::new();
+    let session = Uuid::new_v4();
+    let mut main = row("2026-09-02T12:00:00Z", UsageKind::Main);
+    main.session_id = Some(session);
+    main.client = ClientKind::Cli;
+    main.usage.total_tokens = Some(100);
+    fixture.add(&main);
+    let mut delegated = row("2026-09-02T12:01:00Z", UsageKind::Subagent);
+    delegated.session_id = Some(session);
+    delegated.agent_id = Some(Uuid::new_v4().to_string());
+    delegated.client = ClientKind::Tui;
+    delegated.usage.total_tokens = Some(900);
+    fixture.add(&delegated);
+    let cli = fixture.report("2026-09-02", "2026-09-02", "UTC", "cli", "agents");
+    assert_eq!(cli["sessions"][0]["subagents"]["calls"], 0);
+    assert_eq!(cli["sessions"][0]["main"]["total"], 100);
+    let tui = fixture.report("2026-09-02", "2026-09-02", "UTC", "tui", "agents");
+    assert_eq!(tui["sessions"][0]["main"]["calls"], 0);
+    assert_eq!(tui["sessions"][0]["subagents"]["total"], 900);
+}
+
+#[test]
 fn rolls_up_usage_independently_and_filters_source() {
     let fixture = Fixture::new();
     let mut first = row("2026-09-02T12:00:00Z", UsageKind::Main);

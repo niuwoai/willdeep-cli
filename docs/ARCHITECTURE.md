@@ -6,6 +6,8 @@ TUI 底栏把“真正工作中”的阶段文字交给 `status_shimmer` 单独�
 
 终端思考等级选择器（`/reasoning`、`/effort`）读取当前 Provider 的有效档位与运行中的等级，提交时复用 `reasoning_commands::set` 的持久化与「下一任务生效」路径，不另开写入通道；未配置映射时使用内置 low/medium/high/xhigh。
 
+用量统计的「子代理」视图按 `session_id` 汇总主会话与被委派调用的输入／输出／合计 Token，比例以子代理合计除以主会话合计给出；子代理明细按 `agent_id` 聚合并从已保留的执行记录连接脱敏短摘要。两者都沿用日期范围与来源筛选，未知用量不按 0 计入比例。
+
 
 TUI 简洁模式暂存的完整段落使用正式助手正文渲染器及原文选区映射，轮次运行状态与计时只在底栏显示；段落去重和最终提交机制保持一致。CLI 通过 `WILLDEEP_TRACE_PREPARATION=1` 启用固定阶段名与耗时的 stderr 诊断，在进入 Web 服务、转交 Runtime 或完成 Harness 准备后结束启动计时，不记录配置或任务内容。
 

@@ -13,7 +13,7 @@ pub(super) const PACKAGE: BuiltinPackage = BuiltinPackage {
     id: "willdeep-token-stats",
     short: "token-stats",
     server: Some("token_stats"),
-    version: "0.6.0-rc1",
+    version: "0.7.0-rc1",
     display_name: "用量统计",
     description: "查看本机 Token 活动、上下文压缩、子代理执行和单日明细。",
     permissions: &["process.execute"],
