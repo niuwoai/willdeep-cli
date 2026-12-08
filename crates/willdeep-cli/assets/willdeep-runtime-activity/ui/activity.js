@@ -13,16 +13,28 @@
   const workflowsFeedback = byId("workflows-feedback");
   const workflowsList = byId("workflows-list");
   const loadWorkflowsButton = byId("load-workflows");
+  const approvalConfirm = byId("approval-confirm");
+  const approvalConfirmHeading = byId("approval-confirm-heading");
+  const approvalConfirmBody = byId("approval-confirm-body");
+  const approvalConfirmSummary = byId("approval-confirm-summary");
+  const approvalConfirmAllow = byId("approval-confirm-allow");
+  const approvalConfirmDeny = byId("approval-confirm-deny");
+  const approvalConfirmCancel = byId("approval-confirm-cancel");
   const canReadRuns = typeof api?.agentRuns === "function";
   const canReadWorkflows = typeof api?.workflows === "function";
+  const canResolveApprovals = typeof api?.resolveApproval === "function";
   let locale;
   let copy;
   let numbers;
   let dates;
   let snapshot;
   let feedbackKey = "loading";
+  let flash = null;
   let refreshing = false;
   let attentionKey;
+  /** @type {{ gate: { id: string; title: string; summary: string }; decision: "allow_once" | "deny" } | null} */
+  let pendingApproval = null;
+  let approvalBusy = false;
   const agentRuns = new Map();
   const expandedAgents = new Set();
   let workflows;
@@ -124,12 +136,16 @@
       const title = item.title || message("untitled", { id: item.session_id.slice(0, 8) });
       details.append(element("strong", title));
       if (item.current) details.append(element("span", copy.current, "current"));
+      const project = element("div", null, "metadata");
+      project.append(element("span", `${copy.project}: ${item.project || item.workspace}`));
+      details.append(project);
       const statuses = element("div", null, "statuses");
       const reasons = Array.isArray(item.reasons) && item.reasons.length
         ? item.reasons
         : (item.statuses || []).map((status) => ({ status }));
       for (const reason of reasons) statuses.append(element("span", statusReason(reason), "status"));
       details.append(statuses);
+      const actions = element("div", null, "attention-actions");
       const button = element("button", copy.open);
       button.type = "button";
       button.dataset.session = item.session_id;
@@ -144,7 +160,26 @@
           button.disabled = false;
         }
       });
-      row.append(details, button);
+      actions.append(button);
+      const approvals = Array.isArray(item.approvals) ? item.approvals : [];
+      if (canResolveApprovals) {
+        for (const gate of approvals) {
+          const allow = element("button", copy.approve);
+          allow.type = "button";
+          allow.dataset.gate = gate.id;
+          allow.dataset.decision = "allow_once";
+          allow.setAttribute("aria-label", `${copy.approve} — ${gate.title || title}`);
+          allow.addEventListener("click", () => requestApproval(gate, "allow_once"));
+          const deny = element("button", copy.deny);
+          deny.type = "button";
+          deny.dataset.gate = gate.id;
+          deny.dataset.decision = "deny";
+          deny.setAttribute("aria-label", `${copy.deny} — ${gate.title || title}`);
+          deny.addEventListener("click", () => requestApproval(gate, "deny"));
+          actions.append(allow, deny);
+        }
+      }
+      row.append(details, actions);
       items.append(row);
     }
     attentionItems.replaceChildren(attention.items.length ? items : element("p", copy.clear));
@@ -157,6 +192,68 @@
       const buttons = Array.from(items.querySelectorAll("button"));
       (buttons.find((button) => button.dataset.session === focusedId) ?? byId("attention-heading")).focus();
     }
+  }
+
+  /**
+   * A confirmation region is required: the same click that would let a tool run
+   * must first be acknowledged on this page. window.confirm is not available in
+   * the sandboxed iframe, and a silent resolve would be worse than no control.
+   */
+  function requestApproval(gate, decision) {
+    approvalConfirmBody.textContent = decision === "deny" ? copy.denyBody : copy.confirmBody;
+    approvalConfirmSummary.textContent = gate.summary || "";
+    approvalConfirmHeading.textContent = decision === "deny" ? copy.denyHeading : copy.confirmHeading;
+    approvalConfirm.hidden = false;
+    pendingApproval = { gate, decision };
+    approvalBusy = false;
+    renderApprovalConfirm();
+    (decision === "deny" ? approvalConfirmDeny : approvalConfirmAllow).focus();
+  }
+
+  function cancelApproval() {
+    pendingApproval = null;
+    approvalBusy = false;
+    approvalConfirm.hidden = true;
+    renderApprovalConfirm();
+    approvalConfirmBody.textContent = "";
+    approvalConfirmSummary.textContent = "";
+  }
+
+  function renderApprovalConfirm() {
+    approvalConfirmAllow.textContent = copy.approve;
+    approvalConfirmDeny.textContent = copy.deny;
+    approvalConfirmCancel.textContent = copy.cancel;
+    // The confirmation region only offers the action that was chosen on the
+    // row, so a stray click cannot turn an approval into a denial.
+    approvalConfirmAllow.hidden = pendingApproval?.decision !== "allow_once";
+    approvalConfirmDeny.hidden = pendingApproval?.decision !== "deny";
+    approvalConfirmAllow.disabled = approvalBusy;
+    approvalConfirmDeny.disabled = approvalBusy;
+    approvalConfirmCancel.disabled = approvalBusy;
+    approvalConfirmAllow.setAttribute("aria-disabled", String(approvalBusy));
+    approvalConfirmDeny.setAttribute("aria-disabled", String(approvalBusy));
+    approvalConfirmCancel.setAttribute("aria-disabled", String(approvalBusy));
+  }
+
+  async function submitApproval() {
+    if (!pendingApproval || approvalBusy) return;
+    const { gate, decision } = pendingApproval;
+    approvalBusy = true;
+    renderApprovalConfirm();
+    approvalConfirmBody.textContent = copy.approvalPending;
+    try {
+      await api.resolveApproval(gate.id, decision);
+      cancelApproval();
+      await refresh();
+      flash = "resolved";
+    } catch (error) {
+      cancelApproval();
+      await refresh();
+      flash = error.message === "runtimeActivityGateGone" ? "approvalStale"
+        : error.message === "runtimeActivityDenied" || error.message === "runtimeActivityScopeDenied"
+          ? "denied" : "approvalFailed";
+    }
+    render();
   }
 
   function renderTeams(session) {
@@ -413,10 +510,11 @@
     return group;
   }
 
-  function renderSession(session) {
+  function renderSession(snapshot) {
     const empty = byId("session-empty");
-    workflowsSection.hidden = !session;
-    if (!session) {
+    workflowsSection.hidden = !snapshot;
+    if (!snapshot) {
+      cancelApproval();
       empty.textContent = copy.choose;
       trace.replaceChildren();
       workflowsList.replaceChildren();
@@ -425,18 +523,18 @@
     const expanded = new Map(Array.from(trace.children, (group) => [group.dataset.group, group.open]));
     const focused = document.activeElement?.parentElement?.dataset.group;
     const sections = [
-      renderTeams(session),
-      renderTasks(session),
-      renderAgents(session),
-      genericGroup("tools", session.tools, (tool) => [
+      renderTeams(snapshot),
+      renderTasks(snapshot),
+      renderAgents(snapshot),
+      genericGroup("tools", snapshot.tools, (tool) => [
         tool.name || copy.tool, label(tool.status), time(tool.started_at_ms),
         metric("duration", tool.duration_ms == null ? null : tool.duration_ms / 1000),
       ], false),
-      genericGroup("artifacts", session.artifacts, (artifact) => [
+      genericGroup("artifacts", snapshot.artifacts, (artifact) => [
         artifact.title || label(artifact.kind), label(artifact.kind),
         metric("changes", artifact.item_count), time(artifact.created_at * 1000),
       ], false),
-      renderEvents(session),
+      renderEvents(snapshot),
     ].filter(Boolean);
     for (const sectionNode of sections) sectionNode.open = expanded.get(sectionNode.dataset.group) ?? sectionNode.open;
     trace.replaceChildren(...sections);
@@ -528,10 +626,10 @@
   }
 
   function showFeedback(key) {
-    feedbackKey = key;
-    feedback.hidden = !key;
-    feedback.textContent = key ? copy[key] : "";
-    refreshButton.hidden = !api || !["denied", "unavailable", "navigationFailed"].includes(key);
+    feedbackKey = flash ?? key;
+    feedback.hidden = !feedbackKey;
+    feedback.textContent = feedbackKey ? copy[feedbackKey] : "";
+    refreshButton.hidden = !api || !["denied", "unavailable", "navigationFailed", "approvalStale", "approvalFailed"].includes(feedbackKey);
   }
 
   function render() {
@@ -566,6 +664,7 @@
 
   async function refresh() {
     if (!api || refreshing) return;
+    flash = null;
     refreshing = true;
     refreshButton.textContent = copy.refreshing;
     refreshButton.setAttribute("aria-disabled", "true");
@@ -589,6 +688,9 @@
   }
   refreshButton.addEventListener("click", refresh);
   loadWorkflowsButton.addEventListener("click", () => { void loadWorkflows(); });
+  approvalConfirmAllow.addEventListener("click", () => { void submitApproval(); });
+  approvalConfirmDeny.addEventListener("click", () => { void submitApproval(); });
+  approvalConfirmCancel.addEventListener("click", cancelApproval);
   window.addEventListener("willdeep:context-changed", (event) => {
     setLocale(event.detail.locale);
     if (feedbackKey === "loading") void refresh();

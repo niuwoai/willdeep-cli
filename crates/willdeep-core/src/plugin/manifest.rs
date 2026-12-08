@@ -126,6 +126,7 @@ pub enum PluginPermission {
     WorkspaceRead,
     WorkspaceWrite,
     RuntimeActivityRead,
+    RuntimeActivityControl,
     ProcessExecute,
     NetworkAccess,
     CredentialsUse,
@@ -145,6 +146,7 @@ impl PluginPermission {
             "workspace.read" => Self::WorkspaceRead,
             "workspace.write" => Self::WorkspaceWrite,
             "runtime.activity.read" => Self::RuntimeActivityRead,
+            "runtime.activity.control" => Self::RuntimeActivityControl,
             "process.execute" => Self::ProcessExecute,
             "network.access" => Self::NetworkAccess,
             "credentials.use" => Self::CredentialsUse,
@@ -165,6 +167,7 @@ impl PluginPermission {
             Self::WorkspaceRead => "workspace.read",
             Self::WorkspaceWrite => "workspace.write",
             Self::RuntimeActivityRead => "runtime.activity.read",
+            Self::RuntimeActivityControl => "runtime.activity.control",
             Self::ProcessExecute => "process.execute",
             Self::NetworkAccess => "network.access",
             Self::CredentialsUse => "credentials.use",
@@ -1281,6 +1284,39 @@ mod tests {
         assert_eq!(manifest.destinations.len(), 1);
         assert_eq!(manifest.pages[0].runtime, PageRuntime::LocalWeb);
         assert!(!manifest.destinations[0].default_pinned);
+    }
+
+    #[test]
+    fn runtime_activity_control_is_distinct_from_read() {
+        let source = r#"{
+            "schemaVersion": 1,
+            "permissions": ["runtime.activity.read", "runtime.activity.control"],
+            "contributes": {}
+        }"#;
+        let manifest = PluginManifest::parse(source).expect("activity permissions parse");
+        assert!(
+            manifest
+                .permissions
+                .contains(&PluginPermission::RuntimeActivityRead)
+        );
+        assert!(
+            manifest
+                .permissions
+                .contains(&PluginPermission::RuntimeActivityControl)
+        );
+        assert!(
+            !manifest
+                .permissions
+                .contains(&PluginPermission::WorkspaceRead)
+        );
+        assert_eq!(
+            PluginPermission::parse("runtime.activity.control"),
+            Some(PluginPermission::RuntimeActivityControl)
+        );
+        assert_eq!(
+            PluginPermission::RuntimeActivityControl.as_str(),
+            "runtime.activity.control"
+        );
     }
 
     /// `contributes.tools`：声明工具要 `dependencies.mcpServers` 里的 server；缺省

@@ -14,7 +14,7 @@ pub(crate) const PACKAGE: BuiltinPackage = BuiltinPackage {
     version: env!("CARGO_PKG_VERSION"),
     display_name: "Runtime Activity",
     description: "Review Runtime activity and find conversations that need attention.",
-    permissions: &["runtime.activity.read"],
+    permissions: &["runtime.activity.read", "runtime.activity.control"],
     timeout_seconds: 0,
 };
 

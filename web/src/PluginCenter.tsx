@@ -38,6 +38,7 @@ function permissionLabel(messages: Messages, permission: string): string {
     "workspace.read": messages.pluginPermWorkspaceRead,
     "workspace.write": messages.pluginPermWorkspaceWrite,
     "runtime.activity.read": messages.pluginPermRuntimeActivityRead,
+    "runtime.activity.control": messages.pluginPermRuntimeActivityControl,
     "process.execute": messages.pluginPermProcessExecute,
     "network.access": messages.pluginPermNetworkAccess,
     "credentials.use": messages.pluginPermCredentialsUse,

@@ -371,3 +371,146 @@ fn complete_list_has_no_preview_limit() {
         8
     );
 }
+
+fn workspace_digest(id: Uuid, workspace: &str, parent: Option<Uuid>) -> SessionDigest {
+    let mut item = digest(id, workspace);
+    item.parent_session_id = parent;
+    item
+}
+
+#[test]
+fn cross_workspace_attention_merges_registered_projects_and_keeps_gate_details() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    let outsider = Uuid::new_v4();
+    let foreign_child = Uuid::new_v4();
+    let digests = [
+        workspace_digest(first, "/project-a", None),
+        workspace_digest(second, "/project-b", None),
+        workspace_digest(child, "/worktrees/child", Some(first)),
+        workspace_digest(outsider, "/private", None),
+        workspace_digest(foreign_child, "/worktrees/foreign", Some(outsider)),
+    ];
+    let allowed = vec![PathBuf::from("/project-a"), PathBuf::from("/project-b")];
+    let visible = visible_sessions_all(&digests, &allowed);
+    assert!(visible.contains_key(&first));
+    assert!(visible.contains_key(&second));
+    assert!(visible.contains_key(&child));
+    assert!(
+        !visible.contains_key(&outsider),
+        "a Session outside every registered project must stay hidden"
+    );
+    assert!(
+        !visible.contains_key(&foreign_child),
+        "a delegated worktree only joins through a registered parent"
+    );
+
+    let approval_task = task(Some(first), TaskStatus::WaitingApproval);
+    let failure_task = task(Some(second), TaskStatus::Failed);
+    let answer_task = task(Some(child), TaskStatus::WaitingAnswer);
+    let outsider_task = task(Some(outsider), TaskStatus::Failed);
+    let mut data = snapshot(vec![
+        approval_task.clone(),
+        failure_task.clone(),
+        answer_task.clone(),
+        outsider_task,
+    ]);
+    data.sessions
+        .iter_mut()
+        .find(|item| item.id == first)
+        .unwrap()
+        .active_turn_id = approval_task.turn_id;
+    let approval = Uuid::new_v4();
+    data.approvals.push(PendingApproval {
+        id: approval,
+        task_id: approval_task.id,
+        parked: false,
+        description: "Run `cargo test`?\nSUMMARY_LINE\nSECOND_BODY_LINE".to_owned(),
+        always_allow_available: false,
+        created_at: NOW,
+    });
+    data.questions.push(PendingQuestion {
+        id: Uuid::new_v4(),
+        task_id: answer_task.id,
+        parked: false,
+        question: "private question".to_owned(),
+        options: vec![],
+        multi_select: false,
+        created_at: NOW,
+    });
+    let names = HashMap::from([
+        (PathBuf::from("/project-a"), "Alpha".to_owned()),
+        (PathBuf::from("/project-b"), "Beta".to_owned()),
+    ]);
+    let result = aggregate_workspace_attention(&data, &visible, &names, &HashMap::new(), NOW);
+    assert_eq!(
+        result
+            .iter()
+            .map(|item| item.session_id)
+            .collect::<Vec<_>>(),
+        vec![first, child, second],
+        "waiting approvals sort first, then answers, then failures"
+    );
+    let first_row = &result[0];
+    assert_eq!(first_row.workspace, PathBuf::from("/project-a"));
+    assert_eq!(first_row.workspace_name, "Alpha");
+    assert_eq!(
+        first_row.reasons[0].status,
+        AttentionStatus::WaitingApproval
+    );
+    assert_eq!(first_row.approvals.len(), 1);
+    assert_eq!(first_row.approvals[0].id, approval);
+    assert_eq!(first_row.approvals[0].title, "Run `cargo test`?");
+    // Only the next non-empty line becomes the summary; the rest of the body
+    // never reaches the page.
+    assert_eq!(first_row.approvals[0].summary, "SUMMARY_LINE");
+
+    let child_row = &result[1];
+    assert_eq!(child_row.workspace, PathBuf::from("/project-a"));
+    assert_eq!(
+        child_row.reasons[0].status,
+        AttentionStatus::WaitingAnswer,
+        "a delegated worktree belongs to its parent's registered project"
+    );
+    assert!(child_row.approvals.is_empty());
+
+    let second_row = &result[2];
+    assert_eq!(second_row.workspace, PathBuf::from("/project-b"));
+    assert_eq!(second_row.workspace_name, "Beta");
+    assert_eq!(second_row.reasons[0].status, AttentionStatus::Failed);
+    assert!(!format!("{:?}", result[0].approvals).contains("SECOND_BODY_LINE"));
+}
+
+#[test]
+fn cross_workspace_attention_deduplicates_gates_per_session() {
+    let id = Uuid::new_v4();
+    let digests = [workspace_digest(id, "/project", None)];
+    let allowed = vec![PathBuf::from("/project")];
+    let visible = visible_sessions_all(&digests, &allowed);
+    let waiting = task(Some(id), TaskStatus::WaitingApproval);
+    let mut data = snapshot(vec![waiting.clone()]);
+    for _ in 0..2 {
+        data.approvals.push(PendingApproval {
+            id: Uuid::new_v4(),
+            task_id: waiting.id,
+            parked: false,
+            description: "Run `git status`?".to_owned(),
+            always_allow_available: false,
+            created_at: NOW,
+        });
+    }
+    let names = HashMap::from([(PathBuf::from("/project"), "Project".to_owned())]);
+    let result = aggregate_workspace_attention(&data, &visible, &names, &HashMap::new(), NOW);
+    assert_eq!(result.len(), 1);
+    assert_eq!(
+        result[0].approvals.len(),
+        2,
+        "two distinct pending gates stay individually resolvable"
+    );
+    assert_eq!(
+        result[0].reasons.len(),
+        1,
+        "the same status from multiple gates is still one reason"
+    );
+}

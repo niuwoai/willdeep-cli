@@ -1,8 +1,9 @@
-//! 插件页面宿主能力 v2.6.0：`window.willdeep.*` 里除「问模型」之外的那些。
+//! 插件页面宿主能力 v2.7.0：`window.willdeep.*` 里除「问模型」之外的那些。
 //!
 //! 与 macOS 宿主（Xedit `AgentPluginPageHost` + `AppStateAgentPluginWorkspace`）
 //! 逐项对齐，插件包因此不需要为 Web 改一行。能力清单见
-//! `AgentPluginPageBridgeVersion.capabilities`，两端必须同名同序。
+//! `AgentPluginPageBridgeVersion.capabilities`，两端必须同名同序；
+//! `runtime.activity.control` 是 Web 内置 Runtime 活动页专用，macOS 暂不提供。
 //!
 //! 三条贯穿全文件的规矩：
 //!

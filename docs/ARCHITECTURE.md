@@ -1,6 +1,10 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-08 | 当前版本：v0.183.0-rc2
+> 最后更新：2026-12-08 | 当前版本：v0.185.0-rc1
+
+Runtime 活动插件的待处理列表由服务端跨所有已登记工作区聚合：只读取 `registered_web_workspaces` 允许的根目录，按会话去重合并状态与审批，再按状态、项目与会话稳定排序；每条记录携带所属工作区、项目名、会话标题、活动轮次和脱敏后的审批标题／摘要。Web 宿主只接受来自当前插件 iframe 的桥消息，点击条目时先切到目标工作区再走既有 `loadSession` 路径。
+
+插件读与审批控制分成两个权限：`runtime.activity.read` 仍只读，`runtime.activity.control` 才能处理审批。控制请求只接受页面最近一次读取中展示过、且仍属于已登记工作区的 gate id；宿主重新读取活动并要求同一工作区、同一会话仍然等待，Rust 侧再从 gate 反查 task／session 与登记工作区，不信任页面自报的 workspace／session，最后调用 `resolve_remote_approval`。审批消失、会话结束或权限被撤销都返回明确错误，页面提示刷新。
 
 TUI 简洁模式暂存的完整段落使用正式助手正文渲染器及原文选区映射，轮次运行状态与计时只在底栏显示；段落去重和最终提交机制保持一致。CLI 通过 `WILLDEEP_TRACE_PREPARATION=1` 启用固定阶段名与耗时的 stderr 诊断，在进入 Web 服务、转交 Runtime 或完成 Harness 准备后结束启动计时，不记录配置或任务内容。
 
