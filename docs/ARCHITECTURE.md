@@ -6,6 +6,8 @@ TUI 底栏把“真正工作中”的阶段文字交给 `status_shimmer` 单独�
 
 终端思考等级选择器（`/reasoning`、`/effort`）读取当前 Provider 的有效档位与运行中的等级，提交时复用 `reasoning_commands::set` 的持久化与「下一任务生效」路径，不另开写入通道；未配置映射时使用内置 low/medium/high/xhigh。
 
+用量统计的「子代理」视图按 `session_id` 汇总主会话与被委派调用的输入／输出／合计 Token，比例以子代理合计除以主会话合计给出；子代理明细按 `agent_id` 聚合并从已保留的执行记录连接脱敏短摘要。两者都沿用日期范围与来源筛选，未知用量不按 0 计入比例。
+
 Runtime 活动插件的待处理列表由服务端跨所有已登记工作区聚合：只读取 `registered_web_workspaces` 允许的根目录，按会话去重合并状态与审批，再按状态、项目与会话稳定排序；每条记录携带所属工作区、项目名、会话标题、活动轮次和脱敏后的审批标题／摘要。Web 宿主只接受来自当前插件 iframe 的桥消息，点击条目时先切到目标工作区再走既有 `loadSession` 路径。
 
 插件读与审批控制分成两个权限：`runtime.activity.read` 仍只读，`runtime.activity.control` 才能处理审批。控制请求只接受页面最近一次读取中展示过、且仍属于已登记工作区的 gate id；宿主重新读取活动并要求同一工作区、同一会话仍然等待，Rust 侧再从 gate 反查 task／session 与登记工作区，不信任页面自报的 workspace／session，最后调用 `resolve_remote_approval`。审批消失、会话结束或权限被撤销都返回明确错误，页面提示刷新。

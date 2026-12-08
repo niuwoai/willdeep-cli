@@ -258,7 +258,9 @@ fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> 
         skipped_rows + skipped_executions + skipped_compressions,
         skills,
     );
-    report.executions = runs.finish(query.source);
+    let executions = runs.finish(query.source);
+    report.attach_labels(&executions);
+    report.executions = executions;
     report.compressions = compressions.map(compressions::CompressionIndex::finish);
     Ok(report)
 }
