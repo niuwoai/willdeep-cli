@@ -72,6 +72,17 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--willdeep-
 .attention-list li + li, .trace-list li + li { border-block-start: 1px solid var(--rule); }
 .attention-list button { flex-shrink: 0; }
 .attention-list strong, .trace-title strong { overflow-wrap: anywhere; }
+.project { display: block; margin-block-end: .25rem; }
+.attention-actions { display: flex; flex-wrap: wrap; gap: .4rem .6rem; justify-content: flex-end; }
+.approval-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.confirm {
+  margin-block-start: 1rem;
+  padding: .85rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.confirm-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .75rem; }
 .statuses, .metadata { display: flex; flex-wrap: wrap; gap: .2rem .7rem; }
 .statuses .status { color: var(--attention); }
 .attention-list + p, details p { margin-block: .5rem; font-size: .85em; }
@@ -98,6 +109,7 @@ summary { padding: .65rem .25rem; font-weight: 600; cursor: pointer; }
 
 @media (max-width: 27rem) {
   .attention-list li { flex-direction: column; align-items: start; }
+  .attention-actions { justify-content: flex-start; width: 100%; }
   .trace-list { padding-inline-start: .5rem; }
   .worker-list, .run-list { padding-inline-start: .45rem; }
 }

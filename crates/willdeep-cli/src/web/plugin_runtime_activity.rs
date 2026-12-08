@@ -19,7 +19,7 @@ use willdeep_runtime_protocol::agent_team::{
 use willdeep_runtime_protocol::workflow::{WorkflowNodeStatus, WorkflowRun, WorkflowRunStatus};
 use willdeep_runtime_protocol::{AgentRetryWait, AgentStatus, ArtifactKind, ToolStatus};
 
-use super::attention::{self, AttentionStatus};
+use super::attention::{self, AttentionStatus, safe_label};
 use super::{
     WebError, WebState, read_runtime_events, registered_web_workspaces,
     select_registered_workspace, web_kernel_event, web_runtime_agent, web_runtime_task,
@@ -29,7 +29,6 @@ use crate::daemon::tui_bridge::{RuntimeSnapshot, remote_agent_runs, remote_agent
 use crate::plugin_web::PluginWebState;
 
 const ROW_LIMIT: usize = 30;
-const LABEL_LIMIT: usize = 160;
 
 pub(super) fn routes(state: Arc<WebState>, plugins: Arc<PluginWebState>) -> Router {
     Router::new()
@@ -42,6 +41,10 @@ pub(super) fn routes(state: Arc<WebState>, plugins: Arc<PluginWebState>) -> Rout
             "/api/plugins/{plugin}/runtime-activity/workflows",
             post(read_workflows),
         )
+        .route(
+            "/api/plugins/{plugin}/runtime-activity/approvals/{id}/resolve",
+            post(resolve_approval),
+        )
         .with_state(state)
         .layer(Extension(plugins))
 }
@@ -49,8 +52,23 @@ pub(super) fn routes(state: Arc<WebState>, plugins: Arc<PluginWebState>) -> Rout
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scope {
-    workspace: String,
+    /// Optional: the cross-project list must render even when no project is
+    /// selected. A supplied value is still checked against the allowlist.
+    workspace: Option<String>,
     session: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalAction {
+    decision: ApprovalDecision,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ApprovalDecision {
+    AllowOnce,
+    Deny,
 }
 
 #[derive(Deserialize)]
@@ -95,12 +113,25 @@ impl<T> Rows<T> {
 
 #[derive(Serialize)]
 struct AttentionRow {
+    /// Registered project root, used by the host to name and route the item.
+    workspace: String,
+    project: String,
     session_id: Uuid,
     active_turn_id: Option<Uuid>,
     title: Option<String>,
     /// Kept for older pages; `reasons` carries the same statuses with detail.
     statuses: Vec<AttentionStatus>,
     reasons: Vec<AttentionReasonRow>,
+    /// Waiting approvals the page may resolve in place. Empty when the Session
+    /// is only waiting for an answer or a failure is being reported.
+    approvals: Vec<ApprovalRow>,
+}
+
+#[derive(Serialize)]
+struct ApprovalRow {
+    id: Uuid,
+    title: String,
+    summary: String,
 }
 
 #[derive(Serialize)]
@@ -297,12 +328,18 @@ async fn read(
     let host = authorized_host(&plugins).await?;
 
     let allowed = registered_web_workspaces(&state).await?;
-    let project = select_registered_workspace(allowed.clone(), Some(&scope.workspace))?.root;
+    let project = match scope.workspace.as_deref() {
+        Some(value) => Some(select_registered_workspace(allowed.clone(), Some(value))?.root),
+        None => None,
+    };
     let details = async {
         let Some(id) = scope.session else {
             return Ok(None);
         };
-        let workspace = resolve_session_workspace(&state.home, allowed, &project, id).await?;
+        let workspace = match &project {
+            Some(project) => resolve_session_workspace(&state.home, allowed, project, id).await?,
+            None => resolve_session_workspace_anywhere(&state.home, allowed, id).await?,
+        };
         let snapshot =
             crate::daemon::runtime_snapshot(&state.home, &workspace, Some(id), crate::Surface::Web)
                 .await
@@ -341,8 +378,10 @@ async fn read(
         activity.team_statistics_unavailable = unavailable;
         Ok(Some(activity))
     };
-    let (attention, session) =
-        tokio::try_join!(attention::attention_sessions(&state, &project), details)?;
+    let (attention, session) = tokio::try_join!(
+        attention::attention_sessions_across_workspaces(&state),
+        details
+    )?;
     // Recheck before publishing, including a concurrent disable or package change.
     authorize_request(host).await?;
     Ok(Json(Activity {
@@ -426,6 +465,66 @@ async fn read_workflows(
     }))
 }
 
+/// Resolve one approval that the page has already displayed. The page supplies
+/// only a gate id and a decision; the Workspace and Session are reverse-mapped
+/// from the Runtime snapshot and re-checked against the registered list.
+async fn resolve_approval(
+    State(state): State<Arc<WebState>>,
+    Extension(plugins): Extension<Arc<PluginWebState>>,
+    Path((plugin, id)): Path<(String, Uuid)>,
+    Json(action): Json<ApprovalAction>,
+) -> Result<StatusCode, WebError> {
+    ensure_plugin(&plugin)?;
+    let host = authorized_host_for(&plugins, PluginPermission::RuntimeActivityControl).await?;
+
+    let snapshot = crate::daemon::tui_bridge::remote_attention_snapshot(&state.home)
+        .await
+        .map_err(|error| {
+            warn_failure("runtime_activity_approval_snapshot_failed", &error);
+            WebError::internal("runtimeActivityUnavailable")
+        })?;
+    let Some(session) = attention::approval_owner(&snapshot, id) else {
+        return Err(WebError::not_found("runtimeActivityGateGone"));
+    };
+
+    let allowed = registered_web_workspaces(&state).await?;
+    let allowed_roots = allowed
+        .iter()
+        .map(|workspace| workspace.root.clone())
+        .collect::<Vec<_>>();
+    let home = state.home.clone();
+    let (exists, registered) = tokio::task::spawn_blocking(move || {
+        let digests = SessionStore::new(&home).digests();
+        (
+            digests.iter().any(|digest| digest.id == session),
+            attention::session_project_root(&digests, &allowed_roots, session),
+        )
+    })
+    .await
+    .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?;
+    if !exists {
+        return Err(WebError::not_found("runtimeActivityGateGone"));
+    }
+    if registered.is_none() {
+        return Err(WebError::forbidden("runtimeActivityScopeDenied"));
+    }
+
+    // Re-check immediately before the side effect: a concurrent disable, package
+    // change, or permission revocation must win over a stale page.
+    authorize_request_for(host, PluginPermission::RuntimeActivityControl).await?;
+    let decision = match action.decision {
+        ApprovalDecision::AllowOnce => willdeep_core::ApprovalDecision::AllowOnce,
+        ApprovalDecision::Deny => willdeep_core::ApprovalDecision::Deny,
+    };
+    crate::daemon::resolve_remote_approval(&state.home, id, decision)
+        .await
+        .map_err(|error| {
+            warn_failure("runtime_activity_approval_resolve_failed", &error);
+            WebError::internal("runtimeActivityUnavailable")
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn ensure_plugin(plugin: &str) -> Result<(), WebError> {
     if plugin == PACKAGE.id {
         Ok(())
@@ -435,24 +534,43 @@ fn ensure_plugin(plugin: &str) -> Result<(), WebError> {
 }
 
 async fn authorized_host(plugins: &PluginWebState) -> Result<Arc<PluginHost>, WebError> {
+    authorized_host_for(plugins, PluginPermission::RuntimeActivityRead).await
+}
+
+async fn authorized_host_for(
+    plugins: &PluginWebState,
+    permission: PluginPermission,
+) -> Result<Arc<PluginHost>, WebError> {
     let host = plugins.host().await.map_err(|error| {
         eprintln!("warning: runtime_activity_plugin_host_failed error={error}");
         WebError::internal("runtimeActivityUnavailable")
     })?;
-    authorize_request(host.clone()).await?;
+    authorize_request_for(host.clone(), permission).await?;
     Ok(host)
 }
 
 async fn authorize_request(host: Arc<PluginHost>) -> Result<(), WebError> {
-    tokio::task::spawn_blocking(move || authorize(&host))
+    authorize_request_for(host, PluginPermission::RuntimeActivityRead).await
+}
+
+async fn authorize_request_for(
+    host: Arc<PluginHost>,
+    permission: PluginPermission,
+) -> Result<(), WebError> {
+    tokio::task::spawn_blocking(move || authorize_for(&host, permission))
         .await
         .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
 }
 
+#[cfg(test)]
 fn authorize(host: &PluginHost) -> Result<(), WebError> {
+    authorize_for(host, PluginPermission::RuntimeActivityRead)
+}
+
+fn authorize_for(host: &PluginHost, permission: PluginPermission) -> Result<(), WebError> {
     let denied = || WebError::forbidden("runtimeActivityDenied");
     let package = host
-        .permitted_package(PACKAGE.id, PluginPermission::RuntimeActivityRead)
+        .permitted_package(PACKAGE.id, permission)
         .map_err(|error| match error {
             HostError::UnknownPlugin(_)
             | HostError::NotEnabled(_)
@@ -491,6 +609,41 @@ async fn resolve_session_workspace(
     .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
 }
 
+async fn resolve_session_workspace_anywhere(
+    home: &FsPath,
+    allowed: Vec<crate::daemon::RuntimeWorkspace>,
+    id: Uuid,
+) -> Result<PathBuf, WebError> {
+    let home = home.to_path_buf();
+    let allowed = allowed
+        .into_iter()
+        .map(|workspace| workspace.root)
+        .collect::<HashSet<_>>();
+    tokio::task::spawn_blocking(move || {
+        session_any_workspace(&SessionStore::new(&home), &allowed, id)
+    })
+    .await
+    .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
+}
+
+fn session_any_workspace(
+    store: &SessionStore,
+    allowed: &HashSet<PathBuf>,
+    id: Uuid,
+) -> Result<PathBuf, WebError> {
+    let denied = || WebError::forbidden("runtimeActivityScopeDenied");
+    let session = store.load(id).map_err(|_| denied())?;
+    if allowed.contains(&session.workspace) {
+        return Ok(session.workspace);
+    }
+    if let Some(parent) = session.parent_session_id.and_then(|id| store.load(id).ok())
+        && allowed.contains(&parent.workspace)
+    {
+        return Ok(session.workspace);
+    }
+    Err(denied())
+}
+
 fn session_workspace(
     store: &SessionStore,
     allowed: &HashSet<PathBuf>,
@@ -521,14 +674,6 @@ fn belongs_to_project(
         }
 }
 
-fn safe_label(value: &str) -> String {
-    willdeep_core::judge::redact_credentials(value)
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(LABEL_LIMIT)
-        .collect()
-}
-
 fn warn_failure(context: &str, error: &impl std::fmt::Display) {
     eprintln!(
         "warning: {context} error={}",
@@ -536,7 +681,7 @@ fn warn_failure(context: &str, error: &impl std::fmt::Display) {
     );
 }
 
-fn project_attention(entries: Vec<attention::WebAttentionSession>) -> Rows<AttentionRow> {
+fn project_attention(entries: Vec<attention::WorkspaceAttention>) -> Rows<AttentionRow> {
     Rows::from_items(entries.into_iter().map(|entry| {
         let reasons = entry
             .reasons
@@ -554,11 +699,24 @@ fn project_attention(entries: Vec<attention::WebAttentionSession>) -> Rows<Atten
             .into_iter()
             .collect();
         AttentionRow {
+            // A registered root, not display text: keep it exact so the host can
+            // switch to the workspace. `project` carries the redacted label.
+            workspace: entry.workspace.to_string_lossy().into_owned(),
+            project: entry.workspace_name,
             session_id: entry.session_id,
             active_turn_id: entry.active_turn_id,
             title: entry.title,
             statuses,
             reasons,
+            approvals: entry
+                .approvals
+                .into_iter()
+                .map(|gate| ApprovalRow {
+                    id: gate.id,
+                    title: gate.title,
+                    summary: gate.summary,
+                })
+                .collect(),
         }
     }))
 }
@@ -812,10 +970,10 @@ fn project_session(snapshot: RuntimeSnapshot, session: Uuid) -> SessionActivity 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::tui_bridge::RemoteTask;
+    use crate::daemon::tui_bridge::{RemoteAttentionSnapshot, RemoteTask};
     use serde_json::{Value, json};
     use willdeep_runtime_protocol::workflow::{WorkflowLimits, WorkflowSpecV1};
-    use willdeep_runtime_protocol::{RuntimeArtifact, RuntimeTool, TaskStatus};
+    use willdeep_runtime_protocol::{RuntimeArtifact, RuntimeTask, RuntimeTool, TaskStatus};
 
     #[tokio::test]
     async fn bundled_page_requires_fresh_approval_and_enablement() {
@@ -879,6 +1037,152 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[tokio::test]
+    async fn control_permission_is_required_separately() {
+        let home = std::env::temp_dir().join(format!(
+            "willdeep-runtime-activity-control-test-{}",
+            Uuid::new_v4()
+        ));
+        let root = PluginHost::shared_root(&home)
+            .join(PACKAGE.id)
+            .join(PACKAGE.version);
+        crate::builtin_plugins::write_package(&PACKAGE, &root).unwrap();
+        // Simulate an older or revoked package that still reads activity but
+        // was never granted the new control permission.
+        let manifest = root.join(".willdeep-plugin/plugin.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        value["permissions"] = json!(["runtime.activity.read"]);
+        std::fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+
+        let host = PluginHost::discover_live(&home).unwrap();
+        host.approve(PACKAGE.id, 1).await.unwrap();
+        host.set_enabled(PACKAGE.id, true).await.unwrap().unwrap();
+        authorize(&host).unwrap();
+        assert_eq!(
+            authorize_for(&host, PluginPermission::RuntimeActivityControl)
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn approval_ownership_is_reversed_from_the_gate_not_the_page() {
+        let session = Uuid::new_v4();
+        let task = Uuid::new_v4();
+        let approval = Uuid::new_v4();
+        let snapshot = RemoteAttentionSnapshot {
+            sessions: Vec::new(),
+            tasks: vec![RuntimeTask {
+                id: task,
+                session_id: Some(session),
+                agent_id: None,
+                turn_id: None,
+                event_start_sequence: 0,
+                workspace: None,
+                profile: None,
+                prompt_excerpt: None,
+                origin_client: None,
+                status: TaskStatus::WaitingApproval,
+                created_at: 1,
+                started_at: Some(1),
+                completed_at: None,
+                exit_code: None,
+                failure_domain: None,
+            }],
+            approvals: vec![willdeep_runtime_protocol::PendingApproval {
+                parked: false,
+                id: approval,
+                task_id: task,
+                description: "Run `cargo test`?".to_owned(),
+                always_allow_available: false,
+                created_at: 1,
+            }],
+            questions: Vec::new(),
+        };
+        assert_eq!(
+            attention::approval_owner(&snapshot, approval),
+            Some(session)
+        );
+        // A gate that is no longer pending (or was never part of this snapshot)
+        // has no owner, so the route can report it as gone.
+        assert_eq!(attention::approval_owner(&snapshot, Uuid::new_v4()), None);
+
+        let orphan = RemoteAttentionSnapshot {
+            tasks: vec![RuntimeTask {
+                id: task,
+                session_id: None,
+                ..snapshot.tasks[0].clone()
+            }],
+            ..snapshot
+        };
+        let orphan_approval = orphan.approvals[0].id;
+        assert_eq!(attention::approval_owner(&orphan, orphan_approval), None);
+    }
+
+    #[test]
+    fn registered_project_is_rechecked_for_the_gate_session() {
+        use willdeep_core::SessionDigest;
+        let parent = Uuid::new_v4();
+        let child = Uuid::new_v4();
+        let outsider = Uuid::new_v4();
+        let digest = |id, workspace: &str, parent_session_id| SessionDigest {
+            id,
+            started_by: None,
+            parent_session_id,
+            delegation_read_only: false,
+            delegation_detached: false,
+            title: "Session".to_owned(),
+            workspace: workspace.into(),
+            created_at: 1,
+            updated_at: 1,
+            pinned_at: None,
+            has_user_input: true,
+            message_count: 1,
+            preview: None,
+            bridged: false,
+        };
+        let digests = vec![
+            digest(parent, "/project", None),
+            digest(child, "/worktrees/child", Some(parent)),
+            digest(outsider, "/private", None),
+        ];
+        let allowed = vec![PathBuf::from("/project")];
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, child),
+            Some(PathBuf::from("/project"))
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, parent),
+            Some(PathBuf::from("/project"))
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, outsider),
+            None
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, Uuid::new_v4()),
+            None
+        );
+    }
+
+    #[test]
+    fn approval_gate_keeps_only_the_redacted_title_and_summary() {
+        let gate = attention::approval_gate(&willdeep_runtime_protocol::PendingApproval {
+            parked: false,
+            id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            description: "Run `curl --api-key PRIVATEVALUE`?\nSECOND_LINE_BODY".to_owned(),
+            always_allow_available: false,
+            created_at: 1,
+        });
+        assert!(gate.title.contains("[REDACTED]"));
+        assert!(!gate.title.contains("PRIVATEVALUE"));
+        assert_eq!(gate.summary, "SECOND_LINE_BODY");
+    }
+
     #[test]
     fn session_must_belong_to_the_selected_registered_project() {
         let project = PathBuf::from("project");
@@ -925,7 +1229,10 @@ mod tests {
     #[test]
     fn attention_projection_keeps_failure_detail_without_changing_statuses() {
         let session = Uuid::new_v4();
-        let rows = project_attention(vec![attention::WebAttentionSession {
+        let gate = Uuid::new_v4();
+        let rows = project_attention(vec![attention::WorkspaceAttention {
+            workspace: PathBuf::from("/project-a"),
+            workspace_name: "Alpha".to_owned(),
             session_id: session,
             title: Some("Approval".to_owned()),
             active_turn_id: None,
@@ -941,9 +1248,16 @@ mod tests {
                     exit_code: None,
                 },
             ],
+            approvals: vec![attention::WebAttentionGate {
+                id: gate,
+                title: "Run `cargo test`?".to_owned(),
+                summary: "crates/willdeep-cli".to_owned(),
+            }],
         }]);
         assert_eq!(rows.total, 1);
         let row = &rows.items[0];
+        assert_eq!(row.project, "Alpha");
+        assert_eq!(row.workspace, "/project-a");
         assert_eq!(
             row.statuses,
             vec![AttentionStatus::WaitingApproval, AttentionStatus::Failed,]
@@ -952,6 +1266,9 @@ mod tests {
         assert_eq!(row.reasons[0].failure_domain, Some("provider"));
         assert_eq!(row.reasons[0].exit_code, Some(17));
         assert_eq!(row.reasons[1].failure_domain, None);
+        assert_eq!(row.approvals.len(), 1);
+        assert_eq!(row.approvals[0].id, gate);
+        assert_eq!(row.approvals[0].title, "Run `cargo test`?");
     }
 
     #[test]
@@ -1085,8 +1402,10 @@ mod tests {
         assert!(json.contains("private-provider-profile"));
         assert!(json.contains("private-model"));
         assert_eq!(
-            safe_label(&"界".repeat(LABEL_LIMIT + 1)).chars().count(),
-            LABEL_LIMIT
+            safe_label(&"界".repeat(attention::LABEL_LIMIT + 1))
+                .chars()
+                .count(),
+            attention::LABEL_LIMIT
         );
     }
 

@@ -249,6 +249,7 @@ export function pluginFetch(pluginId: string, payload: unknown) {
  */
 export const RUNTIME_ACTIVITY_PLUGIN_ID = "willdeep-runtime-activity";
 export const RUNTIME_ACTIVITY_PERMISSION = "runtime.activity.read";
+export const RUNTIME_ACTIVITY_CONTROL_PERMISSION = "runtime.activity.control";
 
 type RuntimeAttentionReason = {
   status: string;
@@ -256,13 +257,24 @@ type RuntimeAttentionReason = {
   exit_code: number | null;
 };
 
-type RuntimeAttentionRow = {
+export type RuntimeActivityApproval = {
+  id: string;
+  /** Redacted tool/action title from the Runtime, never raw arguments. */
+  title: string;
+  summary: string;
+};
+
+export type RuntimeAttentionRow = {
+  /** Registered project root. The host uses it to keep the item scoped. */
+  workspace: string;
+  project: string;
   session_id: string;
   active_turn_id: string | null;
   title: string | null;
   statuses: string[];
   /** Optional for older hosts; carries failure domain and exit code when present. */
   reasons?: RuntimeAttentionReason[];
+  approvals?: RuntimeActivityApproval[];
 };
 
 type RuntimeActivitySnapshot = {
@@ -270,12 +282,35 @@ type RuntimeActivitySnapshot = {
   session: unknown;
 };
 
-export async function readPluginRuntimeActivity(workspace: string, sessionId: string | null) {
+export async function readPluginRuntimeActivity(workspace: string | null, sessionId: string | null) {
   try {
     return await request<RuntimeActivitySnapshot>(`/api/plugins/${RUNTIME_ACTIVITY_PLUGIN_ID}/runtime-activity`, {
       ...jsonBody({ workspace, session: sessionId }),
       signal: AbortSignal.timeout(10_000),
     });
+  } catch (error) {
+    throw runtimeActivityError(error);
+  }
+}
+
+/**
+ * Resolve one approval that the page already displayed. The page sends only the
+ * gate id and the decision; Rust reverses the gate to its Workspace and Session
+ * and re-reads the snapshot before resolving it.
+ */
+export async function resolvePluginRuntimeActivityApproval(
+  pluginId: string,
+  gateId: string,
+  decision: "allow_once" | "deny"
+) {
+  try {
+    return await request<{ ok?: true }>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/runtime-activity/approvals/${encodeURIComponent(gateId)}/resolve`,
+      {
+        ...jsonBody({ decision }),
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
   } catch (error) {
     throw runtimeActivityError(error);
   }
@@ -322,6 +357,9 @@ export async function readPluginRuntimeActivityWorkflows(workspace: string, sess
 function runtimeActivityError(error: unknown) {
   if (error instanceof PluginRequestError && [400, 401, 403].includes(error.status)) {
     return new Error("runtimeActivityDenied", { cause: error });
+  }
+  if (error instanceof PluginRequestError && error.status === 404) {
+    return new Error("runtimeActivityGateGone", { cause: error });
   }
   return new Error("runtimeActivityUnavailable", { cause: error });
 }

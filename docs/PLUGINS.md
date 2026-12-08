@@ -1,6 +1,6 @@
 # 插件系统（Web 宿主）
 
-> 状态：v1 已实现，首发 0.50.0-rc1；宿主能力补齐到桥 2.5.0 于 0.73.0-rc1，桥 2.6.0（图片附件）于 0.74.0-rc1。
+> 状态：v1 已实现，首发 0.50.0-rc1；宿主能力补齐到桥 2.5.0 于 0.73.0-rc1，桥 2.6.0（图片附件）于 0.74.0-rc1，桥 2.7.0（Runtime 活动审批控制）于 0.184.0-rc1。
 > Schema：`.willdeep-plugin/plugin.json` schemaVersion 1，与 macOS 版（Xedit）**同一份契约**。
 > 上游设计：Xedit `docs/WILLDEEP_PLUGIN_SYSTEM_DESIGN.md`；宿主能力：`docs/PLUGIN_HOST_CAPABILITIES_DESIGN.md`。
 > 两端联动全景见 [XEDIT_INTEROP_STATUS.md](XEDIT_INTEROP_STATUS.md)。
@@ -141,11 +141,11 @@ ID 唯一、命令引用必须存在、progress 必须落在 0…1。
 
 页面侧（宿主注入，见 `crates/willdeep-cli/src/plugin_bridge.js`）：
 
-桥版本 **2.6.0**，与 macOS 宿主 `AgentPluginPageBridgeVersion` 对齐。页面按
+桥版本 **2.7.0**，与 macOS 宿主 `AgentPluginPageBridgeVersion` 对齐。页面按
 `window.willdeep.capabilities` 降级，而不是猜宿主有什么：
 
 ```js
-window.willdeep.version                            // "2.6.0"
+window.willdeep.version                            // "2.7.0"
 window.willdeep.capabilities                       // 字符串数组，见下表
 
 window.willdeep.getContext()                       // 目的地上下文
@@ -167,6 +167,8 @@ window.willdeep.net.fetch(url, init)               // network.access + 清单 ne
 window.willdeep.clipboard.write(text)              // clipboard.write
 window.willdeep.notify({title, body})              // notifications
 window.willdeep.chat.insert/send(text)             // conversation.write
+window.willdeep.runtimeActivity.resolveApproval(gateID, decision)
+                                                   // runtime.activity.control；只处理本页刚展示的 gate
 window.willdeep.events.on(name, cb)                // session.changed / turn.started /
                                                    // turn.finished / workspace.changed
 // 事件：willdeep:context-changed / willdeep:command-result / willdeep:bridge-result /
@@ -194,7 +196,7 @@ window.willdeep.events.on(name, cb)                // session.changed / turn.sta
   `example.com` 本身（想要就两条都写）。不自动跟随跳转——跳转要重新过白名单。
 - **`fs.*` 的边界与聊天端是同一份工作区白名单**（同一个对象，不是启动时的副本）。
   路径规范化之后再比对，相对路径按第一个工作区根解释。
-- Web 和 Desktop 内置 Runtime 活动页使用专用桥。Rust 校验随包页面、当前版本及 `runtime.activity.read` 审批，再按工作区和会话裁剪数据。除活动摘要外，Agent 运行历史与工作流运行摘要/历史也走专用只读路由：前者校验 Agent 归属，后者校验父会话归属，均不返回报告、工作流规格、输入输出或错误正文。这些调用仅服务该内置页面，通用插件继续使用上述共享桥契约。详见[内置插件](BUILTIN_PLUGINS.md#runtime-活动-willdeep-runtime-activity)。
+- Web 和 Desktop 内置 Runtime 活动页使用专用桥。Rust 校验随包页面、当前版本及 `runtime.activity.read` 审批，再按已登记工作区汇总待处理会话；Agent 运行历史与工作流运行摘要/历史按工作区和会话裁剪，前者校验 Agent 归属，后者校验父会话归属，均不返回报告、工作流规格、输入输出或错误正文。处理审批另需 `runtime.activity.control`：只接受页面最近一次读取中展示过的 gate，宿主重新读取活动并要求同一工作区与会话仍然等待，Rust 再从 gate 反查归属并调用 Runtime，不信任页面自报的 workspace／session。这些调用仅服务该内置页面，通用插件继续使用上述共享桥契约。详见[内置插件](BUILTIN_PLUGINS.md#runtime-活动-willdeep-runtime-activity)。
 
 `ai.complete` 的三条不变量与 macOS 宿主同值：密钥永不出宿主（页面拿到的只有
 provider id 与模型名，递上来的 baseURL 一律不认）、能力必须在清单里声明、
@@ -255,10 +257,11 @@ SecurityError，而插件在原生宿主里本来是有存储可用的（经典�
 
 ## 能力探测
 
-桥注入 `window.willdeep.capabilities` 与 `window.willdeep.version`。0.74.0-rc1 起
-这边报的是桥 **2.6.0** 的 23 项（见上面的 Bridge 契约），与 macOS 宿主的差集是
-`ai.reasoning`（流式思考增量，本宿主的 `ai.complete` 一次性返回）与 `ai.videos`
-（视频附件要抽帧，本宿主没有解码器），这两项都不报。
+桥注入 `window.willdeep.capabilities` 与 `window.willdeep.version`。0.184.0-rc1 起
+这边报的是桥 **2.7.0** 的 24 项（0.74.0-rc1 起为 2.6.0 的 23 项，见上面的 Bridge
+契约），与 macOS 宿主的差集是：`ai.reasoning`（流式思考增量，本宿主的 `ai.complete`
+一次性返回）与 `ai.videos`（视频附件要抽帧，本宿主没有解码器）这边不报；
+`runtime.activity.control` 是 Web 内置 Runtime 活动页专用，macOS 宿主暂不提供。
 插件先问再用：
 
 ```js
@@ -433,7 +436,7 @@ claude mcp add --transport http video-studio \
 | secret 存储 | Keychain | `plugin-registry.web.json`（0600）。**没有系统钥匙串加持**，敏感度高的凭据请仍然放 Keychain 并用引用 |
 | 图标 | SF Symbols | `web/src/sfSymbols.tsx` 的等价线性图标；认不出的名字回落成圆点 |
 | 安装来源 | 目录 / ZIP / Git / Codex 缓存 / AI 草案 | 目录（`install`）、批量导入（`import`）；ZIP 与 Git 尚未接 |
-| 页面桥能力 | 桥 2.6.0，25 项 | 桥 2.6.0，23 项（0.74.0-rc1 起）。差集是 `ai.reasoning`（本宿主的 `ai.complete` 一次性返回，不发思考增量）与 `ai.videos`（没有视频解码器抽帧） |
+| 页面桥能力 | 桥 2.6.0，25 项 | 桥 2.7.0，24 项（0.184.0-rc1 起；0.74.0-rc1 起为 2.6.0 的 23 项）。差集是 `ai.reasoning`（本宿主的 `ai.complete` 一次性返回，不发思考增量）与 `ai.videos`（没有视频解码器抽帧）；`runtime.activity.control` 目前仅本宿主提供 |
 | `process.run` 确认 | NSAlert，可勾「以后不再询问」 | 宿主页面的确认框，**不记住**；另有一层 macOS 没有的硬地板（外泄 / 接管 / 持久化 / 反取证，确认也不放行） |
 | 选文件 | 插件自己弹原生框 | 宿主接管：浏览器选 + 上传（见下） |
 | 调度 (`schedules`) | 设计中，未实现 | manifest 的 `schedules` 贡献点仍未实现；定时任务由内置插件 `willdeep-scheduler` 提供，触发端在 daemon（见 [内置插件](BUILTIN_PLUGINS.md)） |

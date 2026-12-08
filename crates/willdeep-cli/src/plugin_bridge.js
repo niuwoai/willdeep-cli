@@ -112,6 +112,15 @@
     openAttention: function (sessionID) {
       return request('runtimeActivityOpenAttention', { sessionID: sessionID });
     },
+    // Web/Desktop only, needs runtime.activity.control. `decision` is either
+    // 'allow_once' to run the tool once or 'deny' to refuse it. The page never
+    // supplies a workspace or session: the host reverses the gate itself.
+    resolveApproval: function (gateID, decision) {
+      return request('runtimeActivityResolveApproval', {
+        gateID: gateID || '',
+        decision: decision || ''
+      });
+    },
     agentRuns: function (agentID, afterSequence) {
       return request('runtimeActivityAgentRuns', {
         agentID: agentID || '',
@@ -274,7 +283,7 @@
   // 判据是 capabilities，不是 version：version 只说这套桥自己的迭代。
   // 与 macOS 宿主 AgentPluginPageBridgeVersion 同名同序——同一份插件包
   // 在两端做同样的特性判断，判出来必须是同一个答案。
-  window.willdeep.version = '2.6.0';
+  window.willdeep.version = '2.7.0';
   window.willdeep.capabilities = [
     'context',
     'commands',
@@ -303,7 +312,9 @@
     'process.run',
     'net.fetch',
     'clipboard.write',
-    'notify'
+    'notify',
+    // 2.7.0：Runtime 活动页可就地解算它展示过的审批。
+    'runtime.activity.control'
   ];
 
   window.__willdeepDeliverMCPMessage = function (message) {

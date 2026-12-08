@@ -35,6 +35,8 @@ import {
   readPluginRuntimeActivityAgentRuns,
   readPluginRuntimeActivityWorkflows,
   readPluginStorage,
+  resolvePluginRuntimeActivityApproval,
+  RUNTIME_ACTIVITY_CONTROL_PERMISSION,
   RUNTIME_ACTIVITY_PERMISSION,
   RUNTIME_ACTIVITY_PLUGIN_ID,
   uploadPluginFile,
@@ -64,7 +66,7 @@ type Props = {
   onChatText: (text: string, send: boolean) => void;
   /** `window.willdeep.openConversation`：跳到那条会话。 */
   onOpenSession: (sessionId: string) => void;
-  onOpenAttentionSession: (sessionId: string, activeTurnId: string | null) => void;
+  onOpenAttentionSession: (sessionId: string, activeTurnId: string | null, workspacePath?: string | null) => void;
 };
 
 /** MCP Apps 的显示模式。插件页面占满中央区域，没有 inline / pip 可切。 */
@@ -104,6 +106,10 @@ type BridgeMessage = {
   // Read-only Runtime activity history. The page never supplies a workspace.
   agentID?: string;
   afterSequence?: number | null;
+  // In-page approval. Only the gate id and the decision cross the bridge; the
+  // host re-reads the activity and Rust reverses the gate to its owner.
+  gateID?: string;
+  decision?: string;
 };
 
 /**
@@ -158,6 +164,7 @@ export function PluginPage({
   const attentionTargets = useRef<{
     frame: HTMLIFrameElement;
     sessions: Set<string>;
+    approvals: Map<string, { workspace: string; session: string }>;
   } | null>(null);
   const activityRequest = useRef<{
     frame: HTMLIFrameElement;
@@ -167,6 +174,9 @@ export function PluginPage({
     destination.main_page === "runtime-activity.main" &&
     destination.page_runtime === "localWeb" && isPluginRunnable(plugin) &&
     plugin.permissions.includes(RUNTIME_ACTIVITY_PERMISSION);
+  // Only the page's own declared set grants in-page approval control. The Rust
+  // route checks the same permission, so this is a UI gate, not the authority.
+  const canResolveApprovals = isActivityPage && plugin.permissions.includes(RUNTIME_ACTIVITY_CONTROL_PERMISSION);
   // 页面订阅过的宿主事件。没人订的事件一条都不推——插件不关心的东西不该
   // 每回合都穿过这条桥。
   const subscribedEvents = useRef<Set<string>>(new Set());
@@ -328,7 +338,8 @@ export function PluginPage({
 
     const loadActivity = async (frame: HTMLIFrameElement) => {
       if (!isActivityPage) throw new Error("runtimeActivityDenied");
-      if (!workspace) return null;
+      // The attention list is cross-project, so it renders even when no
+      // project (and therefore no workspace scope) is selected.
       if (activityRequest.current?.frame === frame) return activityRequest.current.promise;
       const promise = readPluginRuntimeActivity(workspace, sessionId);
       const request = { frame, promise };
@@ -339,6 +350,11 @@ export function PluginPage({
         attentionTargets.current = {
           frame,
           sessions: new Set(snapshot.attention.items.map((item) => item.session_id)),
+          approvals: new Map(snapshot.attention.items.flatMap((item) =>
+            (item.approvals ?? []).map((gate) => [
+              gate.id,
+              { workspace: item.workspace, session: item.session_id },
+            ] as const))),
         };
         return snapshot;
       } catch (reason) {
@@ -368,10 +384,13 @@ export function PluginPage({
             attention: {
               total,
               items: items.map((item) => ({
+                workspace: item.workspace,
+                project: item.project,
                 session_id: item.session_id,
                 title: item.title,
                 statuses: item.statuses,
                 ...(item.reasons ? { reasons: item.reasons } : {}),
+                ...(item.approvals ? { approvals: item.approvals } : {}),
                 current: item.session_id === sessionId,
               })),
             },
@@ -386,7 +405,32 @@ export function PluginPage({
           const snapshot = await loadActivity(frame);
           const target = snapshot?.attention.items.find((item) => item.session_id === id);
           if (!target || frameRef.current !== frame) throw new Error("runtimeActivityDenied");
-          onOpenAttentionSession(id, target.active_turn_id);
+          onOpenAttentionSession(id, target.active_turn_id, target.workspace);
+          return { ok: true };
+        }
+        case "runtimeActivityResolveApproval": {
+          if (!canResolveApprovals) {
+            throw new Error("runtimeActivityDenied");
+          }
+          const gateID = data.gateID?.trim() ?? "";
+          const decision = data.decision;
+          if (!gateID || (decision !== "allow_once" && decision !== "deny")) {
+            throw new Error("runtimeActivityDenied");
+          }
+          const targets = attentionTargets.current;
+          const prior = targets?.frame === frame ? targets.approvals.get(gateID) : undefined;
+          if (!targets || targets.frame !== frame || !prior) {
+            throw new Error("runtimeActivityDenied");
+          }
+          // Re-read before the side effect: the gate must still be waiting in
+          // the same workspace. Rust re-reads again and owns the final check.
+          const snapshot = await loadActivity(frame);
+          const fresh = snapshot?.attention.items.find((item) =>
+            (item.approvals ?? []).some((gate) => gate.id === gateID));
+          if (!fresh || fresh.workspace !== prior.workspace || fresh.session_id !== prior.session || frameRef.current !== frame) {
+            throw new Error("runtimeActivityGateGone");
+          }
+          await resolvePluginRuntimeActivityApproval(plugin.id, gateID, decision);
           return { ok: true };
         }
         case "runtimeActivityAgentRuns": {
@@ -547,6 +591,7 @@ export function PluginPage({
         }
         case "runtimeActivityRead":
         case "runtimeActivityOpenAttention":
+        case "runtimeActivityResolveApproval":
         case "runtimeActivityAgentRuns":
         case "runtimeActivityWorkflows":
         case "aiProviders":
@@ -691,6 +736,9 @@ export function PluginPage({
     workspace,
     sessionId,
     messages.pluginRunCommandConfirm,
+    // Resolving approvals is gated on this exact set; a permission change must
+    // rewire the handler instead of reading a stale list.
+    canResolveApprovals,
   ]);
 
   const frameKey = isActivityPage

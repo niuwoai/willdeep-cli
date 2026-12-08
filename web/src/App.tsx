@@ -1553,9 +1553,17 @@ export function App() {
     void loadSession(id, activeTurnId ?? sessions.find((item) => item.id === id)?.active_turn_id);
   }
 
-  function openAttentionSession(id: string, activeTurnId: string | null) {
+  function openAttentionSession(id: string, activeTurnId: string | null, workspacePath?: string | null) {
     setAttentionOpen(false);
     setRail({ kind: "conversation" });
+    const target = workspacePath?.trim() || null;
+    if (target && target !== workspaceRef.current) {
+      const entry = workspaces.find((item) => item.path === target);
+      if (entry) {
+        requestWorkspaceEntry(entry, { session: { id, turnId: activeTurnId } });
+        return;
+      }
+    }
     if (id === sessionIdRef.current) {
       void refreshRuntimeActivity().then(() => requestAnimationFrame(() => {
         document.querySelector<HTMLElement>(".human-gate")?.scrollIntoView({ block: "center" });

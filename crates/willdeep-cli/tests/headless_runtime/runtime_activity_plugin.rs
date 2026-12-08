@@ -104,7 +104,10 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
             .find(|package| package["id"] == PLUGIN)
             .expect("discover bundled activity without a separate install");
         assert_eq!(package["enabled"], false);
-        assert_eq!(package["permissions"], json!(["runtime.activity.read"]));
+        assert_eq!(
+            package["permissions"],
+            json!(["runtime.activity.read", "runtime.activity.control"])
+        );
         assert_eq!(package["mcp_servers"], json!([]));
         assert_eq!(
             activity().send().await.unwrap().status(),
@@ -325,10 +328,14 @@ fn runtime_activity_plugin_uses_bundled_assets_and_the_host_attention_scope() {
             .json()
             .await
             .unwrap();
+        // The page lists every registered Workspace: a scope naming another
+        // directory does not narrow the pending list anymore.
+        assert_eq!(other_scope["attention"]["total"], json!(1));
         assert_eq!(
-            other_scope,
-            json!({"attention":{"total":0,"items":[]},"session":null})
+            other_scope["attention"]["items"][0]["project"],
+            json!("workspace")
         );
+        assert_eq!(other_scope["session"], Value::Null);
         toggle(false)
             .send()
             .await
