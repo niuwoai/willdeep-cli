@@ -729,7 +729,7 @@ fn rolls_up_usage_independently_and_filters_source() {
     let result = fixture.report("2026-09-01", "2026-09-03", "UTC", "cli", "summary");
     // 2026-09-02T12:00Z is outside DeepSeek peak hours: off-peak flash rates are
     // half of (300_000, 6_000, 1_200_000) per million tokens.
-    let off_peak = ((300_000u64 / 2) * 75 + 6_000 / 2 * 25 + 1_200_000 / 2 * 0) as f64 / 1e12;
+    let off_peak = ((300_000u64 / 2) * 75 + 6_000 / 2 * 25) as f64 / 1e12;
     assert_eq!(
         result["totals"],
         json!({
