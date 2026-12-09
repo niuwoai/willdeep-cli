@@ -32,6 +32,10 @@ use super::{HostRequestError, HostRequestHandler, McpError, McpServerConfig};
 pub const HOST_REQUEST_MAX_SECONDS: u64 = 600;
 pub const HOST_ROUNDTABLE_MAX_SECONDS: u64 = 1_800;
 
+/// 受限助手的固定 PATH：只留系统目录，不继承调用方的 PATH，避免助手按会话
+/// 环境挑到可执行文件。
+const SCOPED_HELPER_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
 fn host_request_timeout(method: &str) -> u64 {
     if method == crate::plugin::host_requests::ROUNDTABLE_RUN {
         HOST_ROUNDTABLE_MAX_SECONDS
@@ -61,6 +65,17 @@ struct Shared {
     host_requests_in_flight: AtomicUsize,
     /// 每次反向请求开始、结束都拨一下：等待方据此把超时从头计。
     activity: watch::Sender<u64>,
+}
+
+struct PendingRequest<'a> {
+    connection: &'a StdioConnection,
+    id: u64,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.connection.pending().remove(&self.id);
+    }
 }
 
 pub(super) struct StdioConnection {
@@ -104,6 +119,7 @@ impl StdioConnection {
             .current_dir(directory)
             .env_clear()
             .envs(environment)
+            .env("PATH", SCOPED_HELPER_PATH)
             .stderr(Stdio::null());
         Self::spawn_command(server, command, None)
     }
@@ -183,16 +199,16 @@ impl StdioConnection {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (sender, mut receiver) = oneshot::channel();
         self.pending().insert(id, sender);
+        let _pending = PendingRequest {
+            connection: self,
+            id,
+        };
         // 读任务可能恰好在插入之前收尾：那时它清不到这一条，这里自己兜住。
         if self.shared.closed.load(Ordering::SeqCst) {
-            self.pending().remove(&id);
             return Err(McpError::Exited(server.to_owned()));
         }
         let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        if let Err(error) = self.write(&message).await {
-            self.pending().remove(&id);
-            return Err(error);
-        }
+        self.write(&message).await?;
         let mut activity = self.shared.activity.subscribe();
         let mut deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -214,7 +230,6 @@ impl StdioConnection {
                         deadline = tokio::time::Instant::now() + timeout;
                         continue;
                     }
-                    self.pending().remove(&id);
                     return Err(McpError::Timeout(server.to_owned()));
                 }
             }
