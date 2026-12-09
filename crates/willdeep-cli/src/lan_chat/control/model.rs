@@ -67,12 +67,12 @@ const TAB_LIST_TOTAL: Duration = Duration::from_secs(35);
 const TAB_CREATE_TOTAL: Duration = Duration::from_secs(60);
 const TAB_COMMAND_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_TAB_TITLE_CHARS: usize = 120;
-const LEGACY_SYSTEM: &str = "You are the assistant in the MuseTerm mobile workspace. Use its tools to list terminal tabs, check agent state, and associate an existing tab with an agent. This does not grant terminal input. Respond in the user's language.";
+const LEGACY_SYSTEM: &str = "You are the assistant in the MuseTerm mobile workspace. Use its tools to list terminal tabs, check agent state, and associate an existing tab with an agent. This does not grant terminal input. For questions about current tab counts or open tabs, always rely on the current turn's <live_museterm_tabs> snapshot or call list_tabs instead of repeating older chat history. Respond in the user's language.";
 const BRAIN_SYSTEM: &str = "\
 You are WillDeep, the Mac-side central brain controlling ONE bound MuseTerm terminal tab on behalf of the user chatting from their Android phone.
 
 Rules & Safety:
-1. You may ONLY inspect or operate the single bound tab UUID given in <bound_tab_context>. Never touch any other tab.
+1. You may ONLY inspect or operate the single bound tab UUID given in <bound_tab_context>. Never touch any other tab. (When asked how many tabs are currently open or what tabs exist, always rely on the fresh <live_museterm_tabs> section or call list_tabs instead of repeating stale counts from earlier conversation messages.)
 2. If can_control_terminal is false, you can still inspect the tab (read_screen, read_history, read_commands, get_agent_state) and answer questions, but do NOT attempt write tools; tell the user concisely they can enable \"Allow controlling terminal tabs\" in MuseTerm Settings -> Mobile Access on their Mac.
 3. Never blindly approve destructive or confirmation prompts (rm -rf, git reset --hard, kubectl delete, y/N, agent tool approval prompts). Instead, summarize what the terminal or agent is asking and ask the user on the phone to confirm explicitly.
 4. Keep replies concise and mobile-friendly in the user's language (usually Chinese): lead with current directory, active agent/command status, key result, and any next question. Do not dump huge raw logs unless asked.
@@ -325,12 +325,17 @@ impl Model {
         if let Some(tab_id) = bound_tab_id {
             let grounding = build_bound_tab_context(&tools, record, tab_id, write_allowed).await;
             messages.push(Message::system(grounding));
-        } else if let Some(summary) = record.context_summary.as_deref()
-            && !summary.trim().is_empty()
-        {
-            messages.push(Message::system(format!(
-                "<earlier_conversation_summary>\n{summary}\n</earlier_conversation_summary>"
-            )));
+        } else {
+            if let Some(live_tabs) = fetch_all_tab_details(&tools).await {
+                messages.push(Message::system(format_live_tabs_summary(&live_tabs, None)));
+            }
+            if let Some(summary) = record.context_summary.as_deref()
+                && !summary.trim().is_empty()
+            {
+                messages.push(Message::system(format!(
+                    "<earlier_conversation_summary>\n{summary}\n</earlier_conversation_summary>"
+                )));
+            }
         }
         messages.extend(
             record
@@ -570,11 +575,44 @@ fn extract_mcp_text(result: &Value) -> Option<&str> {
         .filter(|_| item.get("type").and_then(Value::as_str) == Some("text"))
 }
 
-async fn fetch_tab_details(tools: &ScopedStdioTools, tab_id: Uuid) -> Option<TabDetails> {
+async fn fetch_all_tab_details(tools: &ScopedStdioTools) -> Option<Vec<TabDetails>> {
     let result = tools.call(LIST_TABS, json!({})).await.ok()?;
     let text = extract_mcp_text(&result)?;
-    let tabs: Vec<TabDetails> = serde_json::from_str(text).ok()?;
-    tabs.into_iter().find(|tab| tab.id == tab_id)
+    serde_json::from_str(text).ok()
+}
+
+async fn fetch_tab_details(tools: &ScopedStdioTools, tab_id: Uuid) -> Option<TabDetails> {
+    fetch_all_tab_details(tools)
+        .await?
+        .into_iter()
+        .find(|tab| tab.id == tab_id)
+}
+
+fn format_live_tabs_summary(tabs: &[TabDetails], bound_tab_id: Option<Uuid>) -> String {
+    let mut out = String::from("<live_museterm_tabs>\n");
+    out.push_str(&format!("live_tab_count: {}\n", tabs.len()));
+    for (idx, tab) in tabs.iter().enumerate() {
+        let title = if tab.title.trim().is_empty() {
+            "(untitled)"
+        } else {
+            tab.title.as_str()
+        };
+        let mut line = format!("{}. {} [state={}", idx + 1, title, tab.state);
+        if let Some(kind) = tab.agent_kind.as_deref() {
+            line.push_str(&format!(
+                ", agent={}:{}",
+                kind,
+                tab.agent_activity.as_deref().unwrap_or("unknown")
+            ));
+        }
+        if bound_tab_id == Some(tab.id) {
+            line.push_str(", current_bound_tab");
+        }
+        line.push_str("]\n");
+        out.push_str(&line);
+    }
+    out.push_str("</live_museterm_tabs>");
+    out
 }
 
 async fn build_bound_tab_context(
@@ -583,7 +621,10 @@ async fn build_bound_tab_context(
     tab_id: Uuid,
     can_control_terminal: bool,
 ) -> String {
-    let details = fetch_tab_details(tools, tab_id).await;
+    let all_tabs = fetch_all_tab_details(tools).await;
+    let details = all_tabs
+        .as_ref()
+        .and_then(|tabs| tabs.iter().find(|tab| tab.id == tab_id));
     let screen = if tools.has_tool("read_screen") {
         tools
             .call("read_screen", json!({"tab": tab_id, "chars": 3500}))
@@ -674,6 +715,10 @@ async fn build_bound_tab_context(
         out.push('\n');
     }
     out.push_str("</bound_tab_context>");
+    if let Some(tabs) = all_tabs.as_deref() {
+        out.push('\n');
+        out.push_str(&format_live_tabs_summary(tabs, Some(tab_id)));
+    }
     out
 }
 
@@ -1111,5 +1156,28 @@ done
 
         drop(tools);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_tabs_summary_reports_exact_fresh_count_and_bound_marker() {
+        let bound = Uuid::new_v4();
+        let tab = TabDetails {
+            id: bound,
+            title: "museterm".into(),
+            subtitle: None,
+            current_directory: None,
+            shell_name: Some("zsh".into()),
+            state: "running".into(),
+            ai_controlled: None,
+            ai_last_lease_release_reason: None,
+            agent_kind: Some("agy".into()),
+            agent_activity: Some("working".into()),
+            agent_block_reason: None,
+        };
+        let summary = format_live_tabs_summary(&[tab], Some(bound));
+        assert!(summary.contains("live_tab_count: 1"));
+        assert!(
+            summary.contains("1. museterm [state=running, agent=agy:working, current_bound_tab]")
+        );
     }
 }
