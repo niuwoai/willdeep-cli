@@ -9,6 +9,10 @@ use super::shards::Row;
 const PICOUSD_PER_USD: f64 = 1_000_000_000_000.0;
 const DEEPSEEK_SPLIT_RATE_AT: i64 = 1_786_896_000; // 2026-08-16 16:00 UTC
 const OPENAI_STANDARD_CONTEXT: u64 = 272_000;
+/// Models missing from the rate table are estimated at this model's public
+/// price, so a gateway alias or a newly added model still gets a comparable
+/// cost instead of being reported as unpriced.
+const FALLBACK_PRICE_MODEL: &str = "deepseek-v4-flash";
 
 type Price = (u64, u64, u64); // uncached input, cached input, output
 
@@ -20,18 +24,28 @@ pub(super) fn estimate(row: &Row, completed_at: DateTime<Utc>) -> Option<u128> {
     if row.local {
         return None;
     }
-    // Do not turn arbitrary namespaced aliases into a recognized public model.
-    let model = row.model.as_deref()?.trim().to_ascii_lowercase();
+    // Do not turn arbitrary namespaced aliases into a recognized public model:
+    // an exact rate-table hit keeps its own price, everything else is estimated
+    // at the fallback model's rate for the same completion time.
     let input = row.usage.input_tokens?;
     let output = row.usage.output_tokens?;
     let cache = row.usage.cache_read_tokens.unwrap_or(0);
     let uncached = input.checked_sub(cache)?;
-    let (input_rate, cache_rate, output_rate) = price(&model, input, completed_at)?;
+    let (input_rate, cache_rate, output_rate) = rate(row.model.as_deref(), input, completed_at)?;
     Some(
         u128::from(uncached) * u128::from(input_rate)
             + u128::from(cache) * u128::from(cache_rate)
             + u128::from(output) * u128::from(output_rate),
     )
+}
+
+fn rate(model: Option<&str>, input: u64, completed_at: DateTime<Utc>) -> Option<Price> {
+    model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_ascii_lowercase)
+        .and_then(|model| price(&model, input, completed_at))
+        .or_else(|| price(FALLBACK_PRICE_MODEL, input, completed_at))
 }
 
 fn price(model: &str, input: u64, completed_at: DateTime<Utc>) -> Option<Price> {
@@ -145,5 +159,37 @@ mod tests {
                 "{ts}"
             );
         }
+    }
+
+    #[test]
+    fn unknown_models_are_estimated_at_the_fallback_rate() {
+        for ts in [
+            "2026-08-16T15:59:59Z",
+            "2026-12-03T01:00:00Z",
+            "2026-12-03T04:00:00Z",
+        ] {
+            let at: DateTime<Utc> = ts.parse().unwrap();
+            let baseline = rate(Some(FALLBACK_PRICE_MODEL), 10, at);
+            assert!(baseline.is_some(), "{ts}");
+            for model in [
+                Some("qwen4-35b-a3b-q4"),
+                Some("niuwoai/Qwen4-35B-A3B-Q4"),
+                Some("model-a"),
+                Some(""),
+                Some("   "),
+                None,
+            ] {
+                assert_eq!(rate(model, 10, at), baseline, "{ts} {model:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn exact_table_hits_keep_their_own_rate() {
+        let at = "2026-12-03T01:00:00Z".parse().unwrap();
+        assert_ne!(
+            rate(Some("gpt-5"), 10, at),
+            rate(Some(FALLBACK_PRICE_MODEL), 10, at)
+        );
     }
 }
