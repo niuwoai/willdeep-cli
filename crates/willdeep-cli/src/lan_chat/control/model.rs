@@ -231,6 +231,15 @@ impl Model {
         .await
     }
 
+    pub(super) fn tab_poller(&self) -> TabDirectoryPoller {
+        TabDirectoryPoller {
+            helper: self.helper.clone(),
+            home: self.home.clone(),
+            environment: self.environment.clone(),
+            tools: None,
+        }
+    }
+
     pub(super) async fn terminal_tabs(
         &self,
         create: Option<Uuid>,
@@ -436,6 +445,57 @@ impl Model {
             None
         };
         Ok(TurnOutcome { answer, tab_update })
+    }
+}
+
+pub(super) struct TabDirectoryPoller {
+    helper: PathBuf,
+    home: PathBuf,
+    environment: BTreeMap<String, String>,
+    tools: Option<ScopedStdioTools>,
+}
+
+impl TabDirectoryPoller {
+    pub(super) async fn poll(&mut self) -> Result<Vec<TabSummary>, &'static str> {
+        tokio::time::timeout(TAB_LIST_TOTAL, self.poll_inner())
+            .await
+            .unwrap_or_else(|_| {
+                self.tools = None;
+                Err("helper_call_timed_out")
+            })
+    }
+
+    async fn poll_inner(&mut self) -> Result<Vec<TabSummary>, &'static str> {
+        if self.tools.is_none() {
+            let tools = ScopedStdioTools::connect_direct(
+                MCP_SERVER,
+                &self.helper,
+                &self.home,
+                &self.environment,
+                &[LIST_TABS],
+                &[],
+            )
+            .await
+            .map_err(ScopedHelperError::code)?;
+            if !tools.supports_terminal_tabs() {
+                return Err("terminal_tabs_unsupported");
+            }
+            self.tools = Some(tools);
+        }
+        let result = match self
+            .tools
+            .as_ref()
+            .unwrap()
+            .call(LIST_TABS, json!({}))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                self.tools = None;
+                return Err(error.code());
+            }
+        };
+        parse_tab_directory(result)
     }
 }
 

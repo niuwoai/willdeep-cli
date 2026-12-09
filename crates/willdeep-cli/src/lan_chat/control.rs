@@ -99,12 +99,13 @@ impl Runtime {
             if !probing_model.terminal_tabs_supported() {
                 return;
             }
-            const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+            const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+            let mut poller = probing_model.tab_poller();
             loop {
                 if polling_state.lock().await.closed {
                     return;
                 }
-                if let Ok(tabs) = probing_model.terminal_tabs(None).await {
+                if let Ok(tabs) = poller.poll().await {
                     let mut guard = polling_state.lock().await;
                     if guard.closed {
                         return;

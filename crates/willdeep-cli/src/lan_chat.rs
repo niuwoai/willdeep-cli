@@ -485,7 +485,15 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
             },
         };
         let snapshot_id = match request {
-            Some(request) if request.kind == "session.list" => Some(request.id),
+            Some(request) if request.kind == "session.list" => {
+                if let Some(runtime) = &gateway.control
+                    && runtime.terminal_tabs_supported()
+                {
+                    let _ =
+                        time::timeout(Duration::from_secs(3), runtime.terminal_tabs(None)).await;
+                }
+                Some(request.id)
+            }
             Some(request) => {
                 let Some((revision, lease, terminal_create, terminal_control)) = gateway
                     .with_device(id, |d| {
