@@ -56,8 +56,11 @@ module ConfigSchema
   TOKEN_PRESETS = [
     { label: "32K", value: 32_768 },
     { label: "64K", value: 65_536 },
+    { label: "96K", value: 98_304 },
     { label: "128K", value: 131_072 },
+    { label: "192K", value: 196_608 },
     { label: "256K", value: 262_144 },
+    { label: "384K", value: 393_216 },
     { label: "1M", value: 1_048_576 }
   ].freeze
 

@@ -67,9 +67,19 @@ Dir.mktmpdir("willdeep-config-test") do |dir|
     %w[max_turns model token_budget].each do |key|
       raise "subagents missing #{key}" unless sub_keys.include?(key)
     end
-    window = provider["fields"].find { |field| field["key"] == "context_window" }
-    labels = window["presets"].map { |preset| [preset[:label], preset[:value]] }
-    assert_equal([["32K", 32_768], ["64K", 65_536], ["128K", 131_072], ["256K", 262_144], ["1M", 1_048_576]], labels, "presets")
+    expected_presets = [
+      ["32K", 32_768], ["64K", 65_536], ["96K", 98_304], ["128K", 131_072],
+      ["192K", 196_608], ["256K", 262_144], ["384K", 393_216], ["1M", 1_048_576]
+    ]
+    agent = snapshot["sections"].find { |section| section["name"] == "agent" }
+    [
+      ["providers.magpie.context_window", provider["fields"].find { |field| field["key"] == "context_window" }],
+      ["providers.magpie.max_output_tokens", provider["fields"].find { |field| field["key"] == "max_output_tokens" }],
+      ["agent.compressor_context_window", agent["fields"].find { |field| field["key"] == "compressor_context_window" }]
+    ].each do |label, field|
+      presets = field["presets"].map { |preset| [preset[:label], preset[:value]] }
+      assert_equal(expected_presets, presets, "#{label} presets")
+    end
   end
 
   check(failures, "default model projection") do
