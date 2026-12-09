@@ -844,11 +844,11 @@ async fn manage_control(
             let id = request.device_id.ok_or("device_required")?;
             let device = registry.devices.remove(&id).ok_or("unknown_device")?;
             let saved = gateway.save_access(&registry);
-            if let Err(error) = saved {
-                if !error.committed() {
-                    registry.devices.insert(id, device);
-                    return Err(error.code());
-                }
+            if let Err(error) = saved
+                && !error.committed()
+            {
+                registry.devices.insert(id, device);
+                return Err(error.code());
             }
             device.invalidate();
             drop(device);
@@ -1480,7 +1480,7 @@ done
         let (root, gateway) = harness().await;
         claim_with(&gateway, &pair(&gateway).await).await;
         let runtime = gateway.control.as_ref().unwrap();
-        assert_eq!(runtime.terminal_tabs_supported(), false);
+        assert!(!runtime.terminal_tabs_supported());
         let mut selected = None;
         let snapshot = control::snapshot(runtime, &mut selected).await;
         assert_eq!(snapshot["museterm_terminal_tabs"], false);
@@ -1545,7 +1545,7 @@ done
         // The helper's absence is what closes the feature on this Mac, not the
         // missing grant, so the grant alone must not open a tab.
         let runtime = gateway.control.as_ref().unwrap();
-        assert_eq!(runtime.terminal_tabs_supported(), false);
+        assert!(!runtime.terminal_tabs_supported());
         manage(
             &gateway,
             &Admin {
