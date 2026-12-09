@@ -42,15 +42,9 @@
   const speedNumber = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   // Aggregate cost: show the estimated amount when at least one call is priced,
   // "unpriced" when calls exist but none priced, "—" when there are no calls.
-  const cost = (totals) => {
-    if (!totals?.calls) return t('dash');
-    const value = totals.estimated_usd;
-    if (!Number.isFinite(value)) return t('unpriced');
-    const text = value > 0 && value < MIN_VISIBLE_COST_USD
-      ? t('executionTinyCost', { amount: usd.format(MIN_VISIBLE_COST_USD) })
-      : usd.format(value);
-    return executionCoverage(text, totals.priced_calls, totals.calls);
-  };
+  const cost = (totals) => totals?.calls > 0
+    ? costText(totals.estimated_usd, totals.priced_calls, totals.calls)
+    : t('dash');
   function executionCoverage(value, count, calls) {
     if (!(count < calls)) return value;
     const label = t('executionCallCoverage', { known: num(count, true), total: num(calls, true) });
@@ -60,12 +54,16 @@
     return node('span', 'execution-metric', value, marker);
   }
 
-  function executionCost(usage) {
-    const value = usage?.estimated_usd;
-    if (!Number.isFinite(value)) return t(usage?.token_calls > 0 ? 'unpriced' : 'dash');
+  function costText(value, priced, calls) {
+    if (!Number.isFinite(value)) return t('unpriced');
     const text = value > 0 && value < MIN_VISIBLE_COST_USD
       ? t('executionTinyCost', { amount: usd.format(MIN_VISIBLE_COST_USD) }) : usd.format(value);
-    return executionCoverage(text, usage.priced_calls, usage.calls);
+    return executionCoverage(text, priced, calls);
+  }
+
+  function executionCost(usage) {
+    if (!(usage?.calls > 0)) return t('dash');
+    return costText(usage.estimated_usd, usage.priced_calls, usage.calls);
   }
 
   function executionFailure(run) {
