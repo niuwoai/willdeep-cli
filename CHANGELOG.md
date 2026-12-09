@@ -1,9 +1,13 @@
 # Changelog
 
-## [0.182.0-rc1] - 2026-12-07
+## [0.182.0-rc1] - 2026-12-09
 ### Added
+- MuseTerm 手机接入升级为「1 个终端标签 = 1 个手机对话」并接入电脑侧 WillDeep 中枢大脑：手机快照直接将实时终端标签投影为会话（含 `is_terminal_tab` / `tab_state` / `agent_kind` / `agent_activity`），在 Mac 设备卡片独立开启「允许对话操控终端标签」（`grant_terminal_control` / `revoke_terminal_control`）后，手机端可通过自然语言操控绑定标签（切目录、启动或持续对话 `agy` / `codex` / `claude` / `willdeep`），写工具严格钉死在单标签 UUID 上并在每轮结束自动 `release_tab`。
+- 移动端近实时推送与流式执行进度：管理管道新增 `push_tabs` 接收 MuseTerm 实时标签直推，手机 WebSocket 订阅状态变更通道（`watch::channel`）在标签变更、轮次启动、工具步骤推进和回复完成时立即推送，不再等待定时 tick；操控终端期间实时下发 `is_streaming: true` 的中文阶段进度提示。
 - MuseTerm 手机接入可读取 Mac 的终端标签目录，也可在获得授权后新建一个标签。目录经手机专用 `museterm.tabs.list`、新建经 `museterm.tabs.create`，回复为 `museterm.tabs.updated`，带标签 ID、标题、运行状态、是否为当前标签及 Agent 状态。快照以 `museterm_terminal_tabs` 标明本机是否支持。
 - 新建终端标签需管理面按设备单独授权：管理动作 `grant_terminal_create` / `revoke_terminal_create` 与设备列表的 `can_create_terminal_tab`。已配对不等于能开终端，撤销授权立即生效。
+### Fixed
+- 每轮对话自动刷新并注入 `<live_museterm_tabs>` 实时标签摘要，后台改用常驻 MCP 轮询（2 秒兜底）并在 `session.list` 时即时刷新，避免模型沿用历史对话中的旧标签数量。
 ### Changed
 - 受限 MuseTerm MCP 助手的失败改为安全错误码：连接、初始化与调用分别有总时限，超时、断开与工具失败按固定分类回报，不透出子进程或上游细节。新建标签的专用调用只由本机发起，不在工具发现中列出，模型无法调用。
 - 助手子进程改用固定系统 PATH，不继承会话语义；标题类字段先脱敏再转发，未知 Agent 类型与状态不下发。
