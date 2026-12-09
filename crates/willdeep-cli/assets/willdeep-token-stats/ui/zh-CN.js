@@ -31,7 +31,7 @@ const strings = Object.freeze({
   date: '日期', tokens: 'Token 总量', peak: '日峰值', active_days: '活跃天数', sessions: '会话数',
   monthly: '当月合计', calls: '调用次数', input: '输入 Token', output: '输出 Token',
   cache_read: '缓存命中 Token', cache_rate: '缓存命中率', cost: '费用', unpriced: '未定价',
-  unpricedCount: '未定价（{count} 次调用）', dash: '—', model: '模型', provider: '供应商',
+  unpricedCount: '未定价（{count} 次调用）', unpricedCoverage: '已定价 {priced} 次，未定价 {unpriced} 次', dash: '—', model: '模型', provider: '供应商',
   modelUnknown: '未知模型', providerUnknown: '未知供应商', modelDetails: '按模型统计',
   subagents: '子代理执行', noAgents: '这个时段没有可统计的子代理执行。',
   sessionUsage: '主会话与子代理用量', sessionAgents: '子代理用量明细',
