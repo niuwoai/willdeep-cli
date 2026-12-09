@@ -1,7 +1,7 @@
 //! Dedicated, supervised mobile Runtime. It has no ordinary Daemon client,
 //! workspace registration, settings, or general-purpose Harness.
 
-mod disk;
+pub(super) mod disk;
 mod model;
 mod wire;
 
@@ -18,7 +18,9 @@ use tokio::{
 use uuid::Uuid;
 use willdeep_runtime_protocol::TurnStatus;
 
+#[cfg(test)]
 pub(super) use wire::snapshot;
+pub(super) use wire::snapshot_for;
 
 pub(super) async fn command_for(
     device: &super::DeviceControl,
@@ -63,6 +65,7 @@ pub(super) struct Runtime {
 
 struct State {
     conversations: BTreeMap<Uuid, disk::Conversation>,
+    live_tabs: Vec<model::TabSummary>,
     running: HashMap<Uuid, Uuid>,
     last_turn: BTreeMap<Uuid, TurnStatus>,
     receipts: BTreeMap<Uuid, BTreeMap<(Uuid, Uuid), Receipt>>,
@@ -80,18 +83,43 @@ impl Runtime {
         let disk = Arc::new(disk::Disk::open(home)?);
         let conversations = disk.load()?;
         let model = Arc::new(model::Model::open(helper, &disk.home, provider_source).await?);
+        let state = Arc::new(Mutex::new(State {
+            conversations,
+            live_tabs: Vec::new(),
+            running: HashMap::new(),
+            last_turn: BTreeMap::new(),
+            receipts: BTreeMap::new(),
+            closed: false,
+        }));
+        let mut workers = JoinSet::new();
+        let probing_model = Arc::clone(&model);
+        let polling_state = Arc::clone(&state);
+        workers.spawn(async move {
+            probing_model.probe_until_known().await;
+            if !probing_model.terminal_tabs_supported() {
+                return;
+            }
+            const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+            loop {
+                if polling_state.lock().await.closed {
+                    return;
+                }
+                if let Ok(tabs) = probing_model.terminal_tabs(None).await {
+                    let mut guard = polling_state.lock().await;
+                    if guard.closed {
+                        return;
+                    }
+                    apply_live_tabs(&mut guard, tabs);
+                }
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        });
         Ok(Self {
             home: disk.home.clone(),
             disk,
-            state: Arc::new(Mutex::new(State {
-                conversations,
-                running: HashMap::new(),
-                last_turn: BTreeMap::new(),
-                receipts: BTreeMap::new(),
-                closed: false,
-            })),
+            state,
             model,
-            workers: Mutex::new(JoinSet::new()),
+            workers: Mutex::new(workers),
         })
     }
 
@@ -138,6 +166,64 @@ impl Runtime {
         self.workers.lock().await.shutdown().await;
     }
 
+    /// Whether the paired Mac exposes the terminal tab directory over its
+    /// scoped control helper. A Mac whose helper predates it keeps the feature
+    /// closed; a probe that merely could not reach the helper is retried later.
+    pub(super) fn terminal_tabs_supported(&self) -> bool {
+        self.model.terminal_tabs_supported()
+    }
+
+    pub(super) fn terminal_control_supported(&self) -> bool {
+        self.model.terminal_control_supported()
+    }
+
+    /// Terminal tab directory, optionally opening one tab first. Each call owns
+    /// a scoped helper child; the derived tab UUID keeps retries idempotent.
+    pub(super) async fn terminal_tabs(
+        &self,
+        create: Option<Uuid>,
+    ) -> Result<Vec<model::TabSummary>, &'static str> {
+        if self.state.lock().await.closed {
+            return Err("mobile_control_stopped");
+        }
+        let tabs = self.model.terminal_tabs(create).await?;
+        let mut guard = self.state.lock().await;
+        if !guard.closed {
+            apply_live_tabs(&mut guard, tabs.clone());
+        }
+        Ok(tabs)
+    }
+
+    /// Ensures a persisted conversation exists for a live MuseTerm tab (1 tab = 1 session).
+    fn ensure_tab_conversation_in(
+        &self,
+        state: &mut State,
+        tab_id: Uuid,
+    ) -> Result<bool, &'static str> {
+        if state.conversations.contains_key(&tab_id) {
+            return Ok(true);
+        }
+        let Some(tab) = state.live_tabs.iter().find(|tab| tab.id == tab_id).cloned() else {
+            return Ok(false);
+        };
+        if state.conversations.len() >= MAX_CONVERSATIONS {
+            return Err("conversation_limit");
+        }
+        let mut record = disk::Conversation::for_tab(
+            tab.id,
+            (!tab.title.trim().is_empty()).then_some(tab.title.clone()),
+        );
+        record.sync_tab_metadata(
+            Some(tab.title.as_str()),
+            None,
+            tab.agent_kind.as_deref(),
+            tab.agent_activity.as_deref(),
+        );
+        self.disk.save(&record).map_err(|_| "message_not_saved")?;
+        state.conversations.insert(tab.id, record);
+        Ok(true)
+    }
+
     pub(super) async fn local_sessions(&self) -> serde_json::Value {
         let state = self.state.lock().await;
         serde_json::json!({"sessions":state.conversations.values().map(|r| {
@@ -160,6 +246,7 @@ impl Runtime {
         session: Uuid,
         request: Uuid,
         text: String,
+        can_control_terminal: bool,
     ) -> Result<Receipt, &'static str> {
         let mut state = self.state.lock().await;
         if state.closed || !lease.active() {
@@ -181,11 +268,24 @@ impl Runtime {
         ) {
             return Err("request_limit");
         }
+        if !state.conversations.contains_key(&session) {
+            let _ = self.ensure_tab_conversation_in(&mut state, session)?;
+        }
         let mut record = state
             .conversations
             .get(&session)
             .ok_or("unknown_session")?
             .clone();
+        let bound_tab_id = record.tab_id.or_else(|| {
+            state
+                .live_tabs
+                .iter()
+                .any(|tab| tab.id == session)
+                .then_some(session)
+        });
+        if bound_tab_id.is_some() {
+            record.tab_id = bound_tab_id;
+        }
         record.push(disk::Role::User, text);
         self.disk.save(&record).map_err(|_| "message_not_saved")?;
         let receipt = Receipt {
@@ -213,10 +313,26 @@ impl Runtime {
             device,
             session,
             request,
+            bound_tab_id,
+            can_control_terminal,
             record,
         ));
         Ok(receipt)
     }
+}
+
+fn apply_live_tabs(state: &mut State, tabs: Vec<model::TabSummary>) {
+    for tab in &tabs {
+        if let Some(record) = state.conversations.get_mut(&tab.id) {
+            record.sync_tab_metadata(
+                Some(tab.title.as_str()),
+                None,
+                tab.agent_kind.as_deref(),
+                tab.agent_activity.as_deref(),
+            );
+        }
+    }
+    state.live_tabs = tabs;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,6 +344,8 @@ async fn finish_turn(
     device: Uuid,
     session: Uuid,
     request: Uuid,
+    bound_tab_id: Option<Uuid>,
+    can_control_terminal: bool,
     mut record: disk::Conversation,
 ) {
     let mut execution_lease = Lease {
@@ -237,15 +355,31 @@ async fn finish_turn(
     let result = tokio::select! {
         biased;
         _ = lease.ended() => None,
-        result = model.respond(&record, &mut execution_lease) => Some(result),
+        result = model.respond(&record, bound_tab_id, can_control_terminal, &mut execution_lease) => Some(result),
+    };
+    let refreshed_tabs = if model.terminal_tabs_supported() {
+        model.terminal_tabs(None).await.ok()
+    } else {
+        None
     };
     let mut state = state.lock().await;
     if state.closed {
         return;
     }
+    if let Some(tabs) = refreshed_tabs {
+        apply_live_tabs(&mut state, tabs);
+    }
     let status = match result {
-        Some(Ok(answer)) if lease.active() => {
-            record.push(disk::Role::Assistant, answer);
+        Some(Ok(outcome)) if lease.active() => {
+            if let Some(update) = outcome.tab_update {
+                record.sync_tab_metadata(
+                    update.title.as_deref(),
+                    update.directory.as_deref(),
+                    update.agent_kind.as_deref(),
+                    update.agent_activity.as_deref(),
+                );
+            }
+            record.push(disk::Role::Assistant, outcome.answer);
             if disk.save(&record).is_ok() {
                 state.conversations.insert(session, record);
                 TurnStatus::Completed
