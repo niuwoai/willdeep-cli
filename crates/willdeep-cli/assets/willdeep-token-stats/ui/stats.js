@@ -40,7 +40,17 @@
   }
   const rate = (value) => Number.isFinite(value) ? percent.format(value) : t('dash');
   const speedNumber = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
-  const cost = (totals) => totals?.calls > 0 ? t('unpriced') : t('dash');
+  // Aggregate cost: show the estimated amount when at least one call is priced,
+  // "unpriced" when calls exist but none priced, "—" when there are no calls.
+  const cost = (totals) => {
+    if (!totals?.calls) return t('dash');
+    const value = totals.estimated_usd;
+    if (!Number.isFinite(value)) return t('unpriced');
+    const text = value > 0 && value < MIN_VISIBLE_COST_USD
+      ? t('executionTinyCost', { amount: usd.format(MIN_VISIBLE_COST_USD) })
+      : usd.format(value);
+    return executionCoverage(text, totals.priced_calls, totals.calls);
+  };
   function executionCoverage(value, count, calls) {
     if (!(count < calls)) return value;
     const label = t('executionCallCoverage', { known: num(count, true), total: num(calls, true) });
@@ -646,7 +656,11 @@
     });
     share.disabled = !totals.calls;
     section.firstElementChild.append(share);
-    const pricing = totals.unpriced_calls > 0 ? t('unpricedCount', { count: num(totals.unpriced_calls) }) : null;
+    const pricing = totals.unpriced_calls > 0
+      ? totals.priced_calls > 0
+        ? t('unpricedCoverage', { priced: num(totals.priced_calls), unpriced: num(totals.unpriced_calls) })
+        : t('unpricedCount', { count: num(totals.unpriced_calls) })
+      : null;
     section.append(metrics(metric('tokens', amount(totals.tokens)), metric('sessions', amount(totals.sessions)),
       metric('calls', amount(totals.calls)), metric('cost', cost(totals), pricing)), sharePanel);
     const parts = [section];

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 use willdeep_core::types::InferencePhase;
@@ -8,7 +8,7 @@ use willdeep_core::usage_ledger::{ClientKind, Outcome, UsageKind};
 
 use super::shards::Row;
 use super::skills::SkillActivity;
-use super::{DATE_FORMAT, Detail};
+use super::{DATE_FORMAT, Detail, pricing};
 
 #[derive(Serialize)]
 pub(super) struct Report {
@@ -40,8 +40,8 @@ struct DailyBucket {
 }
 
 impl DailyBucket {
-    fn record(&mut self, date: NaiveDate, record: &Row, worker: bool) {
-        self.usage.record(date, record, worker);
+    fn record(&mut self, date: NaiveDate, record: &Row, worker: bool, completed_at: DateTime<Utc>) {
+        self.usage.record(date, record, worker, completed_at);
         let source = match record.client {
             ClientKind::Cli => "cli",
             ClientKind::Tui => "tui",
@@ -140,7 +140,12 @@ struct Totals {
     sessions: usize,
     active_days: usize,
     known_usage_calls: u64,
+    priced_calls: u64,
     unpriced_calls: u64,
+    /// Estimated cost of priced calls in picodollars; converted at serialization.
+    #[serde(skip)]
+    estimated_picousd: Option<u128>,
+    estimated_usd: Option<f64>,
     worker_runs: usize,
     unknown_run_calls: u64,
     errors: u64,
@@ -183,7 +188,7 @@ impl PhaseBucket {
 }
 
 impl Bucket {
-    fn record(&mut self, date: NaiveDate, record: &Row, worker: bool) {
+    fn record(&mut self, date: NaiveDate, record: &Row, worker: bool, completed_at: DateTime<Utc>) {
         let usage = &record.usage;
         if matches!(record.outcome, Outcome::Ok)
             && let Some(timing) = &usage.server_timing
@@ -211,8 +216,15 @@ impl Bucket {
             self.paired_cache += u128::from(cache);
         }
         totals.calls += 1;
-        // The ledger has no charge amount and there is no time-aware price table.
-        totals.unpriced_calls += 1;
+        // The ledger has no charge amount, so cost is always an estimate from the
+        // public price table; the fallback rate covers models missing from it.
+        match pricing::estimate(record, completed_at) {
+            Some(cost) => {
+                *totals.estimated_picousd.get_or_insert(0) += cost;
+                totals.priced_calls += 1;
+            }
+            None => totals.unpriced_calls += 1,
+        }
         totals.errors += u64::from(matches!(record.outcome, Outcome::Error));
         totals.cancelled += u64::from(matches!(record.outcome, Outcome::Cancelled));
         self.sessions.extend(record.session_id);
@@ -237,6 +249,7 @@ impl Bucket {
         if self.paired_input > 0 {
             self.totals.cache_rate = Some(self.paired_cache as f64 / self.paired_input as f64);
         }
+        self.totals.estimated_usd = self.totals.estimated_picousd.map(pricing::to_usd);
         self.totals
     }
 }
@@ -294,14 +307,14 @@ impl ReportBuilder {
         }
     }
 
-    pub(super) fn record(&mut self, date: NaiveDate, record: Row) {
+    pub(super) fn record(&mut self, date: NaiveDate, record: Row, completed_at: DateTime<Utc>) {
         if !self.seen.insert(record.id) {
             return;
         }
         let worker = is_worker(&record);
-        self.period.record(date, &record, worker);
+        self.period.record(date, &record, worker, completed_at);
         if let Some(day) = self.days.get_mut(&date) {
-            day.record(date, &record, worker);
+            day.record(date, &record, worker, completed_at);
         }
         if self.detail == Detail::Day {
             let key = ModelKey {
@@ -311,7 +324,7 @@ impl ReportBuilder {
             self.groups
                 .entry(key)
                 .or_default()
-                .record(date, &record, worker);
+                .record(date, &record, worker, completed_at);
         }
         if worker && matches!(self.detail, Detail::Day | Detail::Agents) {
             let key = AgentKey {
@@ -322,7 +335,7 @@ impl ReportBuilder {
             self.agents
                 .entry(key)
                 .or_default()
-                .record(date, &record, true);
+                .record(date, &record, true, completed_at);
         }
         // Per-session main-versus-delegated totals answer "what did this chat
         // cost in delegations"; only the agents view needs them.

@@ -244,7 +244,7 @@ fn read_report(dir: &Path, home: &Path, query: Query) -> Result<Report, String> 
         }
         let local_date = ts.with_timezone(&query.timezone).date_naive();
         if query.includes_timestamp(ts) && query.source.includes(record.client) {
-            report.record(local_date, record);
+            report.record(local_date, record, ts);
         }
     })?;
     // Skill reads live in session history, which has no client attribution, so the

@@ -674,6 +674,37 @@ fn session_usage_respects_the_source_filter() {
 }
 
 #[test]
+fn day_totals_price_unknown_models_at_the_fallback_rate() {
+    let fixture = Fixture::new();
+    let mut unknown = row("2026-09-02T12:00:00Z", UsageKind::Main);
+    unknown.model = Some("qwen4-35b-a3b-q4".into());
+    unknown.usage.input_tokens = Some(100);
+    unknown.usage.cache_read_tokens = Some(25);
+    unknown.usage.output_tokens = Some(0);
+    fixture.add(&unknown);
+    let mut local = row("2026-09-02T13:00:00Z", UsageKind::Main);
+    local.model = Some("qwen4-35b-a3b-q4".into());
+    local.local = true;
+    local.usage.input_tokens = Some(100);
+    local.usage.output_tokens = Some(0);
+    fixture.add(&local);
+    let mut missing_usage = row("2026-09-02T14:00:00Z", UsageKind::Main);
+    missing_usage.model = Some("qwen4-35b-a3b-q4".into());
+    fixture.add(&missing_usage);
+    let result = fixture.report("2026-09-02", "2026-09-02", "UTC", "all", "day");
+    // 2026-09-02T12:00Z is off-peak: half of (300_000, 6_000, 1_200_000) per M.
+    let expected = ((300_000u64 / 2) * 75 + 6_000 / 2 * 25) as f64 / 1e12;
+    assert_eq!(result["totals"]["calls"], 3);
+    assert_eq!(result["totals"]["priced_calls"], 1);
+    assert_eq!(result["totals"]["unpriced_calls"], 2);
+    assert_eq!(result["totals"]["estimated_usd"], expected);
+    let model = &result["models"][0];
+    assert_eq!(model["totals"]["priced_calls"], 1);
+    assert_eq!(model["totals"]["unpriced_calls"], 2);
+    assert_eq!(model["totals"]["estimated_usd"], expected);
+}
+
+#[test]
 fn rolls_up_usage_independently_and_filters_source() {
     let fixture = Fixture::new();
     let mut first = row("2026-09-02T12:00:00Z", UsageKind::Main);
@@ -696,13 +727,19 @@ fn rolls_up_usage_independently_and_filters_source() {
     third.outcome = Outcome::Cancelled;
     fixture.add(&third);
     let result = fixture.report("2026-09-01", "2026-09-03", "UTC", "cli", "summary");
+    // 2026-09-02T12:00Z is outside DeepSeek peak hours: off-peak flash rates are
+    // half of (300_000, 6_000, 1_200_000) per million tokens.
+    let off_peak = ((300_000u64 / 2) * 75 + 6_000 / 2 * 25 + 1_200_000 / 2 * 0) as f64 / 1e12;
     assert_eq!(
         result["totals"],
         json!({
             "tokens": 310, "input": 400, "output": 0, "cache_read": 25, "cache_rate": 0.25,
             "prefill_tps": null, "decode_tps": null, "prefill_calls": 0, "decode_calls": 0,
             "calls": 2, "sessions": 1, "active_days": 2, "known_usage_calls": 2,
-            "unpriced_calls": 2, "worker_runs": 0, "unknown_run_calls": 0,
+            "priced_calls": 1,
+            "unpriced_calls": 1,
+            "estimated_usd": off_peak,
+            "worker_runs": 0, "unknown_run_calls": 0,
             "errors": 1, "cancelled": 0
         })
     );
