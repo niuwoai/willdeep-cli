@@ -395,6 +395,7 @@ pub(crate) struct ExecutionOptions {
     pub continue_task: bool,
     pub defer_title: bool,
     pub ownership: Option<willdeep_core::checkpoint::ClaimedSessionCheckpointSink>,
+    pub on_title_updated: Option<Arc<dyn Fn(uuid::Uuid) + Send + Sync>>,
 }
 
 pub(crate) async fn execute_runtime(
@@ -402,6 +403,7 @@ pub(crate) async fn execute_runtime(
     request: crate::daemon::SubmitTask,
     connection: RuntimeConnection,
     sink: Arc<dyn EventSink>,
+    on_title_updated: Option<Arc<dyn Fn(uuid::Uuid) + Send + Sync>>,
     prepare_execution: impl FnOnce(&willdeep_core::Session) -> Result<()>,
 ) -> Result<RuntimeHarnessOutcome> {
     use willdeep_core::usage_ledger::ClientKind;
@@ -537,6 +539,7 @@ pub(crate) async fn execute_runtime(
             defer_title: ClientKind::parse_origin(request.origin_client.as_deref()).0
                 != ClientKind::Cli,
             ownership,
+            on_title_updated,
         },
     )
     .await?;
@@ -616,6 +619,9 @@ pub(crate) async fn execute_noninteractive(
     // 一条正在跑的会话恰恰是人最可能去列表里找的那条。
     if crate::titling::apply_derived_title(session, &prompt, !attachments.is_empty()) {
         store.save(session)?;
+        if let Some(notify) = &options.on_title_updated {
+            notify(session.id);
+        }
     }
     preparation.mark("derived_title");
     let new_input = !options.continue_task
@@ -812,10 +818,18 @@ pub(crate) async fn execute_noninteractive(
     }
     if options.defer_title {
         // 持久 Runtime 的轮次终态不等待标题模型。通知使用本轮保存的标题。
-        crate::titling::spawn_runtime_summary(&built.agent, store, session);
+        crate::titling::spawn_runtime_summary(
+            &built.agent,
+            store,
+            session,
+            options.on_title_updated.clone(),
+        );
     } else if crate::titling::apply_summarized_title(&built.agent, session).await {
         // 一次性 CLI 必须在通知和退出之前保存摘要。
         store.save(session)?;
+        if let Some(notify) = &options.on_title_updated {
+            notify(session.id);
+        }
     }
     // A headless run is exactly the case where nobody is watching the
     // terminal, so this is the ping that matters most — and the one that has to

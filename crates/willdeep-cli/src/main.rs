@@ -1203,6 +1203,7 @@ async fn run() -> Result<()> {
             continue_task: run_args.as_ref().is_some_and(|args| args.continue_task),
             defer_title: false,
             ownership: None,
+            on_title_updated: None,
         },
     )
     .await?;
@@ -2240,6 +2241,15 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                 {
                     object.insert("expansion".to_owned(), serde_json::Value::String(expansion));
                 }
+                if call.name == "ask_user"
+                    && let Some(ask_user) =
+                        willdeep_core::conversation::ask_user_request(&call.arguments)
+                {
+                    object.insert(
+                        "ask_user".to_owned(),
+                        serde_json::to_value(ask_user).expect("ask_user serializes"),
+                    );
+                }
             }
             value
         }
@@ -2307,6 +2317,18 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                     willdeep_core::conversation::tool_expansion(&call.name, &call.arguments)
                 {
                     object.insert("expansion".to_owned(), serde_json::Value::String(expansion));
+                }
+                if call.name == "ask_user"
+                    && let Some(ask_user) = willdeep_core::conversation::ask_user_completion(
+                        &call.arguments,
+                        &output,
+                        is_error,
+                    )
+                {
+                    object.insert(
+                        "ask_user".to_owned(),
+                        serde_json::to_value(ask_user).expect("ask_user serializes"),
+                    );
                 }
             }
             if is_error && let Some(object) = value.as_object_mut() {

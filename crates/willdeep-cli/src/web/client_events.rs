@@ -158,6 +158,7 @@ pub(super) fn client_event(
         "name":value.get("name").and_then(|item| item.as_str()),
         "is_error":value.get("is_error").and_then(|item| item.as_bool()),
         "plan_update":value.get("plan_update"),
+        "ask_user":value.get("ask_user"),
         "child_proposal_id":(kind == "tool_completed" && value["name"] == "start_session" && value["is_error"] == false)
             .then(|| value["child_proposal_id"].as_str()?.parse::<uuid::Uuid>().ok()).flatten(),
     }))

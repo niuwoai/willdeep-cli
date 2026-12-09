@@ -95,6 +95,79 @@ impl App {
         self.refresh_transcript_height();
     }
 
+    pub(super) fn note_ask_user_requested(
+        &mut self,
+        id: Option<&str>,
+        trace: &willdeep_core::conversation::AskUserTrace,
+    ) {
+        if id.is_some_and(|id| self.tool_visuals.calls.contains_key(id)) {
+            return;
+        }
+        self.finish_thought();
+        self.finish_reply_stream();
+        self.flush_held_narration();
+        self.transient_thought = None;
+        self.note_turn_phase(turn_status::TurnPhase::Tool("ask_user".to_owned()));
+        self.dismiss_compression_notice();
+        self.dismiss_awaiting_reply();
+        self.append_transcript(ask_user_ui::entry(trace));
+        let source = self.transcript.len().saturating_sub(1);
+        if let Some(id) = id {
+            self.tool_visuals.calls.insert(id.to_owned(), source);
+        }
+        self.transcript_render_cache = None;
+        self.refresh_transcript_height();
+    }
+
+    pub(super) fn note_ask_user_completed(
+        &mut self,
+        id: Option<&str>,
+        trace: &willdeep_core::conversation::AskUserTrace,
+    ) {
+        self.last_progress_at = Some(Instant::now());
+        if matches!(&self.turn_phase, turn_status::TurnPhase::Tool(active) if active == "ask_user")
+        {
+            let phase = self
+                .tools
+                .details
+                .iter()
+                .rev()
+                .find_map(|detail| {
+                    detail
+                        .strip_prefix("… ")
+                        .map(|name| turn_status::TurnPhase::Tool(name.to_owned()))
+                })
+                .unwrap_or(turn_status::TurnPhase::Preparing);
+            self.note_turn_phase(phase);
+        }
+        let source = id
+            .and_then(|id| self.tool_visuals.calls.get(id).copied())
+            .or_else(|| {
+                id.is_none()
+                    .then(|| {
+                        self.transcript.iter().rposition(|line| {
+                            ask_user_ui::decode(line).is_some_and(|existing| {
+                                existing.status
+                                    == willdeep_core::conversation::AskUserStatus::Pending
+                            })
+                        })
+                    })
+                    .flatten()
+            });
+        let encoded = ask_user_ui::entry(trace);
+        if let Some(source) = source.filter(|&index| index < self.transcript.len()) {
+            self.transcript[source] = encoded;
+        } else {
+            self.append_transcript(encoded);
+            let source = self.transcript.len().saturating_sub(1);
+            if let Some(id) = id {
+                self.tool_visuals.calls.insert(id.to_owned(), source);
+            }
+        }
+        self.transcript_render_cache = None;
+        self.refresh_transcript_height();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn note_tool_call_completed(
         &mut self,

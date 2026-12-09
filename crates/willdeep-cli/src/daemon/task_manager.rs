@@ -740,10 +740,23 @@ impl TaskManager {
             }
             preparation.mark("workspace_checkpoint");
             drop(preparation);
-            let execution =
-                crate::harness::execute_runtime(&home, request, connection, sink, |core| {
-                    manager.sessions.prepare_execution(id, core)
+            let events_for_title = manager.events.clone();
+            let on_title_updated: Arc<dyn Fn(uuid::Uuid) + Send + Sync> =
+                Arc::new(move |session_id| {
+                    if let Err(error) = events_for_title
+                        .append("session.renamed", format!("session_id={session_id}"))
+                    {
+                        eprintln!("notify automatic title for Session {session_id}: {error:#}");
+                    }
                 });
+            let execution = crate::harness::execute_runtime(
+                &home,
+                request,
+                connection,
+                sink,
+                Some(on_title_updated),
+                |core| manager.sessions.prepare_execution(id, core),
+            );
             let (result, cancelled) = tokio::select! {
                 result = execution => (Some(result), false),
                 _ = async {

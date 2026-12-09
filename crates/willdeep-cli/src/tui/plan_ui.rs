@@ -213,7 +213,13 @@ pub(super) fn project_session(
                     if !item.content.trim().is_empty() {
                         rows.push(format!("WillDeep: {}", item.content));
                     }
-                    rows.extend(item.tools.iter().map(narration::replayed_tool_row));
+                    rows.extend(item.tools.iter().map(|tool| {
+                        if let Some(ask_user) = &tool.ask_user {
+                            ask_user_ui::entry(ask_user)
+                        } else {
+                            narration::replayed_tool_row(tool)
+                        }
+                    }));
                     rows
                 }
             }

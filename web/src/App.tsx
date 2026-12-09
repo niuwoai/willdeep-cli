@@ -13,6 +13,7 @@ import { StreamingMarkdown } from "./StreamingMarkdown";
 import { UserMessage } from "./UserMessage";
 import { markdownCopy } from "./markdownCopy";
 import { readEventStream } from "./readEventStream";
+import { AskUserCard, upsertAskUserMessage, type AskUserEntry, type AskUserTrace } from "./AskUserCard";
 import { ConversationCard, type ConversationItem, type Plan } from "./ConversationCard";
 import { SidebarSettings } from "./SidebarSettings";
 import { SessionSidebarResize } from "./SessionSidebarResize";
@@ -123,7 +124,7 @@ function settleActiveSteps(steps: RunStep[], now: number): RunStep[] {
     ? { ...step, status: "done" as const, elapsedMs: step.elapsedMs ?? now - step.startedAt }
     : step);
 }
-type ChatMessage = { id: string; role: ConversationItem["role"] | "activity" | "divider" | "status"; content: string; steps?: RunStep[]; thinking?: string; thought?: ThoughtRecord; attachmentReference?: string; plan?: Plan; details?: string[]; concise?: ConciseLine; workflow?: WorkflowRun; model?: string };
+type ChatMessage = { id: string; role: ConversationItem["role"] | "activity" | "ask_user" | "divider" | "status"; content: string; steps?: RunStep[]; askUsers?: AskUserEntry[]; thinking?: string; thought?: ThoughtRecord; attachmentReference?: string; plan?: Plan; details?: string[]; concise?: ConciseLine; workflow?: WorkflowRun; model?: string };
 /// 记下了模型名的消息才带这一小行；没记下的什么都不渲染，不用会话当前模型补。
 function messageModelLabel(model: string | undefined, t: Messages) {
   const name = model?.trim();
@@ -135,10 +136,14 @@ function sessionChat(detail: SessionDetail, t: Messages): ChatMessage[] {
   const chat: ChatMessage[] = [];
   conciseHistory(detail.messages, detail.response_style).forEach((message, index) => {
     const id = `${detail.id}-${index}`;
+    const regularTools = (message.tools ?? []).filter((tool) => tool.name !== "ask_user" || !tool.ask_user);
+    const askUserEntries: AskUserEntry[] = (message.tools ?? []).flatMap((tool, order) => (
+      tool.name === "ask_user" && tool.ask_user ? [{ id: `${id}-ask-${order}`, ...tool.ask_user }] : []
+    ));
     // Missing output may be a suspended live request, not an interrupted tool.
-    if (message.tools?.length) {
+    if (regularTools.length) {
       const now = Date.now();
-      chat.push({ id: `${id}-tools`, role: "activity", content: "", steps: message.tools.map((tool, order) => ({
+      chat.push({ id: `${id}-tools`, role: "activity", content: "", steps: regularTools.map((tool, order) => ({
         id: `${id}-tool-${order}`,
         ...replayToolState(tool.completed, tool.name, t, tool.detail),
         detail: tool.name === "run_command" ? undefined : tool.detail,
@@ -146,13 +151,17 @@ function sessionChat(detail: SessionDetail, t: Messages): ChatMessage[] {
         startedAt: now,
       })) });
     }
-    // 只带工具调用、正文为空的助手消息不再单独占一个气泡。
-    if (!message.content && !message.plan && !message.workflow && !message.details?.length) return;
-    chat.push({
-      id, role: message.role, attachmentReference: message.attachment_reference, plan: message.plan, workflow: message.workflow, details: message.details,
-      model: message.model,
-      content: `${message.content}${message.attachment_count ? `\n[${message.attachment_count} ${t.attachmentCount}]` : ""}`,
-    });
+    // 只带工具调用、正文为空的助手消息不再单独占一个气泡；有正文时放在 ask_user 卡片前面，对齐实时流顺序。
+    if (message.content || message.plan || message.workflow || message.details?.length) {
+      chat.push({
+        id, role: message.role, attachmentReference: message.attachment_reference, plan: message.plan, workflow: message.workflow, details: message.details,
+        model: message.model,
+        content: `${message.content}${message.attachment_count ? `\n[${message.attachment_count} ${t.attachmentCount}]` : ""}`,
+      });
+    }
+    if (askUserEntries.length) {
+      chat.push({ id: `${id}-ask`, role: "ask_user", content: "", askUsers: askUserEntries });
+    }
   });
   return chat;
 }
@@ -201,6 +210,7 @@ type RuntimeStreamEvent = {
   is_error?: boolean;
   child_proposal_id?: string | null;
   plan_update?: { plan: Plan; replaced: boolean; goal_statement?: string | null } | null;
+  ask_user?: AskUserTrace | null;
   message?: string;
   task_id?: string | null;
   reason?: string | null;
@@ -1042,6 +1052,7 @@ export function App() {
     const childTasks = inlineChildTasks?.pages.flatMap((page) => page.tasks) ?? [];
     return groupedChat.map((message, index) => {
       if (message.role === "workflow" && message.workflow) return <WorkflowCard key={message.id} workflow={message.workflow} language={language} messages={t} canControl={canControlWorkflow} />;
+      if (message.role === "ask_user" && message.askUsers?.length) return <AskUserCard key={message.id} items={message.askUsers} messages={t} />;
       if (message.role === "plan" || message.role === "system") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
       if (message.role === "divider") return <Text key={message.id} className="turn-divider">{turnDividerText(message.content, t.yourTurn, index === groupedChat.length - 1)}</Text>;
       if (message.role === "status" && message.concise) return <Text key={message.id} className="concise-status" role="status"><span className="thinking-pulse" aria-hidden="true" />{message.concise.text} · {formatStepElapsed(Math.max(0, conciseNow - message.concise.startedAt))}</Text>;
@@ -1273,16 +1284,28 @@ export function App() {
     }
     else if (event.type === "tool_requested") {
       setActivity(event.label || t.toolRunning);
-      setChat((current) => current.map((message) => {
-        if (message.id !== runId) return message;
-        const now = Date.now();
-        const thought = message.thought && !message.thought.elapsedMs
-          ? { ...message.thought, elapsedMs: now - message.thought.startedAt }
-          : message.thought;
-        return { ...message, thinking: "", thought };
-      }));
       const stepId = event.id || `tool-${event.cursor ?? nextId("tool")}`;
-      updateRun(runId, (steps) => steps.some((step) => step.id === stepId) ? steps : [...steps, { id: stepId, label: event.label || t.toolRunning, detail: event.detail, status: "active", startedAt: Date.now() }]);
+      setChat((current) => {
+        const settled = current.map((message) => {
+          if (message.id !== runId) return message;
+          const now = Date.now();
+          const thought = message.thought && !message.thought.elapsedMs
+            ? { ...message.thought, elapsedMs: now - message.thought.startedAt }
+            : message.thought;
+          return { ...message, thinking: "", thought };
+        });
+        if (event.name === "ask_user" && event.ask_user) {
+          return upsertAskUserMessage(
+            settled,
+            { id: stepId, ...event.ask_user },
+            (entry) => ({ id: `ask-${entry.id}`, role: "ask_user", content: "", askUsers: [entry] }),
+          );
+        }
+        return settled;
+      });
+      if (!(event.name === "ask_user" && event.ask_user)) {
+        updateRun(runId, (steps) => steps.some((step) => step.id === stepId) ? steps : [...steps, { id: stepId, label: event.label || t.toolRunning, detail: event.detail, status: "active", startedAt: Date.now() }]);
+      }
     }
     else if (event.type === "plan_updated" && event.plan_update) {
       const receipt = event.plan_update;
@@ -1305,16 +1328,25 @@ export function App() {
       }
       setActivity(event.label || (event.is_error ? t.toolFailed : t.toolDone));
       const stepId = event.id || `tool-${event.cursor ?? nextId("tool")}`;
-      const childProposalId = !event.is_error && event.name === "start_session" ? event.child_proposal_id ?? undefined : undefined;
-      const proposalSession = event.session_id || activeSessionRef.current;
-      if (childProposalId && proposalSession) void workflowClient.invalidateQueries({ queryKey: childProposalsKey(proposalSession) });
-      updateRun(runId, (steps) => {
-        const now = Date.now();
-        return steps.some((step) => step.id === stepId)
-          ? steps.map((step) => step.id === stepId ? { ...step, label: event.label || step.label, detail: event.detail ?? step.detail, childProposalId: childProposalId ?? step.childProposalId, status: event.is_error ? "failed" : "done", elapsedMs: now - step.startedAt } : step)
-          // 没见过 requested 就直接 completed：这一步的耗时无从谈起，留空比编一个 0 好。
-          : [...steps, { id: stepId, label: event.label || (event.is_error ? t.toolFailed : t.toolDone), detail: event.detail, childProposalId, status: event.is_error ? "failed" : "done", startedAt: now }];
-      });
+      if (event.name === "ask_user" && event.ask_user) {
+        const entry: AskUserEntry = { id: stepId, ...event.ask_user };
+        setChat((current) => upsertAskUserMessage(
+          current,
+          entry,
+          (item) => ({ id: `ask-${item.id}`, role: "ask_user", content: "", askUsers: [item] }),
+        ));
+      } else {
+        const childProposalId = !event.is_error && event.name === "start_session" ? event.child_proposal_id ?? undefined : undefined;
+        const proposalSession = event.session_id || activeSessionRef.current;
+        if (childProposalId && proposalSession) void workflowClient.invalidateQueries({ queryKey: childProposalsKey(proposalSession) });
+        updateRun(runId, (steps) => {
+          const now = Date.now();
+          return steps.some((step) => step.id === stepId)
+            ? steps.map((step) => step.id === stepId ? { ...step, label: event.label || step.label, detail: event.detail ?? step.detail, childProposalId: childProposalId ?? step.childProposalId, status: event.is_error ? "failed" : "done", elapsedMs: now - step.startedAt } : step)
+            // 没见过 requested 就直接 completed：这一步的耗时无从谈起，留空比编一个 0 好。
+            : [...steps, { id: stepId, label: event.label || (event.is_error ? t.toolFailed : t.toolDone), detail: event.detail, childProposalId, status: event.is_error ? "failed" : "done", startedAt: now }];
+        });
+      }
     }
     else setActivity(event.label || event.type);
     return { terminal: false as const };
