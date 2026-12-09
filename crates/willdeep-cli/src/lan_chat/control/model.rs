@@ -117,6 +117,22 @@ pub(super) struct TabContextUpdate {
     pub(super) agent_activity: Option<String>,
 }
 
+pub(super) type ProgressSink = Arc<dyn Fn(String) + Send + Sync>;
+
+fn progress_label_for_tool(name: &str) -> &'static str {
+    match name {
+        "takeover_tab" | "renew_tab_control" => "正在接管终端控制权…",
+        "send_text" => "正在向终端输入指令…",
+        "send_key" => "正在向终端发送按键…",
+        "wait_tab" => "正在等待终端 / Agent 响应…",
+        "read_screen" | "read_history" | "read_commands" => "正在读取最新终端输出…",
+        "get_agent_state" | "bind_agent" => "正在检查 Agent 运行状态…",
+        "list_tabs" => "正在同步最新标签列表…",
+        "release_tab" => "正在释放终端控制权并整理回复…",
+        _ => "正在处理终端操作…",
+    }
+}
+
 pub(super) struct TurnOutcome {
     pub(super) answer: String,
     pub(super) tab_update: Option<TabContextUpdate>,
@@ -290,10 +306,17 @@ impl Model {
         bound_tab_id: Option<Uuid>,
         can_control_terminal: bool,
         lease: &mut Lease,
+        on_progress: Option<ProgressSink>,
     ) -> Result<TurnOutcome, &'static str> {
         tokio::time::timeout(
             TURN_TIMEOUT,
-            self.run(record, bound_tab_id, can_control_terminal, lease),
+            self.run(
+                record,
+                bound_tab_id,
+                can_control_terminal,
+                lease,
+                on_progress,
+            ),
         )
         .await
         .map_err(|_| "turn_timed_out")?
@@ -305,7 +328,14 @@ impl Model {
         bound_tab_id: Option<Uuid>,
         can_control_terminal: bool,
         lease: &Lease,
+        on_progress: Option<ProgressSink>,
     ) -> Result<TurnOutcome, &'static str> {
+        let emit_progress = |text: &str| {
+            if let Some(sink) = &on_progress {
+                sink(text.to_owned());
+            }
+        };
+        emit_progress("正在读取终端实时状态…");
         // Each turn owns its helper child. Dropping the turn on revoke or shutdown drops that child as well.
         let tools = self.tools().await.map_err(ScopedHelperError::code)?;
         let helper_supports_control = tools.supports_terminal_control();
@@ -402,6 +432,7 @@ impl Model {
                     fatal = Some("device_revoked");
                     break;
                 }
+                emit_progress(progress_label_for_tool(&call.name));
                 match dispatch(
                     &tools,
                     call,
@@ -499,7 +530,7 @@ impl TabDirectoryPoller {
     }
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::lan_chat) struct TabSummary {
     pub(super) id: Uuid,
@@ -568,20 +599,10 @@ async fn confirm_tab_directory(
     }
 }
 
-fn parse_tab_directory(result: Value) -> Result<Vec<TabSummary>, &'static str> {
+pub(super) fn sanitize_tab_summaries(tabs: &mut [TabSummary]) -> Result<(), &'static str> {
     let invalid = "invalid_terminal_tab_directory";
-    // MuseTerm's stdio helper encodes the directory as one MCP text item.
-    let content = result["content"].as_array().ok_or(invalid)?;
-    let [item] = content.as_slice() else {
-        return Err(invalid);
-    };
-    let text = item["text"]
-        .as_str()
-        .filter(|_| item["type"] == "text")
-        .ok_or(invalid)?;
-    let mut tabs: Vec<TabSummary> = serde_json::from_str(text).map_err(|_| invalid)?;
     let mut ids = std::collections::BTreeSet::new();
-    for tab in &mut tabs {
+    for tab in tabs {
         if tab.id.is_nil() || !ids.insert(tab.id) {
             return Err(invalid);
         }
@@ -622,6 +643,22 @@ fn parse_tab_directory(result: Value) -> Result<Vec<TabSummary>, &'static str> {
             )
         });
     }
+    Ok(())
+}
+
+fn parse_tab_directory(result: Value) -> Result<Vec<TabSummary>, &'static str> {
+    let invalid = "invalid_terminal_tab_directory";
+    // MuseTerm's stdio helper encodes the directory as one MCP text item.
+    let content = result["content"].as_array().ok_or(invalid)?;
+    let [item] = content.as_slice() else {
+        return Err(invalid);
+    };
+    let text = item["text"]
+        .as_str()
+        .filter(|_| item["type"] == "text")
+        .ok_or(invalid)?;
+    let mut tabs: Vec<TabSummary> = serde_json::from_str(text).map_err(|_| invalid)?;
+    sanitize_tab_summaries(&mut tabs)?;
     Ok(tabs)
 }
 

@@ -467,6 +467,10 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
         close_revoked(&mut socket).await;
         return;
     };
+    let mut control_changes = gateway
+        .control
+        .as_ref()
+        .map(|runtime| runtime.subscribe_changes());
     let mut refresh = time::interval(SNAPSHOT_INTERVAL);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_snapshot = None;
@@ -475,6 +479,12 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
             _ = time::sleep_until(expires.into()) => break,
             _ = refresh.tick() => None,
             changed = changes.changed() => if changed.is_ok() { None } else { break; },
+            changed = async {
+                match control_changes.as_mut() {
+                    Some(rx) => rx.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            } => if changed { None } else { break; },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<chat::PhoneRequest>(&text) {
                     Ok(request) => Some(request),
@@ -698,6 +708,8 @@ struct Admin {
     workspace_id: Option<Uuid>,
     #[serde(default)]
     send: bool,
+    #[serde(default)]
+    tabs: Option<Vec<control::model::TabSummary>>,
 }
 
 async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static str> {
@@ -814,6 +826,11 @@ async fn manage_control(
             let id = request.id.parse().map_err(|_| "invalid_request_id")?;
             let session = control.create_admin(id).await?;
             return Ok(json!({"session_id":session}));
+        }
+        "push_tabs" => {
+            let tabs = request.tabs.clone().ok_or("tabs_required")?;
+            let count = control.apply_pushed_tabs(tabs).await?;
+            return Ok(json!({"count":count}));
         }
         "stop" => return Ok(json!({"stopping":true})),
         _ => {}
@@ -1375,6 +1392,7 @@ done
             session_id: None,
             workspace_id: None,
             send: false,
+            tabs: None,
         }
     }
 
@@ -1547,6 +1565,7 @@ done
             session_id: None,
             workspace_id: None,
             send: false,
+            tabs: None,
         };
         manage(&gateway, &grant).await.unwrap();
         assert_eq!(first_row(&gateway).await["can_create_terminal_tab"], true);
@@ -1563,6 +1582,7 @@ done
                 session_id: None,
                 workspace_id: None,
                 send: false,
+                tabs: None,
             },
         )
         .await
@@ -1588,6 +1608,7 @@ done
             session_id: None,
             workspace_id: None,
             send: false,
+            tabs: None,
         };
         for (action, before) in [
             ("grant_terminal_create", false),
@@ -1675,6 +1696,7 @@ done
             session_id: None,
             workspace_id: None,
             send: false,
+            tabs: None,
         };
         manage(&gateway, &grant).await.unwrap();
         let devices = manage(&gateway, &admin("devices", "d2")).await.unwrap();
@@ -1687,12 +1709,89 @@ done
             session_id: None,
             workspace_id: None,
             send: false,
+            tabs: None,
         };
         manage(&gateway, &revoke).await.unwrap();
         let devices = manage(&gateway, &admin("devices", "d3")).await.unwrap();
         assert_eq!(devices["devices"][0]["can_control_terminal"], false);
 
         gateway.control.as_ref().unwrap().shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn push_tabs_sanitizes_deduplicates_and_wakes_watchers() {
+        let (root, gateway) = harness().await;
+        let runtime = gateway.control.as_ref().unwrap();
+        let mut watcher = runtime.subscribe_changes();
+        assert!(!watcher.has_changed().unwrap());
+
+        let tab_id = Uuid::new_v4();
+        let payload = json!({
+            "id": "push-1",
+            "action": "push_tabs",
+            "tabs": [{
+                "id": tab_id,
+                "title": "dev/museterm",
+                "state": "exited(0)",
+                "isSelected": true,
+                "agentKind": "agy",
+                "agentActivity": "working"
+            }]
+        });
+        let request: Admin = serde_json::from_value(payload).unwrap();
+        let reply = manage(&gateway, &request).await.unwrap();
+        assert_eq!(reply["count"], 1);
+        assert!(watcher.has_changed().unwrap());
+        let _ = watcher.borrow_and_update();
+
+        // Pushing the exact same normalized tab list does not fire a redundant notification.
+        let reply = manage(&gateway, &request).await.unwrap();
+        assert_eq!(reply["count"], 1);
+        assert!(!watcher.has_changed().unwrap());
+
+        // Rejects invalid/duplicate tab IDs cleanly.
+        let bad: Admin = serde_json::from_value(json!({
+            "id": "push-bad",
+            "action": "push_tabs",
+            "tabs": [
+                {"id": tab_id, "title": "a", "state": "running", "isSelected": true},
+                {"id": tab_id, "title": "b", "state": "running", "isSelected": false}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            manage(&gateway, &bad).await.unwrap_err(),
+            "invalid_terminal_tab_directory"
+        );
+
+        runtime.shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_renders_streaming_progress_while_turn_is_running() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let runtime = gateway.control.as_ref().unwrap();
+        let session = conversation_ids(&gateway).await[0];
+        let mut selected = Some(session);
+
+        runtime
+            .set_test_progress(session, Uuid::new_v4(), "正在向终端输入指令…".into())
+            .await;
+        let snap = control::snapshot(runtime, &mut selected).await;
+        let messages = snap["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[0]["content"], "正在向终端输入指令…");
+        assert_eq!(messages[0]["is_streaming"], true);
+
+        runtime.clear_test_progress(session).await;
+        let snap = control::snapshot(runtime, &mut selected).await;
+        assert!(snap["messages"].as_array().unwrap().is_empty());
+
+        runtime.shutdown().await;
         std::fs::remove_dir_all(root).unwrap();
     }
 }

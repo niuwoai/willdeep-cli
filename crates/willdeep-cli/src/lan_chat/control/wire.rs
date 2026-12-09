@@ -113,10 +113,33 @@ pub(in crate::lan_chat) async fn snapshot_for(
         payload["turn_status"] = json!(state.last_turn.get(&active_id));
         if let Some(record) = state.conversations.get(&active_id) {
             let skip = record.messages.len().saturating_sub(MAX_HISTORY);
-            payload["messages"] = json!(record.messages.iter().enumerate().skip(skip).map(|(index, entry)| json!({
-                "id":format!("{}:{}",record.id,record.message_base + index as u64), "role":entry.role,
-                "content":chat::clip(&entry.text, DISPLAY_TEXT_CHARS), "session_id":record.id, "is_streaming":false
-            })).collect::<Vec<_>>());
+            let mut rendered: Vec<Value> = record
+                .messages
+                .iter()
+                .enumerate()
+                .skip(skip)
+                .map(|(index, entry)| {
+                    json!({
+                        "id": format!("{}:{}", record.id, record.message_base + index as u64),
+                        "role": entry.role,
+                        "content": chat::clip(&entry.text, DISPLAY_TEXT_CHARS),
+                        "session_id": record.id,
+                        "is_streaming": false
+                    })
+                })
+                .collect();
+            if let Some(turn_id) = state.running.get(&active_id)
+                && let Some(progress) = state.progress.get(&active_id)
+            {
+                rendered.push(json!({
+                    "id": format!("{}:progress:{}", record.id, turn_id),
+                    "role": "assistant",
+                    "content": progress,
+                    "session_id": record.id,
+                    "is_streaming": true
+                }));
+            }
+            payload["messages"] = json!(rendered);
         }
     }
     payload

@@ -2,7 +2,7 @@
 //! workspace registration, settings, or general-purpose Harness.
 
 pub(super) mod disk;
-mod model;
+pub(super) mod model;
 mod wire;
 
 use std::collections::{BTreeMap, HashMap};
@@ -60,6 +60,7 @@ pub(super) struct Runtime {
     disk: Arc<disk::Disk>,
     state: Arc<Mutex<State>>,
     model: Arc<model::Model>,
+    state_changes: watch::Sender<u64>,
     workers: Mutex<JoinSet<()>>,
 }
 
@@ -67,6 +68,7 @@ struct State {
     conversations: BTreeMap<Uuid, disk::Conversation>,
     live_tabs: Vec<model::TabSummary>,
     running: HashMap<Uuid, Uuid>,
+    progress: HashMap<Uuid, String>,
     last_turn: BTreeMap<Uuid, TurnStatus>,
     receipts: BTreeMap<Uuid, BTreeMap<(Uuid, Uuid), Receipt>>,
     closed: bool,
@@ -87,18 +89,22 @@ impl Runtime {
             conversations,
             live_tabs: Vec::new(),
             running: HashMap::new(),
+            progress: HashMap::new(),
             last_turn: BTreeMap::new(),
             receipts: BTreeMap::new(),
             closed: false,
         }));
+        let (state_changes, _) = watch::channel(0u64);
         let mut workers = JoinSet::new();
         let probing_model = Arc::clone(&model);
         let polling_state = Arc::clone(&state);
+        let polling_changes = state_changes.clone();
         workers.spawn(async move {
             probing_model.probe_until_known().await;
             if !probing_model.terminal_tabs_supported() {
                 return;
             }
+            polling_changes.send_modify(|v| *v = v.wrapping_add(1));
             const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
             let mut poller = probing_model.tab_poller();
             loop {
@@ -110,7 +116,11 @@ impl Runtime {
                     if guard.closed {
                         return;
                     }
+                    let changed = guard.live_tabs != tabs;
                     apply_live_tabs(&mut guard, tabs);
+                    if changed {
+                        polling_changes.send_modify(|v| *v = v.wrapping_add(1));
+                    }
                 }
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
@@ -120,8 +130,38 @@ impl Runtime {
             disk,
             state,
             model,
+            state_changes,
             workers: Mutex::new(workers),
         })
+    }
+
+    pub(super) fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.state_changes.subscribe()
+    }
+
+    fn notify_changed(&self) {
+        self.state_changes.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    /// Direct push from MuseTerm over the parent stdin pipe; wakes connected
+    /// phones immediately without waiting for disk polling.
+    pub(super) async fn apply_pushed_tabs(
+        &self,
+        mut tabs: Vec<model::TabSummary>,
+    ) -> Result<usize, &'static str> {
+        model::sanitize_tab_summaries(&mut tabs)?;
+        let mut guard = self.state.lock().await;
+        if guard.closed {
+            return Err("mobile_control_stopped");
+        }
+        let count = tabs.len();
+        let changed = guard.live_tabs != tabs;
+        apply_live_tabs(&mut guard, tabs);
+        drop(guard);
+        if changed {
+            self.notify_changed();
+        }
+        Ok(count)
     }
 
     /// Called only after a valid one-time claim. Re-pair or restart never seeds another conversation.
@@ -190,7 +230,12 @@ impl Runtime {
         let tabs = self.model.terminal_tabs(create).await?;
         let mut guard = self.state.lock().await;
         if !guard.closed {
+            let changed = guard.live_tabs != tabs;
             apply_live_tabs(&mut guard, tabs.clone());
+            drop(guard);
+            if changed {
+                self.notify_changed();
+            }
         }
         Ok(tabs)
     }
@@ -238,6 +283,20 @@ impl Runtime {
         self.create_in(&mut state, id, false)
             .map_err(|_| "create_rejected")?;
         Ok(id)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn set_test_progress(&self, session: Uuid, turn_id: Uuid, label: String) {
+        let mut state = self.state.lock().await;
+        state.running.insert(session, turn_id);
+        state.progress.insert(session, label);
+    }
+
+    #[cfg(test)]
+    pub(super) async fn clear_test_progress(&self, session: Uuid) {
+        let mut state = self.state.lock().await;
+        state.running.remove(&session);
+        state.progress.remove(&session);
     }
 
     async fn submit(
@@ -296,10 +355,14 @@ impl Runtime {
         state.conversations.insert(session, record.clone());
         state.running.insert(session, receipt.id);
         state
+            .progress
+            .insert(session, "正在读取终端实时状态…".into());
+        state
             .receipts
             .entry(device)
             .or_default()
             .insert((session, request), receipt);
+        self.notify_changed();
         let mut workers = self.workers.lock().await;
         while let Some(result) = workers.try_join_next() {
             if result.is_err() {
@@ -311,6 +374,7 @@ impl Runtime {
             Arc::clone(&self.state),
             Arc::clone(&self.disk),
             Arc::clone(&self.model),
+            self.state_changes.clone(),
             device,
             session,
             request,
@@ -342,6 +406,7 @@ async fn finish_turn(
     state: Arc<Mutex<State>>,
     disk: Arc<disk::Disk>,
     model: Arc<model::Model>,
+    state_changes: watch::Sender<u64>,
     device: Uuid,
     session: Uuid,
     request: Uuid,
@@ -353,10 +418,33 @@ async fn finish_turn(
         cancelled: lease.cancelled.clone(),
         expires: lease.expires,
     };
+    let progress_state = Arc::clone(&state);
+    let progress_changes = state_changes.clone();
+    let progress_sink: model::ProgressSink = Arc::new(move |label: String| {
+        let progress_state = Arc::clone(&progress_state);
+        let progress_changes = progress_changes.clone();
+        tokio::spawn(async move {
+            let mut guard = progress_state.lock().await;
+            if guard.closed || !guard.running.contains_key(&session) {
+                return;
+            }
+            if guard.progress.get(&session).map(String::as_str) != Some(label.as_str()) {
+                guard.progress.insert(session, label);
+                drop(guard);
+                progress_changes.send_modify(|v| *v = v.wrapping_add(1));
+            }
+        });
+    });
     let result = tokio::select! {
         biased;
         _ = lease.ended() => None,
-        result = model.respond(&record, bound_tab_id, can_control_terminal, &mut execution_lease) => Some(result),
+        result = model.respond(
+            &record,
+            bound_tab_id,
+            can_control_terminal,
+            &mut execution_lease,
+            Some(progress_sink),
+        ) => Some(result),
     };
     let refreshed_tabs = if model.terminal_tabs_supported() {
         model.terminal_tabs(None).await.ok()
@@ -396,6 +484,7 @@ async fn finish_turn(
         _ => TurnStatus::Cancelled,
     };
     state.running.remove(&session);
+    state.progress.remove(&session);
     state.last_turn.insert(session, status);
     if let Some(receipt) = state
         .receipts
@@ -404,4 +493,6 @@ async fn finish_turn(
     {
         receipt.status = status;
     }
+    drop(state);
+    state_changes.send_modify(|v| *v = v.wrapping_add(1));
 }
