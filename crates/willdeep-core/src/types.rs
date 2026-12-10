@@ -40,6 +40,48 @@ pub struct Message {
     /// 会话当前的模型去猜。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Transcript data recorded by the host. Provider adapters do not send it upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<MessageMetadata>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageMetadata {
+    pub sent_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+impl MessageMetadata {
+    pub fn sent_at(sent_at_ms: u64) -> Self {
+        Self {
+            sent_at_ms,
+            input_tokens: None,
+            output_tokens: None,
+            duration_ms: None,
+        }
+    }
+
+    pub(crate) fn sent_now() -> Self {
+        Self::sent_at(crate::usage_ledger::now_millis())
+    }
+
+    pub(crate) fn reply(
+        sent_at_ms: u64,
+        usage: Option<&Usage>,
+        duration: std::time::Duration,
+    ) -> Self {
+        Self {
+            sent_at_ms,
+            input_tokens: usage.and_then(|usage| usage.input_tokens),
+            output_tokens: usage.and_then(|usage| usage.output_tokens),
+            duration_ms: Some(duration.as_millis() as u64),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +119,7 @@ impl Message {
     pub fn user(content: impl Into<String>) -> Self {
         let mut message = Self::plain(Role::User, content);
         message.source = Some(MessageSource::OperatorInput);
+        message.metadata = Some(MessageMetadata::sent_now());
         message
     }
 
@@ -127,7 +170,13 @@ impl Message {
             tool_calls,
             attachments: Vec::new(),
             model: None,
+            metadata: None,
         }
+    }
+
+    pub(crate) fn with_metadata(mut self, metadata: MessageMetadata) -> Self {
+        self.metadata = Some(metadata);
+        self
     }
 
     /// 记下产出这条消息的模型名。空串和纯空白视为「不知道」，不占字段。
@@ -171,6 +220,7 @@ impl Message {
             tool_calls: Vec::new(),
             attachments: Vec::new(),
             model: None,
+            metadata: None,
         }
     }
 
@@ -185,6 +235,7 @@ impl Message {
             tool_calls: Vec::new(),
             attachments: Vec::new(),
             model: None,
+            metadata: None,
         }
     }
 }
@@ -374,6 +425,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_instruction_has_no_transcript_metadata() {
+        assert!(Message::host_instruction("wake").metadata.is_none());
+        assert!(Message::user("hello").metadata.is_some());
+    }
+
+    #[test]
     fn sanitizes_incomplete_tool_history_without_touching_complete_pairs() {
         let complete = ToolCall {
             id: "call-complete".to_owned(),
@@ -399,6 +456,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 attachments: Vec::new(),
                 model: None,
+                metadata: None,
             },
             Message::assistant("done", Vec::new()),
         ];

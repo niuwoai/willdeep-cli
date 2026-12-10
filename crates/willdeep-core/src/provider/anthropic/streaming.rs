@@ -61,7 +61,7 @@ pub(super) async fn complete(
         .and_then(|()| state.finish())
         .map_err(|source| ProviderError::StreamInterrupted {
             source: Box::new(source),
-            partial: Box::new(state.partial()),
+            partial: Box::new(state.interrupted()),
         })
 }
 
@@ -85,6 +85,7 @@ struct State {
     blocks: BTreeMap<u64, Block>,
     reason: Option<String>,
     usage: Option<Usage>,
+    output_usage_final: bool,
 }
 
 impl State {
@@ -99,10 +100,10 @@ impl State {
             return Ok((false, Vec::new()));
         }
         if kind == "error" {
-            return Err(invalid(crate::provider::error_detail::stream_error_detail(
-                &value["error"],
+            return Err(crate::provider::error_detail::stream_error(
+                &value,
                 "Anthropic stream emitted an error",
-            )));
+            ));
         }
         if kind == "message_start" {
             if self.started {
@@ -157,7 +158,10 @@ impl State {
                     }
                     self.reason = Some(reason.to_owned());
                 }
-                Ok((false, self.update_usage(&value["usage"])?))
+                let updates = self.update_usage(&value["usage"])?;
+                self.output_usage_final |= value["delta"]["stop_reason"].is_string()
+                    && value["usage"]["output_tokens"].is_u64();
+                Ok((false, updates))
             }
             "message_stop" => {
                 if self.reason.is_none() || self.blocks.values().any(|block| !block.closed) {
@@ -279,6 +283,19 @@ impl State {
             finish_reason: Some("incomplete".into()),
             usage: self.usage.clone(),
         }
+    }
+
+    fn interrupted(&self) -> Completion {
+        let mut partial = self.partial();
+        // `message_start` output is only an interim count. A hard Token
+        // budget must not use it to authorize another request after a fault.
+        if !self.output_usage_final
+            && let Some(usage) = &mut partial.usage
+        {
+            usage.output_tokens = None;
+            usage.total_tokens = None;
+        }
+        partial
     }
 
     fn finish(&self) -> Result<Completion, ProviderError> {

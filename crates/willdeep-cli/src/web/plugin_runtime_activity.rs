@@ -1098,6 +1098,7 @@ mod tests {
                 task_id: task,
                 description: "Run `cargo test`?".to_owned(),
                 always_allow_available: false,
+                allow_delayed_review: false,
                 created_at: 1,
             }],
             questions: Vec::new(),
@@ -1176,6 +1177,7 @@ mod tests {
             task_id: Uuid::new_v4(),
             description: "Run `curl --api-key PRIVATEVALUE`?\nSECOND_LINE_BODY".to_owned(),
             always_allow_available: false,
+            allow_delayed_review: false,
             created_at: 1,
         });
         assert!(gate.title.contains("[REDACTED]"));

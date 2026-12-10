@@ -1336,6 +1336,7 @@ fn public_approval(
     let InteractionKind::Approval {
         description,
         always_allow_available,
+        allow_delayed_review,
     } = interaction.kind
     else {
         return None;
@@ -1346,6 +1347,7 @@ fn public_approval(
         task_id: interaction.task_id,
         description,
         always_allow_available,
+        allow_delayed_review,
         created_at: interaction.created_at,
     })
 }

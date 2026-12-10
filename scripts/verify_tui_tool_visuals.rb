@@ -16,9 +16,9 @@ class ToolVisualRun
     @report = {passed: false, checks: [], errors: [], cleanup: [],
       binary: binary, binary_sha256_before: Digest::SHA256.file(binary).hexdigest,
       fixture_root: @root, real_model_requests: false, layouts: %w[full compact],
-      scope: 'real Runtime/full+compact PTY; gated command expansion/collapse; committed create/edit/file_changes diffs; historical AI/time/divider adjacency',
+      scope: 'real Runtime/full+compact PTY; long-command purpose summary and manual expansion/collapse; committed create/edit/file_changes diffs; historical AI/time/divider adjacency',
       isolation: 'Private HOME/WILLDEEP_HOME/XDG/temp/workspace; allowlisted child environment; synthetic loopback Provider; file-lock synchronization; OSC52 captured in owned PTY.',
-      boundary: 'No final finish after writes: the last Provider request remains gated until private Runtime shutdown. Does not verify real models, public-event redaction, Web/mobile, manual expansion, parallel calls or cross-platform behavior.'}
+      boundary: 'No final finish after writes: the last Provider request remains gated until private Runtime shutdown. Does not verify real models, public-event redaction, Web/mobile, parallel calls or cross-platform behavior.'}
   end
 
   def run
@@ -158,20 +158,37 @@ class ToolVisualRun
       gates << gate
       id = "visual-command-#{offset + 1}"
       provider.reasoning(index, offset.zero? ? 'EARLIER_THOUGHT_BODY' : 'CLICKED_LATEST_THOUGHT_BODY')
+      label = offset.zero? ? '检查隔离命令的执行结果' : '核对后续命令的运行状态'
       provider.tool(index, id: id, name: 'run_command', arguments: {
-        command: gate.command, timeout_seconds: 120, run_in_background: false})
-      tui.wait("command #{offset + 1} reached private lock", seconds: A::WAIT_SECONDS) do |screen|
+        command: gate.command, label: label, timeout_seconds: 120, run_in_background: false})
+      tui.wait("command #{offset + 1} reached private lock with purpose summary", seconds: A::WAIT_SECONDS) do |screen|
         provider.assert_healthy!
-        File.file?(gate.started) && !File.exist?(gate.finished) && A.has_tail?(screen, gate.tail)
+        File.file?(gate.started) && !File.exist?(gate.finished) && A.chat(screen).include?(label)
       end
-      check(mode, "running command #{offset + 1} expands past the 96-character summary") do
+      check(mode, "running long command #{offset + 1} shows purpose and stays collapsed") do
         A.assert(File.read(gate.started) == 'ready', 'real shell child did not reach its gate')
         A.assert(!File.exist?(gate.finished), 'command completed before the running capture')
         A.assert(provider.requests.length == index + 1, 'next Provider request started before gate release')
         A.assert(A.chat(tui.screen).include?('run_command'), 'running tool row absent')
+        A.assert(!A.has_tail?(tui.screen, gate.tail), 'long command auto-expanded instead of showing its purpose')
         gates[0...-1].each { |old| A.assert(!A.has_tail?(tui.screen, old.tail), 'historical command auto-expanded') }
         snapshot(tui, directory, "02-command-#{offset + 1}-running").merge(
-          command: gate.command, tail: gate.tail, tail_character_offset: gate.command.index(gate.tail))
+          label: label, command: gate.command, tail: gate.tail, tail_character_offset: gate.command.index(gate.tail))
+      end
+      check(mode, "long command #{offset + 1} opens and closes on explicit clicks") do
+        row = A.chat_lines(tui.screen).index { |line| line.include?('run_command') && line.include?(label) }
+        A.assert(row, 'purpose summary has no clickable tool row')
+        tui.click(4, row)
+        tui.wait('explicit command expansion shows complete tail') { |screen| A.has_tail?(screen, gate.tail) }
+        expanded = snapshot(tui, directory, "02-command-#{offset + 1}-manual-expanded")
+        row = A.chat_lines(tui.screen).index { |line| line.include?('run_command') && line.include?(label) }
+        A.assert(row, 'expanded command lost its purpose summary')
+        tui.click(4, row)
+        tui.wait('explicit command collapse keeps purpose') do |screen|
+          A.chat(screen).include?(label) && !A.has_tail?(screen, gate.tail)
+        end
+        A.assert(!File.exist?(gate.finished), 'display interaction completed the command')
+        {expanded: expanded, collapsed: snapshot(tui, directory, "02-command-#{offset + 1}-manual-collapsed")}
       end
       gate.release
       following = A.request(tui, provider, index + 2)

@@ -3,6 +3,40 @@ use super::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn run_command_contract_guides_labels_without_breaking_legacy_calls() {
+    let root = std::env::temp_dir().join(format!("command-label-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let registry = ToolRegistry::new(&root, ApprovalMode::Strict).unwrap();
+    let definition = registry
+        .definitions()
+        .into_iter()
+        .find(|definition| definition.name == "run_command")
+        .unwrap();
+    assert_eq!(definition.parameters["required"], json!(["command"]));
+    let properties = &definition.parameters["properties"];
+    assert_eq!(properties["label"]["type"], "string");
+    assert!(properties.get("description").is_none());
+    assert!(definition.description.contains("For every call"));
+    assert!(
+        properties["label"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("user's current language")
+    );
+    let command = "cargo test -p fixture";
+    for label in [None, Some("检查核心测试")] {
+        let mut arguments = json!({"command":command});
+        if let Some(label) = label {
+            arguments["label"] = json!(label);
+        }
+        let parsed: CommandArgs = serde_json::from_value(arguments).unwrap();
+        assert_eq!(parsed.command, command);
+        assert_eq!(parsed.label.as_deref(), label);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn deadline_prevents_expired_commands_and_bounds_running_commands() {
     let root = std::env::temp_dir().join(format!("tool-deadline-{}", uuid::Uuid::new_v4()));

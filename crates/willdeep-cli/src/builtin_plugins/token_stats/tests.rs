@@ -205,6 +205,7 @@ fn executions_are_counted_by_run_and_finish_date_not_model_calls() {
         json!({
             "id": id, "agent_id": id, "label": label, "model": "model-a", "client": client,
             "status": status, "turns": turns, "compressions": compressions, "elapsed_ms": elapsed_ms,
+            "stream_recovery_attempts": if id == alpha { 2 } else if status == "cancelled" { 1 } else { 0 },
             "finished_at_ms": done,
         })
     };
@@ -268,6 +269,10 @@ fn executions_are_counted_by_run_and_finish_date_not_model_calls() {
     assert_eq!(summary["turn_samples"], 2);
     assert_eq!(summary["compressions"], 3);
     assert_eq!(summary["compression_samples"], 3);
+    assert_eq!(summary["stream_recovery_attempts"], 3);
+    assert_eq!(summary["stream_recovery_samples"], 3);
+    assert_eq!(summary["runs_with_stream_recovery"], 2);
+    assert_eq!(summary["completed_after_stream_recovery"], 1);
     assert_eq!(summary["elapsed_ms"], 15_000);
     let old = stats["runs"]
         .as_array()

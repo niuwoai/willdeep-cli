@@ -1,5 +1,6 @@
 //! Bounded diagnostic text shared by Provider failures and private Web summaries.
 //! Never serialize an upstream event or request body to explain an error.
+use super::ProviderError;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -89,8 +90,84 @@ fn selected_fields(error: &Value) -> String {
         .join(": ")
 }
 
-pub(super) fn stream_error_detail(error: &Value, fallback: &str) -> String {
-    let detail = safe_error_detail(&selected_fields(error));
+pub(super) fn stream_error(event: &Value, fallback: &str) -> ProviderError {
+    let nested = event.get("error").filter(|value| !value.is_null());
+    let detail = stream_error_detail(event, fallback);
+    let retryable = nested.is_none_or(Value::is_object) && stream_event_can_retry(event, nested);
+    ProviderError::StreamEvent { detail, retryable }
+}
+
+fn stream_event_can_retry(event: &Value, nested: Option<&Value>) -> bool {
+    let mut temporary = false;
+    let mut generic_api_error = false;
+    for value in std::iter::once(event)
+        .chain(nested)
+        .flat_map(|value| {
+            ["code", "type"]
+                .into_iter()
+                .filter_map(|field| value.get(field))
+        })
+        .filter(|value| !value.is_null())
+    {
+        match value.as_str().map(str::trim) {
+            Some("internal_error" | "server_error" | "overloaded_error") => temporary = true,
+            Some("api_error") => generic_api_error = true,
+            Some("error" | "") => {}
+            // A conflicting specific or malformed code must not be overridden
+            // by a generic category or by a phrase in the upstream message.
+            _ => return false,
+        }
+    }
+    temporary
+        || (generic_api_error
+            && error_field(event, nested, "message").is_some_and(|message| {
+                let detail = safe_error_detail(message).to_ascii_lowercase();
+                is_gateway_post_eof(&detail)
+                    || matches!(
+                        detail.as_str(),
+                        "unexpected eof" | "connection reset by peer"
+                    )
+                    || detail.starts_with("connection lost mid-reply")
+                    || detail.starts_with("codex: connection lost mid-reply")
+            }))
+}
+
+pub(crate) fn is_transient_stream_transport(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower == "sse ended inside an event"
+        || lower == "model stream ended without a completion event"
+        || lower.contains("connection lost mid-reply")
+        || lower.contains("connection reset by peer")
+        || lower.contains("unexpected eof")
+        || lower
+            .strip_prefix("provider emitted a stream error: api_error: ")
+            .is_some_and(is_gateway_post_eof)
+}
+
+fn is_gateway_post_eof(detail: &str) -> bool {
+    const POST_EOF_502: &str = r#"post "[address]": eof (502:"#;
+    detail.starts_with(POST_EOF_502)
+        || detail
+            .split_once(": ")
+            .is_some_and(|(_, reason)| reason.starts_with(POST_EOF_502))
+}
+
+fn error_field<'a>(event: &'a Value, nested: Option<&'a Value>, field: &str) -> Option<&'a str> {
+    nested
+        .and_then(|value| value[field].as_str())
+        .or_else(|| event[field].as_str())
+}
+
+fn stream_error_detail(event: &Value, fallback: &str) -> String {
+    let nested = event.get("error").filter(|value| value.is_object());
+    let fields = ["code", "type", "message"]
+        .into_iter()
+        .filter_map(|field| error_field(event, nested, field))
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "error")
+        .collect::<Vec<_>>()
+        .join(": ");
+    let detail = safe_error_detail(&fields);
     if detail.is_empty() {
         return fallback.to_owned();
     }

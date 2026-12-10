@@ -11,8 +11,15 @@ fn stream_error_retains_cause_without_upstream_request_fields() {
             "request": "private prompt", "debug": "private diagnostics"
         }}),
     )
-    .unwrap_err()
-    .to_string();
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ProviderError::StreamEvent {
+            retryable: true,
+            ..
+        }
+    ));
+    let error = error.to_string();
     assert!(error.contains("overloaded_error"), "{error}");
     assert!(error.contains("temporarily overloaded"), "{error}");
     assert!(!error.contains("private"), "{error}");
@@ -154,7 +161,9 @@ async fn real_anthropic_stream_delivers_text_and_cumulative_usage() {
 
 #[tokio::test]
 async fn interrupted_anthropic_stream_keeps_partial_text_and_usage_without_retry() {
-    let payload = frame(start()) + &frame(block(0, json!({"type":"text","text":"saved"})));
+    let payload = frame(start())
+        + &frame(block(0, json!({"type":"text","text":"saved"})))
+        + &frame(json!({"type":"error","error":{"type":"overloaded_error"}}));
     let (url, requests, task) = server(payload).await;
     let provider = AnthropicMessagesProvider::new(ProviderConfig::new(
         crate::provider::ProviderKind::Anthropic,
@@ -168,11 +177,21 @@ async fn interrupted_anthropic_stream_keeps_partial_text_and_usage_without_retry
         .complete_with_events(&[Message::user("hello")], &[], &Events::default())
         .await;
     task.abort();
-    let ProviderError::StreamInterrupted { partial, .. } = result.unwrap_err() else {
+    let ProviderError::StreamInterrupted { partial, source } = result.unwrap_err() else {
         panic!("partial required")
     };
+    assert!(matches!(
+        *source,
+        ProviderError::StreamEvent {
+            retryable: true,
+            ..
+        }
+    ));
     assert_eq!(partial.content, "saved");
-    assert_eq!(partial.usage.unwrap().input_tokens, Some(10));
+    let usage = partial.usage.unwrap();
+    assert_eq!(usage.input_tokens, Some(10));
+    assert_eq!(usage.output_tokens, None);
+    assert_eq!(usage.total_tokens, None);
     assert!(partial.tool_calls.is_empty());
     assert_eq!(requests.lock().unwrap().len(), 1);
 }

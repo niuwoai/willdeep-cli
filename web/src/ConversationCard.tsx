@@ -1,5 +1,6 @@
 import type { AskUserTrace } from "./askUser";
 import type { Messages } from "./i18n";
+import type { MessageMetadata } from "./ChatMessageRow";
 import type { WorkflowRun } from "./workflowApi";
 import { Markdown } from "./Markdown";
 import { markdownCopy } from "./markdownCopy";
@@ -26,6 +27,7 @@ export type ConversationItem = {
   /// 产出这条消息的模型名。只有落进记录时记下的才有；旧会话和派生消息没有，
   /// 没有就不显示，不用会话当前的模型补。
   model?: string;
+  metadata?: MessageMetadata;
 };
 
 export function ConversationCard({ plan, details = [], messages: t }: { plan?: Plan; details?: string[]; messages: Messages }) {

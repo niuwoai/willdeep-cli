@@ -28,6 +28,10 @@ pub(super) struct ExecutionSummary {
     pub turn_samples: usize,
     pub compressions: Option<u128>,
     pub compression_samples: usize,
+    pub stream_recovery_attempts: Option<u128>,
+    pub stream_recovery_samples: usize,
+    pub runs_with_stream_recovery: usize,
+    pub completed_after_stream_recovery: usize,
     pub elapsed_ms: Option<u128>,
     pub elapsed_samples: usize,
 }
@@ -125,6 +129,16 @@ impl Executions {
             if let Some(count) = run.compressions {
                 *summary.compressions.get_or_insert(0) += u128::from(count);
                 summary.compression_samples += 1;
+            }
+            if let Some(count) = run.stream_recovery_attempts {
+                *summary.stream_recovery_attempts.get_or_insert(0) += u128::from(count);
+                summary.stream_recovery_samples += 1;
+                if count > 0 {
+                    summary.runs_with_stream_recovery += 1;
+                    if run.status == ExecutionStatus::Completed {
+                        summary.completed_after_stream_recovery += 1;
+                    }
+                }
             }
             if let Some(elapsed) = run.elapsed_ms {
                 *summary.elapsed_ms.get_or_insert(0) += u128::from(elapsed);
@@ -391,6 +405,7 @@ fn read_legacy(
                     // the exact execution counts (retries and chunked summaries).
                     turns: None,
                     compressions: None,
+                    stream_recovery_attempts: None,
                     elapsed_ms: if status == ExecutionStatus::Interrupted {
                         None
                     } else {

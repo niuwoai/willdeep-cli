@@ -1084,6 +1084,7 @@ fn task_recovery_interrupts_waiting_task_and_cancels_its_interaction() {
                 kind: InteractionKind::Approval {
                     description: "test approval".to_owned(),
                     always_allow_available: true,
+                    allow_delayed_review: false,
                 },
                 status: InteractionStatus::Pending,
                 resolution: None,
@@ -1819,6 +1820,7 @@ async fn pending_approval_blocks_until_a_valid_resolution_arrives() {
             InteractionKind::Approval {
                 description: "run tests".to_owned(),
                 always_allow_available: true,
+                allow_delayed_review: false,
             },
         )
         .await
@@ -1907,6 +1909,7 @@ async fn approval_resolutions_reach_the_feedback_ledger() {
     let approval = InteractionKind::Approval {
         description: "rm -rf build".to_owned(),
         always_allow_available: false,
+        allow_delayed_review: false,
     };
     let _first = manager
         .create_interaction(task_id, approval.clone())

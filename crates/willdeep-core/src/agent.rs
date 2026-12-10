@@ -12,8 +12,10 @@ use crate::provider::{Provider, ProviderError};
 use crate::routing::{RoutingGuard, RoutingTier};
 use crate::subagent::{SpawnAgentArgs, SubagentCatalog};
 use crate::tools::{ToolError, ToolRegistry};
-use crate::types::{Message, ToolCall, Usage, sanitize_tool_history};
+use crate::types::{Message, MessageMetadata, ToolCall, Usage, sanitize_tool_history};
 
+mod approval_intent;
+pub use approval_intent::ApprovalIntent;
 mod completion_scope;
 mod context;
 mod dispatch;
@@ -517,6 +519,7 @@ pub struct Agent {
     feedback: Option<crate::feedback::FeedbackRecorder>,
     time_budget: Option<std::time::Duration>,
     inherited_deadline: Option<tokio::time::Instant>,
+    stream_recovery_attempts: Option<Arc<AtomicU64>>,
     /// 服务端实际接受的窗口。从 `config.context_window` 起步，只降不升：
     /// 400 明确说窗口更小时，它的数字比我们的配置权威。
     learned_context_window: AtomicU64,
@@ -561,6 +564,7 @@ impl Agent {
             feedback: None,
             time_budget: None,
             inherited_deadline: None,
+            stream_recovery_attempts: None,
             learned_context_window,
             context_window_tightens: AtomicU32::new(0),
             prefix_break: std::sync::atomic::AtomicBool::new(false),
@@ -936,6 +940,11 @@ impl Agent {
         deadline: Option<tokio::time::Instant>,
     ) -> Self {
         self.inherited_deadline = deadline;
+        self
+    }
+
+    pub(crate) fn with_stream_recovery_counter(mut self, attempts: Arc<AtomicU64>) -> Self {
+        self.stream_recovery_attempts = Some(attempts);
         self
     }
 
@@ -1399,6 +1408,7 @@ impl Agent {
         let mut overflow_retries = 0_usize;
         let mut stream_recoveries = 0_usize;
         let mut recovering_stream = false;
+        let mut stream_recovery_pending = false;
         for turn in 1..=self.config.max_turns {
             let plan_changed = self.tools.reconcile_plan_jobs(&mut plan);
             checkpoint.plan = plan.clone();
@@ -1600,6 +1610,7 @@ impl Agent {
                     &request_messages,
                     &definitions,
                     &stream,
+                    std::mem::take(&mut stream_recovery_pending),
                 ))
                 .await
             {
@@ -1633,7 +1644,12 @@ impl Agent {
                 if !partial.content.is_empty() {
                     messages.push(
                         Message::assistant(&partial.content, Vec::new())
-                            .with_model(reply_model.clone()),
+                            .with_model(reply_model.clone())
+                            .with_metadata(MessageMetadata::reply(
+                                crate::usage_ledger::now_millis(),
+                                partial.usage.as_ref(),
+                                run_started.elapsed(),
+                            )),
                     );
                 }
                 if let Some(usage) = &partial.usage {
@@ -1661,7 +1677,8 @@ impl Agent {
                 usage.total_tokens.is_some()
                     || (usage.input_tokens.is_some() && usage.output_tokens.is_some())
             });
-            let completion = match response {
+            let resumed_from_stream = recovering_stream;
+            let mut completion = match response {
                 Ok(Some(completion)) => {
                     recovering_stream = false;
                     self.tools
@@ -1707,6 +1724,7 @@ impl Agent {
                         }
                         stream_recoveries += 1;
                         recovering_stream = true;
+                        stream_recovery_pending = true;
                         let delay = stream_recovery::delay(stream_recoveries);
                         self.sink
                             .emit(AgentEvent::ProviderProgress(
@@ -1748,6 +1766,8 @@ impl Agent {
             // 思考型模型要求把这一轮的思维链随 assistant 消息回传，否则下一轮
             // 带着工具调用的历史会被上游整条拒掉。
             let reasoning = completion.reasoning.clone();
+            let reply_usage = completion.usage.clone();
+            let reply_elapsed = run_started.elapsed();
             let usage_known = completion.usage.as_ref().is_some_and(|usage| {
                 usage.total_tokens.is_some()
                     || (usage.input_tokens.is_some() && usage.output_tokens.is_some())
@@ -1775,7 +1795,12 @@ impl Agent {
                 if !completion.content.is_empty() {
                     partial_history.push(
                         Message::assistant(&completion.content, Vec::new())
-                            .with_model(reply_model.clone()),
+                            .with_model(reply_model.clone())
+                            .with_metadata(MessageMetadata::reply(
+                                crate::usage_ledger::now_millis(),
+                                Some(&usage),
+                                run_started.elapsed(),
+                            )),
                     );
                 }
                 checkpoint.record(&partial_history, turn, input_tokens, output_tokens)?;
@@ -1784,7 +1809,12 @@ impl Agent {
                 {
                     messages.push(
                         Message::assistant(&completion.content, Vec::new())
-                            .with_model(reply_model.clone()),
+                            .with_model(reply_model.clone())
+                            .with_metadata(MessageMetadata::reply(
+                                crate::usage_ledger::now_millis(),
+                                Some(&usage),
+                                run_started.elapsed(),
+                            )),
                     );
                     messages.push(Message::host_instruction("[budget-limited] The token budget was exhausted after this provider response. None of the tool calls proposed in that response were executed. Resume from the saved results and outstanding work when more budget is available."));
                     checkpoint.record(&messages, turn, input_tokens, output_tokens)?;
@@ -1827,8 +1857,15 @@ impl Agent {
             if response_incomplete {
                 incomplete_responses += 1;
                 // Truncated tool calls are not executable, even if their JSON happens to parse.
-                messages
-                    .push(Message::assistant(&content, Vec::new()).with_model(reply_model.clone()));
+                messages.push(
+                    Message::assistant(&content, Vec::new())
+                        .with_model(reply_model.clone())
+                        .with_metadata(MessageMetadata::reply(
+                            crate::usage_ledger::now_millis(),
+                            reply_usage.as_ref(),
+                            reply_elapsed,
+                        )),
+                );
                 if incomplete_responses >= MAX_INCOMPLETE_RESPONSES
                     || completion.finish_reason.as_deref() == Some("content_filter")
                 {
@@ -1847,6 +1884,18 @@ impl Agent {
                 continue;
             }
             incomplete_responses = 0;
+            if resumed_from_stream {
+                let original_calls = completion.tool_calls.len();
+                completion.tool_calls.retain(|call| {
+                    !messages
+                        .iter()
+                        .any(|message| message.tool_call_id.as_deref() == Some(call.id.as_str()))
+                });
+                if original_calls > 0 && completion.tool_calls.is_empty() {
+                    messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
+                    continue;
+                }
+            }
             // 预算耗尽，或收尾引导已经注入：这一轮的工具调用都不执行。收尾引导
             // 注入后 `budget_exhausted` 不再报，只看它会把收尾那一轮的工具放行。
             if completion.tool_calls.is_empty()
@@ -1858,8 +1907,15 @@ impl Agent {
                 if content.is_empty() {
                     return Err(AgentError::EmptyResponse);
                 }
-                messages
-                    .push(Message::assistant(&content, Vec::new()).with_model(reply_model.clone()));
+                messages.push(
+                    Message::assistant(&content, Vec::new())
+                        .with_model(reply_model.clone())
+                        .with_metadata(MessageMetadata::reply(
+                            crate::usage_ledger::now_millis(),
+                            reply_usage.as_ref(),
+                            reply_elapsed,
+                        )),
+                );
                 let queued_input = turn < self.config.max_turns
                     && checkpoint.can_commit_queued_input()
                     && self.append_queued_operator_input(&mut messages, &mut |candidate| {
@@ -2019,7 +2075,12 @@ impl Agent {
             messages.push(
                 Message::assistant(content, completion.tool_calls.clone())
                     .with_reasoning(reasoning)
-                    .with_model(reply_model),
+                    .with_model(reply_model)
+                    .with_metadata(MessageMetadata::reply(
+                        crate::usage_ledger::now_millis(),
+                        reply_usage.as_ref(),
+                        reply_elapsed,
+                    )),
             );
             checkpoint.record(&messages, turn, input_tokens, output_tokens)?;
             let all_reads = completion
@@ -2265,9 +2326,13 @@ impl Agent {
         messages: &[Message],
         definitions: &[crate::types::ToolDefinition],
         events: &dyn crate::provider::ProviderEventSink,
+        stream_recovery: bool,
     ) -> Result<Option<crate::types::Completion>, ProviderError> {
         let provider = provider?;
         self.sink.emit(AgentEvent::ModelRequestStarted).await;
+        if stream_recovery && let Some(counter) = &self.stream_recovery_attempts {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
         let Some(kernel) = self.kernel.clone() else {
             return provider
                 .complete_with_events(messages, definitions, events)

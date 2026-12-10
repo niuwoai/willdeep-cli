@@ -4,6 +4,8 @@ use std::time::Duration;
 pub(super) const MAX_RECOVERIES: usize = 2;
 pub(super) const INSTRUCTION: &str = "[stream-recovery] The previous model response was interrupted. Continue the current task from the saved conversation and tool results. Its partial text is unfinished, not proof of completion. No tool calls from the interrupted response were executed. Do not repeat completed operations; inspect saved results and reconcile uncertain effects before retrying any operation.";
 
+pub(super) const REPLAY_SKIPPED: &str = "[stream-recovery] The repeated tool calls already have results in the saved history and were not run again. Continue from those results or report the remaining work.";
+
 pub(super) fn delay(attempt: usize) -> Duration {
     Duration::from_secs(1 << attempt.saturating_sub(1).min(1))
 }
@@ -17,28 +19,12 @@ pub(super) fn can_recover(error: &ProviderError) -> bool {
             error.is_timeout() || error.is_body() || error.is_connect()
         }
         ProviderError::Http { status, .. } => status.is_server_error() || status.as_u16() == 429,
-        ProviderError::InvalidResponse(message) => is_transient_stream_failure(message),
+        ProviderError::InvalidResponse(message) => {
+            crate::provider::is_transient_stream_transport(message)
+        }
+        ProviderError::StreamEvent { retryable, .. } => *retryable,
         _ => false,
     }
-}
-
-fn is_transient_stream_failure(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower == "sse ended inside an event"
-        || lower == "model stream ended without a completion event"
-        || lower.contains("connection lost mid-reply")
-        || lower.contains("connection reset by peer")
-        || lower.contains("unexpected eof")
-        || is_gateway_post_eof(&lower)
-}
-
-fn is_gateway_post_eof(lower: &str) -> bool {
-    // 网关把上游 POST 遭遇的 EOF 和 502 写进 SSE 错误正文，URL 已被脱敏。
-    // 必须同时匹配请求和状态形态，不能把任意 EOF、数字或重试提示当作可恢复错误。
-    lower
-        .strip_prefix("provider emitted a stream error: api_error: ")
-        .and_then(|detail| detail.split_once(": "))
-        .is_some_and(|(_, cause)| cause.starts_with(r#"post "[address]": eof (502:"#))
 }
 
 #[cfg(test)]

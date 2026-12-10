@@ -215,6 +215,320 @@ fn ask_user_projection_preserves_full_question_answer_and_status() {
     );
 }
 
+#[test]
+fn run_command_summary_prefers_the_action_label() {
+    let arguments = serde_json::json!({
+        "command": format!("for target in {}; do cargo test; done", "fixture ".repeat(50)),
+        "label": "检查核心模块的回归测试"
+    })
+    .to_string();
+    assert_eq!(
+        tool_detail("run_command", &arguments).as_deref(),
+        Some("检查核心模块的回归测试")
+    );
+    assert_eq!(
+        tool_detail("run_command", r#"{"label":"检查测试"}"#),
+        None,
+        "a label cannot replace the actual command"
+    );
+}
+
+#[test]
+fn run_command_summary_falls_back_for_missing_or_empty_labels() {
+    let command = "cargo test --manifest-path /private/fixture/Cargo.toml";
+    let mut arguments = serde_json::json!({"command": command});
+    let expected = Some("cargo test --manifest-path …".to_owned());
+    assert_eq!(tool_detail("run_command", &arguments.to_string()), expected);
+    for label in [
+        serde_json::Value::Null,
+        serde_json::json!(42),
+        serde_json::json!(""),
+        serde_json::json!(" \t\r\n "),
+        serde_json::json!("\u{1b}[31m\u{1b}[0m\u{202e}\u{7}"),
+    ] {
+        arguments["label"] = label;
+        assert_eq!(
+            tool_detail("run_command", &arguments.to_string()),
+            expected,
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn run_command_summary_normalizes_multiline_chinese_and_limits_characters() {
+    let text = "检查核心模块".repeat(30);
+    let label = format!(" \t检查\n\r  目标\u{3000}{text}  ");
+    let arguments = serde_json::json!({"command":"cargo test", "label":label}).to_string();
+    let detail = tool_detail("run_command", &arguments).unwrap();
+    let expected: String = format!("检查 目标 {text}").chars().take(96).collect();
+    assert_eq!(detail, format!("{expected}…"));
+    assert_eq!(detail.chars().count(), 97);
+    assert!(!detail.contains("  "));
+}
+
+#[test]
+fn run_command_labels_keep_path_privacy_and_credential_redaction() {
+    for (label, expected) in [
+        (
+            "检查 '/private/fixture/a' ~/fixture ./fixture --output=/private/fixture/b",
+            "检查 … … … --output=…",
+        ),
+        (
+            "检查 token=example --api-key example",
+            "检查 token=[REDACTED] --api-key [REDACTED]",
+        ),
+        (
+            "检查 Authorization: Bearer fixturevalue",
+            "检查 Authorization: Bearer [REDACTED]",
+        ),
+    ] {
+        let arguments = serde_json::json!({"command":"cargo test", "label":label}).to_string();
+        assert_eq!(
+            tool_detail("run_command", &arguments).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+fn command_label_summary_cases() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("检查目录/private/fixture/project", "检查目录…"),
+        ("检查目录:/private/fixture/project", "检查目录:…"),
+        ("检查目录：/private/fixture/project", "检查目录：…"),
+        (
+            "检查目录(/private/fixture/project)，确认状态",
+            "检查目录(…)，确认状态",
+        ),
+        (
+            "检查目录（/private/fixture/project），确认状态",
+            "检查目录（…），确认状态",
+        ),
+        (
+            "检查目录[/private/fixture/project]，确认状态",
+            "检查目录[…]，确认状态",
+        ),
+        (
+            "检查目录‘/private/fixture/my project’，确认状态",
+            "检查目录…，确认状态",
+        ),
+        (
+            "检查目录“/private/fixture/my project”，确认状态",
+            "检查目录…，确认状态",
+        ),
+        (
+            "检查目录'/private/fixture/my project'，确认状态",
+            "检查目录…，确认状态",
+        ),
+        (
+            "检查目录\"/private/fixture/my project\"，确认状态",
+            "检查目录…，确认状态",
+        ),
+        (
+            "检查目录`/private/fixture/my project`，确认状态",
+            "检查目录…，确认状态",
+        ),
+        ("检查目录：~/fixture/project", "检查目录：…"),
+        ("检查目录./fixture/project", "检查目录…"),
+        ("检查目录：../fixture/project", "检查目录：…"),
+        (r"检查目录：.\fixture\project", "检查目录：…"),
+        ("检查 --output=/private/fixture/project", "检查 --output=…"),
+        (r"检查目录C:\private\fixture\project", "检查目录…"),
+        ("检查目录：d:/private/fixture/project", "检查目录：…"),
+        (
+            "检查目录“C:\\private\\fixture\\my project”，确认状态",
+            "检查目录…，确认状态",
+        ),
+        (
+            r"检查目录（\\server\fixture\project），确认状态",
+            "检查目录（…），确认状态",
+        ),
+        (
+            r#"检查目录"\\server\fixture\my project"，确认状态"#,
+            "检查目录…，确认状态",
+        ),
+        ("检查根目录（/），确认状态", "检查根目录（…），确认状态"),
+        ("检查目录file:///private/fixture/project", "检查目录…"),
+        (
+            "访问https://example.invalid/api（目录：/private/fixture/project）",
+            "访问https://example.invalid/api（目录：…）",
+        ),
+        (
+            "检查\u{1b}[31m目录\u{1b}[0m：/pri\u{202e}vate/fixture token=example",
+            "检查目录：… token=[REDACTED]",
+        ),
+        ("检查目录“/private/fixture/my project", "检查目录…"),
+        ("检查核心模块的回归测试", "检查核心模块的回归测试"),
+        (
+            "比较 API/CLI 与 S/M/L 档位，检查 1/2 用例",
+            "比较 API/CLI 与 S/M/L 档位，检查 1/2 用例",
+        ),
+        (
+            "查看https://example.invalid/api/v1?next=/private/cache",
+            "查看https://example.invalid/api/v1?next=/private/cache",
+        ),
+        (
+            "查看（https://example.invalid/api），比较http://example.invalid/v2",
+            "查看（https://example.invalid/api），比较http://example.invalid/v2",
+        ),
+        (
+            r#"查看"https://example.invalid/api"与‘ssh://example.invalid/path’"#,
+            r#"查看"https://example.invalid/api"与‘ssh://example.invalid/path’"#,
+        ),
+        (
+            "检查https://[::1]:8443/api?next=/tmp/cache",
+            "检查https://[::1]:8443/api?next=/tmp/cache",
+        ),
+        (
+            "查看git+ssh://example.invalid/repo",
+            "查看git+ssh://example.invalid/repo",
+        ),
+        (
+            "查看 https://example.invalid/~/docs/./guide",
+            "查看 https://example.invalid/~/docs/./guide",
+        ),
+        (
+            "查看(https://example.invalid/a_(b)/api)，检查/private/fixture/project",
+            "查看(https://example.invalid/a_(b)/api)，检查…",
+        ),
+        (
+            "查看[https://[::1]:8443/api]，检查/private/fixture/project",
+            "查看[https://[::1]:8443/api]，检查…",
+        ),
+    ]
+}
+
+#[test]
+fn run_command_labels_hide_embedded_paths_and_preserve_prose_and_urls() {
+    for &(label, expected) in command_label_summary_cases() {
+        let arguments = serde_json::json!({"command":"true", "label":label}).to_string();
+        assert_eq!(
+            tool_detail("run_command", &arguments).as_deref(),
+            Some(expected),
+            "{label:?}"
+        );
+    }
+}
+
+#[test]
+fn shared_history_hides_label_paths_without_changing_original_arguments() {
+    for &(label, expected) in command_label_summary_cases() {
+        let call = crate::types::ToolCall {
+            id: "label-path".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({
+                "command":"cat /private/fixture/command token=fixture_secret",
+                "label":label
+            })
+            .to_string(),
+        };
+        let messages = [Message::assistant("", vec![call.clone()])];
+        let items = project(&messages, None);
+        assert_eq!(
+            items[0].tools[0].detail.as_deref(),
+            Some(expected),
+            "{label:?}"
+        );
+        assert!(!items[0].tools[0].completed);
+        assert_eq!(messages[0].tool_calls[0].arguments, call.arguments);
+        let json = serde_json::to_string(&items).unwrap();
+        assert!(!json.contains("fixture"), "{label:?}: {json}");
+        assert!(!json.contains("arguments"), "{json}");
+    }
+}
+
+#[test]
+fn label_path_filtering_does_not_elide_full_command_expansions() {
+    for command in [
+        r#"cat "/private/fixture/my project" token=fixture_secret"#,
+        r#"dir "C:\private\fixture\my project" token=fixture_secret"#,
+        r#"dir "\\server\fixture\my project" token=fixture_secret"#,
+        "ls ~/fixture ./fixture token=fixture_secret",
+    ] {
+        let arguments = serde_json::json!({
+            "command":command,
+            "label":"检查目录：/private/fixture/project"
+        })
+        .to_string();
+        assert_eq!(
+            tool_detail("run_command", &arguments).as_deref(),
+            Some("检查目录：…")
+        );
+        let expansion = tool_expansion("run_command", &arguments).unwrap();
+        assert_eq!(expansion, crate::judge::redact_credentials(command));
+        assert!(expansion.contains("fixture"), "{expansion}");
+        assert!(!expansion.contains("fixture_secret"), "{expansion}");
+    }
+}
+
+#[test]
+fn run_command_summaries_strip_terminal_and_bidi_controls_before_redaction() {
+    let label = concat!(
+        "\u{1b}[31m检查\u{1b}[0m\r\n\t核心\u{202e}模块\u{8} ",
+        "\u{1b}]0;伪造成功\u{7}to\u{2066}ken=example"
+    );
+    let expected = "检查 核心模块 token=[REDACTED]";
+    for arguments in [
+        serde_json::json!({"command":"cargo test", "label":label}),
+        serde_json::json!({"command":label}),
+    ] {
+        let detail = tool_detail("run_command", &arguments.to_string()).unwrap();
+        assert_eq!(detail, expected);
+        assert!(!detail.chars().any(char::is_control));
+    }
+    for (label, expected) in [
+        ("检查\u{9b}31m核心\u{9b}0m", "检查核心"),
+        ("检查\u{9d}伪造\u{9c}核心", "检查核心"),
+        (
+            "检查\u{1b}]8;;https://fixture.invalid\u{1b}\\核心\u{1b}]8;;\u{1b}\\",
+            "检查核心",
+        ),
+        ("检查\u{1b}P伪造\u{1b}\\核心", "检查核心"),
+        (
+            "检查\u{061c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}核心",
+            "检查核心",
+        ),
+        ("检查\u{1b}]未终止的终端标题", "检查"),
+    ] {
+        let arguments = serde_json::json!({"command":"cargo test", "label":label}).to_string();
+        assert_eq!(
+            tool_detail("run_command", &arguments).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn shared_history_projects_labels_without_treating_them_as_results() {
+    let labeled = crate::types::ToolCall {
+        id: "labeled".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({
+            "command":"cargo test --manifest-path /private/fixture/Cargo.toml",
+            "label":"检查核心测试"
+        })
+        .to_string(),
+    };
+    let pending = crate::types::ToolCall {
+        id: "pending".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({"command":"cargo test", "label":"声称已完成"}).to_string(),
+    };
+    let messages = [
+        Message::assistant("", vec![labeled.clone(), pending]),
+        Message::tool(&labeled, "exit code: 1"),
+    ];
+    let items = project(&messages, None);
+    assert_eq!(items[0].tools[0].detail.as_deref(), Some("检查核心测试"));
+    assert!(items[0].tools[0].completed);
+    assert_eq!(items[0].tools[1].detail.as_deref(), Some("声称已完成"));
+    assert!(!items[0].tools[1].completed);
+    assert_eq!(messages[0].tool_calls[0].arguments, labeled.arguments);
+    let json = serde_json::to_string(&items).unwrap();
+    assert!(!json.contains("/private/fixture"), "{json}");
+    assert!(!json.contains("arguments"), "{json}");
+}
+
 /// 点开后看完整命令：路径原样保留，凭据照旧打码，长度不截断。
 #[test]
 fn tool_expansion_keeps_the_whole_command_and_still_redacts_secrets() {
@@ -222,8 +536,14 @@ fn tool_expansion_keeps_the_whole_command_and_still_redacts_secrets() {
         "ssh -o BatchMode=yes q4-pub '/home/ml-data/run.py' token=secret {}",
         "x".repeat(200)
     );
-    let arguments = serde_json::json!({"command": command}).to_string();
+    let label = "检查远端脚本的运行环境";
+    let arguments = serde_json::json!({"command": command, "label": label}).to_string();
     let expanded = tool_expansion("run_command", &arguments).unwrap();
+    assert_eq!(expanded, crate::judge::redact_credentials(&command));
+    assert!(
+        !expanded.contains(label),
+        "labels never become command text"
+    );
     assert!(expanded.contains("/home/ml-data/run.py"), "{expanded}");
     assert!(
         expanded.contains(&"x".repeat(200)),
@@ -231,8 +551,13 @@ fn tool_expansion_keeps_the_whole_command_and_still_redacts_secrets() {
     );
     assert!(!expanded.contains("secret"), "{expanded}");
 
-    // 摘要行相反：路径换成省略号，超长截断。路径包在引号里也要认出来。
-    let summary = tool_detail("run_command", &arguments).unwrap();
+    assert_eq!(
+        tool_detail("run_command", &arguments).as_deref(),
+        Some(label)
+    );
+    // 旧记录摘要：路径换成省略号，超长截断。路径包在引号里也要认出来。
+    let legacy_arguments = serde_json::json!({"command":command}).to_string();
+    let summary = tool_detail("run_command", &legacy_arguments).unwrap();
     assert!(!summary.contains("/home/ml-data"), "{summary}");
     assert!(summary.ends_with('\u{2026}'), "{summary}");
     let quoted = tool_detail(

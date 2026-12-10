@@ -374,13 +374,15 @@ fn prompt_selection_copy_notice_hold_keeps_asynchronous_approval_first() {
         assert!(approval < copy_notice, "{status}");
     }
     for modifiers in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
-        assert_eq!(
+        assert!(matches!(
             app.prompt_selection_key(KeyEvent::new(KeyCode::Char('c'), modifiers)),
-            PromptSelectionKey::Pass
-        );
+            PromptSelectionKey::Copy(_)
+        ));
     }
     let key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-    assert!(!app.handle_prompt_selection_key(key));
+    // 非模态审批不抢输入区的选区按键：第一次 Esc 只取消选区，审批仍然在。
+    assert!(app.handle_prompt_selection_key(key));
+    assert!(app.approval.is_some());
     app.handle_approval_key(key);
     assert_eq!(rx.try_recv().unwrap(), ApprovalDecision::Deny);
     assert!(app.approval.is_none());
@@ -637,10 +639,6 @@ fn prompt_selection_defers_escape_and_copy_keys_to_existing_overlays() {
         |app| app.help_visible = true,
         |app| {
             let (sender, _) = oneshot::channel();
-            app.approval = Some(("Run fixture".into(), false, sender));
-        },
-        |app| {
-            let (sender, _) = oneshot::channel();
             app.question = Some(AskDialog {
                 request: UserQuestion {
                     question: "Fixture?".into(),
@@ -695,14 +693,16 @@ fn prompt_selection_cannot_start_through_an_overlay_or_on_composer_border() {
 }
 
 #[test]
-fn prompt_selection_esc_reaches_an_asynchronous_approval() {
+fn prompt_selection_esc_cancels_selection_before_an_asynchronous_approval() {
     let mut app = draft_app(crate::config::UiMode::Full, "draft");
     app.input.begin_selection_visual(0, 0, 20);
     app.input.extend_selection_visual(0, 5, 20);
     let (tx, mut rx) = oneshot::channel();
     app.enqueue_approval(("Run tests".into(), false, tx));
     let key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-    assert!(!app.handle_prompt_selection_key(key));
+    // 非模态审批下输入区先处理 Esc：只取消选区，不替用户拒绝审批。
+    assert!(app.handle_prompt_selection_key(key));
+    assert!(app.approval.is_some());
     app.handle_approval_key(key);
     assert_eq!(rx.try_recv().unwrap(), ApprovalDecision::Deny);
     assert!(app.approval.is_none());

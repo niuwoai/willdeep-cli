@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.187.0-rc4] - 2026-12-10
+### Added
+- 非模态审批：审批条不再阻塞输入，用户可直接输入自然语言意图决定审批；审批展示、延迟审查与 MuseTerm generation 状态沿用现有实现。
+- Web 消息悬停显示发送时间与 AI 回复的输入/输出 Token、耗时；旧会话缺字段留空。
+- 命令工具行显示脱敏用途摘要，超过 120 字符或 3 行的命令默认折叠，点击仍可查看完整命令。
+### Fixed
+- 三种流式协议从结构化 code/type 识别临时故障，续跑跳过已结算工具调用；子代理账本记录实际恢复次数。
+- 修复搜索超时改造后 rg 输出未接管道、`search_files` 永远返回 No matches found 的回归。
+- 问候语使用当前实例名，不再沿用旧实例名。
+- host instruction 不再写发送时间元数据，恢复 wake 指令按内容去重。
+
 ## [0.187.0-rc3] - 2026-12-10
 ### Added
 - MCP 远程服务可以用 `willdeep mcp add --transport http --oauth <name> <url>` 直接开启 OAuth 2.1；不填预注册参数时在 `willdeep mcp login` 动态注册。Web/Desktop 的 MCP 表单在 OAuth 模式下即使参数留空也会显式发送 `oauth: true`。

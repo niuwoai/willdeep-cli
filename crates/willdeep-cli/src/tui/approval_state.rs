@@ -5,22 +5,41 @@ impl App {
     /// Returns true when the request became visible right now — the caller
     /// rings the terminal bell for that case, so a user looking elsewhere
     /// learns the turn is parked instead of watching it appear to hang.
+    #[cfg(test)]
     pub(super) fn enqueue_approval(&mut self, request: ApprovalRequest) -> bool {
+        self.enqueue_approval_with_review(request, false)
+    }
+
+    pub(super) fn enqueue_approval_with_review(
+        &mut self,
+        request: ApprovalRequest,
+        allow_delayed_review: bool,
+    ) -> bool {
         let waiting = self
             .language
             .text("等待你确认", "Waiting for you", "確認待ち");
         self.record_progress(format!("{waiting} · {}", first_line(&request.0)));
         if self.approval.is_some() {
-            self.approval_queue.push_back(request);
+            self.approval_queue
+                .push_back((request, allow_delayed_review));
             return false;
         }
-        self.approval = Some(request);
+        self.present_approval(Some((request, allow_delayed_review)));
+        true
+    }
+
+    pub(super) fn present_approval(&mut self, pending: Option<(ApprovalRequest, bool)>) {
+        let allow_delayed_review = pending.as_ref().is_some_and(|(_, hint)| *hint);
+        self.approval = pending.map(|(request, _)| request);
         self.approval_action_hits.clear();
         self.approval_rect = Rect::default();
-        self.approval_view = human_gate_ui::ApprovalViewport::default();
+        self.approval_view =
+            human_gate_ui::ApprovalViewport::allowing_delayed_review(allow_delayed_review);
         self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
         self.approval_selected = 0;
-        true
+        if self.input.is_empty() {
+            self.approval_intent.draft_gate = None;
+        }
     }
 
     /// Approval dialogs must remain usable while an IME owns alphabetic
@@ -101,30 +120,6 @@ impl App {
         }
     }
 
-    /// Some terminals surface committed IME text as a paste event. Accept
-    /// only an exact approval word and never leak it into the prompt behind
-    /// the modal.
-    pub(super) fn handle_approval_text(&mut self, value: &str) {
-        let Some((_, always, _)) = self.approval.as_ref() else {
-            return;
-        };
-        let normalized = value.trim().to_lowercase();
-        let view = &self.approval_view;
-        let decision = match normalized.as_str() {
-            "y" | "yes" | "是" | "允许" | "同意" => {
-                human_gate_ui::approval_allow_if_read(view, ApprovalDecision::AllowOnce)
-            }
-            "a" | "always" | "始终允许" if *always => {
-                human_gate_ui::approval_allow_if_read(view, ApprovalDecision::AlwaysAllow)
-            }
-            "n" | "no" | "否" | "拒绝" => Some(ApprovalDecision::Deny),
-            _ => None,
-        };
-        if let Some(decision) = decision {
-            self.resolve_approval(|_| decision);
-        }
-    }
-
     /// Answer the visible approval and immediately promote the next queued
     /// one, so a turn that needs three confirmations asks three times in a
     /// row instead of stalling after the first.
@@ -133,11 +128,7 @@ impl App {
             return;
         };
         let _ = sender.send(decide(always));
-        self.approval = self.approval_queue.pop_front();
-        self.approval_action_hits.clear();
-        self.approval_rect = Rect::default();
-        self.approval_view = human_gate_ui::ApprovalViewport::default();
-        self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
-        self.approval_selected = 0;
+        let next = self.approval_queue.pop_front();
+        self.present_approval(next);
     }
 }

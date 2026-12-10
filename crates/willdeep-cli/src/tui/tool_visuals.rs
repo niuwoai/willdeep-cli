@@ -15,9 +15,22 @@ impl ToolVisuals {
         self.edits.contains(&source)
     }
 
-    pub(super) fn automatically_open(&self, source: usize) -> bool {
-        !self.dismissed.contains(&source)
-            && (self.edits.contains(&source) || self.commands.last() == Some(&source))
+    pub(super) fn is_active_command(&self, source: usize) -> bool {
+        self.commands.contains(&source)
+    }
+
+    pub(super) fn automatically_open(&self, source: usize, expansion: Option<&str>) -> bool {
+        // Keep long scripts behind the existing disclosure control. A short
+        // summary still identifies the active command without filling the chat.
+        const MAX_AUTO_COMMAND_CHARS: usize = 120;
+        const MAX_AUTO_COMMAND_LINES: usize = 3;
+        let short_command = self.commands.last() == Some(&source)
+            && expansion.is_some_and(|text| {
+                text.chars().take(MAX_AUTO_COMMAND_CHARS + 1).count() <= MAX_AUTO_COMMAND_CHARS
+                    && text.lines().take(MAX_AUTO_COMMAND_LINES + 1).count()
+                        <= MAX_AUTO_COMMAND_LINES
+            });
+        !self.dismissed.contains(&source) && (self.edits.contains(&source) || short_command)
     }
 
     pub(super) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
@@ -50,7 +63,11 @@ impl App {
     /// final result, only a row the user opened stays expanded.
     pub(super) fn tool_row_open(&self, source: usize) -> bool {
         self.expanded_tool_rows.contains(&source)
-            || (self.running && self.tool_visuals.automatically_open(source))
+            || (self.running
+                && self.tool_visuals.automatically_open(
+                    source,
+                    self.tool_expansions.get(&source).map(String::as_str),
+                ))
     }
 
     pub(super) fn toggle_tool_projection(&mut self, source: usize) {

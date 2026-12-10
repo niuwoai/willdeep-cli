@@ -167,7 +167,8 @@ pub enum UiMessage {
         operation: String,
         result: std::result::Result<serde_json::Value, String>,
     },
-    Approval(String, bool, oneshot::Sender<ApprovalDecision>),
+    Approval(String, bool, oneshot::Sender<ApprovalDecision>, bool),
+    ApprovalIntent(approval_intent::IntentReply),
     Question(UserQuestion, oneshot::Sender<Option<String>>),
     Finished(
         Result<willdeep_core::AgentOutcome, willdeep_core::AgentError>,
@@ -256,6 +257,16 @@ pub struct TuiApprover(pub mpsc::UnboundedSender<UiMessage>);
 #[async_trait]
 impl Approver for TuiApprover {
     async fn approve(&self, description: &str, always_allow_available: bool) -> ApprovalDecision {
+        self.approve_with_review(description, always_allow_available, false)
+            .await
+    }
+
+    async fn approve_with_review(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        allow_delayed_review: bool,
+    ) -> ApprovalDecision {
         let (tx, rx) = oneshot::channel();
         if self
             .0
@@ -263,6 +274,7 @@ impl Approver for TuiApprover {
                 description.to_owned(),
                 always_allow_available,
                 tx,
+                allow_delayed_review,
             ))
             .is_err()
         {
@@ -350,7 +362,8 @@ struct App {
     /// Approvals that arrived while another one was on screen. Without this
     /// queue the newer request overwrote the older one, dropping its oneshot
     /// sender — which the harness reads as a silent Deny the user never saw.
-    approval_queue: VecDeque<ApprovalRequest>,
+    approval_queue: VecDeque<(ApprovalRequest, bool)>,
+    approval_intent: approval_intent::IntentState,
     question: Option<AskDialog>,
     /// Questions waiting behind the one on screen. Same reasoning as
     /// `approval_queue`: overwriting dropped the sender, which the harness
@@ -1469,6 +1482,7 @@ fn dispatch_media_action(action: MediaAction, app: &mut App, runtime: &TuiRuntim
 }
 
 mod app_state;
+mod approval_intent;
 mod approval_state;
 mod chat_selection;
 
@@ -1598,16 +1612,14 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let input_width = canvas.width.saturating_sub(2).max(1) as usize;
         let input_lines = app.input.visual_line_count(input_width).clamp(3, 6);
         let input_height = (input_lines + 2) as u16;
-        let constraints = composer_layout_constraints(
-            app.composer_expanded,
-            activity,
-            attach,
-            input_height,
-        );
-        let areas = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(constraints)
-            .split(canvas);
+        let mut constraints = composer_layout_constraints(
+            app.composer_expanded, activity, attach, input_height,
+        ).to_vec();
+        let fixed = if app.composer_expanded { 4 } else { activity.saturating_add(attach).saturating_add(input_height).saturating_add(2) };
+        constraints.insert(3, Constraint::Length(human_gate_ui::approval_rows(app, canvas.height, fixed)));
+        let layout = Layout::vertical(constraints).split(canvas);
+        app.approval_rect = layout[3];
+        let areas: std::rc::Rc<[Rect]> = vec![layout[0], layout[1], layout[2], layout[4], layout[5]].into();
         app.transcript_width = areas[0].width.saturating_sub(2).max(1) as usize;
         app.transcript_rect = areas[0];
         let lineage = session_lineage_line(app, session);
@@ -1900,6 +1912,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let cursor_y = areas[3].y + 1 + (row.saturating_sub(app.prompt_scroll) as u16);
         let cursor_x = areas[3].x + 1 + (col.min(width.saturating_sub(1)) as u16);
         if app.focus == FocusPane::Prompt
+            && !app.approval_view.focused
             && !app.input.selection_active()
             && !app.help_visible
             && app.task_detail.is_none()
@@ -2737,16 +2750,15 @@ fn first_line(description: &str) -> String {
 fn approval_action_text(decision: ApprovalDecision, language: Language, selected: bool) -> String {
     let marker = if selected { "▶" } else { " " };
     let (shortcut, label) = match decision {
-        ApprovalDecision::AllowOnce => (
-            "Y / Enter",
-            language.text("允许一次", "Allow once", "一度だけ許可"),
-        ),
+        ApprovalDecision::AllowOnce => {
+            ("Y", language.text("允许一次", "Allow once", "一度だけ許可"))
+        }
         ApprovalDecision::AlwaysAllow => {
             ("A", language.text("始终允许", "Always allow", "常に許可"))
         }
-        ApprovalDecision::Deny => ("N / Esc", language.text("拒绝", "Disallow", "拒否")),
+        ApprovalDecision::Deny => ("N", language.text("拒绝", "Deny", "拒否")),
     };
-    format!("{marker}  {shortcut:<10}  {label}")
+    format!("{marker}{shortcut} {label}")
 }
 
 fn approval_action_style(decision: ApprovalDecision, selected: bool) -> Style {

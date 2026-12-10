@@ -96,6 +96,7 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
         parked: true,
         description: "private command is not projected".to_owned(),
         always_allow_available: false,
+        allow_delayed_review: false,
         created_at: NOW,
     });
     for task_id in [approval_task.id, answer_task.id] {
@@ -428,6 +429,7 @@ fn cross_workspace_attention_merges_registered_projects_and_keeps_gate_details()
         parked: false,
         description: "Run `cargo test`?\nSUMMARY_LINE\nSECOND_BODY_LINE".to_owned(),
         always_allow_available: false,
+        allow_delayed_review: false,
         created_at: NOW,
     });
     data.questions.push(PendingQuestion {
@@ -497,6 +499,7 @@ fn cross_workspace_attention_deduplicates_gates_per_session() {
             parked: false,
             description: "Run `git status`?".to_owned(),
             always_allow_available: false,
+            allow_delayed_review: false,
             created_at: NOW,
         });
     }

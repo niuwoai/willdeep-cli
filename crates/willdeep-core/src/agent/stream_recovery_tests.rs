@@ -104,9 +104,10 @@ fn completion(text: &str) -> Completion {
 
 fn interrupted() -> ProviderError {
     ProviderError::StreamInterrupted {
-        source: Box::new(ProviderError::InvalidResponse(
-            "provider emitted a stream error: api_error: Codex: connection lost mid-reply (unexpected EOF)".into(),
-        )),
+        source: Box::new(ProviderError::StreamEvent {
+            detail: "provider emitted a stream error: internal_error: Internal server error".into(),
+            retryable: true,
+        }),
         partial: Box::new(completion("unfinished")),
     }
 }
@@ -119,7 +120,13 @@ async fn stream_recovery_continues_from_partial_text_and_accounts_both_calls() {
         3,
         None,
     );
-    let outcome = agent.run("answer").await.unwrap();
+    let attempts = Arc::new(AtomicU64::new(0));
+    let outcome = agent
+        .with_stream_recovery_counter(attempts.clone())
+        .run("answer")
+        .await
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
     assert_eq!(outcome.final_text, "finished");
     assert_eq!((outcome.input_tokens, outcome.output_tokens), (8, 4));
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
@@ -230,7 +237,10 @@ async fn stream_recovery_backoff_can_be_cancelled_without_another_request() {
     let fixture = Fixture::new();
     let (agent, provider) = fixture.agent(vec![Err(interrupted())], 3, None);
     let waiting = Arc::new(Waiting(tokio::sync::Notify::new()));
-    let agent = agent.with_event_sink(waiting.clone());
+    let attempts = Arc::new(AtomicU64::new(0));
+    let agent = agent
+        .with_event_sink(waiting.clone())
+        .with_stream_recovery_counter(attempts.clone());
     let mut run = Box::pin(agent.run("answer"));
     tokio::select! {
         _ = waiting.0.notified() => {}
@@ -239,6 +249,7 @@ async fn stream_recovery_backoff_can_be_cancelled_without_another_request() {
     drop(run);
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(attempts.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -263,9 +274,16 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
         )),
         partial: Box::new(partial),
     };
+    let mut repeated = completion("");
+    repeated.tool_calls.push(call);
     let (agent, provider) = fixture.agent(
-        vec![Ok(first), Err(error), Ok(completion("finished"))],
-        3,
+        vec![
+            Ok(first),
+            Err(error),
+            Ok(repeated),
+            Ok(completion("finished")),
+        ],
+        4,
         None,
     );
     let outcome = agent.run("create once.txt and report").await.unwrap();
@@ -276,7 +294,12 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
     );
     assert!(!fixture.0.join("forbidden.txt").exists());
     let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[3]
+            .iter()
+            .any(|message| message.content.contains(stream_recovery::REPLAY_SKIPPED))
+    );
     assert_eq!(
         requests[2]
             .iter()

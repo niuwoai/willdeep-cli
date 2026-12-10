@@ -862,6 +862,9 @@ async fn run_once(
     if let Some(recorder) = &feedback {
         agent = agent.with_feedback(recorder.clone());
     }
+    if let Some(metrics) = &execution_metrics {
+        agent = agent.with_stream_recovery_counter(metrics.stream_recovery_attempts.clone());
+    }
     let run = Box::pin(async {
         if let Some(home) = state_home {
             super::checkpoint::run(&agent, home, workspace, agent_id, &profile.id, brief).await
