@@ -446,6 +446,44 @@ fn workflow_updates_reach_web_sse_before_the_parent_turn_finishes() {
 }
 
 #[test]
+fn ask_user_events_forward_question_and_answer_to_web_sse_without_raw_fields() {
+    let call = willdeep_core::ToolCall {
+        id: "ask-42".into(),
+        name: "ask_user".into(),
+        arguments: serde_json::json!({
+            "question": "推荐 App 清单按哪个来源对齐？",
+            "options": ["按 new83d 发布清单（推荐）", "沿用旧清单"]
+        })
+        .to_string(),
+    };
+    let requested = crate::agent_event_json(willdeep_core::AgentEvent::ToolRequested(call.clone()));
+    let public_req = client_event(requested, Language::ZhCn).unwrap();
+    assert_eq!(public_req["type"], "tool_requested");
+    assert_eq!(public_req["name"], "ask_user");
+    assert_eq!(
+        public_req["ask_user"]["question"],
+        "推荐 App 清单按哪个来源对齐？"
+    );
+    assert_eq!(public_req["ask_user"]["status"], "pending");
+    assert!(public_req.get("arguments").is_none());
+
+    let completed = crate::agent_event_json(willdeep_core::AgentEvent::ToolCompleted {
+        call,
+        output: "<user_answer>按 new83d 发布清单（推荐）</user_answer>".into(),
+        is_error: false,
+    });
+    let public_done = client_event(completed, Language::ZhCn).unwrap();
+    assert_eq!(public_done["type"], "tool_completed");
+    assert_eq!(public_done["ask_user"]["status"], "answered");
+    assert_eq!(
+        public_done["ask_user"]["answer"],
+        "按 new83d 发布清单（推荐）"
+    );
+    assert!(public_done.get("output").is_none());
+    assert!(public_done.get("arguments").is_none());
+}
+
+#[test]
 fn thought_events_are_compact_and_tool_arguments_stay_private() {
     let event = client_event(
         serde_json::json!({"type":"assistant_text","text":"x".repeat(500)}),

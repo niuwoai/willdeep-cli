@@ -128,6 +128,12 @@ pub(super) async fn submit_turn(
             request_id,
         )
         .await?;
+        // Daemon 入队时会同步派生 L1 标题；只读刷新标题字段，让 TUI 与 MuseTerm
+        // 立刻拿到最新标题，不碰消息列表也不与后台写锁竞争。
+        if let Ok(latest) = store.load(session.id) {
+            session.title = latest.title;
+            session.title_source = latest.title_source;
+        }
         Ok::<_, anyhow::Error>((event_head, turn))
     }
     .await;
@@ -343,6 +349,16 @@ pub(super) fn apply_runtime_events(
             continue;
         }
         if event.visible && event.session_id == Some(session.id) {
+            if event.kind == "session.renamed" {
+                // 后台 L1/L2 标题落盘后只读刷新内存里的标题字段，即使轮次还在跑也不与
+                // Runtime 检查点争写锁，并让 MuseTerm 在下一拍立即收到新标题。
+                if let Ok(latest) = store.load(session.id) {
+                    session.title = latest.title;
+                    session.title_source = latest.title_source;
+                }
+                app.runtime_event_cursor = event.sequence;
+                continue;
+            }
             // Preview deltas only change the live row. Rewriting the complete
             // Session here serializes rendering behind disk I/O and competes
             // with the Runtime's checkpoint writer for the same Session lock.
@@ -823,15 +839,29 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                     "Runtime · {} {name}",
                     app.language.text("正在使用", "using", "使用中")
                 ));
-                app.note_tool_call_requested(
-                    value.get("id").and_then(|value| value.as_str()),
-                    name,
-                    value.get("detail").and_then(|value| value.as_str()),
-                    value
-                        .get("expansion")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_owned),
-                );
+                if name == "ask_user"
+                    && let Some(ask_user) = value.get("ask_user").and_then(|raw| {
+                        serde_json::from_value::<willdeep_core::conversation::AskUserTrace>(
+                            raw.clone(),
+                        )
+                        .ok()
+                    })
+                {
+                    app.note_ask_user_requested(
+                        value.get("id").and_then(|value| value.as_str()),
+                        &ask_user,
+                    );
+                } else {
+                    app.note_tool_call_requested(
+                        value.get("id").and_then(|value| value.as_str()),
+                        name,
+                        value.get("detail").and_then(|value| value.as_str()),
+                        value
+                            .get("expansion")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                    );
+                }
             }
         }
         Some("workflow_updated") => {
@@ -888,17 +918,31 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                         app.language.text("已完成", "finished", "完了")
                     }
                 ));
-                app.note_tool_call_completed(
-                    value.get("id").and_then(|value| value.as_str()),
-                    name,
-                    value.get("detail").and_then(|value| value.as_str()),
-                    value
-                        .get("expansion")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_owned),
-                    is_error,
-                    value.get("edit_display"),
-                );
+                if name == "ask_user"
+                    && let Some(ask_user) = value.get("ask_user").and_then(|raw| {
+                        serde_json::from_value::<willdeep_core::conversation::AskUserTrace>(
+                            raw.clone(),
+                        )
+                        .ok()
+                    })
+                {
+                    app.note_ask_user_completed(
+                        value.get("id").and_then(|value| value.as_str()),
+                        &ask_user,
+                    );
+                } else {
+                    app.note_tool_call_completed(
+                        value.get("id").and_then(|value| value.as_str()),
+                        name,
+                        value.get("detail").and_then(|value| value.as_str()),
+                        value
+                            .get("expansion")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                        is_error,
+                        value.get("edit_display"),
+                    );
+                }
                 if !is_error
                     && name == "start_session"
                     && let Some(proposal_id) = value

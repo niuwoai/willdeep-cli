@@ -32,7 +32,9 @@ impl ViewState {
     }
 
     pub(crate) fn observe(&mut self, session: Uuid, session_title: &str, input: ObserveInputs) {
-        self.session_title = session_report_title(session_title);
+        let next_title = session_report_title(session_title);
+        let title_changed = self.session == Some(session) && self.session_title != next_title;
+        self.session_title = next_title;
         if self.session != Some(session) {
             self.session = Some(session);
             self.task = None;
@@ -46,6 +48,9 @@ impl ViewState {
                 RuntimeStatus::Idle,
                 self.session_title.clone(),
             );
+        } else if title_changed {
+            self.reporter
+                .update_title(session, self.session_title.clone());
         }
         if input.running && (!self.running || input.runtime_turn == self.local_mode) {
             self.local_mode = !input.runtime_turn;

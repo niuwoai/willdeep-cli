@@ -105,7 +105,10 @@ fn system_notice_visibility(rows: &[String]) -> (Vec<bool>, Option<usize>) {
 /// 代替回复出现在记录里的计划卡。还挂在输入队列上的占位行不算——消息根本没发
 /// 出去，不该把回执提前收走。
 fn counts_as_fade_message(row: &str) -> bool {
-    if row.starts_with(super::plan_ui::PLAN_PREFIX) || row.starts_with("WillDeep: ") {
+    if row.starts_with(super::plan_ui::PLAN_PREFIX)
+        || row.starts_with(super::ask_user_ui::ASK_USER_PREFIX)
+        || row.starts_with("WillDeep: ")
+    {
         return true;
     }
     let Some(rest) = row.strip_prefix("You: ") else {

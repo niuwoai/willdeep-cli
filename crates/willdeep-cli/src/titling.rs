@@ -11,24 +11,71 @@
 //! 它们自己不写存储：TUI 与 Harness 的保存时机不同，多写一次 `save` 会把
 //! `updated_at` 顶掉，进而打乱历史列表按最近使用的排序。
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use willdeep_core::session_title::{self, TitleSource};
+use willdeep_core::types::MessageSource;
 use willdeep_core::{Agent, Message, Role, Session, SessionStore};
 
 const BACKGROUND_TITLE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_FAILED_ATTEMPTS_PER_TARGET: u32 = 3;
 
-/// 本进程内已经试过摘要的会话。
+#[derive(Clone, Debug, Default)]
+struct AttemptState {
+    in_flight: bool,
+    target: String,
+    failures: u32,
+}
+
+/// 本进程内已经试过摘要的会话及其目标模型状态。
 ///
-/// 摘要成功会落 [`TitleSource::Summarized`]，那是持久的终态；**失败没有终态**，
-/// 而失败可能每轮复现（模型名写错、网关一直 4xx、模型每次都吐垃圾）。没有这个
-/// 集合的话，一条治不好的会话会在每一轮都白花一次调用，而且因为失败是静默的，
-/// 没人会发现。进程重启即清空：换了配置该给它新的机会。
-fn attempted() -> &'static Mutex<HashSet<uuid::Uuid>> {
-    static ATTEMPTED: OnceLock<Mutex<HashSet<uuid::Uuid>>> = OnceLock::new();
+/// 摘要成功会落 [`TitleSource::Summarized`]，那是持久的终态；**失败没有终态**。
+/// 当首轮或早期轮次因模型不可用导致摘要失败时，后续轮次模型恢复或切换 Provider /
+/// 模型后应当继续尝试生成标题；但为了避免某个永久配错的标题模型在长会话里每轮都
+/// 白花一次调用，同一个目标最多重试 [`MAX_FAILED_ATTEMPTS_PER_TARGET`] 次，且
+/// 同一时刻不并发重复发起。切换模型/Provider 时目标签名变化，立即重新给机会。
+fn attempted() -> &'static Mutex<HashMap<uuid::Uuid, AttemptState>> {
+    static ATTEMPTED: OnceLock<Mutex<HashMap<uuid::Uuid, AttemptState>>> = OnceLock::new();
     ATTEMPTED.get_or_init(Mutex::default)
+}
+
+/// 持有一次 L2 摘要尝试的占位权；任务结束或被取消时自动释放 `in_flight`，
+/// 失败时记一次失败计数以便后续在模型恢复或切换时重试。
+pub(crate) struct SummaryAttemptGuard {
+    session_id: uuid::Uuid,
+    target: String,
+    succeeded: bool,
+}
+
+impl SummaryAttemptGuard {
+    pub(crate) fn mark_succeeded(mut self) {
+        self.succeeded = true;
+    }
+}
+
+impl Drop for SummaryAttemptGuard {
+    fn drop(&mut self) {
+        let mut map = attempted()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.succeeded {
+            map.remove(&self.session_id);
+        } else if let Some(entry) = map.get_mut(&self.session_id) {
+            entry.in_flight = false;
+            if entry.target == self.target {
+                entry.failures = entry.failures.saturating_add(1);
+            }
+        }
+    }
+}
+
+pub(crate) fn summary_target(agent: &Agent, session: &Session) -> String {
+    let titlers = agent.titler_signature();
+    let profile = session.profile.as_deref().unwrap_or_default();
+    let model = session.model.as_deref().unwrap_or_default();
+    format!("{titlers}::{profile}::{model}")
 }
 
 /// L1：会话还挂着占位标题时，用第一条用户输入把它换掉。
@@ -56,19 +103,38 @@ pub(crate) fn apply_derived_title(
     true
 }
 
-/// 这条会话现在该不该跑 L2。**有副作用**：返回 `true` 的同时把它记进
-/// [`attempted`]，所以同一个进程里对同一条会话只会返回一次 `true`。
-pub(crate) fn claim_summary_attempt(session: &Session) -> bool {
-    if session.title_source != TitleSource::Derived {
-        return false;
+/// 这条会话现在该不该跑 L2。返回 `Some(guard)` 时已占住 `in_flight`，
+/// 调用方结束时调用 `guard.mark_succeeded()` 或直接丢弃（视为本次失败，允许后续重试）。
+pub(crate) fn claim_summary_attempt_for(
+    session: &Session,
+    target: &str,
+) -> Option<SummaryAttemptGuard> {
+    if !session.title_source.allows_auto_title(&session.title) {
+        return None;
     }
     if !has_summarizable_exchange(session) {
-        return false;
+        return None;
     }
-    attempted()
+    let mut map = attempted()
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(session.id)
+        .unwrap_or_else(|error| error.into_inner());
+    let entry = map.entry(session.id).or_default();
+    if entry.in_flight {
+        return None;
+    }
+    if entry.target != target {
+        entry.target = target.to_owned();
+        entry.failures = 0;
+    }
+    if entry.failures >= MAX_FAILED_ATTEMPTS_PER_TARGET {
+        return None;
+    }
+    entry.in_flight = true;
+    Some(SummaryAttemptGuard {
+        session_id: session.id,
+        target: target.to_owned(),
+        succeeded: false,
+    })
 }
 
 /// 跑摘要本身。纯计算 + 一次网络往返，不碰会话。
@@ -80,8 +146,8 @@ pub(crate) async fn summarized_title(agent: &Agent, messages: &[Message]) -> Opt
     agent.summarize_title(first_user, last_assistant).await
 }
 
-/// 把摘要结果写回会话并落锁。`None`（失败）不落锁：这条会话在下次进程启动
-/// 时还能再试一次，而 `Summarized` 是「真的摘要过」的意思，不能拿失败冒充。
+/// 把摘要结果写回会话并落锁。`None`（失败）不落锁：这条会话在模型恢复或切换
+/// 后还能再试一次，而 `Summarized` 是「真的摘要过」的意思，不能拿失败冒充。
 pub(crate) fn adopt_summarized_title(session: &mut Session, title: Option<String>) -> bool {
     let Some(title) = title else {
         return false;
@@ -96,18 +162,28 @@ pub(crate) fn adopt_summarized_title(session: &mut Session, title: Option<String
 
 /// Harness 侧的合并写法：判定、摘要、写回一步到位。
 pub(crate) async fn apply_summarized_title(agent: &Agent, session: &mut Session) -> bool {
-    if !claim_summary_attempt(session) {
+    let target = summary_target(agent, session);
+    let Some(guard) = claim_summary_attempt_for(session, &target) else {
         return false;
-    }
+    };
     let title = summarized_title(agent, &session.messages).await;
+    if title.is_some() {
+        guard.mark_succeeded();
+    }
     adopt_summarized_title(session, title)
 }
 
 /// Claim the attempt before the next turn can run. The spawned work owns no execution lock.
-pub(crate) fn spawn_runtime_summary(agent: &Agent, store: &SessionStore, session: &Session) {
-    if !claim_summary_attempt(session) {
+pub(crate) fn spawn_runtime_summary(
+    agent: &Agent,
+    store: &SessionStore,
+    session: &Session,
+    on_title_updated: Option<Arc<dyn Fn(uuid::Uuid) + Send + Sync>>,
+) {
+    let target = summary_target(agent, session);
+    let Some(guard) = claim_summary_attempt_for(session, &target) else {
         return;
-    }
+    };
     let Some((user, assistant)) = summarizable_exchange(&session.messages) else {
         return;
     };
@@ -116,6 +192,7 @@ pub(crate) fn spawn_runtime_summary(agent: &Agent, store: &SessionStore, session
     let id = session.id;
     let expected = session.title.clone();
     tokio::spawn(async move {
+        let guard = guard;
         let Ok(Some(title)) = tokio::time::timeout(BACKGROUND_TITLE_TIMEOUT, summary).await else {
             return;
         };
@@ -123,7 +200,12 @@ pub(crate) fn spawn_runtime_summary(agent: &Agent, store: &SessionStore, session
             tokio::task::spawn_blocking(move || store.set_summarized_title(id, &expected, title))
                 .await;
         match saved {
-            Ok(Ok(())) => {}
+            Ok(Ok(changed)) => {
+                guard.mark_succeeded();
+                if changed && let Some(notify) = on_title_updated {
+                    notify(id);
+                }
+            }
             Ok(Err(error)) => eprintln!("save background title for Session {id}: {error}"),
             Err(error) => eprintln!("join background title write for Session {id}: {error}"),
         }
@@ -140,9 +222,11 @@ fn has_summarizable_exchange(session: &Session) -> bool {
 /// 回复——一轮里模型常常先发几条只带工具调用、正文为空的消息，取第一条会拿到
 /// 空字符串，摘要就失去了对照面。
 fn summarizable_exchange(messages: &[Message]) -> Option<(&str, &str)> {
-    let first_user = messages
-        .iter()
-        .find(|message| message.role == Role::User && !message.content.trim().is_empty())?;
+    let first_user = messages.iter().find(|message| {
+        message.role == Role::User
+            && message.source != Some(MessageSource::HostInstruction)
+            && !message.content.trim().is_empty()
+    })?;
     let last_assistant = messages
         .iter()
         .rfind(|message| message.role == Role::Assistant && !message.content.trim().is_empty())?;
@@ -200,14 +284,14 @@ mod tests {
     /// 摘要过一次就到终点，不能每轮都重算——那是每轮一次额外调用。
     #[test]
     fn a_locked_title_never_claims_another_attempt() {
-        assert!(!claim_summary_attempt(&exchanged(
-            "排查 CPU 负载",
-            TitleSource::Summarized
-        )));
-        assert!(!claim_summary_attempt(&exchanged(
-            "发布检查清单",
-            TitleSource::User
-        )));
+        assert!(
+            claim_summary_attempt_for(&exchanged("排查 CPU 负载", TitleSource::Summarized), "m1")
+                .is_none()
+        );
+        assert!(
+            claim_summary_attempt_for(&exchanged("发布检查清单", TitleSource::User), "m1")
+                .is_none()
+        );
     }
 
     /// 还没有助手回复时不开火：拿半轮对话摘出来的标题是猜的。
@@ -215,15 +299,39 @@ mod tests {
     fn an_unanswered_turn_is_not_summarizable_yet() {
         let mut session = session_with("修复登录 bug", TitleSource::Derived);
         session.messages.push(Message::user("修复登录 bug"));
-        assert!(!claim_summary_attempt(&session));
+        assert!(claim_summary_attempt_for(&session, "m1").is_none());
     }
 
-    /// 失败会静默，所以必须有别的东西阻止它每轮重试。
+    /// 占位标题的 Legacy 会话（例如首轮模型不可用或敏感提示词未能派生 L1）在有问答后也可跑 L2。
     #[test]
-    fn one_attempt_per_session_per_process() {
+    fn legacy_placeholder_session_can_claim_summary_attempt() {
+        let session = exchanged("New session", TitleSource::Legacy);
+        let guard = claim_summary_attempt_for(&session, "m1");
+        assert!(guard.is_some());
+    }
+
+    /// 进行中的摘要阻止同一会话并发重复发起；失败后允许后续轮次重试（有上限），
+    /// 切换模型/Provider 时立即清零计数再给机会。
+    #[test]
+    fn failed_attempts_retry_and_reset_when_model_changes() {
         let session = exchanged("修复登录 bug", TitleSource::Derived);
-        assert!(claim_summary_attempt(&session));
-        assert!(!claim_summary_attempt(&session));
+        let first = claim_summary_attempt_for(&session, "model-a").expect("first claim");
+        // 进行中时不得并发发起第二条摘要请求。
+        assert!(claim_summary_attempt_for(&session, "model-a").is_none());
+        drop(first);
+
+        // 首轮失败后，模型恢复时同一目标允许在上限内重试。
+        for _ in 1..MAX_FAILED_ATTEMPTS_PER_TARGET {
+            let retry = claim_summary_attempt_for(&session, "model-a").expect("retry claim");
+            drop(retry);
+        }
+        // 同一个坏目标耗尽重试上限后停手，避免长会话每轮白花调用。
+        assert!(claim_summary_attempt_for(&session, "model-a").is_none());
+
+        // 切换可用模型/Provider 后立即获得新的重试机会。
+        let switched =
+            claim_summary_attempt_for(&session, "model-b").expect("claim after model switch");
+        switched.mark_succeeded();
     }
 
     /// 摘要失败不能冒充成「摘要过」，否则一次网络抖动就永久剥夺了这条会话

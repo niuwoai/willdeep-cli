@@ -50,6 +50,7 @@ const COMPOSER_BACKGROUND: Color = Color::Black;
 mod activity;
 mod agent_commands;
 mod agent_worktree_ui;
+mod ask_user_ui;
 mod attachment_panel;
 mod banner;
 mod child_session_commands;

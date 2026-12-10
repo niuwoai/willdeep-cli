@@ -368,3 +368,89 @@ fn runtime_event_entrypoint_uses_call_identity_and_committed_receipt() {
     );
     assert!(screen(&mut app).contains("+new value"));
 }
+
+#[test]
+fn ask_user_updates_in_place_and_survives_tool_folding_in_tui() {
+    let mut app = app();
+    app.language = Language::ZhCn;
+    app.running = true;
+    runtime_ui::apply_runtime_output(
+        &mut app,
+        &format!(
+            "task {}",
+            json!({
+                "type": "tool_requested",
+                "id": "ask-1",
+                "name": "ask_user",
+                "ask_user": {
+                    "question": "推荐 App 清单按哪个来源对齐？",
+                    "status": "pending"
+                }
+            })
+        ),
+    );
+    let pending = screen(&mut app);
+    assert!(
+        pending.contains("推荐 App 清单按哪个来源对齐？"),
+        "{pending}"
+    );
+    assert!(pending.contains("等待你的回答…"), "{pending}");
+
+    runtime_ui::apply_runtime_output(
+        &mut app,
+        &format!(
+            "task {}",
+            json!({
+                "type": "tool_completed",
+                "id": "ask-1",
+                "name": "ask_user",
+                "is_error": false,
+                "ask_user": {
+                    "question": "推荐 App 清单按哪个来源对齐？",
+                    "status": "answered",
+                    "answer": "按 new83d 发布清单（推荐）"
+                }
+            })
+        ),
+    );
+    assert_eq!(app.transcript.len(), 1);
+    app.finish_turn();
+    let settled = screen(&mut app);
+    assert!(
+        settled.contains("问: 推荐 App 清单按哪个来源对齐？"),
+        "{settled}"
+    );
+    assert!(
+        settled.contains("答: 按 new83d 发布清单（推荐）"),
+        "{settled}"
+    );
+}
+
+#[test]
+fn session_renamed_event_refreshes_session_title_while_runtime_turn_is_running() {
+    let root = std::env::temp_dir().join(format!("tui-session-renamed-{}", uuid::Uuid::new_v4()));
+    let store = willdeep_core::SessionStore::new(&root);
+    let mut session = willdeep_core::Session::new(root.clone(), None, "");
+    session.runtime_managed = true;
+    store.save(&mut session).unwrap();
+    store
+        .set_summarized_title(session.id, "New session", "模型恢复后生成的标题".into())
+        .unwrap();
+
+    let mut app = app();
+    app.running = true;
+    app.runtime_turn = true;
+    let event = crate::daemon::RemoteRuntimeEvent {
+        sequence: 10,
+        timestamp: 1,
+        kind: "session.renamed".into(),
+        message: format!("session_id={}", session.id),
+        visible: true,
+        session_id: Some(session.id),
+    };
+    runtime_ui::apply_runtime_events(&mut app, vec![event], &mut session, &store).unwrap();
+    assert_eq!(session.title, "模型恢复后生成的标题");
+    assert_eq!(session.title_source, willdeep_core::TitleSource::Summarized);
+    assert_eq!(app.runtime_event_cursor, 10);
+    std::fs::remove_dir_all(root).unwrap();
+}

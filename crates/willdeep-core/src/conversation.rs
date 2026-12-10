@@ -6,6 +6,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{Message, MessageSource, Role};
 
+/// `ask_user` 工具调用在输出流与会话回放里的状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskUserStatus {
+    Pending,
+    Answered,
+    Skipped,
+    Failed,
+}
+
+/// `ask_user` 工具调用的人类可读投影（问题、可选项、状态与脱敏后的回答）。
+/// 原始工具参数与输出不出公共投影；这里的文本均经过凭据打码。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskUserTrace {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
+    pub status: AskUserStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
 /// 一次工具调用在回放里的样子：名字、脱敏摘要、有没有结果。原始参数不出投影——
 /// Web 端的会话详情是公共投影，路径与凭据不能跟着走。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -17,6 +41,78 @@ pub struct ToolTrace {
     pub completed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_proposal_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_user: Option<AskUserTrace>,
+}
+
+/// 从 `ask_user` 参数构造待回答投影；问题文本保留完整语义（仅做凭据打码），不再截成 96 字。
+pub fn ask_user_request(arguments: &str) -> Option<AskUserTrace> {
+    let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok()?;
+    let question = parsed.get("question")?.as_str()?.trim();
+    if question.is_empty() {
+        return None;
+    }
+    let question = crate::judge::redact_credentials(question);
+    if question.trim().is_empty() {
+        return None;
+    }
+    let options = parsed
+        .get("options")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(crate::judge::redact_credentials)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let multi_select = parsed
+        .get("multi_select")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Some(AskUserTrace {
+        question,
+        options,
+        multi_select,
+        status: AskUserStatus::Pending,
+        answer: None,
+    })
+}
+
+/// 结合 `ask_user` 的参数与工具输出构造终态投影（已回答 / 已跳过 / 失败）。
+pub fn ask_user_completion(arguments: &str, output: &str, is_error: bool) -> Option<AskUserTrace> {
+    let mut trace = ask_user_request(arguments)?;
+    let trimmed = output.trim();
+    let failed = is_error || trimmed.starts_with("tool error:");
+    if failed {
+        trace.status = if trimmed.contains("user skipped ask_user") {
+            AskUserStatus::Skipped
+        } else {
+            AskUserStatus::Failed
+        };
+        trace.answer = None;
+        return Some(trace);
+    }
+    let decoded = decode_user_answer(trimmed).unwrap_or_else(|| trimmed.to_owned());
+    let redacted = crate::judge::redact_credentials(&decoded);
+    trace.status = AskUserStatus::Answered;
+    trace.answer = Some(redacted);
+    Some(trace)
+}
+
+fn decode_user_answer(raw: &str) -> Option<String> {
+    let inner = raw
+        .strip_prefix("<user_answer>")?
+        .strip_suffix("</user_answer>")?;
+    Some(
+        inner
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 
 /// Project only the identity of a native child proposal, never its tool output.
@@ -336,25 +432,39 @@ pub fn project(messages: &[Message], current_plan: Option<&Plan>) -> Vec<Convers
             entry.tools = message
                 .tool_calls
                 .iter()
-                .map(|call| ToolTrace {
-                    name: call.name.clone(),
-                    detail: tool_detail(&call.name, &call.arguments),
-                    completed: answered.contains(call.id.as_str()),
-                    child_proposal_id: if call.name == "start_session" {
-                        messages[message_index + 1..]
-                            .iter()
-                            .take_while(|result| {
-                                result.role == Role::Tool
-                                    || crate::checkpoint::is_federation_notice(result)
-                            })
-                            .find(|result| {
-                                result.role == Role::Tool
-                                    && result.tool_call_id.as_deref() == Some(call.id.as_str())
-                            })
-                            .and_then(|result| child_proposal_id(&result.content))
-                    } else {
-                        None
-                    },
+                .map(|call| {
+                    let matching_result = messages[message_index + 1..]
+                        .iter()
+                        .take_while(|result| {
+                            result.role == Role::Tool
+                                || crate::checkpoint::is_federation_notice(result)
+                        })
+                        .find(|result| {
+                            result.role == Role::Tool
+                                && result.tool_call_id.as_deref() == Some(call.id.as_str())
+                        });
+                    ToolTrace {
+                        name: call.name.clone(),
+                        detail: tool_detail(&call.name, &call.arguments),
+                        completed: answered.contains(call.id.as_str()),
+                        child_proposal_id: if call.name == "start_session" {
+                            matching_result.and_then(|result| child_proposal_id(&result.content))
+                        } else {
+                            None
+                        },
+                        ask_user: if call.name == "ask_user" {
+                            match matching_result {
+                                Some(result) => ask_user_completion(
+                                    &call.arguments,
+                                    &result.content,
+                                    result.content.trim_start().starts_with("tool error:"),
+                                ),
+                                None => ask_user_request(&call.arguments),
+                            }
+                        } else {
+                            None
+                        },
+                    }
                 })
                 .collect();
         }

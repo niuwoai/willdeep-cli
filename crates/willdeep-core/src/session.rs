@@ -518,22 +518,26 @@ impl SessionStore {
         self.update_locked(id, change)
     }
 
-    /// Publish a background title only if its original derived title still owns the slot.
+    /// Publish a background title only if auto-titling still owns the slot and
+    /// the stored title has not changed underneath it. Returns `Ok(true)` when
+    /// the persisted title text actually changed.
     /// This metadata-only write preserves both the current execution and last activity time.
     pub fn set_summarized_title(
         &self,
         id: Uuid,
         expected: &str,
         title: String,
-    ) -> Result<(), SessionError> {
+    ) -> Result<bool, SessionError> {
         let _guard = self.lock_session(id)?;
         let mut session = self.load(id)?;
-        if session.title_source == TitleSource::Derived && session.title == expected {
+        if session.title_source.allows_auto_title(&session.title) && session.title == expected {
+            let changed = session.title != title;
             session.title = title;
             session.title_source = TitleSource::Summarized;
             self.write(&session)?;
+            return Ok(changed);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// 同 [`SessionStore::update`]，但先确认没有轮次正在执行。

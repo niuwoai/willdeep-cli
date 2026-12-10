@@ -841,6 +841,20 @@ impl Agent {
         async move { Self::summarize_title_with(&providers, &first_user, &first_assistant, None).await }
     }
 
+    /// Stable fingerprint of the current title-provider candidates so retry guards
+    /// can reset immediately when the user switches models or providers.
+    pub fn titler_signature(&self) -> String {
+        self.titlers
+            .iter()
+            .enumerate()
+            .map(|(index, provider)| {
+                crate::provider::provider_model(provider.as_ref())
+                    .unwrap_or_else(|| format!("candidate#{}", index + 1))
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
     async fn summarize_title_with(
         providers: &[Arc<dyn Provider>],
         first_user: &str,
