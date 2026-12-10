@@ -36,6 +36,44 @@ pub(super) fn terminal(status: &str, output: Vec<Value>) -> Value {
 }
 
 #[test]
+fn responses_classifies_flat_nested_and_failed_terminal_errors() {
+    for (event, expected, accounted) in [
+        (
+            json!({"type":"error","error":null,"code":"server_error"}),
+            true,
+            false,
+        ),
+        (
+            json!({"type":"error","error":{"type":"internal_error"}}),
+            true,
+            false,
+        ),
+        (
+            json!({"type":"error","error":{"code":"insufficient_quota","type":"internal_error"}}),
+            false,
+            false,
+        ),
+        (
+            json!({"type":"response.failed","sequence_number":1,"response":{"id":"r1","status":"failed",
+            "usage":{"input_tokens":10,"output_tokens":2}, "error":{"code":"internal_error"}}}),
+            true,
+            true,
+        ),
+    ] {
+        let mut state = State::default();
+        let result = push(&mut state, event).unwrap_err();
+        assert!(
+            matches!(result, ProviderError::StreamEvent { retryable, .. } if retryable == expected),
+            "{result:?}"
+        );
+        assert_eq!(
+            state.usage.and_then(|usage| usage.total_tokens),
+            accounted.then_some(12)
+        );
+    }
+}
+
+#[test]
 fn final_response_confirms_streamed_text_and_arguments() {
     let mut state = State::default();
     push(&mut state, json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hello"})).unwrap();

@@ -55,6 +55,8 @@ pub struct SubagentExecution {
     pub finished_at_ms: u64,
     pub turns: Option<u64>,
     pub compressions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_recovery_attempts: Option<u64>,
     pub elapsed_ms: Option<u64>,
 }
 
@@ -79,6 +81,7 @@ pub fn execution_label(label: &str) -> String {
 pub(super) struct ExecutionMetrics {
     turns: AtomicU64,
     compressions: AtomicU64,
+    pub(super) stream_recovery_attempts: std::sync::Arc<AtomicU64>,
     timed_out: AtomicBool,
     failure_reason: Mutex<Option<FailureReason>>,
     model: Mutex<Option<String>>,
@@ -161,6 +164,7 @@ impl ExecutionObservation {
                 finished_at_ms: 0,
                 turns: None,
                 compressions: None,
+                stream_recovery_attempts: None,
                 elapsed_ms: None,
             },
             timer,
@@ -209,6 +213,12 @@ impl ExecutionObservation {
             }
             self.row.turns = Some(timer.metrics.turns.load(Ordering::Relaxed));
             self.row.compressions = Some(timer.metrics.compressions.load(Ordering::Relaxed));
+            self.row.stream_recovery_attempts = Some(
+                timer
+                    .metrics
+                    .stream_recovery_attempts
+                    .load(Ordering::Relaxed),
+            );
             self.row
                 .elapsed_ms
                 .get_or_insert_with(|| timer.started.elapsed().as_millis() as u64);
@@ -330,6 +340,7 @@ mod tests {
             (Some(2), Some(1), Some(4200))
         );
         assert_eq!(done.client, ClientKind::Tui);
+        assert_eq!(done.stream_recovery_attempts, Some(0));
         assert_eq!(done.label, "Inspect records");
         assert!(
             rows.iter()

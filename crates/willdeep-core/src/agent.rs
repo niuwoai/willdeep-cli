@@ -517,6 +517,7 @@ pub struct Agent {
     feedback: Option<crate::feedback::FeedbackRecorder>,
     time_budget: Option<std::time::Duration>,
     inherited_deadline: Option<tokio::time::Instant>,
+    stream_recovery_attempts: Option<Arc<AtomicU64>>,
     /// 服务端实际接受的窗口。从 `config.context_window` 起步，只降不升：
     /// 400 明确说窗口更小时，它的数字比我们的配置权威。
     learned_context_window: AtomicU64,
@@ -561,6 +562,7 @@ impl Agent {
             feedback: None,
             time_budget: None,
             inherited_deadline: None,
+            stream_recovery_attempts: None,
             learned_context_window,
             context_window_tightens: AtomicU32::new(0),
             prefix_break: std::sync::atomic::AtomicBool::new(false),
@@ -936,6 +938,11 @@ impl Agent {
         deadline: Option<tokio::time::Instant>,
     ) -> Self {
         self.inherited_deadline = deadline;
+        self
+    }
+
+    pub(crate) fn with_stream_recovery_counter(mut self, attempts: Arc<AtomicU64>) -> Self {
+        self.stream_recovery_attempts = Some(attempts);
         self
     }
 
@@ -1399,6 +1406,7 @@ impl Agent {
         let mut overflow_retries = 0_usize;
         let mut stream_recoveries = 0_usize;
         let mut recovering_stream = false;
+        let mut stream_recovery_pending = false;
         for turn in 1..=self.config.max_turns {
             let plan_changed = self.tools.reconcile_plan_jobs(&mut plan);
             checkpoint.plan = plan.clone();
@@ -1600,6 +1608,7 @@ impl Agent {
                     &request_messages,
                     &definitions,
                     &stream,
+                    std::mem::take(&mut stream_recovery_pending),
                 ))
                 .await
             {
@@ -1661,7 +1670,8 @@ impl Agent {
                 usage.total_tokens.is_some()
                     || (usage.input_tokens.is_some() && usage.output_tokens.is_some())
             });
-            let completion = match response {
+            let resumed_from_stream = recovering_stream;
+            let mut completion = match response {
                 Ok(Some(completion)) => {
                     recovering_stream = false;
                     self.tools
@@ -1707,6 +1717,7 @@ impl Agent {
                         }
                         stream_recoveries += 1;
                         recovering_stream = true;
+                        stream_recovery_pending = true;
                         let delay = stream_recovery::delay(stream_recoveries);
                         self.sink
                             .emit(AgentEvent::ProviderProgress(
@@ -1847,6 +1858,18 @@ impl Agent {
                 continue;
             }
             incomplete_responses = 0;
+            if resumed_from_stream {
+                let original_calls = completion.tool_calls.len();
+                completion.tool_calls.retain(|call| {
+                    !messages
+                        .iter()
+                        .any(|message| message.tool_call_id.as_deref() == Some(call.id.as_str()))
+                });
+                if original_calls > 0 && completion.tool_calls.is_empty() {
+                    messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
+                    continue;
+                }
+            }
             // 预算耗尽，或收尾引导已经注入：这一轮的工具调用都不执行。收尾引导
             // 注入后 `budget_exhausted` 不再报，只看它会把收尾那一轮的工具放行。
             if completion.tool_calls.is_empty()
@@ -2265,9 +2288,13 @@ impl Agent {
         messages: &[Message],
         definitions: &[crate::types::ToolDefinition],
         events: &dyn crate::provider::ProviderEventSink,
+        stream_recovery: bool,
     ) -> Result<Option<crate::types::Completion>, ProviderError> {
         let provider = provider?;
         self.sink.emit(AgentEvent::ModelRequestStarted).await;
+        if stream_recovery && let Some(counter) = &self.stream_recovery_attempts {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
         let Some(kernel) = self.kernel.clone() else {
             return provider
                 .complete_with_events(messages, definitions, events)

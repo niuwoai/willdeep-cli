@@ -155,10 +155,10 @@ impl State {
             "response.completed" | "response.incomplete" | "response.failed" => {
                 self.terminal(kind, &value["response"])
             }
-            "error" => Err(invalid(crate::provider::error_detail::stream_error_detail(
-                value.get("error").unwrap_or(&value),
+            "error" => Err(crate::provider::error_detail::stream_error(
+                &value,
                 "Responses stream emitted an error",
-            ))),
+            )),
             _ => Ok((false, Vec::new())),
         }
     }
@@ -195,7 +195,10 @@ impl State {
             // 网关的 `response.failed` 自带原因（模型不支持某种协议、上游拒绝等），
             // 只回一句「生成失败」等于把唯一的线索扔掉：同样的文案既可能是模型
             // 不支持 Responses，也可能是额度或参数问题，用户和日志都无从分辨。
-            return Err(invalid(failed_detail(response)));
+            return Err(crate::provider::error_detail::stream_error(
+                response,
+                "Responses generation failed",
+            ));
         }
         let output = response["output"]
             .as_array()
@@ -392,15 +395,4 @@ fn index(value: &Value, key: &str) -> Result<u64, ProviderError> {
 }
 fn invalid(message: impl Into<String>) -> ProviderError {
     ProviderError::InvalidResponse(message.into())
-}
-
-/// 把一个 `status = "failed"` 的终局事件变成一条能查问题的错误。
-///
-/// 只取 `error.code` 与 `error.message`，不带整个事件体：请求正文也在那份 JSON
-/// 里，整段抄进错误会把它顺着日志和界面带出去。两者都没有时退回原来的说法。
-fn failed_detail(response: &Value) -> String {
-    crate::provider::error_detail::stream_error_detail(
-        &response["error"],
-        "Responses generation failed",
-    )
 }

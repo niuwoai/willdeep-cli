@@ -90,11 +90,14 @@ impl State {
         }
         let value: serde_json::Value =
             serde_json::from_str(&event.data).map_err(|error| invalid(error.to_string()))?;
-        if value.get("error").is_some_and(|error| !error.is_null()) {
-            return Err(invalid(crate::provider::error_detail::stream_error_detail(
-                &value["error"],
+        if value.get("error").is_some_and(|error| !error.is_null())
+            || event.kind == "error"
+            || value["type"] == "error"
+        {
+            return Err(crate::provider::error_detail::stream_error(
+                &value,
                 "provider emitted a stream error",
-            )));
+            ));
         }
         let mut updates = Vec::new();
         let previous_usage = self.usage.clone();

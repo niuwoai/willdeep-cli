@@ -3,6 +3,7 @@ pub mod capabilities;
 mod chat_completions;
 mod common;
 mod error_detail;
+pub(crate) use error_detail::is_transient_stream_transport;
 pub use error_detail::safe_error_detail;
 pub mod magpie;
 mod main_model;
@@ -538,6 +539,10 @@ pub enum ProviderError {
     InvalidReasoningParameter(String),
     #[error("invalid provider response: {0}")]
     InvalidResponse(String),
+    /// An upstream SSE error event. Retry eligibility comes from the event's
+    /// structured fields, not from searching its message for keywords.
+    #[error("invalid provider response: {detail}")]
+    StreamEvent { detail: String, retryable: bool },
     #[error("provider response did not include a completion")]
     EmptyResponse,
     #[error("provider response did not include a completion")]

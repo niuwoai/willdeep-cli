@@ -67,6 +67,70 @@ fn native_timings_merge_with_usage_regardless_of_chunk_order() {
 }
 
 #[test]
+fn chat_stream_error_checks_structured_fields_before_the_message() {
+    let cases = [
+        (
+            json!({"error":{"code":"internal_error","message":"Internal server error"}}),
+            true,
+        ),
+        (
+            json!({"type":"error","code":"server_error","message":"Unavailable"}),
+            true,
+        ),
+        (
+            json!({"error":{"code":"api_error","type":"api_error","message":"Upstream: Post \"https://provider.invalid/request\": EOF (502: retry)"}}),
+            true,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"Post \"https://provider.invalid/request\": EOF (502: retry)"}}),
+            true,
+        ),
+        (
+            json!({"error":{"code":"insufficient_balance_error","type":"server_error","message":"unexpected EOF"}}),
+            false,
+        ),
+        (
+            json!({"error":{"type":"authentication_error","message":"Internal server error, unexpected EOF"}}),
+            false,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"The previous request mentioned unexpected EOF and internal_error"}}),
+            false,
+        ),
+        (
+            json!({"error":{"code":"context_length_exceeded","type":"api_error","message":"Post \"https://provider.invalid/request\": EOF (502: retry)"}}),
+            false,
+        ),
+    ];
+    let wrapped = [
+        (
+            json!({"type":"error","code":"internal_error","error":{"message":"Internal server error"}}),
+            true,
+        ),
+        (
+            json!({"type":"error","code":"insufficient_quota","error":{"type":"internal_error"}}),
+            false,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"connection reset by peer"}}),
+            true,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"unexpected EOF"}}),
+            true,
+        ),
+    ];
+    for (value, expected) in cases.into_iter().chain(wrapped) {
+        let result = push(&mut State::default(), value).unwrap_err();
+        assert!(!result.to_string().contains("provider.invalid"));
+        assert!(
+            matches!(result, ProviderError::StreamEvent { retryable, .. } if retryable == expected),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
 fn interleaved_calls_are_assembled_by_index_and_usage_is_preserved() {
     let mut state = State::default();
     push(
@@ -376,6 +440,41 @@ async fn real_chat_provider_requests_stream_and_emits_deltas_and_usage() {
     let events = events.0.lock().unwrap();
     assert!(matches!(&events[0], ProviderEvent::TextDelta(text) if text == "你好"));
     assert!(matches!(&events[2], ProviderEvent::Usage(usage) if usage.total_tokens == Some(5)));
+}
+
+#[tokio::test]
+async fn structured_chat_stream_failure_keeps_retryability_and_partial_usage() {
+    let payload = frame(json!({"choices":[{"index":0,"delta":{"content":"partial"}}]}))
+        + &frame(
+            json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9}}),
+        )
+        + &frame(json!({"error":{"type":"internal_error","message":"Internal server error"}}));
+    let (url, requests, task) = server(payload).await;
+    let provider = ChatCompletionsProvider::new(ProviderConfig::new(
+        crate::provider::ProviderKind::OpenAiCompatible,
+        crate::provider::ApiDialect::ChatCompletions,
+        url,
+        "test-key",
+        "test-model",
+    ))
+    .unwrap();
+    let result = provider
+        .complete_with_events(&[Message::user("hello")], &[], &Events::default())
+        .await;
+    task.abort();
+    let ProviderError::StreamInterrupted { source, partial } = result.unwrap_err() else {
+        panic!("expected partial error");
+    };
+    assert!(matches!(
+        *source,
+        ProviderError::StreamEvent {
+            retryable: true,
+            ..
+        }
+    ));
+    assert_eq!(partial.content, "partial");
+    assert_eq!(partial.usage.and_then(|usage| usage.total_tokens), Some(9));
+    assert_eq!(requests.lock().unwrap().len(), 1); // Runtime, not Provider, owns recovery.
 }
 
 #[tokio::test]
