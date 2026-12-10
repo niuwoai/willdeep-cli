@@ -4,6 +4,8 @@
 
 0.187.0-rc3 回合并 `shared_default` 修复、TypeScript LSP 有界配置图与托管推理内测文档；运行时默认值、LSP 配置边界与文档的细节见下文对应段落。
 
+命令用途摘要复用既有 `run_command.label` 与 `conversation::tool_detail` 投影，经脱敏、单行化及字符上限后传给 CLI、Runtime 事件和 Web/历史回放。完整命令仍只通过既有本机 expansion 展示；TUI 在显示层限制长命令自动展开，手动操作与调用 ID 状态不变。摘要不参与命令审批、验证或任务完成判断。详见[命令用途展示决策](decisions/2026-11-18-command-purpose-summary.md)。
+
 0.187.0-rc2 调整 TUI 代码复制路由：MuseTerm/SSH 优先发送 OSC 52；MuseTerm 终端写入成功后不再用 arboard 写第二遍，仅终端失败才回退本机剪贴板，SSH 写不出去直接报错。
 
 0.187.0-rc1 把 CI 分成两档：develop/main 的日常推送与 PR 只跑 `syntax.yml` 的语法检查（Rust 格式解析、Ruby/JS/Shell 语法），不编译、不跑测试；完整 CI 只在版本 tag 上由 `ci.yml` 与 `release.yml` 的 `workflow_call` 运行，`Linux x86_64-unknown-linux-gnu` 检查随发版保留。develop 分支保护不再要求该检查，其余保护不变。见[决策](decisions/2026-12-10-ci-syntax-only-until-tag.md)。同版本回合并 main 的 MuseTerm 终端标签接入：手机可读取、按设备授权后新建并自然语言操控 Mac 终端标签，状态变化与执行进度近实时推送；实现约束见下文「终端标签」两段。

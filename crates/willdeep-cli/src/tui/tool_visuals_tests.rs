@@ -52,6 +52,75 @@ fn only_latest_pending_command_expands_and_out_of_order_completion_matches_id() 
 }
 
 #[test]
+fn long_commands_show_summary_and_only_expand_when_requested() {
+    for (command, is_long) in [
+        ("x".repeat(120), false),
+        ("中".repeat(120), false),
+        ("x".repeat(121), true),
+        ("中".repeat(121), true),
+        ("one\ntwo\nthree".to_owned(), false),
+        ("one\ntwo\nthree\nfour".to_owned(), true),
+    ] {
+        let mut app = app();
+        request(&mut app, "command", &command);
+        assert_eq!(app.tool_row_open(0), !is_long, "{command:?}");
+        assert!(screen(&mut app).contains("short summary"));
+        assert_eq!(app.tool_expansions.get(&0), Some(&command));
+        if is_long {
+            app.toggle_tool_projection(0);
+            assert!(app.tool_row_open(0));
+            complete(&mut app, "command", false);
+            assert!(app.tool_row_open(0), "manual expansion survives completion");
+            app.toggle_tool_projection(0);
+            assert!(!app.tool_row_open(0));
+        }
+    }
+}
+
+#[test]
+fn active_long_command_does_not_reopen_an_older_short_command() {
+    let mut app = app();
+    request(&mut app, "short", "SHORT_COMMAND");
+    request(&mut app, "long", &"long script ".repeat(40));
+    assert!(!app.tool_row_open(0));
+    assert!(!app.tool_row_open(1));
+    complete(&mut app, "long", true);
+    assert!(app.tool_row_open(0));
+    assert!(app.transcript[1].starts_with("· ✗"));
+    assert_eq!(app.tool_expansions[&1], "long script ".repeat(40));
+}
+
+#[test]
+fn active_long_command_summary_stays_visible_among_folded_history() {
+    let mut app = app();
+    app.note_tool_call_requested(
+        Some("first"),
+        "run_command",
+        Some("Check earlier work"),
+        Some("earlier long script ".repeat(40)),
+    );
+    complete(&mut app, "first", false);
+    app.note_tool_call_requested(
+        Some("second"),
+        "run_command",
+        Some("Check current work"),
+        Some("current long script ".repeat(40)),
+    );
+    let shown = screen(&mut app);
+    assert!(shown.contains("Check current work"), "{shown}");
+    assert!(!shown.contains("long script"), "{shown}");
+    assert!(!app.tool_row_open(1));
+    app.toggle_tool_projection(1);
+    assert!(screen(&mut app).contains("current long script"));
+    app.toggle_tool_projection(1);
+    assert!(screen(&mut app).contains("Check current work"));
+    complete(&mut app, "second", false);
+    let shown = screen(&mut app);
+    assert!(shown.contains("2 tool calls folded"), "{shown}");
+    assert!(!shown.contains("Check current work"), "{shown}");
+}
+
+#[test]
 fn latest_finishing_returns_to_the_remaining_command_and_duplicates_do_not_append() {
     let mut app = app();
     request(&mut app, "one", "COMMAND_ONE");

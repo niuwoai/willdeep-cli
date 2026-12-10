@@ -1333,7 +1333,10 @@ impl App {
         let preserved = visible_indices
             .iter()
             .enumerate()
-            .filter(|(_, index)| self.tool_row_open(floor + **index))
+            .filter(|(_, index)| {
+                let source = floor + **index;
+                self.tool_row_open(source) || self.tool_visuals.is_active_command(source)
+            })
             .map(|(visible, _)| visible + shift)
             .collect();
         let mut folded =

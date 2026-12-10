@@ -124,11 +124,12 @@ pub fn child_proposal_id(output: &str) -> Option<uuid::Uuid> {
     receipt["proposal_id"].as_str()?.parse().ok()
 }
 
-/// 工具调用的一句话摘要：够回答「执行了什么」，又不把路径和凭据带出去。
+/// 工具调用的一句话摘要：够回答「准备做什么」，又不把路径和凭据带出去。
 ///
-/// - 命令保留词序，看起来像路径的词换成 `…`，包括 `/abs`、`~/x` 与 `--flag=/abs`；
-/// - 按命令审批同一套规则打码，再按**字符**截断——用户完全可能把 token 粘进
-///   命令行。不能只留前几个词，否则 `for u in …` 这种循环看起来像半截命令。
+/// - 命令优先展示非空 `label`；旧调用回退到命令，保留词序；
+/// - 清除终端与双向控制，折叠空白，看起来像路径的词换成 `…`，包括
+///   `/abs`、`~/x` 与 `--flag=/abs`；按命令审批同一套规则打码，再按**字符**截断。
+/// - `label` 只是展示文案，不能证明命令已完成，也不参与执行或审批判定。
 ///
 /// 认不出的工具返回 `None`：宁可不显示，也不要把一段不知道含什么的参数漏出去。
 pub fn tool_detail(name: &str, arguments: &str) -> Option<String> {
@@ -137,11 +138,19 @@ pub fn tool_detail(name: &str, arguments: &str) -> Option<String> {
     let detail = match name {
         "run_command" => {
             let command = parsed.get("command")?.as_str()?;
-            command
-                .split_whitespace()
-                .map(elide_path_like)
-                .collect::<Vec<_>>()
-                .join(" ")
+            match parsed
+                .get("label")
+                .and_then(|value| value.as_str())
+                .map(single_line_command_summary)
+                .filter(|label| !label.trim().is_empty())
+            {
+                Some(label) => elide_label_paths(&label),
+                None => single_line_command_summary(command)
+                    .split_whitespace()
+                    .map(elide_path_like)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            }
         }
         "spawn_agent" => {
             let profile = parsed
@@ -193,6 +202,209 @@ pub fn tool_expansion(name: &str, arguments: &str) -> Option<String> {
     let redacted = crate::judge::redact_credentials(&full);
     let redacted = redacted.trim();
     (!redacted.is_empty()).then(|| redacted.to_owned())
+}
+
+/// Display-only: remove terminal sequences before redaction so embedded controls
+/// cannot disguise a credential marker or inject extra tool rows. Unterminated
+/// terminal strings are discarded through the end rather than shown as prose.
+fn single_line_command_summary(text: &str) -> String {
+    enum Sequence {
+        Text,
+        Escape,
+        Csi,
+        String,
+        StringEscape,
+    }
+    let mut sequence = Sequence::Text;
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        sequence = match sequence {
+            Sequence::Escape => match character {
+                '[' => Sequence::Csi,
+                ']' | 'P' | 'X' | '^' | '_' => Sequence::String,
+                ' '..='/' => Sequence::Escape,
+                _ => Sequence::Text,
+            },
+            Sequence::Csi => {
+                if ('@'..='~').contains(&character) {
+                    Sequence::Text
+                } else {
+                    Sequence::Csi
+                }
+            }
+            Sequence::String | Sequence::StringEscape
+                if matches!(character, '\u{7}' | '\u{9c}') =>
+            {
+                Sequence::Text
+            }
+            Sequence::StringEscape if character == '\\' => Sequence::Text,
+            Sequence::String | Sequence::StringEscape => {
+                if character == '\u{1b}' {
+                    Sequence::StringEscape
+                } else {
+                    Sequence::String
+                }
+            }
+            Sequence::Text => match character {
+                '\u{1b}' => Sequence::Escape,
+                '\u{9b}' => Sequence::Csi,
+                '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => Sequence::String,
+                value if value.is_whitespace() => {
+                    output.push(' ');
+                    Sequence::Text
+                }
+                value
+                    if value.is_control()
+                        || matches!(value, '\u{061c}' | '\u{200e}' | '\u{200f}'
+                            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
+                {
+                    Sequence::Text
+                }
+                value => {
+                    output.push(value);
+                    Sequence::Text
+                }
+            },
+        };
+    }
+    output
+}
+
+/// Label prose has no shell word boundaries: Chinese text and punctuation can
+/// touch a path. Scan those boundaries without changing legacy command summaries.
+/// Quoted paths are consumed together (including spaces); ordinary scheme URLs
+/// remain readable, while file URLs still count as local paths.
+fn elide_label_paths(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut offset = 0;
+    while offset < text.len() {
+        let rest = &text[offset..];
+        let character = rest.chars().next().expect("offset is before the end");
+        let closing_quote = match character {
+            '\'' | '"' | '`' => Some(character),
+            '‘' => Some('’'),
+            '“' => Some('”'),
+            _ => None,
+        };
+        if let Some(quote) = closing_quote {
+            let quoted = &rest[character.len_utf8()..];
+            if label_path_prefix_len(quoted).is_some() {
+                let end = quoted.find(quote).map_or(rest.len(), |end| {
+                    character.len_utf8() + end + quote.len_utf8()
+                });
+                output.push('…');
+                offset += end;
+                continue;
+            }
+        }
+        let boundary = text[..offset].chars().next_back().is_none_or(|previous| {
+            !previous.is_ascii_alphanumeric()
+                && !matches!(previous, '_' | '-' | '.' | '/' | '\\' | '~')
+        });
+        if boundary {
+            let scheme_end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+                .unwrap_or(rest.len());
+            let is_url = character.is_ascii_alphabetic() && rest[scheme_end..].starts_with("://");
+            let path_prefix = label_path_prefix_len(rest);
+            if let Some(prefix_len) = path_prefix.or_else(|| is_url.then_some(scheme_end + 3)) {
+                let mut url_closers = Vec::new();
+                let end = rest[prefix_len..]
+                    .find(|c| {
+                        if is_url && path_prefix.is_none() {
+                            match c {
+                                '(' => url_closers.push(')'),
+                                '[' => url_closers.push(']'),
+                                ')' | ']' if url_closers.last() == Some(&c) => {
+                                    let _ = url_closers.pop();
+                                }
+                                _ => return label_path_delimiter(c),
+                            }
+                            false
+                        } else {
+                            label_path_delimiter(c)
+                        }
+                    })
+                    .map_or(rest.len(), |end| prefix_len + end);
+                if path_prefix.is_some() {
+                    output.push('…');
+                } else {
+                    output.push_str(&rest[..end]);
+                }
+                offset += end;
+                continue;
+            }
+        }
+        output.push(character);
+        offset += character.len_utf8();
+    }
+    output.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn label_path_prefix_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if text
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        Some(7)
+    } else if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+    {
+        Some(3)
+    } else if ["~/", "~\\", "./", ".\\", "\\\\"]
+        .iter()
+        .any(|prefix| text.starts_with(*prefix))
+    {
+        Some(2)
+    } else if ["../", "..\\"]
+        .iter()
+        .any(|prefix| text.starts_with(*prefix))
+    {
+        Some(3)
+    } else if text.starts_with('/') {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn label_path_delimiter(character: char) -> bool {
+    character.is_whitespace()
+        || matches!(
+            character,
+            '\'' | '"'
+                | '`'
+                | '‘'
+                | '’'
+                | '“'
+                | '”'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | ','
+                | ';'
+                | '，'
+                | '；'
+                | '：'
+                | '。'
+                | '！'
+                | '？'
+                | '、'
+        )
 }
 
 /// 看起来像路径的词换成省略号。
