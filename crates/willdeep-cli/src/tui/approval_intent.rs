@@ -96,11 +96,11 @@ pub(super) fn submit(app: &mut App, session: uuid::Uuid, agent: &Agent, ui: &Tui
 }
 
 pub(super) fn receive(app: &mut App, session: uuid::Uuid, reply: IntentReply) {
-    if !app
+    if app
         .approval_intent
         .pending
         .as_ref()
-        .is_some_and(|pending| pending.id == reply.id)
+        .is_none_or(|pending| pending.id != reply.id)
     {
         return;
     }

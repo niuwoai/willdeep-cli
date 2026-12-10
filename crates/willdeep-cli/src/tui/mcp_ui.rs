@@ -6,22 +6,12 @@
 use super::*;
 use crate::mcp_cmd::McpServerRow;
 
+#[derive(Default)]
 pub(super) struct McpPickerState {
     pub(super) editor: PromptEditor,
     pub(super) rows: Vec<McpServerRow>,
     pub(super) filtered: Vec<usize>,
     pub(super) selected: usize,
-}
-
-impl Default for McpPickerState {
-    fn default() -> Self {
-        Self {
-            editor: PromptEditor::default(),
-            rows: Vec::new(),
-            filtered: Vec::new(),
-            selected: 0,
-        }
-    }
 }
 
 pub(super) enum McpPickerAction {
@@ -52,7 +42,7 @@ impl App {
         // 需要授权且还没登录的服务排在前面，用户一打开就知道该点谁。
         picker.filtered.sort_by_key(|index| {
             let row = &picker.rows[*index];
-            (!(row.oauth && !row.signed_in), row.name.clone())
+            (!row.oauth || row.signed_in, row.name.clone())
         });
         self.mcp_picker = Some(picker);
     }
