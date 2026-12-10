@@ -2,6 +2,8 @@
 
 > 最后更新：2026-12-10 | 当前版本：v0.187.0-rc1
 
+0.187.0-rc1 把 CI 分成两档：develop/main 的日常推送与 PR 只跑 `syntax.yml` 的语法检查（Rust 格式解析、Ruby/JS/Shell 语法），不编译、不跑测试；完整 CI 只在版本 tag 上由 `ci.yml` 与 `release.yml` 的 `workflow_call` 运行，`Linux x86_64-unknown-linux-gnu` 检查随发版保留。develop 分支保护不再要求该检查，其余保护不变。见[决策](decisions/2026-12-10-ci-syntax-only-until-tag.md)。
+
 TUI 底栏把“真正工作中”的阶段文字交给 `status_shimmer` 单独着色：完整与紧凑布局共用同一实现，只对准备请求、等待模型、思考、接收回复和执行工具着色，审批、提问、后台等待、通知与结束态保持静止；`NO_COLOR`/`TERM=dumb` 直接退化为普通文字。高光位置由单调时钟决定，不保存逐字符状态；动画由独立 100ms 定时器触发纯视觉重绘，跳过一秒刷新里的 Runtime 快照、写盘和通知，也不会读取或消费限时提示。
 
 终端思考等级选择器（`/reasoning`、`/effort`）读取当前 Provider 的有效档位与运行中的等级，提交时复用 `reasoning_commands::set` 的持久化与「下一任务生效」路径，不另开写入通道；未配置映射时使用内置 low/medium/high/xhigh。

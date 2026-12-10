@@ -3,6 +3,8 @@
 ## [0.187.0-rc1] - 2026-12-10
 ### Added
 - 设置页的上下文窗口预设新增 96K、192K、384K 三档，与原有 32K/64K/128K/256K/1M 并列；同一组预设用于提供商上下文窗口、最大输出 Token 与压缩上下文窗口，填入值保持 2 的幂并与解析器可存范围一致。
+### Changed
+- CI 分档：develop/main 的日常推送与 PR 只跑轻量语法检查（Rust 格式解析、Ruby/JS/Shell 语法），不再完整编译和测试；完整 CI 与 `Linux x86_64-unknown-linux-gnu` 检查只在打版本 tag 时运行。develop 分支保护不再要求该检查。见[决策](docs/decisions/2026-12-10-ci-syntax-only-until-tag.md)。
 
 ## [0.186.0-rc1] - 2026-12-09
 ### Changed

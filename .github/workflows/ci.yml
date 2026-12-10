@@ -1,12 +1,11 @@
 name: CI
 
 on:
-  # 有 PR 的分支只由 pull_request 触发。push 与 pull_request 各跑一套会把同一提交占两次名额，
-  # Free 计划的 macOS 并发只有 5 个，且整个组织共用。
+  # 完整 CI 只在打版本 tag（以及 release.yml 的 workflow_call）时运行。
+  # 日常的 develop/main 推送与 PR 由 syntax.yml 只做语法检查，不再完整编译和测试。
+  # 见 docs/decisions/2026-12-10-ci-syntax-only-until-tag.md。
   push:
-    branches: [develop, main]
     tags: ['v*']
-  pull_request:
   workflow_call:
 
 # 同一分支（含合并队列的 merge_group）只保留最新一次。新提交取消还在排队或执行中的旧跑，

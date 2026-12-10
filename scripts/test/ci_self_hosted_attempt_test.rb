@@ -729,17 +729,17 @@ class CiRunnerWorkflowContractTest < Minitest::Test
     assert_equal '.github/workflows/ci-self-hosted.yml', CiSelfHostedAttempt::WORKFLOW
     main_events = @ci.fetch('on') { @ci.fetch(true) }
     worker_events = @worker.fetch('on') { @worker.fetch(true) }
-    assert_equal %w[pull_request push workflow_call], main_events.keys.sort
+    assert_equal %w[push workflow_call], main_events.keys.sort
     assert_equal ['workflow_dispatch'], worker_events.keys
-    # 有 PR 的分支只走 pull_request。push 仅保留默认分支与发版 tag，避免同一提交占两套名额。
-    assert_equal %w[develop main], Array(main_events.dig('push', 'branches')).sort
+    # 完整 CI 只跑发版 tag 和 release.yml 的复用；日常推送与 PR 走 syntax.yml。
+    assert_nil main_events.dig('push', 'branches')
     assert_equal ['v*'], Array(main_events.dig('push', 'tags'))
     assert_equal 'ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}', @ci.dig('concurrency', 'group')
     assert_equal true, @ci.dig('concurrency', 'cancel-in-progress')
     assert_equal %w[linux-architectures test wsl-smoke], @ci.fetch('jobs').keys.sort
     assert_equal ['self-hosted-worker'], @worker.fetch('jobs').keys
-    # 文档改动不编译，但三个检查必须始终运行：分支保护按名字要求它们，skipped 不算通过。
-    # 跳过发生在步骤里，job 本身不能带 if，否则纯文档 PR 会因缺少必需检查而合不进去。
+    # 三个重 job 保持无条件运行，供 release.yml 的 workflow_call 复用；
+    # 发版 tag 上它们必须真实执行，不能在 job 级用 if 跳过。
     %w[test linux-architectures wsl-smoke].each do |name|
       job = @ci.fetch('jobs').fetch(name)
       refute job.key?('if'), "original #{name} check must remain unconditional"

@@ -1,0 +1,57 @@
+name: Syntax
+
+# 日常推送与 PR 只做语法检查：不编译、不跑测试、不装依赖。
+# 完整 CI（含 Linux x86_64-unknown-linux-gnu）只在打版本 tag 时由 ci.yml / release.yml 运行。
+# 见 docs/decisions/2026-12-10-ci-syntax-only-until-tag.md。
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+
+# 同一分支只保留最新一次；新提交取消还在排队或执行中的旧跑。
+concurrency:
+  group: syntax-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    name: Syntax checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+          components: rustfmt
+      - name: Rust syntax
+        run: cargo fmt --all -- --check
+      - name: Ruby syntax
+        shell: bash
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            ruby -c "$file" > /dev/null || status=1
+          done < <(find . -name '*.rb' -not -path './.git/*' -not -path '*/node_modules/*' -print0)
+          exit "$status"
+      - name: JavaScript syntax
+        shell: bash
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            node --check "$file" > /dev/null || status=1
+          done < <(find crates web npm -name '*.js' -not -path '*/node_modules/*' -print0)
+          exit "$status"
+      - name: Shell syntax
+        shell: bash
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            bash -n "$file" || status=1
+          done < <(find scripts .github -name '*.sh' -print0)
+          exit "$status"
