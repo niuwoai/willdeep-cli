@@ -176,6 +176,32 @@ pub fn validate_models(models: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Server names are opaque to the model but must survive exact lookup in the
+/// registry; reject malformed or duplicate entries before a dispatch is saved.
+pub fn validate_mcp_servers(names: &[String]) -> Result<(), String> {
+    const MAX_SERVERS: usize = 32;
+    if names.len() > MAX_SERVERS {
+        return Err(format!("mcp_servers accepts at most {MAX_SERVERS} names"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        if name.is_empty()
+            || name.trim() != name
+            || name.len() > 64
+            || name.chars().any(char::is_control)
+        {
+            return Err(
+                "mcp_servers names must be 1 to 64 bytes without control characters or surrounding whitespace"
+                    .into(),
+            );
+        }
+        if !seen.insert(name) {
+            return Err("mcp_servers must not contain duplicates".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SubagentProfile {
     /// Immutable specialist definition used by this execution instance.
@@ -317,6 +343,12 @@ pub struct SpawnAgentArgs {
     /// 模型档位，与职责正交（`standard` / `advanced` / `expert`）。缺省走最便宜
     /// 那档；`expert` 与旧名 `deep` 一样需要升级票据。
     pub worker_tier: Option<String>,
+    /// Optional MCP server allowlist for this worker. Only profiles with the MCP
+    /// gateway (currently `generalist`) may use it. Omit the field to keep the
+    /// whole connected registry; pass an empty list to give the worker no MCP
+    /// access at all. Names must exist in the current registry.
+    #[serde(default)]
+    pub mcp_servers: Option<Vec<String>>,
     /// Host-only ceilings for a workflow leaf; ordinary model calls cannot set these.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub execution_limits: Option<WorkflowExecutionLimits>,
@@ -353,5 +385,21 @@ impl SpawnAgentArgs {
                 files
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_mcp_servers;
+
+    #[test]
+    fn validates_mcp_server_allowlists() {
+        assert!(validate_mcp_servers(&[]).is_ok());
+        assert!(validate_mcp_servers(&["docs".into(), "search".into()]).is_ok());
+        assert!(validate_mcp_servers(&["".into()]).is_err());
+        assert!(validate_mcp_servers(&[" docs".into()]).is_err());
+        assert!(validate_mcp_servers(&["dup".into(), "dup".into()]).is_err());
+        let many = (0..33).map(|index| format!("s{index}")).collect::<Vec<_>>();
+        assert!(validate_mcp_servers(&many).is_err());
     }
 }

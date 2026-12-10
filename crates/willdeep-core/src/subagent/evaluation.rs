@@ -281,6 +281,7 @@ pub(super) async fn run_isolated_configured(
         safety_judge: None,
         approved_command: None,
         mcp: None,
+        mcp_allowlist: None,
         always_allow_store: None,
         state_home: Some(home.into()),
         parent_approval_mode: None,

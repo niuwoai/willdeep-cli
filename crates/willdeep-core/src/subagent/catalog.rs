@@ -1025,6 +1025,39 @@ impl SubagentCatalog {
             super::dispatch_store::save(home, &dispatch_record)?;
         }
         let approved_targets = remap_approved_targets(approved_targets, &prepared)?;
+        let mcp_allowlist = match &args.mcp_servers {
+            None => None,
+            Some(names) => {
+                if !profile
+                    .tool_names
+                    .iter()
+                    .any(|name| name == "list_mcp_tools")
+                {
+                    return Err(AgentError::Subagent(format!(
+                        "profile {} has no MCP gateway; mcp_servers requires generalist",
+                        profile.id
+                    )));
+                }
+                super::types::validate_mcp_servers(names).map_err(AgentError::Subagent)?;
+                let Some(registry) = self.mcp.as_ref() else {
+                    return Err(AgentError::Subagent(
+                        "mcp_servers requires a connected MCP registry".to_owned(),
+                    ));
+                };
+                let known = registry.known_server_names();
+                if let Some(unknown) = names.iter().find(|name| !known.contains(name)) {
+                    return Err(AgentError::Subagent(format!(
+                        "unknown MCP server {unknown}; known: {}",
+                        if known.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            known.join(", ")
+                        }
+                    )));
+                }
+                Some(Arc::new(names.iter().cloned().collect::<BTreeSet<_>>()))
+            }
+        };
         let structured_output = args
             .workflow_owner
             .as_ref()
@@ -1053,9 +1086,15 @@ impl SubagentCatalog {
             safety_judge: self.safety_judge.clone(),
             approved_command,
             // 只给兜底工种。窄工种声明里也没有那两个工具名，双重保险。
-            mcp: (profile.id == "generalist")
-                .then(|| self.mcp.clone())
-                .flatten(),
+            // 空白名单等于明确不给 MCP：连两个网关工具都不挂。
+            mcp: (profile.id == "generalist"
+                && !args
+                    .mcp_servers
+                    .as_ref()
+                    .is_some_and(|names| names.is_empty()))
+            .then(|| self.mcp.clone())
+            .flatten(),
+            mcp_allowlist,
             always_allow_store: self.always_allow_store.clone(),
             state_home: self.state_home.clone(),
             parent_approval_mode: self.parent_approval_mode.clone(),
