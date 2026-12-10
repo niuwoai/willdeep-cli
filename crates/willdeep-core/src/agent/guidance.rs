@@ -43,6 +43,7 @@ pub(super) fn is_exploration_read(call: &ToolCall) -> bool {
     matches!(
         call.name.as_str(),
         "read_file"
+            | "view_image"
             | "grep_files"
             | "search_files"
             | "list_directory"

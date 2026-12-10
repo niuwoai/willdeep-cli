@@ -756,7 +756,7 @@ mod tests {
                         }),
                         "{output}"
                     );
-                    output
+                    output.text
                 };
                 if non_root_profile {
                     let plain = without_cargo_colors(&diagnostic).unwrap();

@@ -11,7 +11,7 @@ use crate::goal::{
 use crate::provider::{Provider, ProviderError};
 use crate::routing::{RoutingGuard, RoutingTier};
 use crate::subagent::{SpawnAgentArgs, SubagentCatalog};
-use crate::tools::{ToolError, ToolRegistry};
+use crate::tools::{ToolError, ToolOutput, ToolRegistry};
 use crate::types::{Message, MessageMetadata, ToolCall, Usage, sanitize_tool_history};
 
 mod approval_intent;
@@ -2223,7 +2223,7 @@ impl Agent {
                 }
                 self.tools.reconcile_plan_jobs(&mut tool_plan);
                 plan = tool_plan;
-                let (output, is_error) = match result {
+                let (mut output, is_error) = match result {
                     Ok(output) => {
                         if let Some(feedback) = feedback {
                             feedback.record_tool_success(&call.name);
@@ -2234,9 +2234,14 @@ impl Agent {
                         if let Some(feedback) = feedback {
                             feedback.record_tool_failure(&call.name, error.class());
                         }
-                        (format!("tool error: {error}"), true)
+                        (ToolOutput::text(format!("tool error: {error}")), true)
                     }
                 };
+                // 主模型看不了图、但配置了视觉回退时，工具图片先由回退模型
+                // 描述成文字；没有回退就保持原生附件，交给 Provider 处理。
+                if output.has_image_attachments() {
+                    self.describe_tool_images(&call.name, &mut output).await;
+                }
                 let novel_progress = progress.observe(&call, &output, is_error);
                 blockers.observe(&call, &output, is_error, novel_progress);
                 if novel_progress {
@@ -2246,12 +2251,13 @@ impl Agent {
                 self.sink
                     .emit(AgentEvent::ToolCompleted {
                         call: call.clone(),
-                        output: output.clone(),
+                        output: output.text.clone(),
                         is_error,
                     })
                     .await;
                 checkpoint.plan = plan.clone();
-                messages.push(Message::tool(&call, output));
+                let (text, attachments) = output.into_parts();
+                messages.push(Message::tool_with_attachments(&call, text, attachments));
                 checkpoint.record(&messages, turn, input_tokens, output_tokens)?;
                 if call.name != "update_plan"
                     && plan != previous_plan
@@ -2433,21 +2439,60 @@ impl Agent {
         true
     }
 
+    /// 工具图片在配置了视觉回退时转成文字描述，再随工具结果回给主模型。
+    ///
+    /// 主模型自己能看图时什么都不做：图片作为原生附件进入下一轮请求，不额外
+    /// 花一次模型调用。描述失败也不终止整轮，只在结果里明确说这张图看不到。
+    async fn describe_tool_images(&self, tool: &str, output: &mut ToolOutput) {
+        let Some((provider, label)) = &self.image_fallback else {
+            return;
+        };
+        let images = output
+            .attachments
+            .iter()
+            .filter(|value| matches!(value, crate::types::MessageAttachment::Image { .. }))
+            .cloned()
+            .collect::<Vec<_>>();
+        if images.is_empty() {
+            return;
+        }
+        let image_count = images.len();
+        let prompt = Message::user_with_attachments(
+            format!(
+                "Describe each image returned by the {tool} tool for a coding agent that cannot see images directly. Include visible UI text, errors, file names, code, controls, layout, and anything needed to act on the result."
+            ),
+            images,
+        );
+        match provider.complete(std::slice::from_ref(&prompt), &[]).await {
+            Ok(completion) => output.text.push_str(&format!(
+                "{}{label} for {image_count} tool image(s)]\n{}",
+                crate::types::TOOL_IMAGE_DESCRIPTION_MARKER, completion.content
+            )),
+            Err(error) => output.text.push_str(&format!(
+                "\n\n[tool image description unavailable: {error}. The current model cannot inspect images; read the file another way or ask the operator for a textual description.]"
+            )),
+        }
+        output
+            .attachments
+            .retain(|value| !matches!(value, crate::types::MessageAttachment::Image { .. }));
+    }
+
     fn execute_tool<'a>(
         &'a self,
         call: &'a ToolCall,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, ToolError>> + Send + 'a>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>,
+    > {
         Box::pin(async move {
             self.tools.check_tool_policy(&call.name)?;
             if let Some(result) = self.execute_recovery_tool(call).await {
-                return result;
+                return result.map(ToolOutput::from);
             }
             if let Some(result) = self.execute_agent_control_tool(call) {
-                return result;
+                return result.map(ToolOutput::from);
             }
             if call.name == "await_agents" {
-                return self.execute_await_agents(call).await;
+                return self.execute_await_agents(call).await.map(ToolOutput::from);
             }
             if call.name != "spawn_agent" {
                 let result = self.tools.execute(call).await;
@@ -2457,7 +2502,9 @@ impl Agent {
                 return result;
             }
             if self.usage_ledger.as_ref().is_some_and(|s| s.finishing()) {
-                return Ok("[budget-finishing] New workers are disabled. Use existing partial results and finish the task with the root allowance.".into());
+                return Ok(ToolOutput::text(
+                    "[budget-finishing] New workers are disabled. Use existing partial results and finish the task with the root allowance.",
+                ));
             }
             let args: SpawnAgentArgs =
                 serde_json::from_value(call.parsed_arguments().map_err(|source| {
@@ -2470,7 +2517,7 @@ impl Agent {
                     tool: call.name.clone(),
                     source,
                 })?;
-            self.execute_spawn_agent(args).await
+            self.execute_spawn_agent(args).await.map(ToolOutput::from)
         })
     }
 

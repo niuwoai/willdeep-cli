@@ -221,6 +221,7 @@ impl RoutingGuard {
             "search_files"
                 | "grep_files"
                 | "read_file"
+                | "view_image"
                 | "list_directory"
                 | "git_status"
                 | "git_diff"

@@ -1017,6 +1017,7 @@ pub fn rung_blocks_tool(rung: ContinuationRung, tool: &str) -> bool {
     !matches!(
         tool,
         "read_file"
+            | "view_image"
             | "read_tool_output"
             | "grep_files"
             | "search_files"

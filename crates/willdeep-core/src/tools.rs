@@ -33,9 +33,11 @@ mod handoff;
 mod host_tools;
 mod integration_status;
 mod lsp;
+mod output;
 mod peer_sessions;
 mod plan_jobs;
 mod search;
+mod view_image;
 pub use browser::BrowserConfig;
 pub use file_changes::read_workspace_preview;
 pub use goal_evidence::{GoalEvidenceRecord, GoalEvidenceSource, GoalEvidenceStore};
@@ -204,6 +206,8 @@ pub enum ToolError {
     InvalidGlob(String),
     #[error("filesystem operation failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid image: {0}")]
+    InvalidImage(String),
     #[error("command timed out after {seconds} seconds\n{output}")]
     CommandTimeout { seconds: u64, output: String },
     #[error("network operation failed: {0}")]
@@ -236,6 +240,7 @@ impl ToolError {
             Self::InvalidRegex(_) => "invalid_regex",
             Self::InvalidGlob(_) => "invalid_glob",
             Self::Io(_) => "io",
+            Self::InvalidImage(_) => "invalid_image",
             Self::CommandTimeout { .. } => "command_timeout",
             Self::Network(_) => "network",
             Self::Skill(_) => "skill",
@@ -243,6 +248,13 @@ impl ToolError {
         }
     }
 }
+
+/// 一次工具执行的结果。
+///
+/// 纯文本工具保持 `attachments` 为空，出站载荷与扩展前逐字节一致；只有
+/// `view_image` 这类显式声明多模态能力的只读工具才会附带受控图片。附件在
+/// Agent 侧写入对应的 `role=tool` 消息，由 Provider 适配器转成原生视觉载荷。
+pub use output::ToolOutput;
 
 pub struct ToolRegistry {
     agent_definition_host: Option<Arc<dyn AgentDefinitionHost>>,
@@ -496,7 +508,12 @@ impl ToolRegistry {
         self.hooks.is_empty()
             && matches!(
                 call.name.as_str(),
-                "read_file" | "list_directory" | "search_files" | "grep_files" | "read_tool_output"
+                "read_file"
+                    | "view_image"
+                    | "list_directory"
+                    | "search_files"
+                    | "grep_files"
+                    | "read_tool_output"
             )
     }
 
@@ -898,6 +915,7 @@ impl ToolRegistry {
                     "required": ["path"], "additionalProperties": false
                 }),
             ),
+            view_image::definition(),
             definition(
                 "list_directory",
                 "List the immediate entries of a workspace directory with their type. Read-only.",
@@ -1133,11 +1151,11 @@ impl ToolRegistry {
         }
     }
 
-    pub async fn execute(&self, call: &ToolCall) -> Result<String, ToolError> {
+    pub async fn execute(&self, call: &ToolCall) -> Result<ToolOutput, ToolError> {
         // This fixed, read-only diagnostic never enters lifecycle hooks or MCP
         // name discovery: either could execute code while inspecting status.
         if call.name == "tool_status" {
-            return self.integration_status(call).await;
+            return self.integration_status(call).await.map(ToolOutput::from);
         }
         if !self.browser_cleanup_call(call) {
             self.check_tool_policy(&call.name)?;
@@ -1156,7 +1174,13 @@ impl ToolRegistry {
                 return Err(ToolError::HookDenied(message));
             }
         }
-        let result = self.dispatch(call).await;
+        // `view_image` 是唯一会带受控图片附件的工具；其余工具维持纯文本，
+        // 避免任何现有出站载荷发生变化。
+        let result = if call.name == "view_image" {
+            self.view_image(parse(call)?).await
+        } else {
+            self.dispatch(call).await.map(ToolOutput::from)
+        };
         if !self.delegation_read_only && !self.hooks.is_empty() {
             let payload = self
                 .hook_payload(HookEvent::PostTool, call)
@@ -2954,3 +2978,5 @@ struct EditArgs {
 mod job_control_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_image_tests;

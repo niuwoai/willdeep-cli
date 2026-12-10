@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc9
+> 最后更新：2026-12-10 | 当前版本：v0.188.0-rc1
+
+0.188.0-rc1 新增只读多模态工具 `view_image`：工具执行结果从纯文本扩展为 `ToolOutput { text, attachments }`，纯文本工具的出站载荷不变。图片附件进入对应的 `role=tool` 消息；Anthropic 编码为 `tool_result` 内的原生 `image` 块，Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 使用 `function_call_output.output` 的 `input_image` 内容项。配置了 `image_fallback` 的纯文本主模型收到工具图片时，先由视觉模型生成描述并替换附件。路径校验复用 `read_file` 的 `validate_workspace_relative` + canonicalize 工作区前缀检查，格式限 PNG/JPEG/WebP/GIF，单文件上限 10 MiB、1 亿像素。
 
 0.187.0-rc9 把 `CaptureOutcome::TimedOut` 的移交句柄改为 `Box`，消除 Clippy 1.94 的体积告警；架构与用户可见行为同 rc8。
 
@@ -346,6 +348,7 @@ Agent Loop 只理解：
 
 - 工具名称和参数尽量一致；
 - `read_file` 使用行号、offset、limit、max_bytes，并返回整文件 SHA-256 版本；
+- `view_image` 复用同一套工作区相对路径校验，读取 PNG/JPEG/WebP/GIF 并以 `MessageAttachment::Image` 返回；单文件上限 10 MiB、1 亿像素，空文件、非图片与越界路径一律拒绝；只读，默认对主会话、子会话与能读文件的 Worker 开放；
 - 新文件可由 `create_file` 或 `file_changes` 的显式 create 变更创建，替换操作不能隐式创建；
 - `edit_file` 使用版本前置条件和精确字符串替换，默认要求唯一匹配；
 - 原生 Anthropic 的系统消息、tool_use/tool_result 和 Token 上限规则；
@@ -387,7 +390,7 @@ MCP 注册表通过调用方提供的回调报告可恢复的启动告警。交�
 
 TUI 使用独立的多行 Prompt Editor，光标以 UTF-8 边界存储，并按 Unicode 显示宽度计算换行、上下移动、点击定位和内部滚动。终端启用 Bracketed Paste，长文本保留为消息附件而不是撑满编辑框。
 
-图片从本机系统剪贴板读取 RGBA，限制为最多 64 MB 原始像素，编码为 PNG/Base64 后进入版本兼容的 `Message.attachments`。发送前附件可从草稿删除；发送后随会话 JSON 持久化。Provider Adapter 分别转换为 Chat Completions `image_url`、Responses `input_image` 和 Anthropic `image/source`。some.im 已知纯文本主模型由 Agent 通过同一 API Base/API Key 的 `qwen3-vl-plus`（或 `vision_model` 覆盖值）生成描述，再移除发往主模型的图片负载。「是否纯文本」优先取网关能力表（`GET /v1/model-capabilities`，见 `willdeep_core::provider::capabilities`）：只信经上游探测验证的协议声明或目录明确列出的 `image`，给不出结论时回落 `model_accepts_images` 名单。
+图片从本机系统剪贴板读取 RGBA，限制为最多 64 MB 原始像素，编码为 PNG/Base64 后进入版本兼容的 `Message.attachments`。发送前附件可从草稿删除；发送后随会话 JSON 持久化。Provider Adapter 分别转换为 Chat Completions `image_url`、Responses `input_image` 和 Anthropic `image/source`。工具返回的图片走同一条附件通道：`ToolOutput.attachments` 写进 `role=tool` 消息，Anthropic 用 `tool_result` 内容块，Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 用 `function_call_output.output` 的 `input_image` 内容项。some.im 已知纯文本主模型由 Agent 通过同一 API Base/API Key 的 `qwen3-vl-plus`（或 `vision_model` 覆盖值）生成描述，再移除发往主模型的图片负载；工具图片同样先描述再移除，描述失败时保留一句明确说明而不是中断整轮。「是否纯文本」优先取网关能力表（`GET /v1/model-capabilities`，见 `willdeep_core::provider::capabilities`）：只信经上游探测验证的协议声明或目录明确列出的 `image`，给不出结论时回落 `model_accepts_images` 名单。
 
 网关能力表在会话启动时拉取（限时 5 秒，按「端点 + Key」摘要缓存于 `<WILLDEEP_HOME>/cache/model-capabilities/`，新鲜 10 分钟、接口不存在负缓存 24 小时、失败时退用 7 天内旧缓存），还用于：配置未写 `context_window` 时取网关报告的窗口；未显式指定 `api` 且网关没有线路能以缺省协议服务该模型时，会话模型改用网关能服务的协议（派生的子 Agent / 压缩器配置不受影响）。
 

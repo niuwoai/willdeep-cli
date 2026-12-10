@@ -1964,6 +1964,88 @@ async fn vision_fallback_sends_image_only_to_vision_provider() {
 }
 
 #[tokio::test]
+async fn vision_fallback_describes_images_returned_by_tools() {
+    struct ToolImageProvider;
+    #[async_trait]
+    impl Provider for ToolImageProvider {
+        async fn complete(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolDefinition],
+        ) -> Result<Completion, ProviderError> {
+            if messages
+                .iter()
+                .any(|message| message.role == crate::Role::Tool)
+            {
+                return Ok(Completion {
+                    reasoning: None,
+                    content: "done".into(),
+                    tool_calls: Vec::new(),
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                });
+            }
+            Ok(Completion {
+                reasoning: None,
+                content: String::new(),
+                tool_calls: vec![crate::types::ToolCall {
+                    id: "image-call".into(),
+                    name: "view_image".into(),
+                    arguments: r#"{"path":"shot.png"}"#.into(),
+                }],
+                finish_reason: Some("tool_calls".into()),
+                usage: None,
+            })
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "willdeep-tool-image-fallback-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(root.join("shot.png"), png).unwrap();
+    let vision = RecordingProvider::new(&["a red rectangle on a white canvas"]);
+    let agent = Agent::new(
+        Arc::new(ToolImageProvider),
+        ToolRegistry::new(&root, ApprovalMode::ReadOnly).unwrap(),
+        AgentConfig {
+            max_turns: 3,
+            system_prompt: "system".to_owned(),
+            context_window: 128_000,
+            token_budget: None,
+        },
+    )
+    .with_image_fallback(vision.clone(), "some.im / qwen3-vl-plus");
+
+    let outcome = agent.run("look at the screenshot").await.expect("run");
+
+    let vision_requests = vision.requests.lock().expect("vision requests");
+    assert_eq!(vision_requests.len(), 1);
+    assert_eq!(vision_requests[0][0].attachments.len(), 1);
+    drop(vision_requests);
+    let tool = outcome
+        .messages
+        .iter()
+        .find(|message| message.role == crate::Role::Tool)
+        .expect("tool result");
+    assert!(
+        tool.attachments.is_empty(),
+        "described tool images must not reach a text-only main model"
+    );
+    assert!(tool.content.contains("a red rectangle on a white canvas"));
+    assert!(
+        tool.content
+            .contains(crate::types::TOOL_IMAGE_DESCRIPTION_MARKER)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn persisted_orphan_tool_results_are_removed_before_provider_replay() {
     let provider = RecordingProvider::new(&["recovered"]);
     let agent = Agent::new(

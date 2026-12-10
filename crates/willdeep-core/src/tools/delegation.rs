@@ -33,6 +33,7 @@ fn child_read_tool(name: &str) -> bool {
             | "search_files"
             | "grep_files"
             | "read_file"
+            | "view_image"
             | "list_directory"
             | "get_job_output"
             | "tool_status"

@@ -139,7 +139,7 @@ fn encode_messages(messages: &[Message]) -> (String, Vec<AnthropicMessage>) {
             Role::System => system.push(message.content.clone()),
             Role::Tool => pending_tool_results.push(AnthropicContent::ToolResult {
                 tool_use_id: message.tool_call_id.clone().unwrap_or_default(),
-                content: message.content.clone(),
+                content: tool_result_content(message),
             }),
             Role::User => {
                 let mut content = std::mem::take(&mut pending_tool_results);
@@ -204,6 +204,41 @@ fn flush_tool_results(messages: &mut Vec<AnthropicMessage>, pending: &mut Vec<An
         role: "user",
         content: std::mem::take(pending),
     });
+}
+
+/// 纯文本工具结果仍编码成一个字符串，出站载荷与扩展前完全一致；只有带附件
+/// 的工具结果（目前是 `view_image`）才变成内容块数组，图片按 Anthropic 原生
+/// `image` 块嵌在同一个 `tool_result` 里。
+fn tool_result_content(message: &Message) -> AnthropicToolResultContent {
+    if message.attachments.is_empty() {
+        return AnthropicToolResultContent::Text(message.content.clone());
+    }
+    let mut blocks = Vec::with_capacity(message.attachments.len() + 1);
+    if !message.content.is_empty() {
+        blocks.push(AnthropicResultBlock::Text {
+            text: message.content.clone(),
+        });
+    }
+    blocks.extend(
+        message
+            .attachments
+            .iter()
+            .map(|attachment| match attachment {
+                MessageAttachment::Text { name, content } => AnthropicResultBlock::Text {
+                    text: super::common::pasted_text_block(name, content),
+                },
+                MessageAttachment::Image {
+                    media_type, data, ..
+                } => AnthropicResultBlock::Image {
+                    source: AnthropicImageSource {
+                        kind: "base64",
+                        media_type: media_type.clone(),
+                        data: data.clone(),
+                    },
+                },
+            }),
+    );
+    AnthropicToolResultContent::Blocks(blocks)
 }
 
 /// 连续两条 user 消息在 Anthropic 上是非法的：请求末尾的实时宿主指令
@@ -297,8 +332,26 @@ enum AnthropicContent {
     #[serde(rename = "tool_result")]
     ToolResult {
         tool_use_id: String,
-        content: String,
+        content: AnthropicToolResultContent,
     },
+}
+
+/// `tool_result.content` 接受字符串或内容块数组。字符串分支保持旧载荷不变，
+/// 数组分支用于工具返回的图片。
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AnthropicToolResultContent {
+    Text(String),
+    Blocks(Vec<AnthropicResultBlock>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum AnthropicResultBlock {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "image")]
+    Image { source: AnthropicImageSource },
 }
 
 #[derive(Serialize)]
@@ -516,6 +569,43 @@ mod tests {
         let value = serde_json::to_value(&encoded[0]).unwrap();
         assert_eq!(value["content"][1]["type"], "image");
         assert_eq!(value["content"][1]["source"]["data"], "YWJj");
+    }
+
+    /// 工具返回的图片嵌在 `tool_result` 的内容块数组里；纯文本工具结果仍然
+    /// 是一个字符串，载荷与扩展前逐字节一致。
+    #[test]
+    fn tool_result_images_use_native_image_blocks() {
+        let call = ToolCall {
+            id: "tool_1".to_owned(),
+            name: "view_image".to_owned(),
+            arguments: "{}".to_owned(),
+        };
+        let messages = vec![
+            Message::assistant("", vec![call.clone()]),
+            Message::tool_with_attachments(
+                &call,
+                "shot",
+                vec![MessageAttachment::Image {
+                    name: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    data: "YWJj".into(),
+                    width: 2,
+                    height: 1,
+                }],
+            ),
+        ];
+        let (_, encoded) = encode_messages(&messages);
+        let value = serde_json::to_value(&encoded[1]).unwrap();
+        assert_eq!(value["content"][0]["type"], "tool_result");
+        assert_eq!(value["content"][0]["content"][0]["type"], "text");
+        assert_eq!(value["content"][0]["content"][0]["text"], "shot");
+        assert_eq!(value["content"][0]["content"][1]["type"], "image");
+        assert_eq!(value["content"][0]["content"][1]["source"]["data"], "YWJj");
+
+        let plain = Message::tool(&call, "plain result");
+        let (_, encoded) = encode_messages(&[Message::assistant("", vec![call]), plain]);
+        let value = serde_json::to_value(&encoded[1]).unwrap();
+        assert_eq!(value["content"][0]["content"], "plain result");
     }
 
     #[test]

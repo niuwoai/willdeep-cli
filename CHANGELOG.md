@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.188.0-rc1] - 2026-12-10
+### Added
+- 新增只读工具 `view_image(path)`：把工作区里的 PNG/JPEG/WebP/GIF 以原生视觉载荷返回给模型，结果同时给出媒体类型、像素尺寸和字节大小。路径校验与 `read_file` 相同（拒绝绝对路径、`..` 与符号链接逃逸），单文件上限 10 MiB、1 亿像素，空文件、非图片与超出限制的文件明确报错。主会话、只读/可写子会话以及能读文件的 Worker 默认可用。
+- 工具执行结果扩展为 `ToolOutput { text, attachments }`；纯文本工具出站载荷不变。Anthropic 把工具图片编码为 `tool_result` 内的原生 `image` 块，OpenAI Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 使用 `function_call_output.output` 的 `input_image` 内容项。配置了 `image_fallback` 的纯文本主模型收到工具图片时，先由视觉模型生成描述并移除附件；描述失败只在工具结果里明确说明，不中断整轮。
+
 ## [0.187.0-rc9] - 2026-12-10
 ### Fixed
 - 修复 rc8 Release 的 Clippy 失败：`CaptureOutcome::TimedOut` 改为 `Box<CaptureHandoff>`，消除 `large_enum_variant`，前台命令的常规完成分支不再承担移交句柄的体积。

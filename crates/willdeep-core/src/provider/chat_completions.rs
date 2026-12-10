@@ -213,21 +213,84 @@ impl<'a> From<&'a Message> for WireMessage<'a> {
 /// 没有证据的端点保持不发，免得严格校验的上游拒绝未知字段。
 fn wire_messages(messages: &[Message]) -> Vec<WireMessage<'_>> {
     let backfill = messages.iter().any(Message::requires_reasoning_replay);
-    messages
-        .iter()
-        .map(|message| {
-            let mut wire = WireMessage::from(message);
-            if backfill && message.role == Role::Assistant && wire.reasoning_content.is_none() {
-                wire.reasoning_content = Some("");
+    let mut output = Vec::with_capacity(messages.len());
+    // Chat Completions 的 `role: "tool"` 正文只认文本；图片载荷放在紧随其后
+    // 的一条 user 消息里。连续的工具结果先全部发完再补这条 user 消息，避免
+    // 打断 assistant tool_calls 与 tool 结果之间的配对。
+    let mut pending_tool_images: Vec<(String, Vec<MessageAttachment>)> = Vec::new();
+    for message in messages {
+        if message.role != Role::Tool {
+            flush_tool_images(&mut output, &mut pending_tool_images);
+        }
+        let mut wire = WireMessage::from(message);
+        if backfill && message.role == Role::Assistant && wire.reasoning_content.is_none() {
+            wire.reasoning_content = Some("");
+        }
+        if message.role == Role::Tool {
+            let images = message
+                .attachments
+                .iter()
+                .filter(|attachment| matches!(attachment, MessageAttachment::Image { .. }))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !images.is_empty() {
+                pending_tool_images
+                    .push((message.tool_call_id.clone().unwrap_or_default(), images));
             }
-            wire
-        })
-        .collect()
+        }
+        output.push(wire);
+    }
+    flush_tool_images(&mut output, &mut pending_tool_images);
+    output
+}
+
+static NO_TOOL_CALL_ID: Option<String> = None;
+
+/// 把工具返回的图片补成一条 user 消息。OpenAI 与兼容网关都不接受
+/// `role: "tool"` 里的 `image_url` 内容块，但紧跟着的 user 消息可以。
+fn flush_tool_images<'a>(
+    output: &mut Vec<WireMessage<'a>>,
+    pending: &mut Vec<(String, Vec<MessageAttachment>)>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut parts = Vec::new();
+    for (call_id, attachments) in pending.drain(..) {
+        parts.push(serde_json::json!({
+            "type": "text",
+            "text": format!("Images returned by tool call {call_id}. Inspect them as part of that tool result.")
+        }));
+        parts.extend(
+            attachments
+                .into_iter()
+                .filter_map(|attachment| match attachment {
+                    MessageAttachment::Image {
+                        media_type, data, ..
+                    } => Some(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": {"url": format!("data:{media_type};base64,{data}")}
+                    })),
+                    MessageAttachment::Text { .. } => None,
+                }),
+        );
+    }
+    output.push(WireMessage {
+        role: "user",
+        content: serde_json::Value::Array(parts),
+        reasoning_content: None,
+        tool_call_id: &NO_TOOL_CALL_ID,
+        tool_calls: Vec::new(),
+    });
 }
 
 fn chat_content(message: &Message) -> serde_json::Value {
     if message.attachments.is_empty() {
         return serde_json::Value::String(message.content.clone());
+    }
+    // tool 消息的图片走 [`flush_tool_images`]；这里只留文字与一条说明。
+    if message.role == Role::Tool {
+        return serde_json::Value::String(tool_result_text(message));
     }
     let mut parts = vec![serde_json::json!({"type":"text","text":message.content})];
     for attachment in &message.attachments {
@@ -237,6 +300,27 @@ fn chat_content(message: &Message) -> serde_json::Value {
         }
     }
     serde_json::Value::Array(parts)
+}
+
+fn tool_result_text(message: &Message) -> String {
+    let mut text = message.content.clone();
+    for attachment in &message.attachments {
+        match attachment {
+            MessageAttachment::Image {
+                name,
+                media_type,
+                width,
+                height,
+                ..
+            } => text.push_str(&format!(
+                "\n[image attachment \"{name}\" ({media_type}, {width}×{height}) is delivered in the user message that follows this tool result.]"
+            )),
+            MessageAttachment::Text { name, content } => text.push_str(&format!(
+                "\n\n[attached text \"{name}\"]\n{content}"
+            )),
+        }
+    }
+    text
 }
 
 #[derive(Serialize)]
@@ -616,6 +700,53 @@ mod attachment_tests {
         assert!(text.contains("the code word is ZEBRA"));
         assert!(text.contains("not a file in the workspace"));
         assert!(text.ends_with("[End of pasted text \"paste-1.txt\"]"));
+    }
+
+    /// `role: "tool"` 只发文本，图片补在紧随其后的一条 user 消息里；纯文本
+    /// 工具消息不会多出任何一条消息。
+    #[test]
+    fn tool_result_images_become_a_following_user_message() {
+        let call = ToolCall {
+            id: "tool_1".into(),
+            name: "view_image".into(),
+            arguments: "{}".into(),
+        };
+        let messages = vec![
+            Message::assistant("", vec![call.clone()]),
+            Message::tool_with_attachments(
+                &call,
+                "shot",
+                vec![MessageAttachment::Image {
+                    name: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    data: "YWJj".into(),
+                    width: 2,
+                    height: 1,
+                }],
+            ),
+        ];
+        let wire = wire_messages(&messages);
+        assert_eq!(wire.len(), 3);
+        assert_eq!(wire[1].role, "tool");
+        let text = wire[1].content.as_str().expect("tool content stays text");
+        assert!(text.contains("shot"));
+        assert!(text.contains("delivered in the user message"));
+        assert_eq!(wire[2].role, "user");
+        let value = serde_json::to_value(&wire[2]).unwrap();
+        assert_eq!(value["content"][0]["type"], "text");
+        assert_eq!(value["content"][1]["type"], "image_url");
+        assert_eq!(
+            value["content"][1]["image_url"]["url"],
+            "data:image/png;base64,YWJj"
+        );
+
+        let plain = vec![
+            Message::assistant("", vec![call.clone()]),
+            Message::tool(&call, "plain"),
+        ];
+        let wire = wire_messages(&plain);
+        assert_eq!(wire.len(), 2);
+        assert_eq!(wire[1].content, "plain");
     }
 }
 

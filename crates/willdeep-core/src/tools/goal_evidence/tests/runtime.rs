@@ -109,6 +109,7 @@ async fn execute_runtime_tool(tools: &ToolRegistry, name: &str, arguments: Value
         })
         .await
         .unwrap()
+        .to_string()
 }
 
 fn runtime_receipt(output: &str) -> Value {

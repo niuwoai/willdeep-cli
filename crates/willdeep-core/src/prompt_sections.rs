@@ -205,6 +205,7 @@ fn invariants(role: &PromptRole, section: &str) -> &'static [&'static str] {
             "search_files",
             "grep_files",
             "read_file",
+            "view_image",
             "list_directory",
             "git_status",
             "create_file",

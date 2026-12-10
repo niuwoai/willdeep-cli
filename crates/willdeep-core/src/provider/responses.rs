@@ -142,7 +142,7 @@ fn encode_input(messages: &[Message]) -> (String, Vec<ResponseInputItem>) {
                 call_id: message.tool_call_id.clone(),
                 name: None,
                 arguments: None,
-                output: Some(message.content.clone()),
+                output: Some(tool_output(message)),
             }),
         }
     }
@@ -185,7 +185,40 @@ struct ResponseInputItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     arguments: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
+    output: Option<serde_json::Value>,
+}
+
+/// `function_call_output.output` 接受字符串或内容项数组。纯文本工具继续发
+/// 字符串，带图片的工具结果（`view_image`）发 `input_text` / `input_image` 数组。
+fn tool_output(message: &Message) -> serde_json::Value {
+    if message.attachments.is_empty() {
+        return serde_json::Value::String(message.content.clone());
+    }
+    let mut parts = Vec::with_capacity(message.attachments.len() + 1);
+    if !message.content.is_empty() {
+        parts.push(serde_json::json!({
+            "type": "input_text",
+            "text": message.content
+        }));
+    }
+    parts.extend(
+        message
+            .attachments
+            .iter()
+            .map(|attachment| match attachment {
+                MessageAttachment::Text { name, content } => serde_json::json!({
+                    "type": "input_text",
+                    "text": super::common::pasted_text_block(name, content)
+                }),
+                MessageAttachment::Image {
+                    media_type, data, ..
+                } => serde_json::json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{media_type};base64,{data}")
+                }),
+            }),
+    );
+    serde_json::Value::Array(parts)
 }
 
 impl ResponseInputItem {
@@ -425,6 +458,42 @@ mod tests {
         assert_eq!(input.len(), 2);
         assert_eq!(input[0].call_id.as_deref(), Some("call_1"));
         assert_eq!(input[1].call_id.as_deref(), Some("call_1"));
+        // 纯文本工具结果仍是字符串，载荷不变。
+        let value = serde_json::to_value(&input[1]).unwrap();
+        assert_eq!(value["output"], "contents");
+    }
+
+    #[test]
+    fn tool_result_images_use_typed_output_content() {
+        let call = ToolCall {
+            id: "call_1".to_owned(),
+            name: "view_image".to_owned(),
+            arguments: r#"{"path":"shot.png"}"#.to_owned(),
+        };
+        let messages = vec![
+            Message::assistant("", vec![call.clone()]),
+            Message::tool_with_attachments(
+                &call,
+                "shot",
+                vec![MessageAttachment::Image {
+                    name: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    data: "YWJj".into(),
+                    width: 2,
+                    height: 1,
+                }],
+            ),
+        ];
+        let (_, input) = encode_input(&messages);
+        let value = serde_json::to_value(&input[1]).unwrap();
+        assert_eq!(value["type"], "function_call_output");
+        assert_eq!(value["output"][0]["type"], "input_text");
+        assert_eq!(value["output"][0]["text"], "shot");
+        assert_eq!(value["output"][1]["type"], "input_image");
+        assert_eq!(
+            value["output"][1]["image_url"],
+            "data:image/png;base64,YWJj"
+        );
     }
 
     /// 记下的模型名只给界面看，出站的输入里不能出现。
