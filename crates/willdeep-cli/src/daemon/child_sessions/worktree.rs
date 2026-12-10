@@ -1323,14 +1323,14 @@ mod tests {
             std::fs::read_to_string(Path::new(&prepared.path).join("target.txt")).unwrap(),
             "target\n"
         );
-        assert!(
+        assert_eq!(
             state
                 .sessions
                 .get(task.child_session_id)
                 .unwrap()
                 .unwrap()
-                .workspace
-                == PathBuf::from(&prepared.path)
+                .workspace,
+            Path::new(&prepared.path)
         );
 
         // Revoking the project must stop the claim path even though the link
