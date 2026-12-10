@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.187.0-rc9] - 2026-12-10
+### Fixed
+- 修复 rc8 Release 的 Clippy 失败：`CaptureOutcome::TimedOut` 改为 `Box<CaptureHandoff>`，消除 `large_enum_variant`，前台命令的常规完成分支不再承担移交句柄的体积。
+- 清理 MCP 面板与审批意图的 Clippy 1.94 告警（派生 `Default`、简化布尔判断），使 `-D warnings` 全工作区通过。macOS 构建任务在安装 Rust 1.94.1 时失败属于流水线瞬时故障，随 rc9 重跑。
+
 ## [0.187.0-rc8] - 2026-12-10
 ### Fixed
 - 修复审批示例测试：未渲染的审批视口不满足“已读”条件，测试等待决策时永久挂起，导致 rc7 的 Release 完整测试步骤超时。测试现在按渲染后的一行正文初始化视口。
