@@ -117,3 +117,41 @@ pub(crate) fn persisted_lineage(
         }
     })
 }
+
+/// The catalog-backed root of a cross-project child, revalidated now. Web
+/// workspace allowlists use it to attribute the child to the target project
+/// instead of the parent's project.
+pub(crate) fn persisted_target_root(
+    home: &Path,
+    child: Uuid,
+) -> Result<Option<std::path::PathBuf>> {
+    Ok(persisted_target_roots(home)?.remove(&child))
+}
+
+/// Batch form for session listings: read the ledger once, then resolve only
+/// the links that actually carry a cross-project target.
+pub(crate) fn persisted_target_roots(
+    home: &Path,
+) -> Result<std::collections::HashMap<Uuid, std::path::PathBuf>> {
+    let links = ChildStore::new(home).persisted_links()?;
+    let mut roots = std::collections::HashMap::new();
+    for link in links {
+        if link.target_workspace_id.is_none() {
+            continue;
+        }
+        let (Some(project_id), Some(workspace_id)) =
+            (link.target_project_id, link.target_workspace_id)
+        else {
+            continue;
+        };
+        let Ok(target) =
+            crate::daemon::local_authorized_project_target(home, project_id, workspace_id)
+        else {
+            // A revoked target stays hidden rather than falling back to its
+            // parent's project.
+            continue;
+        };
+        roots.insert(link.child_session_id, target.root);
+    }
+    Ok(roots)
+}

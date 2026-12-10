@@ -8,7 +8,9 @@ mod control;
 mod dependencies;
 mod lineage;
 use lineage::ensure_child_workspace_mode;
-pub(crate) use lineage::{ChildLineage, persisted_lineage};
+pub(crate) use lineage::{
+    ChildLineage, persisted_lineage, persisted_target_root, persisted_target_roots,
+};
 mod proposals;
 pub(in crate::daemon) use proposals::confirmed_request_requires_child_confirmation;
 mod reconcile;
@@ -51,7 +53,7 @@ pub(in crate::daemon) fn dispatch(
                         start_assignment(state, ledger, request, preflight)
                     }
                 }
-                "session.child.proposal.list" => proposals::list(&state.sessions, ledger, request),
+                "session.child.proposal.list" => proposals::list(state, ledger, request),
                 "session.child.proposal.start" => {
                     proposals::start(state, ledger, request, preflight)
                 }
@@ -207,6 +209,41 @@ fn owned(ledger: &Ledger, parent: Uuid, assignment: Uuid) -> Result<&Assignment>
     Ok(entry)
 }
 
+/// Resolve the explicitly authorized project folder a child start targets.
+/// The host acts only on this catalog-backed root; the model never supplies a
+/// filesystem path. Cross-project delegation is limited to root Sessions so a
+/// grandchild cannot escape the family's original workspace.
+pub(in crate::daemon) fn resolve_target_workspace(
+    state: &ServerState,
+    source: &RuntimeSession,
+    params: &StartChildSessionParams,
+) -> Result<Option<RuntimeWorkspace>> {
+    let (Some(project_id), Some(workspace_id)) =
+        (params.target_project_id, params.target_workspace_id)
+    else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        source.parent_session_id.is_none(),
+        "cross-project delegation requires a root Session; delegated Sessions must stay in their own project"
+    );
+    let target = state
+        .workspaces
+        .authorized_project_target(project_id, workspace_id)
+        .context("child target is not an explicitly authorized project folder")?;
+    if params.workspace_mode == ChildSessionWorkspaceMode::Worktree {
+        anyhow::ensure!(
+            target.access != WorkspaceAccess::ReadOnly,
+            "target project folder is read-only; a writable worktree cannot be created there"
+        );
+        anyhow::ensure!(
+            target.root.join(".git").exists(),
+            "worktree mode requires the target folder to be the Git repository root"
+        );
+    }
+    Ok(Some(target))
+}
+
 /// Host-side result of resolving an optional child model override before the
 /// coordinator writes durable state. The model catalog check is asynchronous,
 /// so it cannot run inside the ledger transaction.
@@ -266,11 +303,22 @@ pub(in crate::daemon) async fn preflight(
             )))
         })?;
     provider.model = model.clone();
+    // The child executes under its own target project's model policy. Using the
+    // parent's policy here would accept a model that execution later refuses,
+    // or reject one the target would allow.
     provider.policy_context = Some(
-        state
-            .sessions
-            .model_policy_context(parent.id)
-            .map_err(control_api::ApiFailure::internal)?,
+        match resolve_target_workspace(state, &parent, &params)
+            .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?
+        {
+            Some(target) => {
+                willdeep_core::provider::ModelPolicyContext::for_workspace(&target.root)
+                    .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?
+            }
+            None => state
+                .sessions
+                .model_policy_context(parent.id)
+                .map_err(control_api::ApiFailure::internal)?,
+        },
     );
     let capability =
         willdeep_core::provider::capabilities::load_model_capability(&state.home, &provider).await;
@@ -381,6 +429,15 @@ fn prepare(
                 params.created_from_turn_id,
             )?;
             ensure_child_workspace_mode(&source, params.workspace_mode)?;
+            let target = resolve_target_workspace(state, &source, &params)?;
+            let cross_project = target
+                .as_ref()
+                .is_some_and(|target| target.root != source.workspace);
+            let target_ids = if cross_project {
+                params.target_project_id.zip(params.target_workspace_id)
+            } else {
+                None
+            };
             let child_id = Uuid::new_v4();
             let model = params
                 .model
@@ -429,15 +486,19 @@ fn prepare(
                     })
                 }
             };
+            let repo_root = target
+                .as_ref()
+                .map(|target| target.root.clone())
+                .unwrap_or_else(|| source.workspace.clone());
             let (workspace, worktree) = match params.workspace_mode {
                 ChildSessionWorkspaceMode::SharedReadOnly => {
-                    (source.workspace.to_string_lossy().into_owned(), None)
+                    (repo_root.to_string_lossy().into_owned(), None)
                 }
                 ChildSessionWorkspaceMode::Worktree => {
                     // A subdirectory workspace cannot be mapped to a dedicated
                     // worktree without silently widening its scope.
                     anyhow::ensure!(
-                        source.workspace.join(".git").exists(),
+                        repo_root.join(".git").exists(),
                         "worktree mode requires the Session workspace to be the Git repository root"
                     );
                     let path = state
@@ -453,7 +514,7 @@ fn prepare(
                     (
                         path_text.clone(),
                         Some(ChildSessionWorktree {
-                            root_workspace: source.workspace.to_string_lossy().into_owned(),
+                            root_workspace: repo_root.to_string_lossy().into_owned(),
                             path: path_text,
                             branch,
                             base_commit: String::new(),
@@ -477,6 +538,8 @@ fn prepare(
                 context_source,
                 workspace_mode: params.workspace_mode,
                 workspace,
+                target_project_id: target_ids.map(|(project, _)| project),
+                target_workspace_id: target_ids.map(|(_, workspace)| workspace),
                 worktree,
                 model: model.clone(),
                 model_context_window: preflight.and_then(|item| item.context_window),
@@ -612,6 +675,8 @@ fn prepare(
         context: link.context,
         through_turn_id,
         workspace_mode: link.workspace_mode,
+        target_project_id: link.target_project_id,
+        target_workspace_id: link.target_workspace_id,
         model: link.model.clone(),
         notify: subscription.legacy_notify(),
         subscription,

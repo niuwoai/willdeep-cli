@@ -76,6 +76,11 @@ export function ChildSessionProposals({ sessionId, proposals, tasks, language, o
       const active = mutation.variables?.proposal === proposal.id;
       return <li key={proposal.id} className="child-proposal">
         <header><h3>{value.title}</h3><span>{p.proposed}</span></header>
+        {proposal.target && <div className="child-proposal-target" role="note">
+          <strong>⚠ {p.crossProject}</strong>
+          <p>{proposal.target.project_name} / {proposal.target.display_name}（{proposal.target.path_summary}）{proposal.target.git_repo ? " · Git" : ` · ${p.notGit}`}</p>
+          <p>{p.crossProjectHint}</p>
+        </div>}
         <details className="child-task-brief" open>
           <summary>{t.contextLabel} · {value.context === "fork" ? t.contextFork : t.contextFresh}</summary>
           <p className="child-proposal-brief">{value.prompt}</p>

@@ -22,6 +22,9 @@
 .child-proposal > footer > button { min-height: 36px; padding: 6px 14px; }
 :is(.child-sessions, .child-proposal-inline) .child-proposal-start:hover { background: var(--accent-strong); border-color: var(--accent); }
 .child-session-hint, .child-session-empty, .child-session-scope { color: var(--text-dim); line-height: 1.6; margin: 7px 0; }
+.child-proposal-target { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--warning-border, #d9a441); border-radius: 7px; background: var(--warning-bg, rgba(217, 164, 65, .12)); color: var(--text); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.child-proposal-target strong { color: var(--warning, #d9a441); }
+.child-proposal-target p { margin: 3px 0 0; }
 .child-sessions form { display: grid; gap: 10px; margin-top: 12px; }
 .child-sessions label { display: grid; gap: 5px; font-size: 12px; }
 .child-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }

@@ -447,6 +447,54 @@ impl WorkspaceStore {
         self.lock_projects()?.validate_root(root)
     }
 
+    /// Resolve an explicitly registered project folder. Implicit legacy
+    /// workspaces and managed roots outside a saved project are not part of the
+    /// cross-project trust set, so a model can only address what a person saved.
+    pub(crate) fn authorized_project_target(
+        &self,
+        project_id: uuid::Uuid,
+        workspace_id: uuid::Uuid,
+    ) -> Result<RuntimeWorkspace> {
+        let project = self
+            .projects()?
+            .into_iter()
+            .find(|project| project.id == project_id && project.revision > 0)
+            .context("target project is not an explicitly registered project")?;
+        let folder = project
+            .folders
+            .into_iter()
+            .find(|folder| folder.id == workspace_id)
+            .context("target folder is not a member of that project")?;
+        let validated = self
+            .project_member(project_id, workspace_id)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        anyhow::ensure!(
+            validated.root == folder.root,
+            "target project folder changed; reload the project catalog"
+        );
+        Ok(validated)
+    }
+
+    /// Git project keys of every folder in an explicitly registered project.
+    /// Linked worktrees resolve to the same key as their main repository.
+    pub(crate) fn authorized_project_keys(&self) -> Result<std::collections::BTreeSet<PathBuf>> {
+        let mut keys = std::collections::BTreeSet::new();
+        for project in self
+            .projects()?
+            .into_iter()
+            .filter(|project| project.revision > 0)
+        {
+            for folder in project.folders {
+                // A removed or unreadable folder is simply not addressable;
+                // it must not break discovery for the remaining projects.
+                if let Ok(key) = willdeep_core::peer_sessions::project_key(&folder.root) {
+                    keys.insert(key);
+                }
+            }
+        }
+        Ok(keys)
+    }
+
     fn lock_projects(&self) -> Result<std::sync::MutexGuard<'_, ProjectCatalog>> {
         self.projects
             .lock()
@@ -474,10 +522,54 @@ fn active_workspace(state: &PersistedWorkspaces, projects: &ProjectCatalog) -> O
         .or_else(|| projects.managed_workspaces().next().map(|item| item.id))
 }
 
+/// A short, human-readable label for an authorized project root. It is never a
+/// filesystem enumeration: the input always comes from the project catalog.
+pub(crate) fn path_summary(home: &Path, root: &Path) -> String {
+    if let Ok(relative) = root.strip_prefix(home) {
+        let relative = relative.to_string_lossy();
+        return if relative.is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{relative}")
+        };
+    }
+    let parts = root
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let tail = parts
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .cloned()
+        .collect::<Vec<_>>();
+    format!("…/{}", tail.join("/"))
+}
+
 /// Local Harness entries need the same fail-closed check as daemon tasks. This
 /// reads only the host-owned catalog, never configuration from the candidate root.
 pub(crate) fn validate_local_project_root(home: &Path, root: &Path) -> Result<()> {
     ProjectCatalog::open(&home.join("runtime").join("workspaces.json"))?.validate_root(root)
+}
+
+/// Local Harness entries (explicit user opens) resolve a cross-project child
+/// target through the same explicit-project check as the Daemon.
+pub(crate) fn local_authorized_project_target(
+    home: &Path,
+    project_id: uuid::Uuid,
+    workspace_id: uuid::Uuid,
+) -> Result<RuntimeWorkspace> {
+    WorkspaceStore::open(home.join("runtime").join("workspaces.json"))?
+        .authorized_project_target(project_id, workspace_id)
+}
+
+/// Local tool layer: the Git project keys of explicitly saved projects. Used
+/// only to decide whether a coordination note crosses a trust boundary.
+pub(crate) fn local_authorized_project_keys(
+    home: &Path,
+) -> Result<std::collections::BTreeSet<PathBuf>> {
+    WorkspaceStore::open(home.join("runtime").join("workspaces.json"))?.authorized_project_keys()
 }
 
 pub(super) async fn list_handler(
@@ -1261,5 +1353,17 @@ mod tests {
             WorkspaceAccess::WorkspaceWrite.with_session_override(None),
             WorkspaceAccess::WorkspaceWrite
         );
+    }
+
+    #[test]
+    fn path_summary_never_echoes_an_absolute_path() {
+        let home = Path::new("/home/person");
+        assert_eq!(
+            path_summary(home, Path::new("/home/person/Sites/app")),
+            "~/Sites/app"
+        );
+        let outside = path_summary(home, Path::new("/var/tmp/some/project"));
+        assert_eq!(outside, "…/tmp/some/project");
+        assert!(!outside.starts_with('/'));
     }
 }

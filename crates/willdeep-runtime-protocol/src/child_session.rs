@@ -122,6 +122,13 @@ pub struct StartChildSessionParams {
     /// Required for `context=fork`: the completed parent Turn whose history is copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through_turn_id: Option<Uuid>,
+    /// Explicitly authorized project and folder that receive the child. Both
+    /// fields appear together and are resolved against the host ProjectCatalog;
+    /// the model never supplies a filesystem path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workspace_id: Option<Uuid>,
     #[serde(default)]
     pub workspace_mode: ChildSessionWorkspaceMode,
     #[serde(default)]
@@ -200,6 +207,25 @@ impl StartChildSessionParams {
             && self.worktree_base != ChildSessionWorktreeBase::Head
         {
             return Err("worktree_base requires workspace_mode=worktree".into());
+        }
+        if self.target_project_id.is_some() != self.target_workspace_id.is_some() {
+            return Err(
+                "target_project_id and target_workspace_id must be supplied together".into(),
+            );
+        }
+        if self.target_workspace_id.is_some() {
+            if self.context != ChildSessionContext::Fresh {
+                return Err(
+                    "an explicit target project requires context=fresh; cross-project history cannot be forked"
+                        .into(),
+                );
+            }
+            if self.worktree_base != ChildSessionWorktreeBase::Head {
+                return Err(
+                    "an explicit target project requires worktree_base=head; another repository's uncommitted changes cannot be copied"
+                        .into(),
+                );
+            }
         }
         if let Some(model) = self.model.as_deref() {
             let model = model.trim();
@@ -296,6 +322,12 @@ pub struct ChildSessionLink {
     pub context_source: Option<ChildSessionContextSource>,
     pub workspace_mode: ChildSessionWorkspaceMode,
     pub workspace: String,
+    /// Immutable authorization record for a cross-project child. Both IDs must
+    /// still resolve to the same registered folder when the child executes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workspace_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<ChildSessionWorktree>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +375,10 @@ pub struct ChildSessionTask {
     pub through_turn_id: Option<Uuid>,
     #[serde(default)]
     pub workspace_mode: ChildSessionWorkspaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workspace_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub notify: ChildSessionNotify,
@@ -432,6 +468,38 @@ mod tests {
     }
 
     #[test]
+    fn cross_project_target_is_fresh_head_only_and_needs_both_ids() {
+        let parent = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let workspace = Uuid::new_v4();
+        let targeted: StartChildSessionParams = serde_json::from_value(serde_json::json!({
+            "parent_session_id": parent, "title": "Inspect MuseTerm", "prompt": "Read the parser",
+            "context": "fresh", "workspace_mode": "shared_read_only",
+            "target_project_id": project, "target_workspace_id": workspace
+        }))
+        .unwrap();
+        targeted.validate().unwrap();
+
+        let mut half = targeted.clone();
+        half.target_workspace_id = None;
+        assert!(half.validate().is_err());
+
+        let mut forked = targeted.clone();
+        forked.context = ChildSessionContext::Fork;
+        forked.through_turn_id = Some(Uuid::new_v4());
+        assert!(forked.validate().is_err());
+
+        let mut snapshot = targeted.clone();
+        snapshot.workspace_mode = ChildSessionWorkspaceMode::Worktree;
+        snapshot.worktree_base = ChildSessionWorktreeBase::Snapshot;
+        assert!(snapshot.validate().is_err());
+
+        let mut writable_head = targeted;
+        writable_head.workspace_mode = ChildSessionWorkspaceMode::Worktree;
+        writable_head.validate().unwrap();
+    }
+
+    #[test]
     fn fork_boundary_and_worktree_metadata_round_trip() {
         let parent = Uuid::new_v4();
         let child = Uuid::new_v4();
@@ -453,6 +521,8 @@ mod tests {
             }),
             workspace_mode: ChildSessionWorkspaceMode::Worktree,
             workspace: "/tmp/child-worktree".into(),
+            target_project_id: None,
+            target_workspace_id: None,
             worktree: Some(ChildSessionWorktree {
                 root_workspace: "/tmp/parent".into(),
                 path: "/tmp/child-worktree".into(),
