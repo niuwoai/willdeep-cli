@@ -11,9 +11,7 @@ use lineage::ensure_child_workspace_mode;
 pub(crate) use lineage::{ChildLineage, persisted_lineage};
 mod attachments;
 use attachments::ForwardedImages;
-pub(in crate::daemon) use attachments::{
-    release_turn_retention, require_turn_retention, resolve_refs, turn_retention_required,
-};
+pub(in crate::daemon) use attachments::{resolve_refs, turn_retention_required};
 mod proposals;
 pub(in crate::daemon) use proposals::confirmed_request_requires_child_confirmation;
 mod reconcile;

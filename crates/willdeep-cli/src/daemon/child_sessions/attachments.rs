@@ -67,10 +67,6 @@ impl ForwardedImages {
             &params.attachment_refs,
         )
     }
-
-    pub(super) fn is_requested(&self) -> bool {
-        self.forward_current_turn_images || !self.refs.is_empty()
-    }
 }
 
 /// Resolve the images this request may forward. Every reference must select a
@@ -286,8 +282,8 @@ mod tests {
     fn only_refs_or_the_current_turn_opt_into_forwarding() {
         assert!(ForwardedImages::from_parts(Uuid::new_v4(), None, false, &[]).is_none());
         let spec = ForwardedImages::from_parts(Uuid::new_v4(), None, true, &[]).unwrap();
-        assert!(spec.is_requested());
         assert!(spec.forward_current_turn_images);
+        assert!(spec.refs.is_empty());
     }
 
     #[test]

@@ -351,6 +351,9 @@ fn dependency_wait_keeps_forwarded_images_after_parent_completion() {
         .unwrap();
     assert!(turn_retention_required(&fixture.root, turn));
     fixture.finish(&prerequisite, RuntimeTaskStatus::Completed);
+    // The first tick records the dependency result; the next tick admits the
+    // dependent now that its prerequisite is complete.
+    reconcile::tick(&fixture.state).unwrap();
 
     let prepared = fixture.get(dependent.assignment_id);
     assert_eq!(prepared.status, ChildSessionTaskStatus::Queued);
@@ -390,7 +393,6 @@ fn retry_reuses_forwarded_images_after_parent_completion() {
                     "parent_session_id": fixture.parent,
                     "assignment_id": task.assignment_id,
                     "expected_result_revision": revision,
-                    "subscription": "none",
                 }),
             ),
         )
