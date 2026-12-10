@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.188.1] - 2026-12-11
+### Fixed
+- 修复 0.188.0 发版流水线中的两处过期测试，用户可见行为不变：配置编辑按 0.187.0-rc11 的向前兼容语义接受并保留未知顶层字段，不再期待 `runtime_validation_failed`；对等会话测试改为从持久化记录校验跨项目路由键，不再要求公开响应暴露文件系统路径。0.188.0 的 tag 未生成 GitHub Release 或 npm 产物。
+### Validation
+- 本机 `cargo test -p willdeep-core --lib` 1551 项通过；`cargo test -p willdeep --bin willdeep` 2206 项中仅 `intake_tunnel_exit_keeps_the_dedicated_listener_running` 在全量并行下偶发失败，单跑通过。完整 Release 流水线以本次 tag 为准。
+
 ## [0.188.0] - 2026-12-11
 ### Added
 - 模型可以直接查看工作区图片：新增只读工具 `view_image`，工具结果扩展为文本 + 原生图片附件，Anthropic、Chat Completions 与 Responses 各自按原生格式序列化；主会话、子会话与能读文件的 Worker 可用，纯文本主模型沿用 `image_fallback`。
