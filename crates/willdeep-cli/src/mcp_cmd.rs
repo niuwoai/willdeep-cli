@@ -71,21 +71,28 @@ pub(crate) enum McpAction {
         /// http only. The bearer token, written in plaintext into this server's own
         /// file (mode 0600). It lands in the shell history, so prefer `--bearer-env`
         /// when the value should stay out of the file. Exclusive with `--bearer-env`
-        /// and the `--oauth-*` flags.
+        /// and the `--oauth` / `--oauth-*` flags.
         #[arg(long, value_name = "TOKEN")]
         token: Option<String>,
         /// http only. Name of the environment variable holding a static bearer
         /// token. The token itself never goes in the file or on this command line.
         #[arg(long, value_name = "ENV")]
         bearer_env: Option<String>,
-        /// http only. Pre-registered OAuth client id. Omit it to register dynamically
-        /// on `willdeep mcp login`.
+        /// http only. Enable OAuth 2.1 login for this server (dynamic client
+        /// registration on `willdeep mcp login` when `--oauth-client-id` is omitted).
+        /// Exclusive with `--token` and `--bearer-env`.
+        #[arg(long)]
+        oauth: bool,
+        /// http only. Pre-registered OAuth client id. Implies `--oauth`; omit it
+        /// to register dynamically on `willdeep mcp login`.
         #[arg(long, value_name = "ID")]
         oauth_client_id: Option<String>,
         /// http only. Environment variable holding the OAuth client secret.
+        /// Implies `--oauth`.
         #[arg(long, value_name = "ENV")]
         oauth_client_secret_env: Option<String>,
-        /// http only. Repeatable OAuth scope to request. Exclusive with `--bearer-env`.
+        /// http only. Repeatable OAuth scope to request. Implies `--oauth`;
+        /// exclusive with `--token` and `--bearer-env`.
         #[arg(long, value_name = "SCOPE")]
         oauth_scope: Vec<String>,
         /// Seconds to wait for the server's first response, 1 to 300.
@@ -131,6 +138,7 @@ pub(crate) async fn run(
             header,
             token,
             bearer_env,
+            oauth,
             oauth_client_id,
             oauth_client_secret_env,
             oauth_scope,
@@ -145,6 +153,7 @@ pub(crate) async fn run(
             &header,
             token.as_deref(),
             bearer_env.as_deref(),
+            oauth,
             oauth_client_id.as_deref(),
             oauth_client_secret_env.as_deref(),
             &oauth_scope,
@@ -528,6 +537,7 @@ fn add(
     headers: &[String],
     token: Option<&str>,
     bearer_env: Option<&str>,
+    oauth: bool,
     oauth_client_id: Option<&str>,
     oauth_client_secret_env: Option<&str>,
     oauth_scopes: &[String],
@@ -573,12 +583,13 @@ fn add(
                     "--header, --token and --bearer-env belong to an http server, not a stdio command"
                 );
             }
-            if oauth_client_id.is_some()
+            if oauth
+                || oauth_client_id.is_some()
                 || oauth_client_secret_env.is_some()
                 || !oauth_scopes.is_empty()
             {
                 bail!(
-                    "--oauth-client-id, --oauth-client-secret-env and --oauth-scope belong to an http server"
+                    "--oauth, --oauth-client-id, --oauth-client-secret-env and --oauth-scope belong to an http server"
                 );
             }
             let Some((command, args)) = command_or_url.split_first() else {
@@ -623,7 +634,8 @@ fn add(
             server.bearer_token_env = bearer_env
                 .map(|value| env_name("--bearer-env", value))
                 .transpose()?;
-            let wants_oauth = oauth_client_id.is_some()
+            let wants_oauth = oauth
+                || oauth_client_id.is_some()
                 || oauth_client_secret_env.is_some()
                 || !oauth_scopes.is_empty();
             if wants_oauth {
@@ -645,6 +657,18 @@ fn add(
         name,
         path.display()
     );
+    if server.oauth.is_some() {
+        println!(
+            "{}",
+            language
+                .text(
+                    "运行 `willdeep mcp login {name}` 完成 OAuth 登录。",
+                    "Run `willdeep mcp login {name}` to complete OAuth sign-in.",
+                    "`willdeep mcp login {name}` を実行して OAuth ログインを完了してください。",
+                )
+                .replace("{name}", name)
+        );
+    }
     println!(
         "{}",
         language.text(
@@ -716,6 +740,7 @@ mod tests {
         let mut header = Vec::new();
         let mut token = None;
         let mut bearer_env = None;
+        let mut oauth = false;
         let mut rest = extra;
         while let Some((flag, tail)) = rest.split_first() {
             match *flag {
@@ -739,6 +764,10 @@ mod tests {
                     bearer_env = Some(tail[0]);
                     rest = &tail[1..];
                 }
+                "--oauth" => {
+                    oauth = true;
+                    rest = tail;
+                }
                 other => panic!("test flag {other} is not wired"),
             }
         }
@@ -750,6 +779,7 @@ mod tests {
             &header,
             token,
             bearer_env,
+            oauth,
             None,
             None,
             &[],
@@ -832,6 +862,7 @@ mod tests {
             &[],
             Some("paste-me"),
             Some("PANEL_TOKEN"),
+            false,
             None,
             None,
             &[],
@@ -843,6 +874,69 @@ mod tests {
         .unwrap_err();
         assert!(both.to_string().contains("mutually exclusive"), "{both}");
         assert!(!home.join(".mcp/panel-both.toml").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn oauth_flag_writes_empty_oauth_table_for_dynamic_registration() {
+        let home = scratch();
+        let server = add_ok(
+            &home,
+            "bytebase",
+            Some("http"),
+            &["--oauth", "--", "http://127.0.0.1:18082/mcp"],
+        );
+        assert_eq!(server.url.as_deref(), Some("http://127.0.0.1:18082/mcp"));
+        let oauth = server.oauth.expect("oauth section should be persisted");
+        assert!(oauth.client_id.is_none());
+        assert!(oauth.client_secret_env.is_none());
+        assert!(oauth.scopes.is_empty());
+        let written = std::fs::read_to_string(home.join(".mcp/bytebase.toml")).unwrap();
+        assert!(written.contains("[oauth]"), "{written}");
+
+        let stdio_err = add(
+            Some(&home.join("config.toml")),
+            "local",
+            Some("stdio"),
+            &[],
+            &[],
+            None,
+            None,
+            true,
+            None,
+            None,
+            &[],
+            30,
+            false,
+            &["npx".to_owned()],
+            Language::En,
+        )
+        .unwrap_err();
+        assert!(stdio_err.to_string().contains("--oauth"), "{stdio_err}");
+
+        let token_err = add(
+            Some(&home.join("config.toml")),
+            "conflict",
+            Some("http"),
+            &[],
+            &[],
+            Some("paste-me"),
+            None,
+            true,
+            None,
+            None,
+            &[],
+            30,
+            false,
+            &["http://127.0.0.1:18082/mcp".to_owned()],
+            Language::En,
+        )
+        .unwrap_err();
+        assert!(
+            token_err.to_string().contains("mutually exclusive"),
+            "{token_err}"
+        );
+        assert!(!home.join(".mcp/conflict.toml").exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -872,6 +966,7 @@ mod tests {
             &[],
             None,
             None,
+            false,
             None,
             None,
             &[],
@@ -889,6 +984,7 @@ mod tests {
             &[],
             None,
             None,
+            false,
             None,
             None,
             &[],
@@ -918,6 +1014,7 @@ mod tests {
             &["X-Api-Key: literal-secret".to_owned()],
             None,
             None,
+            false,
             None,
             None,
             &[],
@@ -946,6 +1043,7 @@ mod tests {
             &[],
             None,
             None,
+            false,
             None,
             None,
             &[],
@@ -971,6 +1069,7 @@ mod tests {
             &[],
             None,
             None,
+            false,
             None,
             None,
             &[],

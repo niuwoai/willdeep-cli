@@ -30,6 +30,7 @@ export function draftToRequest(draft: McpDraft): Record<string, unknown> {
     if (draft.auth === "token") body.token = draft.token;
     if (draft.auth === "bearer_token_env") body.bearer_token_env = draft.bearer_token_env.trim();
     if (draft.auth === "oauth") {
+      body.oauth = true;
       body.oauth_client_id = draft.oauthClientId.trim() || null;
       body.oauth_client_secret_env = draft.oauthClientSecretEnv.trim() || null;
       body.oauth_scopes = splitWords(draft.oauthScopes);

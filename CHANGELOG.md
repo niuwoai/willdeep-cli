@@ -2,6 +2,7 @@
 
 ## [0.187.0-rc3] - 2026-12-10
 ### Added
+- MCP 远程服务可以用 `willdeep mcp add --transport http --oauth <name> <url>` 直接开启 OAuth 2.1；不填预注册参数时在 `willdeep mcp login` 动态注册。Web/Desktop 的 MCP 表单在 OAuth 模式下即使参数留空也会显式发送 `oauth: true`。
 - TypeScript LSP 增加有界工作区配置图：支持安全的本地继承、项目引用与工作区 `.gitignore`，查询使用应用自带的受限宿主和已校验配置快照，禁用插件与自动类型下载；依赖、编译和工具目录不再因存在就拖垮整个工作区。
 - 托管推理内测方案与首单客户 playbook 归档到 `docs/HOSTED_INFERENCE_BETA*.md`。
 ### Fixed

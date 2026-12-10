@@ -592,6 +592,8 @@ struct McpAddRequest {
     #[serde(default)]
     bearer_token_env: Option<String>,
     #[serde(default)]
+    oauth: bool,
+    #[serde(default)]
     oauth_client_id: Option<String>,
     #[serde(default)]
     oauth_client_secret_env: Option<String>,
@@ -621,7 +623,8 @@ async fn mcp_add(
             "MCP server name must be 1 to 64 characters of ASCII letters, numbers, '_' or '-'",
         ));
     }
-    let oauth = if request.oauth_client_id.is_some()
+    let oauth = if request.oauth
+        || request.oauth_client_id.is_some()
         || request.oauth_client_secret_env.is_some()
         || !request.oauth_scopes.is_empty()
     {
@@ -1041,6 +1044,18 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         assert!(!home.join(".mcp/remote.toml").exists());
+
+        let (status, body) = harness
+            .call(
+                "POST",
+                "/api/desktop/mcp",
+                Some(r#"{"name":"bytebase","url":"http://127.0.0.1:18082/mcp","oauth":true}"#),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"auth\":\"oauth\""), "{body}");
+        let stored_oauth = std::fs::read_to_string(home.join(".mcp/bytebase.toml")).unwrap();
+        assert!(stored_oauth.contains("[oauth]"), "{stored_oauth}");
 
         let (status, _) = harness.call("DELETE", "/api/desktop/mcp/docs", None).await;
         assert_eq!(status, StatusCode::NO_CONTENT);

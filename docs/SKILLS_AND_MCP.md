@@ -121,9 +121,10 @@ stdio 服务的敏感值由子进程继承环境变量，或在 `[env]` 里引�
 （如果有人把 `.mcp` 纳入版本库）。`willdeep mcp list` 与 doctor 只报告「已配置明文」，不回显值。
 名字像凭据的请求头仍必须写成 `${env:NAME}`。Runtime 控制 Token 不会传给任何 MCP 服务。
 
-需要用户授权的远程服务在自己的文件里配 `[oauth]`，然后：
+需要用户授权的远程服务在自己的文件里配 `[oauth]`（或用 `willdeep mcp add --transport http --oauth <name> <url>` 写入），然后：
 
 ```bash
+willdeep mcp add --transport http --oauth docs https://docs.example.com/mcp
 willdeep mcp login docs        # 授权码 + PKCE；本机 127.0.0.1 随机端口收一次回调
 willdeep mcp list              # 每个服务的传输、鉴权与登录状态
 willdeep mcp tools docs        # 连上去列工具，验证配置与凭据
