@@ -2,6 +2,8 @@ use super::*;
 
 use willdeep_runtime_protocol::ApiRequest;
 
+#[path = "attachment_tests.rs"]
+mod attachment_forwarding;
 #[path = "confirmation_origin_tests.rs"]
 mod confirmation_origin;
 #[path = "p2_tests.rs"]
@@ -1178,6 +1180,7 @@ fn model_override_persists_its_resolved_window_not_the_parent_window() {
     let preflight = ChildModelPreflight {
         model: "override-model".into(),
         context_window: Some(64_000),
+        source_turn_id: None,
     };
     let id = fixture
         .state
@@ -1216,6 +1219,7 @@ fn model_override_persists_its_resolved_window_not_the_parent_window() {
     let wrong = ChildModelPreflight {
         model: "override-model".into(),
         context_window: Some(64_000),
+        source_turn_id: None,
     };
     assert!(
         fixture

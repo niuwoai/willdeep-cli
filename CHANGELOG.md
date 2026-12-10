@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.188.0-rc1] - 2026-12-10
+### Added
+- 完整子会话支持把父会话已有图片随简报转发：`start_session` / `continue_session` 新增 `forward_current_turn_images` 与 `attachment_refs`，前者读取正在执行父 Turn 的原始附件，后者只接受父会话消息的小写 SHA-256 内容寻址引用。宿主校验归属、按内容去重、限制 12 张 / 10 MiB，并在创建 child Turn 时注入图片；目标模型无图片输入能力时非 some.im 直接拒绝，some.im 沿用视觉描述兜底。重试沿用原 assignment 的转发来源。
+- Web 与 TUI 子会话提议卡显示将随简报转发的图片数量与名称；提议确认在来源 Turn 结束后仍可解析图片。所有转发来源 Turn 会保留原图副本，供依赖等待、提议确认和重试复用，即使图片降级已改写 Core 历史。
+- `send_session_message` 支持同一套 `attachment_refs`，只接受发送方会话自己的图片消息，并要求目标模型经网关能力缓存验证支持图片（Anthropic 原生方言除外）。图片随协调消息以 HostInstruction 附件投递，不改变“同事数据不是授权”的边界；协作面板与 `/peers` 只显示图片数量与名称，Web/手机接口不返回图片字节或项目路径。
+- 新增字段在取默认值时不序列化，未使用图片转发的账本、提议与请求保持旧 wire 形状；使用新字段的请求需要先探测 `session_children_images` 能力。
+
+### Fixed
+- 修复父 Turn 刚收到截图、Core 历史尚未落盘时无法转发给子会话的断层：Runtime Turn 记录保留原图，转发不再依赖消息持久化时序。
+
 ## [0.187.0-rc11] - 2026-12-11
 ### Fixed
 - 主配置解析改为向前兼容：未知字段不再让整份 `config.toml` 解析失败，而是忽略并在 TUI/CLI 启动、`config check` 与 doctor 中以告警列出。这样 CLI、桌面端或 Xedit 任一端先写出新字段时，另一端不会整页读不出来；写回仍保留未知键（`[intake]` 整段重建时会合并旧键；`--onboarding` 整份重写除外）。本次桌面端 0.180.1 读取含 `[subagents.*].models` 的配置正是这一场景；已经发布的 ≤ rc10 二进制无法回溯修复，需升级或临时移除扩展键。

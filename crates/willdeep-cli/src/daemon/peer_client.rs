@@ -293,12 +293,15 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
                     tool: call.name.clone(),
                     source: serde_json::Error::custom("message is required"),
                 })?;
-            let params = serde_json::json!({
+            let mut params = serde_json::json!({
                 "source_session_id": self.session_id,
                 "session_id": target,
                 "message": message,
                 "reply_to": arguments.get("reply_to"),
             });
+            if let Some(refs) = model_attachment_refs(&arguments, &call.name)? {
+                params["attachment_refs"] = refs;
+            }
             let value = peer_operation(&self.home, "session.peer.send", params, Some(request_id))
                 .await
                 .map_err(|error| willdeep_core::tools::ToolError::Network(format!("{error:#}")))?;
@@ -382,8 +385,12 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
                         .ok_or_else(|| anyhow::anyhow!("session_id is required"))?;
                     let message = arguments.get("message").and_then(serde_json::Value::as_str)
                         .ok_or_else(|| anyhow::anyhow!("message is required"))?;
-                    ("session.peer.send", serde_json::json!({"source_session_id": self.session_id,
-                        "session_id": target, "message": message, "reply_to": arguments.get("reply_to")}))
+                    let mut params = serde_json::json!({"source_session_id": self.session_id,
+                        "session_id": target, "message": message, "reply_to": arguments.get("reply_to")});
+                    if let Some(refs) = model_attachment_refs(&arguments, name)? {
+                        params["attachment_refs"] = refs;
+                    }
+                    ("session.peer.send", params)
                 }
                 _ => bail!("Unknown coordination tool"),
             };
@@ -392,6 +399,28 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
         }.await;
         result.map_err(|error| willdeep_core::tools::ToolError::Network(error.to_string()))
     }
+}
+
+fn model_attachment_refs(
+    arguments: &serde_json::Value,
+    tool: &str,
+) -> Result<Option<serde_json::Value>, willdeep_core::tools::ToolError> {
+    let Some(refs) = arguments.get("attachment_refs") else {
+        return Ok(None);
+    };
+    let refs: Vec<String> = serde_json::from_value(refs.clone()).map_err(|source| {
+        willdeep_core::tools::ToolError::InvalidArguments {
+            tool: tool.to_owned(),
+            source,
+        }
+    })?;
+    willdeep_runtime_protocol::child_session::validate_attachment_refs(&refs).map_err(
+        |message| willdeep_core::tools::ToolError::InvalidArguments {
+            tool: tool.to_owned(),
+            source: <serde_json::Error as serde::de::Error>::custom(message),
+        },
+    )?;
+    Ok(Some(serde_json::json!(refs)))
 }
 
 fn model_child_params(
@@ -414,6 +443,8 @@ fn model_child_params(
                 "notify",
                 "subscription",
                 "depends_on",
+                "forward_current_turn_images",
+                "attachment_refs",
             ],
         ),
         "continue_session" => (
@@ -424,6 +455,8 @@ fn model_child_params(
                 "notify",
                 "subscription",
                 "depends_on",
+                "forward_current_turn_images",
+                "attachment_refs",
             ],
         ),
         "retry_session_task" => (
@@ -616,6 +649,7 @@ mod tests {
                     origin: PeerOrigin::Model,
                     body: "keep the original commit".into(),
                     reply_to: None,
+                    attachments: Vec::new(),
                     created_at: 1,
                     consumed_at: None,
                     read_by: Default::default(),

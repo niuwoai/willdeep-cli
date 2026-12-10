@@ -2,9 +2,9 @@
 
 > 状态：实施中  
 > 协议版本：1.0  
-> 当前实现版本：v0.179.0
+> 当前实现版本：v0.188.0-rc1
 >
-> 最后更新：2026-12-05
+> 最后更新：2026-12-10
 
 ### 待发队列（0.115.0-rc3）
 
@@ -56,8 +56,8 @@ X-WillDeep-Request-Id: <optional UUID>
 
 | 操作 | `params` | 结果与限制 |
 |---|---|---|
-| `session.child.start` | `parent_session_id`、可选 `created_from_turn_id`、`title`、`prompt`、可选 `context` / `through_turn_id` / `workspace_mode` / `worktree_base` / `model` / `notify` / `subscription` / `depends_on` | 通常返回本次 `ChildSessionTask`；若宿主绑定的来源 Turn 为 Web，则返回 `proposal_id` 与 `awaiting_user_start`，确认前不创建 child/assignment/Turn。支持 `fresh|fork`、`shared_read_only|worktree`；P2 字段需先探测对应能力 |
-| `session.child.continue` | `parent_session_id`、可选 `created_from_turn_id`、`child_session_id`、`prompt`、可选 `notify` / `subscription` / `depends_on` | 原子会话空闲时创建新 assignment/Turn；保留历史、工作区模式和模型；依赖等待时尚无 Turn |
+| `session.child.start` | `parent_session_id`、可选 `created_from_turn_id`、`title`、`prompt`、可选 `context` / `through_turn_id` / `workspace_mode` / `worktree_base` / `model` / `notify` / `subscription` / `depends_on` / `forward_current_turn_images` / `attachment_refs` | 通常返回本次 `ChildSessionTask`；若宿主绑定的来源 Turn 为 Web，则返回 `proposal_id` 与 `awaiting_user_start`，确认前不创建 child/assignment/Turn。支持 `fresh|fork`、`shared_read_only|worktree`；P2 字段需先探测对应能力 |
+| `session.child.continue` | `parent_session_id`、可选 `created_from_turn_id`、`child_session_id`、`prompt`、可选 `notify` / `subscription` / `depends_on` / `forward_current_turn_images` / `attachment_refs` | 原子会话空闲时创建新 assignment/Turn；保留历史、工作区模式和模型；依赖等待时尚无 Turn |
 | `session.child.retry` | `parent_session_id`、可选 `created_from_turn_id`、`assignment_id`、`expected_result_revision` | 仅重试 partial/failed/interrupted/blocked，创建带 `retry_of_assignment_id` 的新任务；原结果保留 |
 | `session.child.task.get` | `parent_session_id`、`assignment_id` | 本关系内任务状态及可选结果 |
 | `session.child.task.list` | `parent_session_id`、可选 `after` / `limit` | `tasks` 与 `next_cursor`；默认一页 50，分页不影响准入计数 |
@@ -73,7 +73,7 @@ Web 提议确认（0.147.0-rc5）通过 `operations` 探测：`session.child.pro
 
 结果与 outbox 按 assignment 和最终 Task 形成，旧 assignment 不因 retry 被改写；worktree 结果附带 `workspace`、分支、基线 commit、未跟踪文件数和冻结补丁摘要。父 stop 不取消已受理子任务，但抑制父自动唤醒；宿主结果不解除该抑制。`session.create` / `session.fork` 保持原语义，不隐式启动委派。可写 worktree 子会话可派 Worker，父子共享家族并发/队列和按记录 ID 去重的家族用量；只读子会话仍禁止 Worker，所有子会话都不能创建下一层子会话。使用与限制见 [完整子会话](CHILD_SESSIONS.md)。
 
-P2 增量能力为 `session_children_control`、`session_children_subscriptions`、`session_children_dependencies`，新参数只能发给支持相应能力的 Runtime。
+P2 增量能力为 `session_children_control`、`session_children_subscriptions`、`session_children_dependencies`，图片转发能力为 `session_children_images`，新参数只能发给支持相应能力的 Runtime。
 
 | P2 操作 | `params` | 结果与限制 |
 |---|---|---|
@@ -85,6 +85,17 @@ P2 增量能力为 `session_children_control`、`session_children_subscriptions`
 `start/continue` 增加可选 `subscription` 和 `depends_on`，依赖最多 16 项、只引用已存在的同父 assignment，创建后固定；retry 继续引用旧依赖。Task 返回当前 `control_state/control_revision`、有效 `subscription/subscription_revision`、`depends_on/waiting_on_dependencies`。等待依赖保持 `preparing` 且无 child Turn；所有前置成功后启动，非成功终态使后继 blocked。接管/脱离后父变更操作拒绝，历史查询仍可用。
 
 私有协调账本 schema 升为 2，新 Runtime 读取 schema 1 时先保存迁移备份，旧 Runtime 拒绝 schema 2。API 信封仍为 1.0，通过能力协商增量扩展。`parent_session_id` 保留来源和家族身份，`delegation_detached` 只改变当前会话树投影，不能据此放宽权限或重置预算。具体行为与恢复边界见 [P2 决策](decisions/2026-11-05-child-sessions-p2.md)。
+
+### 转发父会话图片（0.188.0-rc1）
+
+`session.child.start` / `session.child.continue` 新增两个可选字段，均为向后兼容的增量；客户端先检查 `session_children_images` 能力，再发送任一字段：
+
+- `forward_current_turn_images`：布尔值。宿主把它解析为调用该工具的父 Turn；Turn 正在执行时从 Runtime Turn 记录读取原图，因此刚收到的截图不必先落入 Core 历史。缺少来源 Turn 时拒绝。
+- `attachment_refs`：最多 12 个小写 64 位 SHA-256 引用，每个引用指向父会话中一条带图片的消息（整条消息附件数组的内容寻址，与 `session.attachments` 相同）。宿主只接受当前父会话的 Turn 记录或 Core 消息；跨会话、重复、格式非法、纯文本消息和无法解析的引用全部拒绝。模型工具参数中没有图片字节字段。
+
+两者合并后按图片内容去重，最多 12 张、合计 10 MiB。图片在创建 child Turn 时写入 `attachments`。目标模型经网关验证 `image_input=false` 且 Provider 不是 some.im 时，创建前返回 `invalid_request`；some.im 继续使用视觉模型描述兜底。提议的 `attachments` 字段返回 `{count, names, error}`，确认时按提议保存的来源 Turn 重新解析，来源 Turn 已结束也可用。重试沿用原 assignment 的转发来源。
+
+`session.peer.send` 新增可选 `attachment_refs`，引用必须属于发送方会话自己的图片消息。目标会话模型必须在网关能力缓存（7 天有效期内）有已验证的图片输入声明（Anthropic 原生方言除外），否则整条消息被拒绝；该检查不触发网络请求。图片随协调消息以 `HostInstruction` 附件投递，仍是同事数据，不构成接收方的操作者授权。若目标会话在注入前被切换为无图片能力的模型，Provider 会显式报错，Runtime 不会静默丢图。收件箱与发送回执只返回 `attachment_count` / `attachment_names`，不返回图片字节或项目路径。模型、Web 与手机入口都不能直接传图片字节。
 
 ## 3. 稳定对象
 

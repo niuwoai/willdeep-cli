@@ -12,9 +12,21 @@ struct Proposal {
     id: uuid::Uuid,
     params: StartChildSessionParams,
     error: Option<String>,
+    #[serde(default)]
+    attachments: Option<AttachmentSummary>,
     /// Present only when the proposal targets another registered project.
     #[serde(default)]
     target: Option<TargetLabel>,
+}
+
+#[derive(Default, Deserialize)]
+struct AttachmentSummary {
+    #[serde(default)]
+    count: usize,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -335,6 +347,34 @@ impl Panel {
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ))));
+        }
+        if let Some(attachments) = &proposal.attachments {
+            if attachments.count > 0 {
+                let names = attachments.names.join(", ");
+                let line = match lang {
+                    Language::ZhCn => {
+                        format!("图片：将随简报转发 {} 张（{names}）", attachments.count)
+                    }
+                    Language::En => format!(
+                        "Forwards {} image(s) with the brief: {names}",
+                        attachments.count
+                    ),
+                    Language::Ja => format!(
+                        "説明と一緒に画像を {} 枚転送します：{names}",
+                        attachments.count
+                    ),
+                };
+                header.extend(wrap(Text::from(Line::styled(
+                    terminal_safe_text(&line),
+                    border,
+                ))));
+            }
+            if let Some(error) = &attachments.error {
+                header.extend(wrap(Text::from(Line::styled(
+                    terminal_safe_text(error),
+                    Style::default().fg(Color::Red),
+                ))));
+            }
         }
         let choices = [
             lang.text("Ctrl+Y 新会话", "Ctrl+Y New session", "Ctrl+Y 新規"),

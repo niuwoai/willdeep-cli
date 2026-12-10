@@ -10,6 +10,7 @@ const zh = {
   target: "接收会话", choose: "选择同项目的另一会话", draft: "协作消息", send: "发送", sending: "正在发送…",
   queued: "已入队", consumed: "已送入模型上下文", replied: "已收到回复", reply: "回复", cancelReply: "取消回复关联",
   from: "来自会话", to: "发送至会话", open: "查看会话", markRead: "标为已读", unread: "未读", limit: "最多 4000 个字符",
+  attachments: "附带 {count} 张图片：{names}",
 };
 const en: typeof zh = {
   subtitle: "Keep conversations in this project in sync", history: "Activity", placeholder: "Share progress, hand off work, or ask another session for help…", close: "Close collaboration panel",
@@ -21,6 +22,7 @@ const en: typeof zh = {
   target: "Recipient session", choose: "Choose another session in this project", draft: "Coordination note", send: "Send", sending: "Sending…",
   queued: "Queued", consumed: "Added to model context", replied: "Reply received", reply: "Reply", cancelReply: "Clear reply link",
   from: "From session", to: "To session", open: "Open session", markRead: "Mark read", unread: "Unread", limit: "Up to 4000 characters",
+  attachments: "{count} image(s) attached: {names}",
 };
 const ja: typeof zh = {
   subtitle: "同じプロジェクトのセッションと連携", history: "連携履歴", placeholder: "進捗の共有、引き継ぎ、別のセッションへの相談…", close: "連携パネルを閉じる",
@@ -32,5 +34,6 @@ const ja: typeof zh = {
   target: "送信先セッション", choose: "同じプロジェクトの別のセッションを選択", draft: "連携メモ", send: "送信", sending: "送信中…",
   queued: "送信待ち", consumed: "モデルのコンテキストに追加済み", replied: "返信あり", reply: "返信", cancelReply: "返信の関連付けを解除",
   from: "送信元", to: "送信先", open: "セッションを開く", markRead: "既読にする", unread: "未読", limit: "4000文字まで",
+  attachments: "画像 {count} 枚：{names}",
 };
 export const collaborationText = (language: Language) => language === "zh-CN" ? zh : language === "ja" ? ja : en;
