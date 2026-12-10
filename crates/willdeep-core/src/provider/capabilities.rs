@@ -302,6 +302,23 @@ pub async fn load_model_capability(
     }
 }
 
+/// Capability as last persisted by a successful catalog fetch. This never
+/// performs network I/O, so callers that already hold a coordination lock can
+/// make a conservative decision without extending the critical section.
+pub fn cached_model_capability(
+    home: &Path,
+    config: &ProviderConfig,
+) -> Option<GatewayModelCapability> {
+    if config.kind == ProviderKind::Anthropic || config.allow_unauthenticated {
+        return None;
+    }
+    let cache = read_cache(&cache_path(home, config))?;
+    if !cache.supported || cache_age(&cache, now_unix()) > STALE_TTL {
+        return None;
+    }
+    find_model(&cache.models, &config.model).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

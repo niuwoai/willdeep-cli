@@ -7,7 +7,7 @@ export type ChildLink = {
 };
 export type ChildCapabilities = { capabilities: string[]; operations?: string[] };
 export const CHILD_CAPABILITIES = {
-  control: "session_children_control", subscriptions: "session_children_subscriptions", dependencies: "session_children_dependencies",
+  control: "session_children_control", subscriptions: "session_children_subscriptions", dependencies: "session_children_dependencies", images: "session_children_images",
 } as const;
 export type ChildWorktree = {
   root_workspace: string; path: string; branch: string; base_commit: string;
@@ -46,6 +46,7 @@ export type StartChildOptions = ChildTaskOptions & {
 export type ChildTaskPage = { tasks: ChildTask[]; next_cursor: string | null };
 export type ChildProposal = {
   id: string; created_at: number; dismissed: boolean; error?: string | null;
+  attachments?: { count: number; names: string[]; error?: string | null } | null;
   /** Present only when the proposal targets another explicitly authorized project. */
   target?: ChildProposalTarget | null;
   params: {

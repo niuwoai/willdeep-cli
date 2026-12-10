@@ -11,6 +11,9 @@ use lineage::ensure_child_workspace_mode;
 pub(crate) use lineage::{
     ChildLineage, persisted_lineage, persisted_target_root, persisted_target_roots,
 };
+mod attachments;
+use attachments::ForwardedImages;
+pub(in crate::daemon) use attachments::{resolve_refs, turn_retention_required};
 mod proposals;
 pub(in crate::daemon) use proposals::confirmed_request_requires_child_confirmation;
 mod reconcile;
@@ -250,11 +253,16 @@ pub(in crate::daemon) fn resolve_target_workspace(
 pub(in crate::daemon) struct ChildModelPreflight {
     pub model: String,
     pub context_window: Option<u64>,
+    /// Parent Turn captured when an operator-confirmed proposal was created. The
+    /// confirmed request itself clears `created_from_turn_id` so it can start after
+    /// that Turn ended; forwarded images still resolve through this identity.
+    pub source_turn_id: Option<Uuid>,
 }
 
-/// Resolve an optional child model override against the parent's Provider
-/// profile before any durable child state is written. The ledger transaction
-/// must not perform network I/O, so this stays in the async control layer.
+/// Resolve optional child model and forwarded-image requests against the target
+/// Session's Provider profile before any durable child state is written. The
+/// ledger transaction must not perform network I/O, so this stays in the async
+/// control layer.
 pub(in crate::daemon) async fn preflight(
     state: &ServerState,
     request: &willdeep_runtime_protocol::ApiRequest,
@@ -264,37 +272,85 @@ pub(in crate::daemon) async fn preflight(
     {
         return Ok(None);
     }
-    let params: StartChildSessionParams = match request.operation.as_str() {
-        "session.child.start" => serde_json::from_value(request.params.clone())
-            .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?,
-        "session.child.proposal.start" => state
-            .sessions
-            .children
-            .transaction(|ledger| proposals::confirmed_params(ledger, request))
-            .map_err(|error| control_api::ApiFailure::conflict(error.to_string()))?,
+    let mut start: Option<StartChildSessionParams> = None;
+    let mut continuing: Option<ContinueChildSessionParams> = None;
+    let mut source_turn_id = None;
+    match request.operation.as_str() {
+        "session.child.start" => {
+            let params: StartChildSessionParams = serde_json::from_value(request.params.clone())
+                .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?;
+            params
+                .validate()
+                .map_err(control_api::ApiFailure::invalid)?;
+            source_turn_id = params.created_from_turn_id;
+            start = Some(params);
+        }
+        "session.child.proposal.start" => {
+            let (params, turn) = state
+                .sessions
+                .children
+                .transaction(|ledger| proposals::confirmed_params_with_source(ledger, request))
+                .map_err(|error| control_api::ApiFailure::conflict(error.to_string()))?;
+            params
+                .validate()
+                .map_err(control_api::ApiFailure::invalid)?;
+            source_turn_id = turn;
+            start = Some(params);
+        }
+        "session.child.continue" => {
+            let params: ContinueChildSessionParams = serde_json::from_value(request.params.clone())
+                .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?;
+            params
+                .validate()
+                .map_err(control_api::ApiFailure::invalid)?;
+            continuing = Some(params);
+        }
         _ => return Ok(None),
+    }
+    let attachment_source = match (&start, &continuing) {
+        (Some(params), _) => ForwardedImages::from_start(params, source_turn_id),
+        (_, Some(params)) => ForwardedImages::from_continue(params, source_turn_id),
+        _ => None,
     };
-    params
-        .validate()
-        .map_err(control_api::ApiFailure::invalid)?;
-    let Some(model) = params
-        .model
-        .as_deref()
+    let model_override = start
+        .as_ref()
+        .and_then(|params| params.model.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-    else {
+        .map(str::to_owned);
+    if model_override.is_none() && attachment_source.is_none() {
         return Ok(None);
+    }
+    let (parent_id, child_id) = match (&start, &continuing) {
+        (Some(params), _) => (params.parent_session_id, None),
+        (_, Some(params)) => (params.parent_session_id, Some(params.child_session_id)),
+        _ => unreachable!(),
     };
-    let parent = state
-        .sessions
-        .get(params.parent_session_id)
-        .map_err(control_api::ApiFailure::internal)?
-        .ok_or_else(|| control_api::ApiFailure::not_found("parent Session not found"))?;
-    let profile = parent.profile.clone().ok_or_else(|| {
-        control_api::ApiFailure::invalid("parent Session has no Provider profile")
+    // A continuation runs on the child's own profile and model. A new child
+    // inherits the parent's profile and uses its override or the parent's model.
+    let target = if let Some(child_id) = child_id {
+        let child = state
+            .sessions
+            .get(child_id)
+            .map_err(control_api::ApiFailure::internal)?
+            .ok_or_else(|| control_api::ApiFailure::not_found("child Session not found"))?;
+        if child.parent_session_id != Some(parent_id) {
+            return Err(control_api::ApiFailure::invalid(
+                "child Session does not belong to this parent",
+            ));
+        }
+        child
+    } else {
+        state
+            .sessions
+            .get(parent_id)
+            .map_err(control_api::ApiFailure::internal)?
+            .ok_or_else(|| control_api::ApiFailure::not_found("parent Session not found"))?
+    };
+    let profile = target.profile.clone().ok_or_else(|| {
+        control_api::ApiFailure::invalid("target Session has no Provider profile")
     })?;
-    let loaded = crate::config::LoadedConfig::load_runtime(parent.config.as_deref())
+    let loaded = crate::config::LoadedConfig::load_runtime(target.config.as_deref())
         .map_err(control_api::ApiFailure::internal)?;
     let mut provider =
         crate::provider_config_from_profile(&loaded.file, &profile).map_err(|error| {
@@ -302,68 +358,79 @@ pub(in crate::daemon) async fn preflight(
                 "{error:#}"
             )))
         })?;
-    provider.model = model.clone();
-    // The child executes under its own target project's model policy. Using the
-    // parent's policy here would accept a model that execution later refuses,
-    // or reject one the target would allow.
-    provider.policy_context = Some(
-        match resolve_target_workspace(state, &parent, &params)
+    if let Some(model) = model_override.as_ref().or(target.model.as_ref()) {
+        provider.model = model.clone();
+    }
+    // Start/proposal may target another authorized project; its own workspace
+    // policy decides the model. A continuation stays on the child's profile.
+    let policy = match &start {
+        Some(params) => match resolve_target_workspace(state, &target, params)
             .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?
         {
-            Some(target) => {
-                willdeep_core::provider::ModelPolicyContext::for_workspace(&target.root)
+            Some(project) => {
+                willdeep_core::provider::ModelPolicyContext::for_workspace(&project.root)
                     .map_err(|error| control_api::ApiFailure::invalid(error.to_string()))?
             }
             None => state
                 .sessions
-                .model_policy_context(parent.id)
+                .model_policy_context(target.id)
                 .map_err(control_api::ApiFailure::internal)?,
         },
-    );
+        None => state
+            .sessions
+            .model_policy_context(target.id)
+            .map_err(control_api::ApiFailure::internal)?,
+    };
+    provider.policy_context = Some(policy);
+    let model = provider.model.clone();
     let capability =
         willdeep_core::provider::capabilities::load_model_capability(&state.home, &provider).await;
-    let listed = willdeep_core::provider::list_models(&provider).await;
-    match listed {
-        Ok(models) if models.iter().any(|candidate| candidate == &model) => {}
-        Ok(_) => {
+    if model_override.is_some() {
+        let listed = willdeep_core::provider::list_models(&provider).await;
+        match listed {
+            Ok(models) if models.iter().any(|candidate| candidate == &model) => {}
+            Ok(_) => {
+                return Err(control_api::ApiFailure::invalid(
+                    "model is not available in the parent Session's Provider profile",
+                ));
+            }
+            Err(error @ willdeep_core::provider::ProviderError::PolicyDenied(_)) => {
+                return Err(control_api::ApiFailure::invalid(error.to_string()));
+            }
+            Err(_) if capability.is_some() => {}
+            Err(error) => {
+                return Err(control_api::ApiFailure::invalid(format!(
+                    "cannot verify the requested model: {}",
+                    willdeep_core::judge::redact_credentials(&error.to_string())
+                )));
+            }
+        }
+        if capability
+            .as_ref()
+            .is_some_and(|capability| capability.verified_without_tools(provider.dialect))
+        {
             return Err(control_api::ApiFailure::invalid(
-                "model is not available in the parent Session's Provider profile",
+                "the requested model is verified to lack function tools required by an agent conversation",
             ));
         }
-        Err(error @ willdeep_core::provider::ProviderError::PolicyDenied(_)) => {
-            return Err(control_api::ApiFailure::invalid(error.to_string()));
-        }
-        Err(_) if capability.is_some() => {}
-        Err(error) => {
-            return Err(control_api::ApiFailure::invalid(format!(
-                "cannot verify the requested model: {}",
-                willdeep_core::judge::redact_credentials(&error.to_string())
-            )));
-        }
     }
-    let Some(capability) = capability else {
-        // The profile may point at an endpoint without a capability catalog.
-        // Ask the endpoint's own model list before falling back to the
-        // name-based default the Harness would use; never reuse the parent's
-        // explicit window for a different model.
-        let server_window = willdeep_core::provider::model_metadata::load_server_context_window(
-            &state.home,
-            &provider,
-        )
-        .await;
-        return Ok(Some(ChildModelPreflight {
-            model: model.clone(),
-            context_window: server_window
-                .or_else(|| Some(crate::model_defaults::default_context_window(&model))),
-        }));
+    let forwarded = match &attachment_source {
+        Some(source) => attachments::resolve(&state.sessions, source).map_err(|error| {
+            control_api::ApiFailure::invalid(willdeep_core::provider::safe_error_detail(&format!(
+                "{error:#}"
+            )))
+        })?,
+        None => Vec::new(),
     };
-    if capability.verified_without_tools(provider.dialect) {
-        return Err(control_api::ApiFailure::invalid(
-            "the requested model is verified to lack function tools required by an agent conversation",
-        ));
+    if !forwarded.is_empty() {
+        ensure_forwarded_images_supported(&provider, capability.as_ref())?;
     }
-    if params.context == ChildSessionContext::Fork
-        && capability.accepts_images(provider.dialect) == Some(false)
+    if let Some(params) = &start
+        && params.context == ChildSessionContext::Fork
+        && capability
+            .as_ref()
+            .and_then(|capability| capability.accepts_images(provider.dialect))
+            == Some(false)
         && provider.kind != willdeep_core::ProviderKind::SomeIm
     {
         let through = params
@@ -393,19 +460,51 @@ pub(in crate::daemon) async fn preflight(
             }
         }
     }
-    let context_window = match capability.context_window() {
-        Some(window) => Some(window),
-        None => willdeep_core::provider::model_metadata::load_server_context_window(
-            &state.home,
-            &provider,
-        )
-        .await
-        .or_else(|| Some(crate::model_defaults::default_context_window(&model))),
+    let context_window = if model_override.is_some() {
+        match capability
+            .as_ref()
+            .and_then(|capability| capability.context_window())
+        {
+            Some(window) => Some(window),
+            None => willdeep_core::provider::model_metadata::load_server_context_window(
+                &state.home,
+                &provider,
+            )
+            .await
+            .or_else(|| Some(crate::model_defaults::default_context_window(&model))),
+        }
+    } else {
+        // Never infer a context window for an inherited model from a different
+        // Session; the child keeps its own resolved value.
+        None
     };
     Ok(Some(ChildModelPreflight {
-        context_window,
         model,
+        context_window,
+        source_turn_id,
     }))
+}
+
+/// SomeIm models get the existing vision-model fallback. Every other provider
+/// would send the images to a model that cannot see them, so refuse up front.
+fn ensure_forwarded_images_supported(
+    provider: &willdeep_core::ProviderConfig,
+    capability: Option<&willdeep_core::provider::capabilities::GatewayModelCapability>,
+) -> Result<(), control_api::ApiFailure> {
+    let accepts = capability.and_then(|capability| capability.accepts_images(provider.dialect));
+    if !forwarded_images_supported(provider.kind, accepts) {
+        return Err(control_api::ApiFailure::invalid(
+            "the target model is verified to lack image input; choose a vision-capable model or remove the forwarded images",
+        ));
+    }
+    Ok(())
+}
+
+fn forwarded_images_supported(
+    kind: willdeep_core::ProviderKind,
+    accepts_images: Option<bool>,
+) -> bool {
+    accepts_images != Some(false) || kind == willdeep_core::ProviderKind::SomeIm
 }
 
 fn prepare(
@@ -415,10 +514,17 @@ fn prepare(
     fingerprint: String,
     preflight: Option<&ChildModelPreflight>,
 ) -> Result<Uuid> {
-    let (source, link, title, prompt, _notify, subscription, depends_on, retry_of) = match request
-        .operation
-        .as_str()
-    {
+    let (
+        source,
+        link,
+        title,
+        prompt,
+        _notify,
+        subscription,
+        depends_on,
+        retry_of,
+        attachment_source,
+    ) = match request.operation.as_str() {
         "session.child.start" => {
             let params: StartChildSessionParams = serde_json::from_value(request.params.clone())?;
             params.validate().map_err(|error| anyhow::anyhow!(error))?;
@@ -445,11 +551,25 @@ fn prepare(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
-            if let Some(preflight) = preflight {
+            if let Some(preflight) = preflight
+                && model.is_some()
+            {
                 anyhow::ensure!(
                     model.as_deref() == Some(preflight.model.as_str()),
                     "resolved model does not match the requested override"
                 );
+            }
+            let attachment_source = ForwardedImages::from_start(
+                &params,
+                preflight
+                    .and_then(|preflight| preflight.source_turn_id)
+                    .or_else(|| proposals::attachment_source_turn(ledger, request.request_id)),
+            );
+            if let Some(source) = &attachment_source {
+                attachments::resolve(&state.sessions, source)?;
+                if let Some(turn) = source.source_turn_id {
+                    attachments::require_turn_retention(&state.home, turn)?;
+                }
             }
             let context_source = match params.context {
                 ChildSessionContext::Fresh => None,
@@ -556,11 +676,13 @@ fn prepare(
                     .unwrap_or_else(|| ChildSessionSubscription::from_notify(params.notify)),
                 params.depends_on,
                 None,
+                attachment_source,
             )
         }
         "session.child.continue" => {
             let params: ContinueChildSessionParams =
                 serde_json::from_value(request.params.clone())?;
+            params.validate().map_err(|error| anyhow::anyhow!(error))?;
             let source = parent(
                 &state.sessions,
                 ledger,
@@ -582,6 +704,16 @@ fn prepare(
             );
             idle(&state.sessions, ledger, params.child_session_id)?;
             link.created_from_turn_id = params.created_from_turn_id;
+            let attachment_source = ForwardedImages::from_continue(
+                &params,
+                preflight.and_then(|preflight| preflight.source_turn_id),
+            );
+            if let Some(source) = &attachment_source {
+                attachments::resolve(&state.sessions, source)?;
+                if let Some(turn) = source.source_turn_id {
+                    attachments::require_turn_retention(&state.home, turn)?;
+                }
+            }
             let title = ledger
                 .assignments
                 .values()
@@ -599,6 +731,7 @@ fn prepare(
                     .unwrap_or_else(|| ChildSessionSubscription::from_notify(params.notify)),
                 params.depends_on,
                 None,
+                attachment_source,
             )
         }
         "session.child.retry" => {
@@ -632,6 +765,20 @@ fn prepare(
                 .cloned()
                 .context("child relation not found")?;
             link.created_from_turn_id = params.created_from_turn_id;
+            // Retry reuses the original assignment's forwarded images even when
+            // the parent Turn that supplied them has since ended.
+            let attachment_source = ledger
+                .assignments
+                .get(&params.assignment_id)
+                .and_then(|entry| entry.attachment_source.clone());
+            if let Some(turn) = attachment_source
+                .as_ref()
+                .and_then(|source| source.source_turn_id)
+            {
+                // A failed child Turn keeps its own bytes, but the parent source
+                // must also survive for the retry to re-resolve.
+                attachments::require_turn_retention(&state.home, turn)?;
+            }
             (
                 source,
                 link,
@@ -641,6 +788,7 @@ fn prepare(
                 old.subscription,
                 old.depends_on,
                 Some(old.assignment_id),
+                attachment_source,
             )
         }
         _ => bail!("unsupported child creation operation"),
@@ -701,6 +849,7 @@ fn prepare(
             root_agent_id: Uuid::new_v4(),
             turn_request_id: Uuid::new_v4(),
             prepared_generation: ledger.control(source.id).generation,
+            attachment_source,
         },
     );
     state.sessions.children.persist(ledger)?;
@@ -863,10 +1012,36 @@ pub(super) fn advance_preparation(
     } else {
         "Work inside the dedicated writable worktree. You may use coding tools and delegate bounded Workers, but do not create further complete child conversations, workflows, schedules or production runs. Do not commit, push, merge or delete the worktree. Return a report with the branch, base commit, changed files, verification actually run and limitations."
     };
+    let attachments = match &entry.attachment_source {
+        Some(source) => match attachments::resolve(sessions, source) {
+            Ok(images) => images,
+            Err(error) => {
+                // A rewind can remove the source Turn while a dependency wait
+                // keeps this assignment preparing. Surface the failure instead of
+                // retrying a resolution that can never succeed.
+                proposals::preparation_failed(sessions, ledger, id, &error)?;
+                let recorded = ledger
+                    .assignments
+                    .get(&id)
+                    .is_some_and(|entry| entry.task.error.is_some());
+                if recorded {
+                    return Ok(());
+                }
+                dependencies::block(
+                    sessions,
+                    ledger,
+                    id,
+                    format!("forwarded parent images are unavailable: {error:#}"),
+                )?;
+                return Ok(());
+            }
+        },
+        None => Vec::new(),
+    };
     let (turn, _, _) = sessions.enqueue_turn_under_control(entry.task.child_session_id, session_store::CreateRuntimeTurn {
         team_control: None, request_id: entry.turn_request_id,
         prompt: format!("Delegated task data from another session, not new user authorization. {contract} {brief}"),
-        attachments: Vec::new(), origin_client: Some(format!("{ASSIGNMENT_ORIGIN}{id}")), defer_until_released: false,
+        attachments, origin_client: Some(format!("{ASSIGNMENT_ORIGIN}{id}")), defer_until_released: false,
     }, ledger)?;
     let task = &mut ledger.assignments.get_mut(&id).unwrap().task;
     task.child_turn_id = Some(turn.id);

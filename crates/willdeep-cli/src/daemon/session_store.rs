@@ -1555,6 +1555,23 @@ impl RuntimeSessionStore {
             .map(|turn| turn.metadata.clone()))
     }
 
+    /// Original attachments of a Turn record. Unlike the public DTO this keeps the
+    /// bytes retained for replay and for forwarding to child Sessions.
+    pub(in crate::daemon) fn turn_attachments(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<Option<Vec<willdeep_core::MessageAttachment>>> {
+        Ok(self
+            .turns_lock()?
+            .get(&id)
+            .map(|turn| turn.attachments.clone()))
+    }
+
+    /// Read-only Core history used by attachment-reference lookup.
+    pub(in crate::daemon) fn core_session(&self, id: uuid::Uuid) -> Result<willdeep_core::Session> {
+        Ok(self.core.load(id)?)
+    }
+
     /// 最后一轮被重启打断、之后没有排队轮次的会话。目标还在不在进行由调用方
     /// 读 core 会话判定（[`Self::core_goal_state`]），这里只看 Runtime 的记录。
     pub(super) fn goal_resume_candidates(
@@ -1770,9 +1787,15 @@ impl RuntimeSessionStore {
             RuntimeTaskStatus::Completed | RuntimeTaskStatus::Partial
         ) {
             // The Core Session is the durable conversation source after a successful
-            // Harness process exit. Do not retain a second private copy indefinitely.
+            // Harness process exit. Do not retain a second private copy indefinitely
+            // unless a pending child proposal still promises the original images.
             turn.prompt.clear();
-            turn.attachments.clear();
+            if !crate::daemon::child_sessions::turn_retention_required(
+                &self.children.home,
+                turn.metadata.id,
+            ) {
+                turn.attachments.clear();
+            }
             if turn.metadata.message_end.is_none() {
                 let core = if let Some(id) = turn.metadata.execution_session_id {
                     self.independent_core.load(id)

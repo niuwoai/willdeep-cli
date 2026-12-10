@@ -108,6 +108,48 @@ fn start_request_id(proposal: Uuid) -> Uuid {
     Uuid::new_v5(&proposal, b"operator-confirmed-child")
 }
 
+/// A forwarded assignment or pending proposal keeps its source Turn's
+/// attachments so dependency waits, confirmation and retry can resolve them
+/// after the parent Turn ended or image fallback rewrote Core.
+fn retain_source_turn(state: &ServerState, proposal: &Proposal) -> Result<()> {
+    if proposal.dismissed {
+        return Ok(());
+    }
+    let forwards =
+        proposal.params.forward_current_turn_images || !proposal.params.attachment_refs.is_empty();
+    if forwards && let Some(turn) = proposal.params.created_from_turn_id {
+        attachments::require_turn_retention(&state.home, turn)?;
+    }
+    Ok(())
+}
+
+fn turn_still_needed(ledger: &Ledger, turn: Uuid, except: Uuid) -> bool {
+    let proposal_needs = ledger.proposals.values().any(|proposal| {
+        proposal.id != except
+            && !proposal.dismissed
+            && proposal.params.created_from_turn_id == Some(turn)
+            && (proposal.params.forward_current_turn_images
+                || !proposal.params.attachment_refs.is_empty())
+    });
+    let assignment_needs = ledger.assignments.values().any(|entry| {
+        entry
+            .attachment_source
+            .as_ref()
+            .is_some_and(|source| source.source_turn_id == Some(turn))
+    });
+    proposal_needs || assignment_needs
+}
+
+/// Confirmation clears `created_from_turn_id`, but forwarded images still resolve
+/// against the Turn that produced the proposal.
+pub(super) fn attachment_source_turn(ledger: &Ledger, request_id: Uuid) -> Option<Uuid> {
+    ledger
+        .proposals
+        .values()
+        .find(|proposal| start_request_id(proposal.id) == request_id)
+        .and_then(|proposal| proposal.params.created_from_turn_id)
+}
+
 pub(super) fn create(
     state: &ServerState,
     ledger: &mut Ledger,
@@ -130,7 +172,10 @@ pub(super) fn create(
             existing.params == params,
             "proposal request_id conflicts with different parameters"
         );
-        return Ok(reply(state, ledger, existing));
+        let mut reply = reply(state, ledger, existing);
+        reply["attachments"] = attachment_summary(state, existing);
+        retain_source_turn(state, existing)?;
+        return Ok(reply);
     }
     let source = parent(
         &state.sessions,
@@ -159,9 +204,27 @@ pub(super) fn create(
         created_at: now(),
         dismissed: false,
     };
-    let result = reply(state, ledger, &proposal);
+    // A proposal must not promise images that cannot resolve now. Confirmation
+    // re-resolves them and re-checks the target model.
+    let summary = attachment_summary(state, &proposal);
+    if let Some(error) = summary.get("error").and_then(serde_json::Value::as_str) {
+        anyhow::bail!("{error}");
+    }
+    retain_source_turn(state, &proposal)?;
+    let mut result = reply(state, ledger, &proposal);
+    result["attachments"] = summary;
     ledger.proposals.insert(proposal.id, proposal);
     Ok(result)
+}
+
+/// Proposal cards show exactly which images the confirmed child Turn would carry.
+fn attachment_summary(state: &ServerState, proposal: &Proposal) -> serde_json::Value {
+    attachments::summary(
+        &state.sessions,
+        ForwardedImages::from_start(&proposal.params, proposal.params.created_from_turn_id)
+            .as_ref(),
+    )
+    .unwrap_or(serde_json::Value::Null)
 }
 
 /// Detail shown on the confirmation card so a person sees the exact authorized
@@ -226,6 +289,12 @@ pub(super) fn list(
             value["error"] = serde_json::to_value(
                 assignment(ledger, proposal).and_then(|entry| entry.task.error.as_deref()),
             )?;
+            value["attachments"] = attachments::summary(
+                &state.sessions,
+                ForwardedImages::from_start(&proposal.params, proposal.params.created_from_turn_id)
+                    .as_ref(),
+            )
+            .unwrap_or(serde_json::Value::Null);
             value["target"] = target_label(state, &proposal.params).unwrap_or_default();
             Ok(value)
         })
@@ -250,13 +319,22 @@ pub(super) fn confirmed_params(
     ledger: &Ledger,
     request: &ApiRequest,
 ) -> Result<StartChildSessionParams> {
+    Ok(confirmed_params_with_source(ledger, request)?.0)
+}
+
+/// The originating Turn is cleared for admission so the proposal can start after
+/// that Turn ended, but forwarded images still need its identity.
+pub(super) fn confirmed_params_with_source(
+    ledger: &Ledger,
+    request: &ApiRequest,
+) -> Result<(StartChildSessionParams, Option<Uuid>)> {
     let proposal = owned(ledger, request)?;
     anyhow::ensure!(!proposal.dismissed, "child proposal was dismissed");
     let mut params = proposal.params.clone();
     // The user may confirm after the originating Turn has ended. Current parent
     // permissions and all dependency/worktree/model checks still run at admission.
-    params.created_from_turn_id = None;
-    Ok(params)
+    let source_turn_id = params.created_from_turn_id.take();
+    Ok((params, source_turn_id))
 }
 
 pub(super) fn start(
@@ -293,6 +371,9 @@ pub(super) fn dismiss(
 ) -> Result<serde_json::Value> {
     let proposal = owned(ledger, request)?;
     let id = proposal.id;
+    let source_turn = proposal.params.created_from_turn_id;
+    let forwards =
+        proposal.params.forward_current_turn_images || !proposal.params.attachment_refs.is_empty();
     let existing = assignment(ledger, proposal).map(|entry| entry.task.assignment_id);
     if let Some(assignment_id) = existing {
         // Enqueue may have committed before its ledger pointer. Never dismiss
@@ -323,5 +404,11 @@ pub(super) fn dismiss(
         .get_mut(&id)
         .context("child proposal not found")?
         .dismissed = true;
+    if let Some(turn) = source_turn
+        && forwards
+        && !turn_still_needed(ledger, turn, id)
+    {
+        attachments::release_turn_retention(&sessions.children.home, turn);
+    }
     Ok(serde_json::json!({"proposal_id":id, "status":"dismissed"}))
 }

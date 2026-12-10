@@ -72,6 +72,10 @@ pub const CHILD_SESSION_BRIEF_MAX_CHARS: usize = 16_000;
 pub const CHILD_SESSION_SUMMARY_MAX_CHARS: usize = 2_000;
 pub const CHILD_SESSION_MODEL_MAX_CHARS: usize = 256;
 pub const CHILD_SESSION_WORKTREE_BRANCH_PREFIX: &str = "willdeep/child-";
+/// Images a child assignment may forward from the parent Session.
+pub const CHILD_SESSION_ATTACHMENT_LIMIT: usize = 12;
+/// `attachment_reference` is a lowercase SHA-256 hex digest.
+pub const CHILD_SESSION_ATTACHMENT_REF_CHARS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -142,6 +146,12 @@ pub struct StartChildSessionParams {
     pub subscription: Option<ChildSessionSubscription>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<Uuid>,
+    /// Forward the image attachments of the parent Turn that is invoking this tool.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_current_turn_images: bool,
+    /// Image-bearing parent Session message references (lowercase SHA-256 hex).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_refs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -158,6 +168,12 @@ pub struct ContinueChildSessionParams {
     pub subscription: Option<ChildSessionSubscription>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<Uuid>,
+    /// Forward the image attachments of the parent Turn that is invoking this tool.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_current_turn_images: bool,
+    /// Image-bearing parent Session message references (lowercase SHA-256 hex).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_refs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -189,6 +205,33 @@ pub struct ListChildSessionTasksParams {
 
 fn default_page_limit() -> usize {
     50
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Model-supplied references are opaque identities, never inline image data.
+pub fn validate_attachment_refs(refs: &[String]) -> Result<(), String> {
+    if refs.len() > CHILD_SESSION_ATTACHMENT_LIMIT {
+        return Err(format!(
+            "attachment_refs must contain at most {CHILD_SESSION_ATTACHMENT_LIMIT} references"
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for reference in refs {
+        if reference.len() != CHILD_SESSION_ATTACHMENT_REF_CHARS
+            || !reference
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("attachment_refs must be lowercase SHA-256 attachment references".into());
+        }
+        if !seen.insert(reference) {
+            return Err("attachment_refs contains a duplicate reference".into());
+        }
+    }
+    Ok(())
 }
 
 impl StartChildSessionParams {
@@ -238,6 +281,14 @@ impl StartChildSessionParams {
                 return Err("model override contains control characters".into());
             }
         }
+        validate_attachment_refs(&self.attachment_refs)?;
+        Ok(())
+    }
+}
+
+impl ContinueChildSessionParams {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_attachment_refs(&self.attachment_refs)?;
         Ok(())
     }
 }
@@ -425,6 +476,11 @@ mod tests {
         assert_eq!(parsed.worktree_base, ChildSessionWorktreeBase::Head);
         assert_eq!(parsed.notify, ChildSessionNotify::OnTaskTerminal);
         assert_eq!(parsed.model, None);
+        assert!(!parsed.forward_current_turn_images);
+        assert!(parsed.attachment_refs.is_empty());
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        assert!(encoded.get("attachment_refs").is_none());
+        assert!(encoded.get("forward_current_turn_images").is_none());
         for (key, value) in [
             ("context", "resume"),
             ("workspace_mode", "clone"),
@@ -619,6 +675,7 @@ mod tests {
             crate::Capability::SessionChildrenControl,
             crate::Capability::SessionChildrenSubscriptions,
             crate::Capability::SessionChildrenDependencies,
+            crate::Capability::SessionChildrenImages,
         ] {
             assert!(capabilities.capabilities.contains(&capability));
         }
