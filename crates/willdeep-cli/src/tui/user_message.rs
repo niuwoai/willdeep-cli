@@ -47,6 +47,7 @@ pub(super) fn render_body(
     width: usize,
     id: rendering::source::SourceId,
     queued: bool,
+    link_badges: bool,
 ) -> (Text<'static>, Vec<rendering::source::SourceRow>) {
     let body = row.strip_prefix("You: ").unwrap_or(row);
     let color = if queued { QUEUED_FG } else { SENT_FG };
@@ -58,7 +59,14 @@ pub(super) fn render_body(
     if let Some(query) = search {
         rendering::highlight_matches(&mut text, query);
     }
-    rendering::source::wrap_literal(text, id, rendering::source::SourcePart::Body, body, width)
+    rendering::source::wrap_literal_with_links(
+        text,
+        id,
+        rendering::source::SourcePart::Body,
+        body,
+        width,
+        link_badges,
+    )
 }
 
 /// 消息块靠右、块内各行左对齐。缩进是透明的，只有正文和左右内边距带背景。
@@ -241,7 +249,7 @@ impl App {
                 displayed.to_mut()[target] = format!("You: {}", terminal_safe_text(&queued.text));
             }
         }
-        let mut frame = message_time::render_transcript(
+        let mut frame = message_time::render_transcript_with_links(
             &displayed,
             &labels[..end],
             search,
@@ -253,6 +261,7 @@ impl App {
             &self.assistant_name(),
             self.ui.line_spacing,
             &queued_users,
+            self.link_open.hosted,
         );
         use rendering::source::{SourceId, SourcePart};
         // Folded indices are layout positions. Translate them through index_of,

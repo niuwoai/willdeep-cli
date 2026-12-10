@@ -40,6 +40,8 @@ pub(super) struct TranscriptRenderCache {
     assistant_name: String,
     /// 聊天区每条记录之间额外空出的行数。改了它整屏高度都变，缓存必须重算。
     line_spacing: u8,
+    /// MuseTerm 托管下是否在网址旁渲染行内浏览器图标。
+    link_badges: bool,
     /// 代码块范围按缓存里这份文字的样式行号记；插入等待行时再平移。
     code_blocks: Vec<CodeBlockLines>,
     selection_bounds: Vec<Option<std::ops::Range<usize>>>,
@@ -56,6 +58,7 @@ pub(super) struct StreamingMarkdown {
     name: String,
     label: &'static str,
     width: usize,
+    link_badges: bool,
     body: String,
     rendered_at: Instant,
     text: Text<'static>,
@@ -63,12 +66,14 @@ pub(super) struct StreamingMarkdown {
 }
 
 impl StreamingMarkdown {
+    #[allow(clippy::too_many_arguments)]
     fn update_needed(
         &self,
         id: source::SourceId,
         name: &str,
         label: &str,
         width: usize,
+        link_badges: bool,
         body: &str,
         now: Instant,
     ) -> bool {
@@ -76,6 +81,7 @@ impl StreamingMarkdown {
             || self.name != name
             || self.label != label
             || self.width != width
+            || self.link_badges != link_badges
             || (self.body != body
                 && (!body.starts_with(&self.body)
                     || now.duration_since(self.rendered_at) >= STREAM_MARKDOWN_REFRESH))
@@ -86,11 +92,13 @@ impl StreamingMarkdown {
         name: String,
         label: &'static str,
         width: usize,
+        link_badges: bool,
         body: &str,
         now: Instant,
     ) -> Self {
         let prefix = format!("{name} · {label}");
-        let (mut output, _, lines) = source::assistant(body, width, &prefix, id);
+        let (mut output, _, lines) =
+            source::assistant_with_links(body, width, &prefix, id, link_badges);
         if let Some(line) = output.first_mut()
             && let [first, separator, ..] = line.spans.as_mut_slice()
             && first.content == prefix
@@ -104,6 +112,7 @@ impl StreamingMarkdown {
             name,
             label,
             width,
+            link_badges,
             body: body.to_owned(),
             rendered_at: now,
             text: Text::from(output),
@@ -158,6 +167,7 @@ impl App {
                 && cache.search == search
                 && cache.assistant_name == self.assistant_name()
                 && cache.line_spacing == self.ui.line_spacing
+                && cache.link_badges == self.link_open.hosted
                 && cache.source == self.transcript
                 && cache.time_labels == time_labels
         });
@@ -195,6 +205,7 @@ impl App {
                 search: search.clone(),
                 assistant_name: self.assistant_name(),
                 line_spacing: self.ui.line_spacing,
+                link_badges: self.link_open.hosted,
                 time_labels,
                 code_blocks,
                 selection_bounds,
@@ -289,7 +300,6 @@ impl App {
                 })
                 .collect(),
         );
-        self.link_open.refresh(&self.transcript_rows);
         let stream_id = self.viewport_stream_id();
         if self.compression.is_none()
             && self.transient_kind == StreamKind::Reply
@@ -299,6 +309,7 @@ impl App {
             let name = self.assistant_name();
             let label = self.transient_label();
             let width = self.transcript_width;
+            let link_badges = self.link_open.hosted;
             // A reply delta should immediately restore following one line from the bottom.
             let near_follow = !self.follow_bottom
                 && self.scroll_from_bottom == 1
@@ -306,10 +317,16 @@ impl App {
                 && self.chat_selection.is_none();
             if self.streaming_markdown.as_ref().is_none_or(|cache| {
                 (near_follow && cache.body != body)
-                    || cache.update_needed(stream_id, &name, label, width, body, now)
+                    || cache.update_needed(stream_id, &name, label, width, link_badges, body, now)
             }) {
                 self.streaming_markdown = Some(StreamingMarkdown::render(
-                    stream_id, name, label, width, body, now,
+                    stream_id,
+                    name,
+                    label,
+                    width,
+                    link_badges,
+                    body,
+                    now,
                 ));
             }
         } else {
@@ -318,7 +335,7 @@ impl App {
         let transient = self
             .live_transcript_row()
             .map_or_else(Text::default, |row| {
-                let (mut colored, mappings) = if let Some(cache) = &self.streaming_markdown {
+                let (mut colored, mut mappings) = if let Some(cache) = &self.streaming_markdown {
                     sources
                         .parts
                         .insert((stream_id, source::SourcePart::Body), cache.body.clone());
@@ -355,6 +372,9 @@ impl App {
                 if let Some(query) = search.as_deref() {
                     highlight_matches(&mut colored, query);
                 }
+                if self.link_open.hosted {
+                    link_open::decorate_text(&mut colored, &mut mappings);
+                }
                 let (mut transient, mut mapped) =
                     wrap_styled_text_sourced(colored, self.transcript_width, &mappings);
                 if self
@@ -376,6 +396,7 @@ impl App {
             .resize(self.transcript_rows.len(), None);
         self.transcript_height = self.transcript_rows.len();
         debug_assert_eq!(sources.rows.len(), self.transcript_rows.len());
+        self.link_open.refresh(&sources.rows);
         self.viewport_finish_frame(sources);
         (transient, notice, waiting)
     }
@@ -896,7 +917,8 @@ mod tool_row_style_tests {
         let id = source::SourceId::Stream(1);
         let now = Instant::now();
         let body = "**ready** and `live`";
-        let cache = StreamingMarkdown::render(id, "demo".to_owned(), "replying", 80, body, now);
+        let cache =
+            StreamingMarkdown::render(id, "demo".to_owned(), "replying", 80, false, body, now);
         assert_eq!(
             cache.text.lines[0].to_string(),
             "demo · replying: ready and live"
@@ -909,17 +931,18 @@ mod tool_row_style_tests {
             .unwrap();
         assert_eq!(first_body_character.point.byte, 2);
         let appended = "**ready** and `live`!";
-        assert!(!cache.update_needed(id, "demo", "replying", 80, appended, now));
+        assert!(!cache.update_needed(id, "demo", "replying", 80, false, appended, now));
         assert!(cache.update_needed(
             id,
             "demo",
             "replying",
             80,
+            false,
             appended,
             now + STREAM_MARKDOWN_REFRESH
         ));
-        assert!(cache.update_needed(id, "demo", "replying", 40, appended, now));
-        assert!(cache.update_needed(id, "demo", "replying", 80, "replaced", now));
+        assert!(cache.update_needed(id, "demo", "replying", 40, false, appended, now));
+        assert!(cache.update_needed(id, "demo", "replying", 80, false, "replaced", now));
     }
 
     #[test]
@@ -1322,6 +1345,7 @@ pub(super) fn wrap_styled_text_sourced(
     use viewport_source::{SourceId, SourcePart, SourcePoint, SourceRow};
     let width = width.max(1);
     let mut rows = Vec::new();
+    let mut link_urls: Vec<String> = Vec::new();
     for (source_index, source) in text.lines.into_iter().enumerate() {
         let mapping = sources.get(source_index);
         let fallback = mapping.map_or(
@@ -1332,6 +1356,10 @@ pub(super) fn wrap_styled_text_sourced(
             },
             |line| line.fallback,
         );
+        let line_link_base = link_urls.len();
+        if let Some(line) = mapping {
+            link_urls.extend(line.links.iter().map(|(_, url)| url.clone()));
+        }
         // A `Line` carries a style of its own, and `Line::styled` puts the
         // colour *there* while leaving its spans raw. Flattening to characters
         // has to fold that base in, or every line coloured that way — the whole
@@ -1350,6 +1378,7 @@ pub(super) fn wrap_styled_text_sourced(
                         style,
                         width: UnicodeWidthChar::width(character).unwrap_or(0),
                         source: None,
+                        link_index: None,
                     })
                     .collect::<Vec<_>>()
             })
@@ -1359,6 +1388,12 @@ pub(super) fn wrap_styled_text_sourced(
                     .and_then(|line| line.chars.get(index))
                     .copied()
                     .flatten();
+                cell.link_index = mapping.and_then(|line| {
+                    line.links
+                        .iter()
+                        .position(|(char_index, _)| *char_index == index)
+                        .map(|offset| line_link_base + offset)
+                });
                 cell
             })
             .collect::<Vec<_>>();
@@ -1445,6 +1480,7 @@ pub(super) fn wrap_styled_text_sourced(
         let mut mapped = SourceRow {
             fallback,
             cells: Vec::new(),
+            links: Vec::new(),
         };
         let mut column = 0;
         for cell in cells {
@@ -1464,6 +1500,15 @@ pub(super) fn wrap_styled_text_sourced(
                     character: cell.character,
                 });
             }
+            if let Some(link_index) = cell.link_index
+                && let Some(url) = link_urls.get(link_index)
+                && cell.width > 0
+            {
+                mapped.links.push(viewport_source::RowLinkBadge {
+                    columns: column..column + cell.width,
+                    url: url.clone(),
+                });
+            }
             column += cell.width;
         }
         if let Some(first) = mapped.cells.first() {
@@ -1481,6 +1526,7 @@ struct StyledCharacter {
     style: Style,
     width: usize,
     source: Option<viewport_source::SourceChar>,
+    link_index: Option<usize>,
 }
 
 /// 折行时可以在它后面断开的字符。
@@ -1708,6 +1754,7 @@ pub(super) fn render_assistant_entry_with_code_blocks(
         width,
         assistant_name,
         source::SourceId::Archive,
+        false,
     );
     (text, blocks)
 }
@@ -1915,14 +1962,29 @@ fn table_horizontal_rule(widths: &[usize], left: char, junction: char, right: ch
     format!("{left}{inner}{right}")
 }
 
-fn render_markdown_table(rows: &[Vec<String>], width: usize) -> Vec<Line<'static>> {
-    let widths = table_column_widths(rows, width.max(1));
+fn render_markdown_table(
+    rows: &[Vec<String>],
+    width: usize,
+    link_badges: bool,
+) -> Vec<Line<'static>> {
+    let display_rows: Vec<Vec<String>> = if link_badges {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| link_open::decorate_table_cell_text(cell))
+                    .collect()
+            })
+            .collect()
+    } else {
+        rows.to_vec()
+    };
+    let widths = table_column_widths(&display_rows, width.max(1));
     let rule_style = Style::default().fg(Color::DarkGray);
     let mut output = vec![Line::styled(
         table_horizontal_rule(&widths, '┌', '┬', '┐'),
         rule_style,
     )];
-    for (row_index, row) in rows.iter().enumerate() {
+    for (row_index, row) in display_rows.iter().enumerate() {
         let cells = widths
             .iter()
             .enumerate()
@@ -1949,13 +2011,17 @@ fn render_markdown_table(rows: &[Vec<String>], width: usize) -> Vec<Line<'static
                 } else {
                     Style::default().fg(Color::Green)
                 };
-                spans.push(Span::styled(value.to_owned(), style));
+                if link_badges {
+                    spans.extend(link_open::style_table_cell_line(value, style));
+                } else {
+                    spans.push(Span::styled(value.to_owned(), style));
+                }
                 spans.push(Span::styled(" ".repeat(padding), style));
             }
             spans.push(Span::styled(" │", rule_style));
             output.push(Line::from(spans));
         }
-        let (left, junction, right) = if row_index + 1 == rows.len() {
+        let (left, junction, right) = if row_index + 1 == display_rows.len() {
             ('└', '┴', '┘')
         } else {
             ('├', '┼', '┤')

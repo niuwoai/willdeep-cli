@@ -427,7 +427,7 @@ pub(super) fn render_media_overlay(f: &mut Frame<'_>, app: &mut App) {
                     let icon = if item.kind == MediaKind::Image {
                         "▧"
                     } else {
-                        "↗"
+                        link_open::OPEN_LINK_ICON
                     };
                     let marker = if index == overlay.selected {
                         "▶"
@@ -572,21 +572,15 @@ fn parse_markdown_media(
 }
 
 fn parse_bare_urls(value: &str, output: &mut Vec<MediaItem>, seen: &mut HashSet<(bool, String)>) {
-    for word in value.split_whitespace() {
-        let target = word.trim_matches(|character: char| {
-            matches!(
-                character,
-                '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';' | '.' | '!' | '?' | '\'' | '"'
-            )
-        });
-        if !target.starts_with("https://") && !target.starts_with("http://") {
+    for found in link_open::find_http_urls(value) {
+        if seen.contains(&(true, found.url.clone())) {
             continue;
         }
-        if seen.insert((false, target.to_owned())) {
+        if seen.insert((false, found.url.clone())) {
             output.push(MediaItem {
                 kind: MediaKind::Link,
-                label: target.to_owned(),
-                target: target.to_owned(),
+                label: found.url.clone(),
+                target: found.url,
             });
         }
     }
