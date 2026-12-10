@@ -209,15 +209,14 @@ mod tests {
         terminal
             .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
             .unwrap();
-        let overlap = app
-            .approval_action_hits
-            .iter()
-            .map(|(rect, _)| rect.intersection(app.question_rect))
-            .find(|rect| rect.width > 0 && rect.height > 0)
-            .expect("fixture must have a hidden approval button behind the question");
+        // 非模态审批条在任何浮层（包括提问）打开时整条隐藏，不能留下可点的隐藏按钮。
+        assert!(
+            app.approval_action_hits.is_empty(),
+            "approval buttons must not be clickable behind a question"
+        );
         app.handle_mouse(
-            overlap.x + overlap.width / 2,
-            overlap.y,
+            50,
+            20,
             &BackgroundTaskRegistry::default(),
             &SkillCatalog::default(),
         );

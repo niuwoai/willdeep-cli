@@ -1188,4 +1188,28 @@ mod tests {
         assert!(rows[0].auth.contains("oauth"), "{}", rows[0].auth);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn enabling_oauth_preserves_existing_server_fields() {
+        let home = scratch();
+        let config = home.join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let server = McpServerConfig {
+            enabled: false,
+            startup_timeout_seconds: 42,
+            url: Some("https://example.test/mcp".to_owned()),
+            headers: BTreeMap::from([("X-Test".to_owned(), "v".to_owned())]),
+            ..McpServerConfig::default()
+        };
+        crate::config::add_mcp_server(Some(&config), "bytebase", &server).unwrap();
+        crate::config::enable_mcp_oauth(Some(&config), "bytebase").unwrap();
+        let loaded = LoadedConfig::load(Some(&config)).unwrap();
+        let updated = &loaded.file.mcp_servers["bytebase"];
+        assert!(updated.oauth.is_some());
+        assert!(!updated.enabled);
+        assert_eq!(updated.startup_timeout_seconds, 42);
+        assert_eq!(updated.headers.get("X-Test").map(String::as_str), Some("v"));
+        assert_eq!(updated.url.as_deref(), Some("https://example.test/mcp"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

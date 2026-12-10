@@ -116,6 +116,40 @@ pub(super) fn authorize(
     });
 }
 
+/// Ctrl+O in the picker: add `[oauth]` to a remote HTTP server that did not
+/// declare it, then run the same authorization flow as Enter.
+pub(super) fn enable_oauth_and_authorize(
+    app: &mut App,
+    name: String,
+    home: PathBuf,
+    config_path: Option<PathBuf>,
+    language: Language,
+    ui: mpsc::UnboundedSender<UiMessage>,
+    session_id: uuid::Uuid,
+) {
+    match crate::config::enable_mcp_oauth(config_path.as_deref(), &name) {
+        Ok(_) => {
+            app.append_transcript(format!(
+                "System: {}",
+                language.pick(
+                    format!("已为 {name} 启用 OAuth，开始授权…"),
+                    format!("Enabled OAuth for {name}; starting authorization…"),
+                    format!("{name} の OAuth を有効化しました。認証を開始します…"),
+                )
+            ));
+            authorize(app, name, home, config_path, language, ui, session_id);
+        }
+        Err(error) => app.append_transcript(format!(
+            "Error: {}: {name}: {error}",
+            language.text(
+                "启用 MCP OAuth 失败",
+                "Could not enable OAuth for the MCP server",
+                "MCP の OAuth を有効化できませんでした"
+            )
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
