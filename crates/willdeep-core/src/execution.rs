@@ -265,7 +265,9 @@ pub(crate) async fn run_capture_handoff(
 
 pub(crate) enum CaptureOutcome {
     Completed(std::process::Output),
-    TimedOut(CaptureHandoff),
+    /// Boxed to keep `Completed` from paying for the handoff's pipe and
+    /// process handles on every foreground command (clippy::large_enum_variant).
+    TimedOut(Box<CaptureHandoff>),
 }
 
 /// A foreground command that outlived its deadline. It still owns the process
@@ -433,14 +435,14 @@ async fn run_capture_core(
             stderr_state.finish()?;
             Ok(CaptureOutcome::Completed(output))
         }
-        Err(_) => Ok(CaptureOutcome::TimedOut(CaptureHandoff {
+        Err(_) => Ok(CaptureOutcome::TimedOut(Box::new(CaptureHandoff {
             child,
             group,
             stdout,
             stderr,
             stdout_state,
             stderr_state,
-        })),
+        }))),
         Ok(Err(error)) => {
             let cleanup = tokio::time::timeout(COMMAND_CLEANUP_TIMEOUT, async {
                 #[cfg(unix)]

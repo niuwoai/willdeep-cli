@@ -2065,7 +2065,7 @@ impl ToolRegistry {
                 });
             }
             Ok(crate::execution::CaptureOutcome::TimedOut(handoff)) => {
-                return Ok(self.adopt_timed_out_command(handoff, description.clone(), timeout));
+                return Ok(self.adopt_timed_out_command(*handoff, description.clone(), timeout));
             }
             Err(error) => {
                 verification::report_accepted_verification(
