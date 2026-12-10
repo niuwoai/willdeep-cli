@@ -26,6 +26,7 @@ pub(super) enum DismissibleOverlay {
     ReasoningPicker,
     WorkspacePicker,
     GroupPicker,
+    McpPicker,
     SessionPicker,
     Palette,
     Search,
@@ -162,6 +163,10 @@ impl App {
                 DismissibleOverlay::GroupPicker,
                 self.group_picker_rect,
             )),
+            (self.mcp_picker.is_some()).then_some(OverlayLayer::Dismissible(
+                DismissibleOverlay::McpPicker,
+                self.mcp_picker_rect,
+            )),
             (self.session_picker.is_some()).then_some(OverlayLayer::Dismissible(
                 DismissibleOverlay::SessionPicker,
                 self.session_picker_rect,
@@ -253,6 +258,7 @@ impl App {
             DismissibleOverlay::ReasoningPicker => self.reasoning_picker = None,
             DismissibleOverlay::WorkspacePicker => self.workspace_picker = None,
             DismissibleOverlay::GroupPicker => self.group_picker = None,
+            DismissibleOverlay::McpPicker => self.mcp_picker = None,
             DismissibleOverlay::SessionPicker => self.session_picker = None,
             DismissibleOverlay::Palette => self.palette = None,
             DismissibleOverlay::Search => self.search = None,

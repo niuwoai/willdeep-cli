@@ -227,6 +227,9 @@ impl App {
             group_picker: None,
             group_picker_rect: Rect::default(),
             group_picker_hits: Vec::new(),
+            mcp_picker: None,
+            mcp_picker_rect: Rect::default(),
+            mcp_picker_hits: Vec::new(),
             permission_picker: None,
             approval_handle: None,
             approval_mode: willdeep_core::ApprovalMode::Smart,
@@ -369,6 +372,7 @@ impl App {
         self.reasoning_picker = None;
         self.workspace_picker = None;
         self.group_picker = None;
+        self.mcp_picker = None;
         self.pending_session_switch = None;
         self.pending_group_switch = None;
         self.attention_read = session.attention_read.clone();
@@ -859,6 +863,7 @@ impl App {
                 let suffix = if matches!(
                     command.as_str(),
                     "/goal"
+                        | "/mcp"
                         | "/model"
                         | "/mobile"
                         | "/runtime"

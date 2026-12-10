@@ -67,6 +67,8 @@ mod extension_commands;
 mod group_picker_ui;
 mod human_gate_ui;
 mod link_open;
+mod mcp_commands;
+mod mcp_ui;
 mod media_ui;
 mod message_model;
 mod message_time;
@@ -126,6 +128,7 @@ use dispatch::{
     wake_for_kernel_events,
 };
 use group_picker_ui::{GroupPickerAction, GroupPickerState, render_group_picker};
+use mcp_ui::{McpPickerState, render_mcp_picker};
 use media_ui::{MediaAction, MediaState, render_media_overlay};
 use model_commands::{
     ModelCommand, ModelPickerAction, ModelPickerState, render_model_picker, request_model_list,
@@ -665,6 +668,9 @@ struct App {
     group_picker: Option<GroupPickerState>,
     group_picker_rect: Rect,
     group_picker_hits: Vec<(u16, usize)>,
+    mcp_picker: Option<McpPickerState>,
+    mcp_picker_rect: Rect,
+    mcp_picker_hits: Vec<(u16, usize)>,
     permission_picker: Option<PermissionPickerState>,
     /// 当前审批档位，显示在输入框标题上。真正生效的是 Agent 与 Runtime 会话
     /// 手里的句柄，这里只是界面上的镜像。
@@ -807,7 +813,7 @@ fn busy_input(prompt: &str) -> BusyInput {
         // 切档正是为了处理「这一轮在跑、又不停地弹审批」，必须当场生效。
         "/help" | "/version" | "/clear" | "/sidebar" | "/uistyle" | "/spacing" | "/skills"
         | "/tools" | "/history" | "/permissions" | "/permission-mode" | "/queue" | "/short"
-        | "/verbose" | "/name" | "/fed" => BusyInput::RunNow,
+        | "/verbose" | "/name" | "/fed" | "/mcp" => BusyInput::RunNow,
         // 换模型本来就只作用于下一轮，没有理由让用户等到本轮结束再敲一遍：当场收下，
         // 记成待切换，本轮结束时再真正切（见 `switch_or_defer_model`）。
         "/model" | "/reasoning" => BusyInput::RunNow,
@@ -2019,6 +2025,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         reasoning_picker::render(f, app);
         render_workspace_picker(f, app);
         render_group_picker(f, app);
+        render_mcp_picker(f, app);
         render_permission_picker(f, app);
         render_routing_settings(f, app);
         app.search_rect = Rect::default();

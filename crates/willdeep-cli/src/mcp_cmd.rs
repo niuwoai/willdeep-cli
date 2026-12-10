@@ -128,7 +128,18 @@ pub(crate) async fn run(
             name,
             timeout,
             no_browser,
-        } => login(home, servers, &name, timeout, no_browser, language).await,
+        } => {
+            login(
+                home,
+                servers,
+                &name,
+                timeout,
+                no_browser,
+                language,
+                &|line| println!("{line}"),
+            )
+            .await
+        }
         McpAction::Logout { name } => logout(home, &name, language),
         McpAction::Tools { name, json } => tools(home, servers, &name, json, language).await,
         McpAction::Add {
@@ -178,7 +189,12 @@ fn server<'a>(
     })
 }
 
-fn auth_label(home: &Path, name: &str, config: &McpServerConfig, language: Language) -> String {
+pub(crate) fn auth_label(
+    home: &Path,
+    name: &str,
+    config: &McpServerConfig,
+    language: Language,
+) -> String {
     if config
         .token
         .as_deref()
@@ -231,6 +247,52 @@ fn auth_label(home: &Path, name: &str, config: &McpServerConfig, language: Langu
         };
     }
     language.text("无", "none", "なし").to_owned()
+}
+
+/// One server as the TUI picker needs it: transport, validity, auth state and
+/// whether authorization would actually change anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct McpServerRow {
+    pub name: String,
+    pub transport: &'static str,
+    pub enabled: bool,
+    pub valid: bool,
+    pub target: String,
+    pub auth: String,
+    pub oauth: bool,
+    pub signed_in: bool,
+    pub expired: bool,
+}
+
+pub(crate) fn server_rows(
+    home: &Path,
+    servers: &BTreeMap<String, McpServerConfig>,
+    language: Language,
+) -> Vec<McpServerRow> {
+    servers
+        .iter()
+        .map(|(name, config)| {
+            let tokens = config
+                .oauth
+                .as_ref()
+                .and_then(|_| oauth::load_tokens(home, name).ok().flatten());
+            McpServerRow {
+                name: name.clone(),
+                transport: transport_label(config),
+                enabled: config.enabled,
+                valid: config.validate(name).is_ok(),
+                target: config
+                    .url
+                    .clone()
+                    .or_else(|| config.command.clone())
+                    .unwrap_or_default(),
+                auth: auth_label(home, name, config, language),
+                oauth: config.oauth.is_some(),
+                signed_in: tokens.is_some(),
+                expired: tokens.as_ref().is_some_and(|tokens| tokens.expired()),
+            }
+        })
+        .collect()
 }
 
 fn list(
@@ -293,7 +355,7 @@ fn list(
     Ok(())
 }
 
-fn transport_label(config: &McpServerConfig) -> &'static str {
+pub(crate) fn transport_label(config: &McpServerConfig) -> &'static str {
     match config.validated_transport("") {
         Ok(McpTransportKind::Stdio) => "stdio",
         Ok(McpTransportKind::StreamableHttp) => "http",
@@ -301,13 +363,14 @@ fn transport_label(config: &McpServerConfig) -> &'static str {
     }
 }
 
-async fn login(
+pub(crate) async fn login(
     home: &Path,
     servers: &BTreeMap<String, McpServerConfig>,
     name: &str,
     timeout: u64,
     no_browser: bool,
     language: Language,
+    report: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
     let config = server(servers, name)?;
     config.validate(name)?;
@@ -337,17 +400,14 @@ async fn login(
         })?),
         None => None,
     };
-    let progress = |line: &str| println!("{line}");
+    let progress = |line: &str| report(line);
     let open = move |authorize_url: &str| {
         if !no_browser && !open_in_browser(authorize_url) {
-            eprintln!(
-                "{}",
-                language.text(
-                    "打不开浏览器，请手动打开上面的 URL。",
-                    "could not open a browser; open the URL above by hand.",
-                    "ブラウザを開けませんでした。上の URL を手動で開いてください。"
-                )
-            );
+            report(language.text(
+                "打不开浏览器，请手动打开上面的 URL。",
+                "could not open a browser; open the URL above by hand.",
+                "ブラウザを開けませんでした。上の URL を手動で開いてください。",
+            ));
         }
     };
     let outcome = oauth::login(
@@ -363,7 +423,7 @@ async fn login(
         &progress,
     )
     .await?;
-    println!(
+    report(&format!(
         "{}: {} · client_id {}{} · scope {} · {}",
         language.text("已登录", "signed in", "ログイン済み"),
         outcome.authorization_server,
@@ -384,7 +444,7 @@ async fn login(
                 .text("无过期时间", "no expiry", "期限なし")
                 .to_owned(),
         }
-    );
+    ));
     // 登完立刻连一次：token 拿到了但服务连不上，现在就该知道，而不是下一轮才发现。
     let mut only = BTreeMap::new();
     only.insert(
@@ -405,12 +465,34 @@ async fn login(
             )
         );
     }
-    println!(
+    report(&format!(
         "{}: {}",
         language.text("可用工具", "tools available", "利用可能なツール"),
         registry.definitions().len()
-    );
+    ));
     Ok(())
+}
+
+/// The TUI's `/mcp oauth <name>` entry: load the current config, run the same
+/// OAuth flow as `willdeep mcp login`, and stream progress through `report`.
+pub(crate) async fn oauth_login(
+    home: &Path,
+    config_path: Option<&Path>,
+    name: &str,
+    language: Language,
+    report: &(dyn Fn(&str) + Sync),
+) -> Result<()> {
+    let loaded = LoadedConfig::load(config_path)?;
+    login(
+        home,
+        &loaded.file.mcp_servers,
+        name,
+        300,
+        false,
+        language,
+        report,
+    )
+    .await
 }
 
 fn logout(home: &Path, name: &str, language: Language) -> Result<()> {
@@ -1083,6 +1165,27 @@ mod tests {
         let loaded = LoadedConfig::load(Some(&config)).unwrap();
         assert!(!loaded.file.mcp_servers.contains_key("filesystem"));
         remove(Some(&config), "filesystem", Language::En).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn server_rows_expose_oauth_sign_in_state() {
+        let home = scratch();
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "bytebase".to_owned(),
+            McpServerConfig {
+                url: Some("http://127.0.0.1:18082/mcp".to_owned()),
+                oauth: Some(McpOAuthConfig::default()),
+                ..McpServerConfig::default()
+            },
+        );
+        let rows = server_rows(&home, &servers, Language::En);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "bytebase");
+        assert!(rows[0].oauth);
+        assert!(!rows[0].signed_in);
+        assert!(rows[0].auth.contains("oauth"), "{}", rows[0].auth);
         let _ = std::fs::remove_dir_all(&home);
     }
 }
