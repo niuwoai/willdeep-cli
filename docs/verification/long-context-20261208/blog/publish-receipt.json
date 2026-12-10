@@ -1,0 +1,20 @@
+{
+  "checked_at": "2026-12-07T22:38:22Z",
+  "mode": "publish",
+  "slug": "qwen4-256k-384k-context-quality",
+  "title": "Qwen4 开到 384K 后，我又改回 256K 测了一遍",
+  "date": "2026-12-08",
+  "existing_articles_including_drafts": 90,
+  "duplicate_slug_or_title": false,
+  "markdown_sha256": "759826ea82c4f7f95e88e281e7f7d40fd3bce4696c0a59c8f0ccf05265543dd2",
+  "table_count": 2,
+  "preview_rendered": true,
+  "url": "https://83d.me/2026/12/08/qwen4-256k-384k-context-quality",
+  "published": true,
+  "saved_markdown_matches": true,
+  "metadata_matches": true,
+  "published_listing_contains_article": true,
+  "previous_article_still_published": true,
+  "previous_article_body_unchanged": true,
+  "article_count_after": 91
+}

@@ -1,0 +1,148 @@
+{
+  "baseline_window": 393216,
+  "replay_window": 262144,
+  "comparable_requests": 8,
+  "matched_prompt_hashes": 12,
+  "baseline_correct": 131,
+  "replay_correct": 134,
+  "total_fields": 160,
+  "improved_fields": 6,
+  "regressed_fields": 3,
+  "correct_negative_controls": 4,
+  "baseline_bare_json": 1,
+  "replay_bare_json": 2,
+  "categories": {
+    "lookup": {
+      "baseline_384k": {
+        "correct": 56,
+        "total": 56
+      },
+      "replay_256k": {
+        "correct": 56,
+        "total": 56
+      }
+    },
+    "state": {
+      "baseline_384k": {
+        "correct": 33,
+        "total": 48
+      },
+      "replay_256k": {
+        "correct": 36,
+        "total": 48
+      }
+    },
+    "join": {
+      "baseline_384k": {
+        "correct": 38,
+        "total": 48
+      },
+      "replay_256k": {
+        "correct": 39,
+        "total": 48
+      }
+    },
+    "active_quota_total": {
+      "baseline_384k": {
+        "correct": 4,
+        "total": 8
+      },
+      "replay_256k": {
+        "correct": 3,
+        "total": 8
+      }
+    }
+  },
+  "changes": [
+    {
+      "id": "seed-61031-target-128000",
+      "field": "join.TICKET-d940e46579.amount",
+      "expected": 8729,
+      "before": 7447,
+      "after": 8729,
+      "before_correct": false,
+      "after_correct": true
+    },
+    {
+      "id": "seed-61031-target-128000",
+      "field": "join.TICKET-62d2bb6cee.amount",
+      "expected": 8304,
+      "before": 7633,
+      "after": 8304,
+      "before_correct": false,
+      "after_correct": true
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "field": "state.PROJECT-9cfb726e51.status",
+      "expected": "cancelled",
+      "before": "paused",
+      "after": "cancelled",
+      "before_correct": false,
+      "after_correct": true
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "field": "state.PROJECT-9cfb726e51.quota",
+      "expected": 786,
+      "before": 17,
+      "after": 786,
+      "before_correct": false,
+      "after_correct": true
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "field": "state.PROJECT-8553526732.status",
+      "expected": "paused",
+      "before": "paused",
+      "after": "active",
+      "before_correct": true,
+      "after_correct": false
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "field": "state.PROJECT-8553526732.quota",
+      "expected": 694,
+      "before": 17,
+      "after": 481,
+      "before_correct": false,
+      "after_correct": false
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "field": "join.TICKET-d2baefb819.amount",
+      "expected": 2413,
+      "before": 2413,
+      "after": 8890,
+      "before_correct": true,
+      "after_correct": false
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "field": "active_quota_total",
+      "expected": 839,
+      "before": 839,
+      "after": 1320,
+      "before_correct": true,
+      "after_correct": false
+    },
+    {
+      "id": "seed-92047-target-250000",
+      "field": "state.PROJECT-7bf6027f39.status",
+      "expected": "cancelled",
+      "before": "paused",
+      "after": "cancelled",
+      "before_correct": false,
+      "after_correct": true
+    },
+    {
+      "id": "seed-92047-target-250000",
+      "field": "state.PROJECT-7bf6027f39.quota",
+      "expected": 973,
+      "before": 881,
+      "after": 973,
+      "before_correct": false,
+      "after_correct": true
+    }
+  ]
+}

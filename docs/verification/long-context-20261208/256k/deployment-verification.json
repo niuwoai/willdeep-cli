@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-08",
+  "host_label": "q4",
+  "configuration": "/etc/qwen4-basalt/production.json",
+  "backup_of_384k_configuration": "/etc/qwen4-basalt/production.json.bak.384k-before-ab.20261207T222036Z",
+  "before_context": 393216,
+  "after_context": 262144,
+  "only_max_context_changed": true,
+  "configuration_sha256": "1f693118e4194d37c038ade79ae8b21825e91f658fc6f3952f8c2dc39a200683",
+  "container_image": "sha256:74013547a4aa3f988794ae483b663b3ca2c18905234eac8ae01a09086c7cf99d",
+  "services_active_after_test": [
+    "qwen4-unsloth.service",
+    "qwen4-unsloth-lan.service",
+    "qwen4-reasoning-api.service"
+  ],
+  "model_status_at_replay": "loaded",
+  "runner_memory_max_bytes": 6442450944,
+  "byte_identical_prompts": 12,
+  "successful_comparable_requests": 8,
+  "explicit_context_limit_rejections": 4,
+  "frozen_corpus_sha256": "0ced425eff00a81db674d330a63b5cbc74b66eb934842af271d85d7132a99494",
+  "final_state": "256K configuration retained"
+}

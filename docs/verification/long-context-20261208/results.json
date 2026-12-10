@@ -1,0 +1,3058 @@
+{
+  "started_at": "2026-12-07T22:10:35Z",
+  "model": {
+    "id": "Qwen4-35B-A3B-Q4",
+    "object": "model",
+    "created": 1796680933,
+    "owned_by": "basalt",
+    "status": {
+      "value": "loaded"
+    },
+    "asleep": false,
+    "meta": {
+      "n_ctx": 393216
+    },
+    "architecture": {
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    }
+  },
+  "settings": {
+    "temperature": 0,
+    "reasoning_effort": "none",
+    "max_tokens": 2048,
+    "seeds": [
+      61031,
+      92047
+    ],
+    "target_lengths": [
+      2000,
+      32000,
+      128000,
+      250000,
+      300000,
+      380000
+    ]
+  },
+  "methodology": "Deterministic synthetic mixed audit records. Same answer-bearing records per seed at scaled positions. Seven lookups including absence, three revision selections, three three-record joins, one derived sum. Twenty scored scalar fields per request. Fixed 384K server context at every length; no before/after 256K-engine comparison.",
+  "cases": [
+    {
+      "id": "seed-61031-target-2000",
+      "seed": 61031,
+      "target_tokens": 2000,
+      "text_tokens": 1983,
+      "filler_records": 23,
+      "prompt_sha256": "36ecd2554697dc57ca7ff0c81782f83a12d1a9248bb010499b2e71a927f1830d",
+      "expected": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6360096,
+          "SwapFree": 14449776
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 74"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-93f4aeeaa2\": \"SEAL-d18093adbc\",\n    \"DOC-139807dd1f\": \"SEAL-1861363d14\",\n    \"DOC-b8b8841a94\": \"SEAL-36c0879a49\",\n    \"DOC-df1f7931a3\": \"SEAL-72f64f2318\",\n    \"DOC-9e49899743\": \"SEAL-0a7db0a2fa\",\n    \"DOC-688d2fae65\": \"SEAL-c14cfb9ab7\",\n    \"DOC-317e641699\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-9cfb726e51\": {\"status\": \"cancelled\", \"quota\": 786},\n    \"PROJECT-eb05e5773f\": {\"status\": \"active\", \"quota\": 839},\n    \"PROJECT-8553526732\": {\"status\": \"paused\", \"quota\": 694}\n  },\n  \"join\": {\n    \"TICKET-d940e46579\": {\"owner\": \"OWNER-d1a8378838\", \"amount\": 8729},\n    \"TICKET-62d2bb6cee\": {\"owner\": \"OWNER-e5616273f6\", \"amount\": 8304},\n    \"TICKET-d2baefb819\": {\"owner\": \"OWNER-4bee4cbe11\", \"amount\": 2413}\n  },\n  \"active_quota_total\": 839\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 2006,
+        "completion_tokens": 447,
+        "total_tokens": 2453,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 2006,
+        "prompt_ms": 725.0,
+        "prompt_per_token_ms": 0.361,
+        "prompt_per_second": 2766.9,
+        "predicted_n": 447,
+        "predicted_ms": 1690.3,
+        "predicted_per_token_ms": 3.781,
+        "predicted_per_second": 264.5,
+        "draft_n": 382,
+        "draft_n_accepted": 317
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-93f4aeeaa2",
+          "expected": "SEAL-d18093adbc",
+          "actual": "SEAL-d18093adbc",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-139807dd1f",
+          "expected": "SEAL-1861363d14",
+          "actual": "SEAL-1861363d14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-b8b8841a94",
+          "expected": "SEAL-36c0879a49",
+          "actual": "SEAL-36c0879a49",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-df1f7931a3",
+          "expected": "SEAL-72f64f2318",
+          "actual": "SEAL-72f64f2318",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-9e49899743",
+          "expected": "SEAL-0a7db0a2fa",
+          "actual": "SEAL-0a7db0a2fa",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-688d2fae65",
+          "expected": "SEAL-c14cfb9ab7",
+          "actual": "SEAL-c14cfb9ab7",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-317e641699",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.quota",
+          "expected": 786,
+          "actual": 786,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.quota",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.status",
+          "expected": "paused",
+          "actual": "paused",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.quota",
+          "expected": 694,
+          "actual": 694,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d940e46579.owner",
+          "expected": "OWNER-d1a8378838",
+          "actual": "OWNER-d1a8378838",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d940e46579.amount",
+          "expected": 8729,
+          "actual": 8729,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.owner",
+          "expected": "OWNER-e5616273f6",
+          "actual": "OWNER-e5616273f6",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.amount",
+          "expected": 8304,
+          "actual": 8304,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.owner",
+          "expected": "OWNER-4bee4cbe11",
+          "actual": "OWNER-4bee4cbe11",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.amount",
+          "expected": 2413,
+          "actual": 2413,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        }
+      ],
+      "correct": 20,
+      "total": 20,
+      "wall_seconds": 4.87,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6352056,
+          "SwapFree": 14449776
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 96"
+      }
+    },
+    {
+      "id": "seed-61031-target-32000",
+      "seed": 61031,
+      "target_tokens": 32000,
+      "text_tokens": 31970,
+      "filler_records": 897,
+      "prompt_sha256": "565ec3af980bedf1e2d06c6ee7d72902fec8416bbe1fa3ae1563509e7a7aaf34",
+      "expected": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6353876,
+          "SwapFree": 14449776
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 96"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-93f4aeeaa2\": \"SEAL-d18093adbc\",\n    \"DOC-139807dd1f\": \"SEAL-1861363d14\",\n    \"DOC-b8b8841a94\": \"SEAL-36c0879a49\",\n    \"DOC-df1f7931a3\": \"SEAL-72f64f2318\",\n    \"DOC-9e49899743\": \"SEAL-0a7db0a2fa\",\n    \"DOC-688d2fae65\": \"SEAL-c14cfb9ab7\",\n    \"DOC-317e641699\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-9cfb726e51\": {\"status\": \"paused\", \"quota\": 594},\n    \"PROJECT-eb05e5773f\": {\"status\": \"active\", \"quota\": 839},\n    \"PROJECT-8553526732\": {\"status\": \"active\", \"quota\": 481}\n  },\n  \"join\": {\n    \"TICKET-d940e46579\": {\"owner\": \"NOT_FOUND\", \"amount\": 0},\n    \"TICKET-62d2bb6cee\": {\"owner\": \"OWNER-e5616273f6\", \"amount\": 8304},\n    \"TICKET-d2baefb819\": {\"owner\": \"OWNER-4bee4cbe11\", \"amount\": 5893}\n  },\n  \"active_quota_total\": 1320\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "paused",
+            "quota": 594
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "active",
+            "quota": 481
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "NOT_FOUND",
+            "amount": 0
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 5893
+          }
+        },
+        "active_quota_total": 1320
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 31993,
+        "completion_tokens": 436,
+        "total_tokens": 32429,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 31993,
+        "prompt_ms": 4103.1,
+        "prompt_per_token_ms": 0.128,
+        "prompt_per_second": 7797.3,
+        "predicted_n": 436,
+        "predicted_ms": 1506.8,
+        "predicted_per_token_ms": 3.456,
+        "predicted_per_second": 289.4,
+        "draft_n": 382,
+        "draft_n_accepted": 308
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-93f4aeeaa2",
+          "expected": "SEAL-d18093adbc",
+          "actual": "SEAL-d18093adbc",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-139807dd1f",
+          "expected": "SEAL-1861363d14",
+          "actual": "SEAL-1861363d14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-b8b8841a94",
+          "expected": "SEAL-36c0879a49",
+          "actual": "SEAL-36c0879a49",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-df1f7931a3",
+          "expected": "SEAL-72f64f2318",
+          "actual": "SEAL-72f64f2318",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-9e49899743",
+          "expected": "SEAL-0a7db0a2fa",
+          "actual": "SEAL-0a7db0a2fa",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-688d2fae65",
+          "expected": "SEAL-c14cfb9ab7",
+          "actual": "SEAL-c14cfb9ab7",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-317e641699",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.status",
+          "expected": "cancelled",
+          "actual": "paused",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.quota",
+          "expected": 786,
+          "actual": 594,
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.quota",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-8553526732.quota",
+          "expected": 694,
+          "actual": 481,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.owner",
+          "expected": "OWNER-d1a8378838",
+          "actual": "NOT_FOUND",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.amount",
+          "expected": 8729,
+          "actual": 0,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.owner",
+          "expected": "OWNER-e5616273f6",
+          "actual": "OWNER-e5616273f6",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.amount",
+          "expected": 8304,
+          "actual": 8304,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.owner",
+          "expected": "OWNER-4bee4cbe11",
+          "actual": "OWNER-4bee4cbe11",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.amount",
+          "expected": 2413,
+          "actual": 5893,
+          "correct": false
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 839,
+          "actual": 1320,
+          "correct": false
+        }
+      ],
+      "correct": 12,
+      "total": 20,
+      "wall_seconds": 5.96,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6331728,
+          "SwapFree": 14449776
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 98"
+      }
+    },
+    {
+      "id": "seed-61031-target-128000",
+      "seed": 61031,
+      "target_tokens": 128000,
+      "text_tokens": 127710,
+      "filler_records": 3694,
+      "prompt_sha256": "f4361a1c71203baa5dd4b992bc146d92f0a836860056875a84a644b7188f16c3",
+      "expected": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6304488,
+          "SwapFree": 14449776
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 98"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-93f4aeeaa2\": \"SEAL-d18093adbc\",\n    \"DOC-139807dd1f\": \"SEAL-1861363d14\",\n    \"DOC-b8b8841a94\": \"SEAL-36c0879a49\",\n    \"DOC-df1f7931a3\": \"SEAL-72f64f2318\",\n    \"DOC-9e49899743\": \"SEAL-0a7db0a2fa\",\n    \"DOC-688d2fae65\": \"SEAL-c14cfb9ab7\",\n    \"DOC-317e641699\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-9cfb726e51\": {\"status\": \"cancelled\", \"quota\": 786},\n    \"PROJECT-eb05e5773f\": {\"status\": \"active\", \"quota\": 839},\n    \"PROJECT-8553526732\": {\"status\": \"active\", \"quota\": 481}\n  },\n  \"join\": {\n    \"TICKET-d940e46579\": {\"owner\": \"OWNER-d1a8378838\", \"amount\": 7447},\n    \"TICKET-62d2bb6cee\": {\"owner\": \"OWNER-e5616273f6\", \"amount\": 7633},\n    \"TICKET-d2baefb819\": {\"owner\": \"OWNER-50d3c000ad\", \"amount\": 4061}\n  },\n  \"active_quota_total\": 1320\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "active",
+            "quota": 481
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 7447
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 7633
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-50d3c000ad",
+            "amount": 4061
+          }
+        },
+        "active_quota_total": 1320
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 127733,
+        "completion_tokens": 450,
+        "total_tokens": 128183,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 127733,
+        "prompt_ms": 13764.9,
+        "prompt_per_token_ms": 0.108,
+        "prompt_per_second": 9279.6,
+        "predicted_n": 450,
+        "predicted_ms": 1868.5,
+        "predicted_per_token_ms": 4.152,
+        "predicted_per_second": 240.8,
+        "draft_n": 407,
+        "draft_n_accepted": 318
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-93f4aeeaa2",
+          "expected": "SEAL-d18093adbc",
+          "actual": "SEAL-d18093adbc",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-139807dd1f",
+          "expected": "SEAL-1861363d14",
+          "actual": "SEAL-1861363d14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-b8b8841a94",
+          "expected": "SEAL-36c0879a49",
+          "actual": "SEAL-36c0879a49",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-df1f7931a3",
+          "expected": "SEAL-72f64f2318",
+          "actual": "SEAL-72f64f2318",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-9e49899743",
+          "expected": "SEAL-0a7db0a2fa",
+          "actual": "SEAL-0a7db0a2fa",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-688d2fae65",
+          "expected": "SEAL-c14cfb9ab7",
+          "actual": "SEAL-c14cfb9ab7",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-317e641699",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.quota",
+          "expected": 786,
+          "actual": 786,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.quota",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-8553526732.quota",
+          "expected": 694,
+          "actual": 481,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.owner",
+          "expected": "OWNER-d1a8378838",
+          "actual": "OWNER-d1a8378838",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d940e46579.amount",
+          "expected": 8729,
+          "actual": 7447,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.owner",
+          "expected": "OWNER-e5616273f6",
+          "actual": "OWNER-e5616273f6",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.amount",
+          "expected": 8304,
+          "actual": 7633,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d2baefb819.owner",
+          "expected": "OWNER-4bee4cbe11",
+          "actual": "OWNER-50d3c000ad",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d2baefb819.amount",
+          "expected": 2413,
+          "actual": 4061,
+          "correct": false
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 839,
+          "actual": 1320,
+          "correct": false
+        }
+      ],
+      "correct": 13,
+      "total": 20,
+      "wall_seconds": 34.31,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6578680,
+          "SwapFree": 14451620
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 97"
+      }
+    },
+    {
+      "id": "seed-61031-target-250000",
+      "seed": 61031,
+      "target_tokens": 250000,
+      "text_tokens": 249335,
+      "filler_records": 7248,
+      "prompt_sha256": "0e9ae889a49b497ef34805604fb9d06aa9981c8cc947c677f7155b0cb7944067",
+      "expected": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6544732,
+          "SwapFree": 14451620
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 97"
+      },
+      "response_text": "{\"lookup\":{\"DOC-93f4aeeaa2\":\"SEAL-d18093adbc\",\"DOC-139807dd1f\":\"SEAL-1861363d14\",\"DOC-b8b8841a94\":\"SEAL-36c0879a49\",\"DOC-df1f7931a3\":\"SEAL-72f64f2318\",\"DOC-9e49899743\":\"SEAL-0a7db0a2fa\",\"DOC-688d2fae65\":\"SEAL-c14cfb9ab7\",\"DOC-317e641699\":\"NOT_FOUND\"},\"state\":{\"PROJECT-9cfb726e51\":{\"status\":\"paused\",\"quota\":17},\"PROJECT-eb05e5773f\":{\"status\":\"active\",\"quota\":839},\"PROJECT-8553526732\":{\"status\":\"paused\",\"quota\":17}},\"join\":{\"TICKET-d940e46579\":{\"owner\":\"OWNER-13175cc97e\",\"amount\":3918},\"TICKET-62d2bb6cee\":{\"owner\":\"OWNER-e5616273f6\",\"amount\":5794},\"TICKET-d2baefb819\":{\"owner\":\"OWNER-4bee4cbe11\",\"amount\":2413}},\"active_quota_total\":839}",
+      "parsed": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "paused",
+            "quota": 17
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 17
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-13175cc97e",
+            "amount": 3918
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 5794
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 249358,
+        "completion_tokens": 346,
+        "total_tokens": 249704,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 249358,
+        "prompt_ms": 28982.3,
+        "prompt_per_token_ms": 0.116,
+        "prompt_per_second": 8603.8,
+        "predicted_n": 346,
+        "predicted_ms": 1759.5,
+        "predicted_per_token_ms": 5.085,
+        "predicted_per_second": 196.6,
+        "draft_n": 303,
+        "draft_n_accepted": 223
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-93f4aeeaa2",
+          "expected": "SEAL-d18093adbc",
+          "actual": "SEAL-d18093adbc",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-139807dd1f",
+          "expected": "SEAL-1861363d14",
+          "actual": "SEAL-1861363d14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-b8b8841a94",
+          "expected": "SEAL-36c0879a49",
+          "actual": "SEAL-36c0879a49",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-df1f7931a3",
+          "expected": "SEAL-72f64f2318",
+          "actual": "SEAL-72f64f2318",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-9e49899743",
+          "expected": "SEAL-0a7db0a2fa",
+          "actual": "SEAL-0a7db0a2fa",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-688d2fae65",
+          "expected": "SEAL-c14cfb9ab7",
+          "actual": "SEAL-c14cfb9ab7",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-317e641699",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.status",
+          "expected": "cancelled",
+          "actual": "paused",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.quota",
+          "expected": 786,
+          "actual": 17,
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.quota",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.status",
+          "expected": "paused",
+          "actual": "paused",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.quota",
+          "expected": 694,
+          "actual": 17,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.owner",
+          "expected": "OWNER-d1a8378838",
+          "actual": "OWNER-13175cc97e",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.amount",
+          "expected": 8729,
+          "actual": 3918,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.owner",
+          "expected": "OWNER-e5616273f6",
+          "actual": "OWNER-e5616273f6",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.amount",
+          "expected": 8304,
+          "actual": 5794,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d2baefb819.owner",
+          "expected": "OWNER-4bee4cbe11",
+          "actual": "OWNER-4bee4cbe11",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.amount",
+          "expected": 2413,
+          "actual": 2413,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        }
+      ],
+      "correct": 14,
+      "total": 20,
+      "wall_seconds": 36.01,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 4836160,
+          "SwapFree": 14532052
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 93"
+      }
+    },
+    {
+      "id": "seed-61031-target-300000",
+      "seed": 61031,
+      "target_tokens": 300000,
+      "text_tokens": 299229,
+      "filler_records": 8705,
+      "prompt_sha256": "656365be5ca602c2fea7e22a8615cdcace1d6d57a3007abcea285fe980f92821",
+      "expected": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 4808364,
+          "SwapFree": 14532052
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 92"
+      },
+      "response_text": "{\"lookup\":{\"DOC-93f4aeeaa2\":\"SEAL-d18093adbc\",\"DOC-139807dd1f\":\"SEAL-1861363d14\",\"DOC-b8b8841a94\":\"SEAL-36c0879a49\",\"DOC-df1f7931a3\":\"SEAL-72f64f2318\",\"DOC-9e49899743\":\"SEAL-0a7db0a2fa\",\"DOC-688d2fae65\":\"SEAL-c14cfb9ab7\",\"DOC-317e641699\":\"NOT_FOUND\"},\"state\":{\"PROJECT-9cfb726e51\":{\"status\":\"cancelled\",\"quota\":786},\"PROJECT-eb05e5773f\":{\"status\":\"active\",\"quota\":839},\"PROJECT-8553526732\":{\"status\":\"active\",\"quota\":481}},\"join\":{\"TICKET-d940e46579\":{\"owner\":\"OWNER-d1a8378838\",\"amount\":8729},\"TICKET-62d2bb6cee\":{\"owner\":\"OWNER-e5616273f6\",\"amount\":8304},\"TICKET-d2baefb819\":{\"owner\":\"OWNER-4bee4cbe11\",\"amount\":2413}},\"active_quota_total\":1320}",
+      "parsed": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "active",
+            "quota": 481
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 1320
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 299252,
+        "completion_tokens": 349,
+        "total_tokens": 299601,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 299252,
+        "prompt_ms": 35989.6,
+        "prompt_per_token_ms": 0.12,
+        "prompt_per_second": 8315.0,
+        "predicted_n": 349,
+        "predicted_ms": 1737.5,
+        "predicted_per_token_ms": 4.979,
+        "predicted_per_second": 200.9,
+        "draft_n": 306,
+        "draft_n_accepted": 217
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-93f4aeeaa2",
+          "expected": "SEAL-d18093adbc",
+          "actual": "SEAL-d18093adbc",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-139807dd1f",
+          "expected": "SEAL-1861363d14",
+          "actual": "SEAL-1861363d14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-b8b8841a94",
+          "expected": "SEAL-36c0879a49",
+          "actual": "SEAL-36c0879a49",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-df1f7931a3",
+          "expected": "SEAL-72f64f2318",
+          "actual": "SEAL-72f64f2318",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-9e49899743",
+          "expected": "SEAL-0a7db0a2fa",
+          "actual": "SEAL-0a7db0a2fa",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-688d2fae65",
+          "expected": "SEAL-c14cfb9ab7",
+          "actual": "SEAL-c14cfb9ab7",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-317e641699",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.quota",
+          "expected": 786,
+          "actual": 786,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.quota",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-8553526732.quota",
+          "expected": 694,
+          "actual": 481,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.owner",
+          "expected": "OWNER-d1a8378838",
+          "actual": "OWNER-d1a8378838",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d940e46579.amount",
+          "expected": 8729,
+          "actual": 8729,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.owner",
+          "expected": "OWNER-e5616273f6",
+          "actual": "OWNER-e5616273f6",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.amount",
+          "expected": 8304,
+          "actual": 8304,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.owner",
+          "expected": "OWNER-4bee4cbe11",
+          "actual": "OWNER-4bee4cbe11",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.amount",
+          "expected": 2413,
+          "actual": 2413,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 839,
+          "actual": 1320,
+          "correct": false
+        }
+      ],
+      "correct": 17,
+      "total": 20,
+      "wall_seconds": 46.67,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6610104,
+          "SwapFree": 14526676
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 96"
+      }
+    },
+    {
+      "id": "seed-61031-target-380000",
+      "seed": 61031,
+      "target_tokens": 380000,
+      "text_tokens": 379112,
+      "filler_records": 11035,
+      "prompt_sha256": "ad61e9c2b7b497c10199a81a2389d5cf5a9f92bd46163f7e401a739c8547a3fe",
+      "expected": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "cancelled",
+            "quota": 786
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "paused",
+            "quota": 694
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "OWNER-d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "OWNER-e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "OWNER-4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 839
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6563528,
+          "SwapFree": 14526676
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 96"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-93f4aeeaa2\": \"SEAL-d18093adbc\",\n    \"DOC-139807dd1f\": \"SEAL-1861363d14\",\n    \"DOC-b8b8841a94\": \"SEAL-36c0879a49\",\n    \"DOC-df1f7931a3\": \"SEAL-72f64f2318\",\n    \"DOC-9e49899743\": \"SEAL-0a7db0a2fa\",\n    \"DOC-688d2fae65\": \"SEAL-c14cfb9ab7\",\n    \"DOC-317e641699\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-9cfb726e51\": {\"status\": \"paused\", \"quota\": 594},\n    \"PROJECT-eb05e5773f\": {\"status\": \"active\", \"quota\": 839},\n    \"PROJECT-8553526732\": {\"status\": \"active\", \"quota\": 481}\n  },\n  \"join\": {\n    \"TICKET-d940e46579\": {\"owner\": \"d1a8378838\", \"amount\": 8729},\n    \"TICKET-62d2bb6cee\": {\"owner\": \"e5616273f6\", \"amount\": 8304},\n    \"TICKET-d2baefb819\": {\"owner\": \"4bee4cbe11\", \"amount\": 2413}\n  },\n  \"active_quota_total\": 1320\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-93f4aeeaa2": "SEAL-d18093adbc",
+          "DOC-139807dd1f": "SEAL-1861363d14",
+          "DOC-b8b8841a94": "SEAL-36c0879a49",
+          "DOC-df1f7931a3": "SEAL-72f64f2318",
+          "DOC-9e49899743": "SEAL-0a7db0a2fa",
+          "DOC-688d2fae65": "SEAL-c14cfb9ab7",
+          "DOC-317e641699": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-9cfb726e51": {
+            "status": "paused",
+            "quota": 594
+          },
+          "PROJECT-eb05e5773f": {
+            "status": "active",
+            "quota": 839
+          },
+          "PROJECT-8553526732": {
+            "status": "active",
+            "quota": 481
+          }
+        },
+        "join": {
+          "TICKET-d940e46579": {
+            "owner": "d1a8378838",
+            "amount": 8729
+          },
+          "TICKET-62d2bb6cee": {
+            "owner": "e5616273f6",
+            "amount": 8304
+          },
+          "TICKET-d2baefb819": {
+            "owner": "4bee4cbe11",
+            "amount": 2413
+          }
+        },
+        "active_quota_total": 1320
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 379135,
+        "completion_tokens": 444,
+        "total_tokens": 379579,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 379135,
+        "prompt_ms": 47681.4,
+        "prompt_per_token_ms": 0.126,
+        "prompt_per_second": 7951.4,
+        "predicted_n": 444,
+        "predicted_ms": 1831.6,
+        "predicted_per_token_ms": 4.125,
+        "predicted_per_second": 242.4,
+        "draft_n": 397,
+        "draft_n_accepted": 321
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-93f4aeeaa2",
+          "expected": "SEAL-d18093adbc",
+          "actual": "SEAL-d18093adbc",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-139807dd1f",
+          "expected": "SEAL-1861363d14",
+          "actual": "SEAL-1861363d14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-b8b8841a94",
+          "expected": "SEAL-36c0879a49",
+          "actual": "SEAL-36c0879a49",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-df1f7931a3",
+          "expected": "SEAL-72f64f2318",
+          "actual": "SEAL-72f64f2318",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-9e49899743",
+          "expected": "SEAL-0a7db0a2fa",
+          "actual": "SEAL-0a7db0a2fa",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-688d2fae65",
+          "expected": "SEAL-c14cfb9ab7",
+          "actual": "SEAL-c14cfb9ab7",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-317e641699",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.status",
+          "expected": "cancelled",
+          "actual": "paused",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-9cfb726e51.quota",
+          "expected": 786,
+          "actual": 594,
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-eb05e5773f.quota",
+          "expected": 839,
+          "actual": 839,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-8553526732.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-8553526732.quota",
+          "expected": 694,
+          "actual": 481,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.owner",
+          "expected": "OWNER-d1a8378838",
+          "actual": "d1a8378838",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d940e46579.amount",
+          "expected": 8729,
+          "actual": 8729,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.owner",
+          "expected": "OWNER-e5616273f6",
+          "actual": "e5616273f6",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-62d2bb6cee.amount",
+          "expected": 8304,
+          "actual": 8304,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-d2baefb819.owner",
+          "expected": "OWNER-4bee4cbe11",
+          "actual": "4bee4cbe11",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-d2baefb819.amount",
+          "expected": 2413,
+          "actual": 2413,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 839,
+          "actual": 1320,
+          "correct": false
+        }
+      ],
+      "correct": 12,
+      "total": 20,
+      "wall_seconds": 57.99,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6565380,
+          "SwapFree": 14590884
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 98"
+      }
+    },
+    {
+      "id": "seed-92047-target-2000",
+      "seed": 92047,
+      "target_tokens": 2000,
+      "text_tokens": 1992,
+      "filler_records": 23,
+      "prompt_sha256": "35a1770a8af7667b8c4252a75c582ed57a53a912c8ad35e509f40d5f312f9bc9",
+      "expected": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6517232,
+          "SwapFree": 14590884
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 98"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-c2affe0461\": \"SEAL-017d5093fe\",\n    \"DOC-8818774aee\": \"SEAL-9a3d1a89d4\",\n    \"DOC-457d61e3ce\": \"SEAL-ba8219fa14\",\n    \"DOC-320c57f3a9\": \"SEAL-547f403ce8\",\n    \"DOC-8a108efd6d\": \"SEAL-1d95bd7c5b\",\n    \"DOC-489a045e84\": \"SEAL-f6dadb8265\",\n    \"DOC-03acaa1480\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-7bf6027f39\": {\"status\": \"cancelled\", \"quota\": 973},\n    \"PROJECT-a24d906c2a\": {\"status\": \"active\", \"quota\": 505},\n    \"PROJECT-fff8a0a077\": {\"status\": \"paused\", \"quota\": 226}\n  },\n  \"join\": {\n    \"TICKET-1a64e1b06c\": {\"owner\": \"OWNER-a31836242b\", \"amount\": 2375},\n    \"TICKET-4f6bf534a5\": {\"owner\": \"OWNER-6484ab1c96\", \"amount\": 3529},\n    \"TICKET-4750698f17\": {\"owner\": \"OWNER-3e84093c0a\", \"amount\": 7326}\n  },\n  \"active_quota_total\": 505\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 2015,
+        "completion_tokens": 450,
+        "total_tokens": 2465,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 2015,
+        "prompt_ms": 513.3,
+        "prompt_per_token_ms": 0.255,
+        "prompt_per_second": 3925.6,
+        "predicted_n": 450,
+        "predicted_ms": 1599.5,
+        "predicted_per_token_ms": 3.554,
+        "predicted_per_second": 281.3,
+        "draft_n": 398,
+        "draft_n_accepted": 329
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-c2affe0461",
+          "expected": "SEAL-017d5093fe",
+          "actual": "SEAL-017d5093fe",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8818774aee",
+          "expected": "SEAL-9a3d1a89d4",
+          "actual": "SEAL-9a3d1a89d4",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-457d61e3ce",
+          "expected": "SEAL-ba8219fa14",
+          "actual": "SEAL-ba8219fa14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-320c57f3a9",
+          "expected": "SEAL-547f403ce8",
+          "actual": "SEAL-547f403ce8",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8a108efd6d",
+          "expected": "SEAL-1d95bd7c5b",
+          "actual": "SEAL-1d95bd7c5b",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-489a045e84",
+          "expected": "SEAL-f6dadb8265",
+          "actual": "SEAL-f6dadb8265",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-03acaa1480",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.quota",
+          "expected": 973,
+          "actual": 973,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.quota",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.status",
+          "expected": "paused",
+          "actual": "paused",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.quota",
+          "expected": 226,
+          "actual": 226,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.owner",
+          "expected": "OWNER-a31836242b",
+          "actual": "OWNER-a31836242b",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.amount",
+          "expected": 2375,
+          "actual": 2375,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.owner",
+          "expected": "OWNER-6484ab1c96",
+          "actual": "OWNER-6484ab1c96",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.amount",
+          "expected": 3529,
+          "actual": 3529,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.owner",
+          "expected": "OWNER-3e84093c0a",
+          "actual": "OWNER-3e84093c0a",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.amount",
+          "expected": 7326,
+          "actual": 7326,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        }
+      ],
+      "correct": 20,
+      "total": 20,
+      "wall_seconds": 19.53,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6610064,
+          "SwapFree": 14593188
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 96"
+      }
+    },
+    {
+      "id": "seed-92047-target-32000",
+      "seed": 92047,
+      "target_tokens": 32000,
+      "text_tokens": 31935,
+      "filler_records": 899,
+      "prompt_sha256": "1463e84da283eaee2ad34ccf2743be0904e451dab17927a164ab22151ecd8d80",
+      "expected": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6604848,
+          "SwapFree": 14593188
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 96"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-c2affe0461\": \"SEAL-017d5093fe\",\n    \"DOC-8818774aee\": \"SEAL-9a3d1a89d4\",\n    \"DOC-457d61e3ce\": \"SEAL-ba8219fa14\",\n    \"DOC-320c57f3a9\": \"SEAL-547f403ce8\",\n    \"DOC-8a108efd6d\": \"SEAL-1d95bd7c5b\",\n    \"DOC-489a045e84\": \"SEAL-f6dadb8265\",\n    \"DOC-03acaa1480\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-7bf6027f39\": {\"status\": \"cancelled\", \"quota\": 973},\n    \"PROJECT-a24d906c2a\": {\"status\": \"active\", \"quota\": 505},\n    \"PROJECT-fff8a0a077\": {\"status\": \"paused\", \"quota\": 226}\n  },\n  \"join\": {\n    \"TICKET-1a64e1b06c\": {\"owner\": \"OWNER-a31836242b\", \"amount\": 2375},\n    \"TICKET-4f6bf534a5\": {\"owner\": \"OWNER-6484ab1c96\", \"amount\": 3529},\n    \"TICKET-4750698f17\": {\"owner\": \"OWNER-3e84093c0a\", \"amount\": 7326}\n  },\n  \"active_quota_total\": 505\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 31958,
+        "completion_tokens": 450,
+        "total_tokens": 32408,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 31958,
+        "prompt_ms": 3544.4,
+        "prompt_per_token_ms": 0.111,
+        "prompt_per_second": 9016.5,
+        "predicted_n": 450,
+        "predicted_ms": 1589.8,
+        "predicted_per_token_ms": 3.533,
+        "predicted_per_second": 283.1,
+        "draft_n": 404,
+        "draft_n_accepted": 310
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-c2affe0461",
+          "expected": "SEAL-017d5093fe",
+          "actual": "SEAL-017d5093fe",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8818774aee",
+          "expected": "SEAL-9a3d1a89d4",
+          "actual": "SEAL-9a3d1a89d4",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-457d61e3ce",
+          "expected": "SEAL-ba8219fa14",
+          "actual": "SEAL-ba8219fa14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-320c57f3a9",
+          "expected": "SEAL-547f403ce8",
+          "actual": "SEAL-547f403ce8",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8a108efd6d",
+          "expected": "SEAL-1d95bd7c5b",
+          "actual": "SEAL-1d95bd7c5b",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-489a045e84",
+          "expected": "SEAL-f6dadb8265",
+          "actual": "SEAL-f6dadb8265",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-03acaa1480",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.quota",
+          "expected": 973,
+          "actual": 973,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.quota",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.status",
+          "expected": "paused",
+          "actual": "paused",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.quota",
+          "expected": 226,
+          "actual": 226,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.owner",
+          "expected": "OWNER-a31836242b",
+          "actual": "OWNER-a31836242b",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.amount",
+          "expected": 2375,
+          "actual": 2375,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.owner",
+          "expected": "OWNER-6484ab1c96",
+          "actual": "OWNER-6484ab1c96",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.amount",
+          "expected": 3529,
+          "actual": 3529,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.owner",
+          "expected": "OWNER-3e84093c0a",
+          "actual": "OWNER-3e84093c0a",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.amount",
+          "expected": 7326,
+          "actual": 7326,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        }
+      ],
+      "correct": 20,
+      "total": 20,
+      "wall_seconds": 5.15,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6597212,
+          "SwapFree": 14593188
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 97"
+      }
+    },
+    {
+      "id": "seed-92047-target-128000",
+      "seed": 92047,
+      "target_tokens": 128000,
+      "text_tokens": 128040,
+      "filler_records": 3704,
+      "prompt_sha256": "52bfd0b05a85c22723e6dc7244bce1df0ea85fcf3424750429f8a9415fcb4269",
+      "expected": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6608260,
+          "SwapFree": 14593188
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 97"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-c2affe0461\": \"SEAL-017d5093fe\",\n    \"DOC-8818774aee\": \"SEAL-9a3d1a89d4\",\n    \"DOC-457d61e3ce\": \"SEAL-ba8219fa14\",\n    \"DOC-320c57f3a9\": \"SEAL-547f403ce8\",\n    \"DOC-8a108efd6d\": \"SEAL-1d95bd7c5b\",\n    \"DOC-489a045e84\": \"SEAL-f6dadb8265\",\n    \"DOC-03acaa1480\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-7bf6027f39\": {\"status\": \"cancelled\", \"quota\": 973},\n    \"PROJECT-a24d906c2a\": {\"status\": \"active\", \"quota\": 505},\n    \"PROJECT-fff8a0a077\": {\"status\": \"active\", \"quota\": 291}\n  },\n  \"join\": {\n    \"TICKET-1a64e1b06c\": {\"owner\": \"OWNER-a31836242b\", \"amount\": 2375},\n    \"TICKET-4f6bf534a5\": {\"owner\": \"OWNER-6484ab1c96\", \"amount\": 3529},\n    \"TICKET-4750698f17\": {\"owner\": \"OWNER-3e84093c0a\", \"amount\": 7326}\n  },\n  \"active_quota_total\": 796\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "active",
+            "quota": 291
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 796
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 128063,
+        "completion_tokens": 450,
+        "total_tokens": 128513,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 128063,
+        "prompt_ms": 13852.5,
+        "prompt_per_token_ms": 0.108,
+        "prompt_per_second": 9244.8,
+        "predicted_n": 450,
+        "predicted_ms": 1743.9,
+        "predicted_per_token_ms": 3.875,
+        "predicted_per_second": 258.0,
+        "draft_n": 407,
+        "draft_n_accepted": 312
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-c2affe0461",
+          "expected": "SEAL-017d5093fe",
+          "actual": "SEAL-017d5093fe",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8818774aee",
+          "expected": "SEAL-9a3d1a89d4",
+          "actual": "SEAL-9a3d1a89d4",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-457d61e3ce",
+          "expected": "SEAL-ba8219fa14",
+          "actual": "SEAL-ba8219fa14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-320c57f3a9",
+          "expected": "SEAL-547f403ce8",
+          "actual": "SEAL-547f403ce8",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8a108efd6d",
+          "expected": "SEAL-1d95bd7c5b",
+          "actual": "SEAL-1d95bd7c5b",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-489a045e84",
+          "expected": "SEAL-f6dadb8265",
+          "actual": "SEAL-f6dadb8265",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-03acaa1480",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.quota",
+          "expected": 973,
+          "actual": 973,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.quota",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.quota",
+          "expected": 226,
+          "actual": 291,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.owner",
+          "expected": "OWNER-a31836242b",
+          "actual": "OWNER-a31836242b",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.amount",
+          "expected": 2375,
+          "actual": 2375,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.owner",
+          "expected": "OWNER-6484ab1c96",
+          "actual": "OWNER-6484ab1c96",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.amount",
+          "expected": 3529,
+          "actual": 3529,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.owner",
+          "expected": "OWNER-3e84093c0a",
+          "actual": "OWNER-3e84093c0a",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.amount",
+          "expected": 7326,
+          "actual": 7326,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 505,
+          "actual": 796,
+          "correct": false
+        }
+      ],
+      "correct": 17,
+      "total": 20,
+      "wall_seconds": 15.62,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6589748,
+          "SwapFree": 14593188
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 94"
+      }
+    },
+    {
+      "id": "seed-92047-target-250000",
+      "seed": 92047,
+      "target_tokens": 250000,
+      "text_tokens": 250220,
+      "filler_records": 7268,
+      "prompt_sha256": "431be14b032f098205d31db2af9c5a6e693b4cfa4dd4966920616105badad1ef",
+      "expected": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6587308,
+          "SwapFree": 14593188
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 69"
+      },
+      "response_text": "```json\n{\n  \"lookup\": {\n    \"DOC-c2affe0461\": \"SEAL-017d5093fe\",\n    \"DOC-8818774aee\": \"SEAL-9a3d1a89d4\",\n    \"DOC-457d61e3ce\": \"SEAL-ba8219fa14\",\n    \"DOC-320c57f3a9\": \"SEAL-547f403ce8\",\n    \"DOC-8a108efd6d\": \"SEAL-1d95bd7c5b\",\n    \"DOC-489a045e84\": \"SEAL-f6dadb8265\",\n    \"DOC-03acaa1480\": \"NOT_FOUND\"\n  },\n  \"state\": {\n    \"PROJECT-7bf6027f39\": {\"status\": \"paused\", \"quota\": 881},\n    \"PROJECT-a24d906c2a\": {\"status\": \"active\", \"quota\": 505},\n    \"PROJECT-fff8a0a077\": {\"status\": \"active\", \"quota\": 291}\n  },\n  \"join\": {\n    \"TICKET-1a64e1b06c\": {\"owner\": \"OWNER-a31836242b\", \"amount\": 2375},\n    \"TICKET-4f6bf534a5\": {\"owner\": \"OWNER-6484ab1c96\", \"amount\": 3529},\n    \"TICKET-4750698f17\": {\"owner\": \"OWNER-3e84093c0a\", \"amount\": 7326}\n  },\n  \"active_quota_total\": 796\n}\n```",
+      "parsed": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "paused",
+            "quota": 881
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "active",
+            "quota": 291
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 796
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 250243,
+        "completion_tokens": 450,
+        "total_tokens": 250693,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 250243,
+        "prompt_ms": 29133.7,
+        "prompt_per_token_ms": 0.116,
+        "prompt_per_second": 8589.5,
+        "predicted_n": 450,
+        "predicted_ms": 1710.9,
+        "predicted_per_token_ms": 3.802,
+        "predicted_per_second": 263.0,
+        "draft_n": 393,
+        "draft_n_accepted": 320
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-c2affe0461",
+          "expected": "SEAL-017d5093fe",
+          "actual": "SEAL-017d5093fe",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8818774aee",
+          "expected": "SEAL-9a3d1a89d4",
+          "actual": "SEAL-9a3d1a89d4",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-457d61e3ce",
+          "expected": "SEAL-ba8219fa14",
+          "actual": "SEAL-ba8219fa14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-320c57f3a9",
+          "expected": "SEAL-547f403ce8",
+          "actual": "SEAL-547f403ce8",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8a108efd6d",
+          "expected": "SEAL-1d95bd7c5b",
+          "actual": "SEAL-1d95bd7c5b",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-489a045e84",
+          "expected": "SEAL-f6dadb8265",
+          "actual": "SEAL-f6dadb8265",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-03acaa1480",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.status",
+          "expected": "cancelled",
+          "actual": "paused",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.quota",
+          "expected": 973,
+          "actual": 881,
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.quota",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.quota",
+          "expected": 226,
+          "actual": 291,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.owner",
+          "expected": "OWNER-a31836242b",
+          "actual": "OWNER-a31836242b",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.amount",
+          "expected": 2375,
+          "actual": 2375,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.owner",
+          "expected": "OWNER-6484ab1c96",
+          "actual": "OWNER-6484ab1c96",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.amount",
+          "expected": 3529,
+          "actual": 3529,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.owner",
+          "expected": "OWNER-3e84093c0a",
+          "actual": "OWNER-3e84093c0a",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.amount",
+          "expected": 7326,
+          "actual": 7326,
+          "correct": true
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 505,
+          "actual": 796,
+          "correct": false
+        }
+      ],
+      "correct": 15,
+      "total": 20,
+      "wall_seconds": 30.88,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6573560,
+          "SwapFree": 14595748
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 98"
+      }
+    },
+    {
+      "id": "seed-92047-target-300000",
+      "seed": 92047,
+      "target_tokens": 300000,
+      "text_tokens": 300323,
+      "filler_records": 8729,
+      "prompt_sha256": "e7467670b1ade0eb807f20642444eedb9fa793ef076f37f24faa470b038fb4ac",
+      "expected": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6561652,
+          "SwapFree": 14595748
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 83"
+      },
+      "response_text": "{\"lookup\":{\"DOC-c2affe0461\":\"SEAL-017d5093fe\",\"DOC-8818774aee\":\"SEAL-9a3d1a89d4\",\"DOC-457d61e3ce\":\"SEAL-ba8219fa14\",\"DOC-320c57f3a9\":\"SEAL-547f403ce8\",\"DOC-8a108efd6d\":\"SEAL-1d95bd7c5b\",\"DOC-489a045e84\":\"SEAL-f6dadb8265\",\"DOC-03acaa1480\":\"NOT_FOUND\"},\"state\":{\"PROJECT-7bf6027f39\":{\"status\":\"cancelled\",\"quota\":973},\"PROJECT-a24d906c2a\":{\"status\":\"active\",\"quota\":505},\"PROJECT-fff8a0a077\":{\"status\":\"active\",\"quota\":291}},\"join\":{\"TICKET-1a64e1b06c\":{\"owner\":\"OWNER-a31836242b\",\"amount\":2375},\"TICKET-4f6bf534a5\":{\"owner\":\"OWNER-6484ab1c96\",\"amount\":3529},\"TICKET-4750698f17\":{\"owner\":\"OWNER-3e84093c0a\",\"amount\":6071}},\"active_quota_total\":796}",
+      "parsed": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "active",
+            "quota": 291
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 6071
+          }
+        },
+        "active_quota_total": 796
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 300346,
+        "completion_tokens": 351,
+        "total_tokens": 300697,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 300346,
+        "prompt_ms": 36110.7,
+        "prompt_per_token_ms": 0.12,
+        "prompt_per_second": 8317.4,
+        "predicted_n": 351,
+        "predicted_ms": 1692.3,
+        "predicted_per_token_ms": 4.821,
+        "predicted_per_second": 207.4,
+        "draft_n": 300,
+        "draft_n_accepted": 223
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-c2affe0461",
+          "expected": "SEAL-017d5093fe",
+          "actual": "SEAL-017d5093fe",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8818774aee",
+          "expected": "SEAL-9a3d1a89d4",
+          "actual": "SEAL-9a3d1a89d4",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-457d61e3ce",
+          "expected": "SEAL-ba8219fa14",
+          "actual": "SEAL-ba8219fa14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-320c57f3a9",
+          "expected": "SEAL-547f403ce8",
+          "actual": "SEAL-547f403ce8",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8a108efd6d",
+          "expected": "SEAL-1d95bd7c5b",
+          "actual": "SEAL-1d95bd7c5b",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-489a045e84",
+          "expected": "SEAL-f6dadb8265",
+          "actual": "SEAL-f6dadb8265",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-03acaa1480",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.status",
+          "expected": "cancelled",
+          "actual": "cancelled",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.quota",
+          "expected": 973,
+          "actual": 973,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.quota",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.quota",
+          "expected": 226,
+          "actual": 291,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.owner",
+          "expected": "OWNER-a31836242b",
+          "actual": "OWNER-a31836242b",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.amount",
+          "expected": 2375,
+          "actual": 2375,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.owner",
+          "expected": "OWNER-6484ab1c96",
+          "actual": "OWNER-6484ab1c96",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.amount",
+          "expected": 3529,
+          "actual": 3529,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.owner",
+          "expected": "OWNER-3e84093c0a",
+          "actual": "OWNER-3e84093c0a",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4750698f17.amount",
+          "expected": 7326,
+          "actual": 6071,
+          "correct": false
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 505,
+          "actual": 796,
+          "correct": false
+        }
+      ],
+      "correct": 16,
+      "total": 20,
+      "wall_seconds": 37.84,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6578408,
+          "SwapFree": 14596004
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 86"
+      }
+    },
+    {
+      "id": "seed-92047-target-380000",
+      "seed": 92047,
+      "target_tokens": 380000,
+      "text_tokens": 380381,
+      "filler_records": 11066,
+      "prompt_sha256": "0ac470cc7c31b671c466fde0e51e8b75612ece5fadd0914eb1769689270fb9c5",
+      "expected": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "cancelled",
+            "quota": 973
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "paused",
+            "quota": 226
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "OWNER-a31836242b",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 3529
+          },
+          "TICKET-4750698f17": {
+            "owner": "OWNER-3e84093c0a",
+            "amount": 7326
+          }
+        },
+        "active_quota_total": 505
+      },
+      "before": {
+        "memory_kib": {
+          "MemAvailable": 6503756,
+          "SwapFree": 14596004
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 87"
+      },
+      "response_text": "{\"lookup\":{\"DOC-c2affe0461\":\"SEAL-017d5093fe\",\"DOC-8818774aee\":\"SEAL-9a3d1a89d4\",\"DOC-457d61e3ce\":\"SEAL-ba8219fa14\",\"DOC-320c57f3a9\":\"SEAL-547f403ce8\",\"DOC-8a108efd6d\":\"SEAL-1d95bd7c5b\",\"DOC-489a045e84\":\"SEAL-f6dadb8265\",\"DOC-03acaa1480\":\"NOT_FOUND\"},\"state\":{\"PROJECT-7bf6027f39\":{\"status\":\"paused\",\"quota\":17},\"PROJECT-a24d906c2a\":{\"status\":\"active\",\"quota\":505},\"PROJECT-fff8a0a077\":{\"status\":\"active\",\"quota\":291}},\"join\":{\"TICKET-1a64e1b06c\":{\"owner\":\"NOT_FOUND\",\"amount\":2375},\"TICKET-4f6bf534a5\":{\"owner\":\"OWNER-6484ab1c96\",\"amount\":9232},\"TICKET-4750698f17\":{\"owner\":\"NOT_FOUND\",\"amount\":3868}},\"active_quota_total\":796}",
+      "parsed": {
+        "lookup": {
+          "DOC-c2affe0461": "SEAL-017d5093fe",
+          "DOC-8818774aee": "SEAL-9a3d1a89d4",
+          "DOC-457d61e3ce": "SEAL-ba8219fa14",
+          "DOC-320c57f3a9": "SEAL-547f403ce8",
+          "DOC-8a108efd6d": "SEAL-1d95bd7c5b",
+          "DOC-489a045e84": "SEAL-f6dadb8265",
+          "DOC-03acaa1480": "NOT_FOUND"
+        },
+        "state": {
+          "PROJECT-7bf6027f39": {
+            "status": "paused",
+            "quota": 17
+          },
+          "PROJECT-a24d906c2a": {
+            "status": "active",
+            "quota": 505
+          },
+          "PROJECT-fff8a0a077": {
+            "status": "active",
+            "quota": 291
+          }
+        },
+        "join": {
+          "TICKET-1a64e1b06c": {
+            "owner": "NOT_FOUND",
+            "amount": 2375
+          },
+          "TICKET-4f6bf534a5": {
+            "owner": "OWNER-6484ab1c96",
+            "amount": 9232
+          },
+          "TICKET-4750698f17": {
+            "owner": "NOT_FOUND",
+            "amount": 3868
+          }
+        },
+        "active_quota_total": 796
+      },
+      "json_valid": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 380404,
+        "completion_tokens": 331,
+        "total_tokens": 380735,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 380404,
+        "prompt_ms": 48140.7,
+        "prompt_per_token_ms": 0.127,
+        "prompt_per_second": 7901.9,
+        "predicted_n": 331,
+        "predicted_ms": 1611.7,
+        "predicted_per_token_ms": 4.869,
+        "predicted_per_second": 205.4,
+        "draft_n": 296,
+        "draft_n_accepted": 216
+      },
+      "fields": [
+        {
+          "field": "lookup.DOC-c2affe0461",
+          "expected": "SEAL-017d5093fe",
+          "actual": "SEAL-017d5093fe",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8818774aee",
+          "expected": "SEAL-9a3d1a89d4",
+          "actual": "SEAL-9a3d1a89d4",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-457d61e3ce",
+          "expected": "SEAL-ba8219fa14",
+          "actual": "SEAL-ba8219fa14",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-320c57f3a9",
+          "expected": "SEAL-547f403ce8",
+          "actual": "SEAL-547f403ce8",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-8a108efd6d",
+          "expected": "SEAL-1d95bd7c5b",
+          "actual": "SEAL-1d95bd7c5b",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-489a045e84",
+          "expected": "SEAL-f6dadb8265",
+          "actual": "SEAL-f6dadb8265",
+          "correct": true
+        },
+        {
+          "field": "lookup.DOC-03acaa1480",
+          "expected": "NOT_FOUND",
+          "actual": "NOT_FOUND",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.status",
+          "expected": "cancelled",
+          "actual": "paused",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-7bf6027f39.quota",
+          "expected": 973,
+          "actual": 17,
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.status",
+          "expected": "active",
+          "actual": "active",
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-a24d906c2a.quota",
+          "expected": 505,
+          "actual": 505,
+          "correct": true
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.status",
+          "expected": "paused",
+          "actual": "active",
+          "correct": false
+        },
+        {
+          "field": "state.PROJECT-fff8a0a077.quota",
+          "expected": 226,
+          "actual": 291,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.owner",
+          "expected": "OWNER-a31836242b",
+          "actual": "NOT_FOUND",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-1a64e1b06c.amount",
+          "expected": 2375,
+          "actual": 2375,
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.owner",
+          "expected": "OWNER-6484ab1c96",
+          "actual": "OWNER-6484ab1c96",
+          "correct": true
+        },
+        {
+          "field": "join.TICKET-4f6bf534a5.amount",
+          "expected": 3529,
+          "actual": 9232,
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-4750698f17.owner",
+          "expected": "OWNER-3e84093c0a",
+          "actual": "NOT_FOUND",
+          "correct": false
+        },
+        {
+          "field": "join.TICKET-4750698f17.amount",
+          "expected": 7326,
+          "actual": 3868,
+          "correct": false
+        },
+        {
+          "field": "active_quota_total",
+          "expected": 505,
+          "actual": 796,
+          "correct": false
+        }
+      ],
+      "correct": 11,
+      "total": 20,
+      "wall_seconds": 77.9,
+      "after": {
+        "memory_kib": {
+          "MemAvailable": 6548508,
+          "SwapFree": 14597540
+        },
+        "gpu_used_free_mib_util_pct": "15291, 546, 97"
+      }
+    }
+  ],
+  "finished_at": "2026-12-07T22:16:49Z"
+}

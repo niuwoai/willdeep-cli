@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-08",
+  "url": "https://83d.me/2026/12/08/qwen4-256k-384k-context-quality",
+  "published": true,
+  "final_markdown_sha256": "4cb5aac159523dfc8c1f72fd9ee738cd603276691484e4d652c4387e46b4edfa",
+  "public_api_body_matches_local_archive": true,
+  "public_article_page_status": 200,
+  "public_article_api_status": 200,
+  "article_listing_contains_slug": true,
+  "rss_status": 200,
+  "rss_contains_slug": true,
+  "sitemap_status": 200,
+  "sitemap_contains_slug": true,
+  "health": {"ok": true},
+  "application_version": "0.21.0-rc14",
+  "rendered_tables": 2,
+  "rendered_code_blocks": 1,
+  "mobile_viewport_width": 375,
+  "mobile_document_width": 375,
+  "mobile_horizontal_overflow": false,
+  "desktop_and_mobile_render_checked": true,
+  "verification_transport": "Public site through a local read-only preview proxy",
+  "unrelated_preview_messages": [
+    "Existing upstream Content Security Policy blocks the external analytics script and an inline script on the homepage and article page.",
+    "The read-only local preview proxy rejects view-count POST requests; publication and content requests were successful."
+  ],
+  "application_binary_redeployed": false,
+  "database_publication": "Single-article MCP upsert followed by guarded body-only layout update; no full import or database migration",
+  "git_committed": false
+}
