@@ -44,6 +44,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
         Language::ZhCn => [
             "/help",
             "/version",
+            "/context",
             "/name [新名字]",
             "/fed [list|invite|join <链接>|say <名字> <内容>|group <群名> <成员...>|group say <群名> <内容>|stop <群名>|remove <名字>]",
             "/goal <文本>|off",
@@ -86,6 +87,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
         Language::En => [
             "/help",
             "/version",
+            "/context",
             "/name [new name]",
             "/fed [list|invite|join <url>|say <name> <text>|group <name> <member...>|group say <name> <text>|stop <group>|remove <name>]",
             "/goal <text>|off",
@@ -128,6 +130,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
         Language::Ja => [
             "/help",
             "/version",
+            "/context",
             "/name [新しい名前]",
             "/fed [list|invite|join <URL>|say <名前> <本文>|group <名前> <メンバー...>|group say <名前> <本文>|stop <名前>|remove <名前>]",
             "/goal <テキスト>|off",
@@ -260,6 +263,14 @@ pub(super) fn command_candidates(language: Language) -> Vec<(&'static str, &'sta
                 "查看 CLI 与 Runtime 的版本",
                 "Show CLI and Runtime versions",
                 "CLI と Runtime のバージョンを表示",
+            ),
+        ),
+        (
+            "/context",
+            language.text(
+                "估算系统提示词、工具集、各 MCP、历史与输出预留的 token 占用",
+                "Estimate token usage for the system prompt, tool schemas, each MCP, history and output reserve",
+                "システムプロンプト、ツール schema、各 MCP、履歴、出力予約の token を推定",
             ),
         ),
         (

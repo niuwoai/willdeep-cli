@@ -385,6 +385,7 @@ tmux set -g mouse on
 | `/webapp` | `start`（缺省）/ `stop` / `status` / `127.0.0.1:PORT`，启停或查看本地 Web App |
 | `/daemon` | `status`（缺省）/ `start` / `stop` / `restart` / `upgrade`。`restart` 安全重启同版本 Runtime，`upgrade` 用当前客户端版本交接；两者先等在途任务收尾，不阻塞界面 |
 | `/version` | 查看 CLI 与 Runtime 版本；Runtime 不可用时显示探测错误、PID/地址（若有）及恢复建议 |
+| `/context` | 本地估算本轮上下文的去向：系统提示词、工具 schema、各 MCP 目录、对话历史、输出预留与合计/剩余；不发模型请求。MCP 数字是 `tools/list` 目录大小，不是每轮固定携带的两个网关 schema |
 | `/runtime <任务>` | 提交可分离的 Runtime 任务 |
 | `/local <任务>` | 仅本轮使用进程内 Harness |
 | `/session` | 管理、搜索、切换、Fork 或导出会话；`/session retitle` 让标题模型重算一次标题 |

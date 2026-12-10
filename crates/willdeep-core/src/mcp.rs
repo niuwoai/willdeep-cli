@@ -598,6 +598,42 @@ impl McpRegistry {
         definitions.extend(self.lazy_definitions());
         definitions
     }
+
+    /// Estimated schema tokens per server for the catalog a `list_mcp_tools`
+    /// search would see. This is catalog size, not the two fixed gateway
+    /// schemas that ride in every turn.
+    ///
+    /// `None` marks a server that is configured but not connected (or whose
+    /// catalog failed to load). Such a server has no known size; reporting it
+    /// as zero would be wrong.
+    pub fn schema_tokens_by_server(&self) -> BTreeMap<String, Option<u64>> {
+        let mut result: BTreeMap<String, Option<u64>> = self
+            .servers
+            .keys()
+            .map(|name| (name.clone(), Some(0)))
+            .collect();
+        for name in self.status.keys() {
+            result.entry(name.clone()).or_insert(None);
+        }
+        for definition in self.definitions() {
+            let server = if let Some(tool) = self.tools.get(&definition.name) {
+                Some(tool.server.clone())
+            } else {
+                definition
+                    .name
+                    .strip_prefix("mcp__")
+                    .and_then(|rest| rest.split_once("__"))
+                    .map(|(server, _)| server.to_owned())
+            };
+            if let Some(server) = server {
+                let entry = result.entry(server).or_insert(Some(0));
+                let total = entry.get_or_insert(0);
+                *total +=
+                    crate::token_estimate::tool_schema_tokens(std::slice::from_ref(&definition));
+            }
+        }
+        result
+    }
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty() && !self.lazy.as_ref().is_some_and(|lazy| lazy.available())
     }
@@ -1403,6 +1439,13 @@ mod tests {
         assert!(!registry.tool_allowed("mcp__beta__two", Some(&allowed)));
         assert!(!registry.tool_allowed("mcp__alpha__one", Some(&BTreeSet::new())));
         assert!(registry.tool_allowed("mcp__beta__two", None));
+        let by_server = registry.schema_tokens_by_server();
+        assert!(by_server.contains_key("alpha"), "{by_server:?}");
+        assert!(by_server.contains_key("beta"), "{by_server:?}");
+        assert!(
+            by_server.values().all(Option::is_some),
+            "connected servers report a catalog size, even zero: {by_server:?}"
+        );
     }
 
     #[cfg(unix)]

@@ -2295,6 +2295,15 @@ pub(super) async fn event_loop(
                                 }
                                 continue;
                             }
+                            if context_commands::matches(&prompt) {
+                                context_commands::run(
+                                    &mut app,
+                                    agent.as_ref(),
+                                    &session.messages,
+                                    language,
+                                );
+                                continue;
+                            }
                             if let Some(parsed)=mcp_commands::parse(&prompt) {
                                 match parsed {
                                     Ok(mcp_commands::McpCommand::Open)=>mcp_commands::open(&mut app,&runtime.home,runtime.runtime_submit.config.as_deref(),language),

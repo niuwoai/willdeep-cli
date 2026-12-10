@@ -58,7 +58,7 @@ pub mod workflow;
 
 pub use agent::{
     Agent, AgentConfig, AgentError, AgentEvent, AgentInstruction, AgentInstructionInbox,
-    AgentOutcome, AgentStopReason, EventSink, MAX_QUEUED_STEER_BYTES, OperatorQueue,
+    AgentOutcome, AgentStopReason, ContextUsage, EventSink, MAX_QUEUED_STEER_BYTES, OperatorQueue,
     QueuedInputCommit, SubagentLifecycleStatus,
 };
 pub use attention::{

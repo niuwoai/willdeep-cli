@@ -988,3 +988,22 @@ fn clamping_keeps_both_ends_and_respects_the_token_budget() {
     assert!(clamped.ends_with("TAIL"));
     assert_eq!(clamp_text("short", 1_024), "short");
 }
+
+#[test]
+fn context_usage_reports_components_against_the_window() {
+    let (agent, _) = agent(32_000);
+    let usage = agent.context_usage(&[]).expect("usage");
+    assert_eq!(usage.window, 32_000);
+    assert!(usage.system_prompt > 0, "{usage:?}");
+    assert!(usage.tools > 0, "{usage:?}");
+    assert!(usage.output_reserve > 0, "{usage:?}");
+    assert_eq!(usage.history, 0);
+    assert_eq!(
+        usage.total,
+        usage.system_prompt + usage.tools + usage.output_reserve
+    );
+    assert_eq!(usage.remaining, usage.window.saturating_sub(usage.total));
+
+    let with_history = agent.context_usage(&history()).expect("usage");
+    assert!(with_history.history > 0, "{with_history:?}");
+}
