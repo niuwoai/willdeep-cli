@@ -64,8 +64,9 @@ pub(super) struct ApprovalViewport {
     pub(super) focused: bool,
     pub(super) expanded: bool,
     pub(super) allow_delayed_review: bool,
+    pub(super) local_example: bool,
     pub(super) visible_since: Option<Instant>,
-    details_hit: Rect,
+    pub(super) details_hit: Rect,
 }
 
 pub(super) fn approval_decision_blocked(
@@ -299,6 +300,32 @@ pub(super) fn approval_rows(app: &App, height: u16, composer_and_footer: u16) ->
     desired.min(height.saturating_sub(composer_and_footer))
 }
 
+/// In the full layout, yield optional activity rows before shrinking the editor.
+pub(super) fn fit_approval_strip(
+    app: &App,
+    height: u16,
+    activity: u16,
+    attachments: u16,
+    wanted_composer: u16,
+) -> (u16, u16, u16, u16) {
+    if app.approval.is_none() || app.question.is_some() {
+        return (activity, attachments, wanted_composer, 0);
+    }
+    if app.composer_expanded {
+        return (0, 0, wanted_composer, approval_rows(app, height, 4));
+    }
+    let composer = wanted_composer.min(height.saturating_sub(5).max(3));
+    let approval = approval_rows(app, height, composer.saturating_add(1));
+    let spare = height.saturating_sub(composer.saturating_add(approval).saturating_add(2));
+    let attachments = if spare >= attachments { attachments } else { 0 };
+    (
+        activity.min(spare.saturating_sub(attachments)),
+        attachments,
+        composer,
+        approval,
+    )
+}
+
 #[cfg(test)]
 pub(super) fn render_for_test(f: &mut ratatui::Frame<'_>, app: &mut App) {
     let area = f.area();
@@ -442,8 +469,14 @@ pub(super) fn render(f: &mut ratatui::Frame<'_>, app: &mut App) {
                     style = style.fg(Color::DarkGray).remove_modifier(Modifier::BOLD);
                 }
                 let label = approval_action_text(decision, app.language, selected);
+                let hit = Rect {
+                    width: row
+                        .width
+                        .min(unicode_width::UnicodeWidthStr::width(label.as_str()) as u16),
+                    ..row
+                };
                 f.render_widget(Paragraph::new(label).style(style), row);
-                app.approval_action_hits.push((row, decision));
+                app.approval_action_hits.push((hit, decision));
             }
         } else {
             app.approval_view.body = Rect::default();

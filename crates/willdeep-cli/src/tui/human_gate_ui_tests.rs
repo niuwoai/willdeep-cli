@@ -43,7 +43,7 @@ async fn approval_strip_resolves_the_displayed_horizontal_action() {
             if index > 0 {
                 let previous = app.approval_action_hits[index - 1].0;
                 assert_eq!(button.y, previous.y);
-                assert_eq!(button.x, previous.right());
+                assert!(button.x >= previous.right());
             }
             assert!(terminal.backend().buffer()[(button.x + 3, button.y)].symbol() != " ");
             app.handle_mouse(

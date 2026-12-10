@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+use regex::Regex;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -30,19 +32,25 @@ struct Reply {
     intent: ApprovalIntent,
 }
 
-fn safe_text(text: &str) -> Option<&str> {
+// Gate the scope locally. A model that cannot see the command cannot know
+// whether a named operation or a condition belongs to the visible request.
+static DIRECT_ALLOW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:(?:yes|ok(?:ay)?|sure|i agree|i approve|allow once)(?:[ ,]+(?:please )?(?:go ahead|(?:run|execute|allow) (?:it|this(?: one| request)?|the current (?:one|request))))?|(?:please )?(?:go ahead|(?:run|execute|allow) (?:it|this(?: one| request)?|the current (?:one|request)))|(?:(?:嗯|好的?|可以|行)[，, ]*)?(?:我)?(?:同意(?:执行|运行)?|允许(?:一次|执行|运行)?|确认(?:执行|运行)?|执行|运行)(?:这(?:一)?条|刚才(?:的)?那条|当前(?:这(?:一)?条)?|它)?(?:吧|了)?|好的?|可以|行|はい(?:、)?(?:実行してください)?|この依頼を許可)[。.!！]*$").expect("direct allow expression")
+});
+static DIRECT_DENY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:no|i (?:decline|do not agree)|(?:please )?(?:deny|reject|cancel)(?: (?:it|this(?: one| request)?|the current (?:one|request)))?|(?:please )?(?:do not|don't) (?:run|execute) (?:it|this(?: one| request)?|the current (?:one|request))|(?:我)?(?:拒绝|不同意|取消|先别(?:执行|运行|跑)|别(?:执行|运行|跑)|不要(?:执行|运行|跑))(?:这(?:一)?条|刚才(?:的)?那条|当前(?:这(?:一)?条)?|它)?(?:吧|了)?|先别跑[，, ]*把这条拒掉(?:吧)?|いいえ|この依頼を拒否)[。.!！]*$").expect("direct deny expression")
+});
+
+fn safe_text(text: &str) -> Option<(&str, ApprovalIntent)> {
     let text = text.trim();
-    if text.is_empty()
-        || text.len() > MAX_INPUT_BYTES
-        || text.chars().count() < 2
-        || ["sk-museterm-", "muse_secret_"]
-            .iter()
-            .any(|prefix| text.to_ascii_lowercase().contains(prefix))
-    {
+    if text.len() > MAX_INPUT_BYTES || redact_credentials_preserving_layout(text) != text {
         return None;
     }
-    // Refuse classification rather than changing the meaning of a reply by redacting it.
-    (redact_credentials_preserving_layout(text) == text).then_some(text)
+    match (DIRECT_ALLOW.is_match(text), DIRECT_DENY.is_match(text)) {
+        (true, false) => Some((text, ApprovalIntent::AllowOnce)),
+        (false, true) => Some((text, ApprovalIntent::Deny)),
+        _ => None,
+    }
 }
 
 fn interpret(output: Completion) -> ApprovalIntent {
@@ -55,12 +63,17 @@ fn interpret(output: Completion) -> ApprovalIntent {
 }
 
 async fn classify(provider: Arc<dyn Provider>, text: String) -> ApprovalIntent {
-    let Some(text) = safe_text(&text) else {
+    let Some((text, direct)) = safe_text(&text) else {
         return ApprovalIntent::Uncertain;
     };
     let messages = [Message::system(RULES), Message::user(text)];
     match tokio::time::timeout(TIMEOUT, provider.complete(&messages, &[])).await {
-        Ok(Ok(output)) => interpret(output),
+        Ok(Ok(output)) => match interpret(output) {
+            verdict @ (ApprovalIntent::AllowOnce | ApprovalIntent::Deny) if verdict != direct => {
+                ApprovalIntent::Uncertain
+            }
+            verdict => verdict,
+        },
         Ok(Err(_)) | Err(_) => ApprovalIntent::Uncertain,
     }
 }
@@ -114,10 +127,18 @@ mod tests {
             classify(Arc::new(ReplyProvider), "可以，执行刚才那条吧".to_owned()).await,
             ApprovalIntent::AllowOnce
         );
-        assert_eq!(
-            classify(Arc::new(ReplyProvider), "Y".to_owned()).await,
-            ApprovalIntent::Uncertain
-        );
+        for text in [
+            "Y",
+            "可以，执行测试",
+            "如果不改文件就可以",
+            "Password: fixture placeholder",
+            "「我同意」是什么意思？",
+        ] {
+            assert_eq!(
+                classify(Arc::new(ReplyProvider), text.to_owned()).await,
+                ApprovalIntent::Uncertain
+            );
+        }
     }
 
     #[test]

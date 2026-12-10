@@ -1435,6 +1435,7 @@ pub(super) fn open_remote_gate(
                     decision = receiver => match decision { Ok(decision) => decision, Err(_) => return },
                 };
                 let result = crate::daemon::resolve_remote_approval(&home, id, decision).await;
+                let applied = result.is_ok();
                 let notice = match result {
                     Ok(()) => language
                         .text(
@@ -1452,7 +1453,11 @@ pub(super) fn open_remote_gate(
                         )
                     ),
                 };
-                let _ = ui.send(UiMessage::RuntimeNotice(notice));
+                let _ = ui.send(UiMessage::RemoteApprovalResult {
+                    gate: id,
+                    applied,
+                    notice,
+                });
             });
             visible
         }

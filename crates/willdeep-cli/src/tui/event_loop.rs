@@ -705,6 +705,8 @@ pub(super) async fn event_loop(
         update_notice::show_when_idle(&mut app, &runtime.home);
         // Ctrl+E / Ctrl+G：终端和事件流都在这一层，按键分支里交不出去。
         if std::mem::take(&mut app.pending_external_editor) {
+            app.approval_view.visible_since = None;
+            app.approval_action_hits.clear();
             open_external_editor(term, &mut events, &mut app, language).await?;
             terminal_input.external_editor_resumed(&mut app);
         }
@@ -2366,6 +2368,7 @@ pub(super) async fn event_loop(
                 UiMessage::Agent(AgentEvent::GoalBudgetLimited{reason})=>app.record_progress(format!("{} · {reason:?}",language.text("目标预算耗尽 · 转入收尾","Goal budget exhausted · wrapping up","目標の予算を使い切りました · まとめに移ります"))),
                 UiMessage::Approval(v,a,s,review)=>{let detail=v.clone();if app.enqueue_approval_with_review((v,a,s),review){runtime.notifier.attention_required(RuntimeStatus::WaitingApproval,"tool_approval",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
                 UiMessage::ApprovalIntent(reply)=>approval_intent::receive(&mut app, session.id, reply),
+                UiMessage::RemoteApprovalResult{gate,applied,notice}=>approval_intent::delivery(&mut app,gate,applied,notice),
                 UiMessage::Question(request,sender)=>{let checked=vec![false;request.options.len()];let detail=request.question.clone();if app.enqueue_question(AskDialog{request,selected:0,checked,answer:PromptEditor::default(),sender}){runtime.notifier.attention_required(RuntimeStatus::WaitingAnswer,"ask_user",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
                 UiMessage::Finished(Ok(mut outcome), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::from_stop_reason(outcome.stop_reason));qterm.finished(session.id, if outcome.stop_reason.is_complete() { RuntimeStatus::Done } else { RuntimeStatus::Partial });crate::harness::present_partial_outcome(&mut outcome, language);runtime.notifier.task_stopped(&outcome);if let Some(text)=crate::harness::partial_outcome_status_text(outcome.stop_reason,outcome.turns,language){app.append_transcript(format!("System: {text}"));}app.note_reply(&outcome.final_text);if matches!(outcome.stop_reason,willdeep_core::AgentStopReason::GoalComplete){app.note_goal_completed();}app.append_turn_stats(Some(&outcome));persist_finished_outcome(session,store,outcome)?;drop(ownership);dispatch_retitle(session,&agent,&runtime.tx,false);requeue_undelivered_steering(&mut app,&agent);app.finish_turn();wake_for_kernel_events(&mut app,session,store,&agent,runtime)?;dispatch_input_suggestion(&app,session,&agent,&runtime.tx);},
                 UiMessage::Finished(Err(e), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::Failed);qterm.finished(session.id, RuntimeStatus::Failed);store.refresh_execution(session)?;drop(ownership);app.append_transcript(format!("Error: {e}"));requeue_undelivered_steering(&mut app,&agent);app.finish_turn();},

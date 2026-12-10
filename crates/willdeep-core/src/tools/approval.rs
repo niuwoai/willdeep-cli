@@ -27,6 +27,25 @@ use crate::safety::CommandSafety;
 use crate::sandbox::{SandboxPolicy, SandboxSpec};
 use crate::types::ToolCall;
 
+/// A deliberately smaller set than the execution policy's safe commands.
+/// Builds and tests can run project code; shell syntax can turn an otherwise
+/// simple inspection into more than one operation.
+fn permits_delayed_shell_review(command: &str) -> bool {
+    let mut words = command.split_ascii_whitespace();
+    let Some(executable) = words.next() else {
+        return false;
+    };
+    matches!(
+        executable,
+        "pwd" | "ls" | "stat" | "wc" | "du" | "df" | "uname"
+    ) && !command.contains(['\n', '\r'])
+        && words.all(|word| {
+            word.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b))
+        })
+        && crate::safety::classify_with_workspace_write(command, false) == CommandSafety::AlwaysSafe
+}
+
 /// Why a command ran without an approval card — or why it needed one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalSource {
@@ -431,8 +450,7 @@ impl ToolRegistry {
     }
 
     async fn ask_for_command(&self, command: &str, description: &str) -> Result<(), ToolError> {
-        let review = crate::safety::classify_with_workspace_write(command, false)
-            == CommandSafety::AlwaysSafe;
+        let review = permits_delayed_shell_review(command);
         let action = format!("run command: {description}");
         match command_signature(command) {
             Some(signature) => {
@@ -656,6 +674,22 @@ mod hook_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_review_is_narrower_than_execution_allowlist() {
+        assert!(permits_delayed_shell_review("ls -la ./docs"));
+        for command in [
+            "cargo test",
+            "cargo build",
+            "go test ./...",
+            "ls > output",
+            "ls; pwd",
+            "ls $(pwd)",
+            "pwd\nls",
+        ] {
+            assert!(!permits_delayed_shell_review(command), "{command}");
+        }
+    }
 
     #[test]
     fn parses_canonical_names_and_published_aliases() {

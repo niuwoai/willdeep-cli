@@ -166,6 +166,11 @@ pub enum UiMessage {
     },
     Approval(String, bool, oneshot::Sender<ApprovalDecision>, bool),
     ApprovalIntent(approval_intent::IntentReply),
+    RemoteApprovalResult {
+        gate: uuid::Uuid,
+        applied: bool,
+        notice: String,
+    },
     Question(UserQuestion, oneshot::Sender<Option<String>>),
     Finished(
         Result<willdeep_core::AgentOutcome, willdeep_core::AgentError>,
@@ -1604,11 +1609,16 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let input_width = canvas.width.saturating_sub(2).max(1) as usize;
         let input_lines = app.input.visual_line_count(input_width).clamp(3, 6);
         let input_height = (input_lines + 2) as u16;
+        let (activity, attach, input_height, approval) = human_gate_ui::fit_approval_strip(
+            app, canvas.height, activity, attach, input_height,
+        );
         let mut constraints = composer_layout_constraints(
             app.composer_expanded, activity, attach, input_height,
         ).to_vec();
-        let fixed = if app.composer_expanded { 4 } else { activity.saturating_add(attach).saturating_add(input_height).saturating_add(2) };
-        constraints.insert(3, Constraint::Length(human_gate_ui::approval_rows(app, canvas.height, fixed)));
+        if approval > 0 {
+            constraints[0] = Constraint::Min(0);
+        }
+        constraints.insert(3, Constraint::Length(approval));
         let layout = Layout::vertical(constraints).split(canvas);
         app.approval_rect = layout[3];
         let areas: std::rc::Rc<[Rect]> = vec![layout[0], layout[1], layout[2], layout[4], layout[5]].into();

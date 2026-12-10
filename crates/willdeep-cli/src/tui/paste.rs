@@ -201,20 +201,19 @@ mod tests {
     #[test]
     fn question_mouse_does_not_approve_a_button_behind_it() {
         let mut app = App::new(Vec::new(), Language::En);
-        let _receiver = question(&mut app);
-        route(&mut app, "yes".to_owned());
         let (sender, mut approval) = oneshot::channel();
         app.approval = Some(("Run tests".to_owned(), false, sender));
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         terminal
             .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
             .unwrap();
-        let overlap = app
-            .approval_action_hits
-            .iter()
-            .map(|(rect, _)| rect.intersection(app.question_rect))
-            .find(|rect| rect.width > 0 && rect.height > 0)
-            .expect("fixture must have a hidden approval button behind the question");
+        let overlap = app.approval_action_hits[0].0;
+        let _receiver = question(&mut app);
+        route(&mut app, "yes".to_owned());
+        terminal
+            .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
+            .unwrap();
+        assert!(app.approval_action_hits.is_empty());
         app.handle_mouse(
             overlap.x + overlap.width / 2,
             overlap.y,

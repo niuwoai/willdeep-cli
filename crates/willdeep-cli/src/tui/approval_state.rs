@@ -37,10 +37,14 @@ impl App {
             allow_delayed_review,
             ..Default::default()
         };
-        self.qterm_gate_generation = self.qterm_gate_generation.wrapping_add(1);
+        let previous = self.qterm_gate_generation;
+        self.qterm_gate_generation = previous.wrapping_add(1);
         self.approval_selected = 0;
         if self.input.is_empty() {
             self.approval_intent.draft_gate = None;
+        } else {
+            // Drafts written before this request are not an answer to it.
+            self.approval_intent.draft_gate.get_or_insert(previous);
         }
     }
 

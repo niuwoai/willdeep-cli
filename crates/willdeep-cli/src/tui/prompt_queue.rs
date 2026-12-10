@@ -120,6 +120,8 @@ impl App {
             );
             return;
         }
+        self.note_approval_draft();
+        self.approval_intent.queued_draft_gate = self.approval_intent.draft_gate.take();
         self.queue_draft = std::mem::take(&mut self.input);
         self.queue_draft_attachments = std::mem::take(&mut self.attachments);
         self.selected_attachment = 0;
@@ -137,6 +139,7 @@ impl App {
     /// 把暂存的草稿放回输入框。调用方要先确认输入框是空的。
     pub(super) fn restore_queue_draft(&mut self) {
         self.input = std::mem::take(&mut self.queue_draft);
+        self.approval_intent.draft_gate = self.approval_intent.queued_draft_gate.take();
         self.attachments = std::mem::take(&mut self.queue_draft_attachments);
         self.selected_attachment = 0;
     }
@@ -537,7 +540,7 @@ pub(super) fn render(f: &mut Frame<'_>, app: &mut App) {
     let Some(panel) = app.prompt_queue.as_ref() else {
         return;
     };
-    if app.approval.is_some() || app.question.is_some() || app.mobile_qr.is_some() {
+    if app.question.is_some() || app.mobile_qr.is_some() {
         return;
     }
     let area = f.area();

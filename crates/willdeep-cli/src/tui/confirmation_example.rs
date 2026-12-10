@@ -10,7 +10,7 @@ pub(super) fn try_submit(app: &mut App, tx: &TuiSender) -> bool {
     app.take_submitted_input();
     let (sender, receiver) = oneshot::channel();
     let language = app.language;
-    app.approval = Some((
+    app.enqueue_approval_with_review((
         language.text(
             "确认示例\n这是一条用于预览菜单的示例内容。\n请选择允许或拒绝，只显示选择结果。\n不会执行命令、访问网络或修改文件。",
             "Confirmation example\nThis sample previews the confirmation menu.\nAllow or deny to see the result only.\nNo commands, network requests, or file changes are performed.",
@@ -18,8 +18,8 @@ pub(super) fn try_submit(app: &mut App, tx: &TuiSender) -> bool {
         ).to_owned(),
         false,
         sender,
-    ));
-    app.approval_selected = 0;
+    ), false);
+    app.approval_view.local_example = true;
     let tx = tx.clone();
     tokio::spawn(async move {
         let Ok(decision) = receiver.await else { return };
@@ -60,8 +60,16 @@ mod tests {
             assert!(app.queued_prompts.is_empty());
             assert!(app.transcript.is_empty());
             assert!(app.running && app.runtime_turn);
+            app.approval_view.expanded = true;
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+            terminal
+                .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
+                .unwrap();
+            assert!(app.approval_view.at_bottom());
             app.handle_approval_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
-            let Some(UiMessage::RuntimeNotice(result)) = rx.recv().await else {
+            let Ok(Some(UiMessage::RuntimeNotice(result))) =
+                tokio::time::timeout(Duration::from_secs(1), rx.recv()).await
+            else {
                 panic!("missing local result")
             };
             assert!(result.contains(if key == 'y' { "allowed" } else { "denied" }));

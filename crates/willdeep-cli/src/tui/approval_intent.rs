@@ -5,7 +5,9 @@ use willdeep_core::agent::ApprovalIntent;
 #[derive(Default)]
 pub(super) struct IntentState {
     pub(super) draft_gate: Option<u64>,
+    pub(super) queued_draft_gate: Option<u64>,
     pending: Option<Submission>,
+    awaiting_delivery: Option<(uuid::Uuid, u64, String)>,
 }
 
 struct Submission {
@@ -47,6 +49,7 @@ impl App {
 pub(super) fn submit(app: &mut App, session: uuid::Uuid, agent: &Agent, ui: &TuiSender) {
     let language = app.language;
     if !app.sole_approval()
+        || app.approval_view.local_example
         || app.approval_view.body.height == 0
         || !app.attachments.is_empty()
         || app
@@ -148,6 +151,20 @@ pub(super) fn receive(app: &mut App, session: uuid::Uuid, reply: IntentReply) {
         _ => None,
     };
     if let Some(decision) = decision {
+        if let Some(gate) = pending.remote_gate {
+            app.approval_intent.awaiting_delivery = Some((gate, pending.generation, pending.text));
+            app.resolve_approval(|_| decision);
+            app.notice = Some(
+                language
+                    .text(
+                        "审批决定已提交，等待 Runtime 确认。",
+                        "Decision sent; waiting for Runtime confirmation.",
+                        "承認結果を送信しました。Runtime の確認を待っています。",
+                    )
+                    .to_owned(),
+            );
+            return;
+        }
         app.take_submitted_input();
         app.approval_intent.draft_gate = None;
         app.resolve_approval(|_| decision);
@@ -188,6 +205,24 @@ pub(super) fn receive(app: &mut App, session: uuid::Uuid, reply: IntentReply) {
     app.notice = Some(notice.to_owned());
 }
 
+pub(super) fn delivery(app: &mut App, gate: uuid::Uuid, applied: bool, notice: String) {
+    if app
+        .approval_intent
+        .awaiting_delivery
+        .as_ref()
+        .is_some_and(|(id, _, _)| *id == gate)
+        && let Some((_, generation, text)) = app.approval_intent.awaiting_delivery.take()
+        && applied
+        && app.approval_intent.draft_gate == Some(generation)
+        && app.input.text() == text
+        && app.attachments.is_empty()
+    {
+        app.take_submitted_input();
+        app.approval_intent.draft_gate = None;
+    }
+    app.notice = Some(notice);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +254,46 @@ mod tests {
             allow_at_submit: viewed,
         });
         (app, session, id, rx)
+    }
+
+    #[test]
+    fn restoring_stashed_draft_does_not_rebind_it_to_another_request() {
+        let (mut app, _, _, _) = pending(true);
+        let original = app.qterm_gate_generation;
+        app.stash_input_for_queue();
+        app.resolve_approval(|_| ApprovalDecision::Deny);
+        let (sender, _receiver) = oneshot::channel();
+        app.enqueue_approval_with_review(("Different request".to_owned(), false, sender), true);
+        app.restore_queue_draft();
+        app.note_approval_draft();
+        assert_eq!(app.approval_intent.draft_gate, Some(original));
+        assert_ne!(app.qterm_gate_generation, original);
+        assert_eq!(app.input.text(), "可以，执行这条吧");
+    }
+
+    #[test]
+    fn remote_delivery_failure_keeps_the_original_draft() {
+        let (mut app, session, id, mut rx) = pending(true);
+        let gate = uuid::Uuid::new_v4();
+        app.active_remote_gate = Some(gate);
+        app.approval_intent.pending.as_mut().unwrap().remote_gate = Some(gate);
+        receive(
+            &mut app,
+            session,
+            IntentReply {
+                id,
+                intent: ApprovalIntent::AllowOnce,
+            },
+        );
+        assert_eq!(rx.try_recv(), Ok(ApprovalDecision::AllowOnce));
+        assert!(!app.input.is_empty());
+        delivery(
+            &mut app,
+            gate,
+            false,
+            "Runtime rejected stale request".to_owned(),
+        );
+        assert_eq!(app.input.text(), "可以，执行这条吧");
     }
 
     #[test]

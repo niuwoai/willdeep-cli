@@ -193,6 +193,7 @@ pub(super) fn render(
         );
     }
     if app.focus == FocusPane::Prompt
+        && !app.approval_view.focused
         && !app.input.selection_active()
         && !app.has_open_overlay()
         && areas[3].height > 1
