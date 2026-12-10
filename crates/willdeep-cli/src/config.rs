@@ -71,6 +71,9 @@ pub fn handle(action: ConfigAction, explicit_path: Option<&Path>) -> Result<()> 
         ConfigAction::Check => {
             let loaded = load_required(&path)?;
             println!("valid\t{}\tversion={CONFIG_VERSION}", path.display());
+            for field in &loaded.unknown_fields {
+                println!("warning\tunknown config field ignored: {field}");
+            }
             for note in deprecations(&loaded.file) {
                 println!("legacy\t{}", note.summary());
             }
@@ -160,7 +163,6 @@ fn load_required(path: &Path) -> Result<LoadedConfig> {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConfigFile {
     #[serde(default)]
     pub ui: UiSettings,
@@ -234,7 +236,7 @@ pub struct ConfigFile {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct LocalModelSettings {
     pub enabled: bool,
     pub base_url: String,
@@ -242,9 +244,9 @@ pub struct LocalModelSettings {
     pub prefer_for_titles: bool,
     /// 已废弃：上下文压缩不再支持本地辅助模型，这个键的值不再影响任何行为。
     ///
-    /// 字段留着只为兼容旧的 `config.toml`——本段是 `deny_unknown_fields`，
-    /// 直接删掉字段会让写过这一行的用户一启动就报「unknown field」。改名
-    /// 加 `serde(rename)` 是有意的：键照旧接受，代码里再有人读它就很显眼。
+    /// 字段留着是给旧客户端读的：它们仍会严格解析这份共享配置，删掉这个键
+    /// 会让写过旧配置的用户在旧客户端里报「unknown field」。改名加
+    /// `serde(rename)` 是有意的：键照旧接受，代码里再有人读它就很显眼。
     #[serde(rename = "prefer_for_context_summaries")]
     pub deprecated_prefer_for_context_summaries: bool,
     pub prefer_for_worker_routing: bool,
@@ -270,7 +272,7 @@ pub(crate) const DEFAULT_WEB_LISTEN: &str = "127.0.0.1:9847";
 /// 只接受 IP:PORT。主机名（`localhost`）不行，否则同一份配置在 IPv4 与 IPv6
 /// 环境下会解析成不同的地址。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct WebSettings {
     pub listen: String,
 }
@@ -288,7 +290,7 @@ impl Default for WebSettings {
 /// 只新增一个监听，站点、表单和 webhook 用路径区分。前面是谁做反向代理
 /// （sslcat、nginx-proxy 或其他）不影响这里：willdeep 只认这个端口。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct IntakeSettings {
     pub enabled: bool,
     pub listen: String,
@@ -335,7 +337,7 @@ impl Default for IntakeSettings {
 /// 联系人、共享密钥和每段对话对应的会话都在 `$WILLDEEP_HOME/federation.json`，
 /// 不写进配置：配置会被脚本整段重写，密钥不该跟着注释一起消失。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct FederationSettings {
     pub enabled: bool,
     /// 联邦对话落在哪个工作区。必须是绝对路径；空串表示还没配。
@@ -359,7 +361,6 @@ impl Default for FederationSettings {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IntakeSite {
     pub slug: String,
     /// 站点文件所在目录，必须是绝对路径。
@@ -369,7 +370,6 @@ pub struct IntakeSite {
 pub(crate) const INTAKE_FORM_TOKEN_FIELD: &str = "__willdeep_form_token";
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IntakeForm {
     pub slug: String,
     pub title: String,
@@ -383,7 +383,6 @@ pub struct IntakeForm {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IntakeField {
     pub name: String,
     pub label: String,
@@ -431,7 +430,6 @@ where
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IntakeWebhook {
     pub slug: String,
     pub workspace: PathBuf,
@@ -443,7 +441,6 @@ pub struct IntakeWebhook {
 
 /// 一条 hook 的配置。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HookSettings {
     /// 出现在拒绝理由里的名字。不给就用事件名——但配了两条同事件的 hook 时，
     /// 拒绝理由会分不清是谁拦的，所以强烈建议起个名。
@@ -463,7 +460,6 @@ pub struct HookSettings {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentSettings {
     /// Yield an unanswered human gate to independent queued work after this
     /// many seconds. Default 300; zero disables automatic yielding.
@@ -563,7 +559,6 @@ pub enum SandboxNetwork {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SkillSettings {
     #[serde(default)]
     pub roots: Vec<PathBuf>,
@@ -571,7 +566,6 @@ pub struct SkillSettings {
 
 /// 全局规则列表。每一项是一个文件或一个目录；目录里的 Markdown 按文件名拼接。
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RuleSettings {
     #[serde(default)]
     pub files: Vec<String>,
@@ -581,7 +575,6 @@ pub struct RuleSettings {
 /// `WILLDEEP_TELEMETRY_DISABLED=1` 优先级更高（CI、容器构建不该被算成用户）。
 /// 采集范围与红线见 `crates/willdeep-cli/src/telemetry.rs`。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TelemetrySettings {
     #[serde(default = "default_telemetry_enabled")]
     pub enabled: bool,
@@ -605,7 +598,6 @@ fn default_telemetry_enabled() -> bool {
 /// 改进提示词与路由（`docs/FEEDBACK_LEDGER.md`）。默认开，但只记 hash 与长度；
 /// `store_text = true` 才写建议与发送的原文，含凭据特征的文本始终不写。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct FeedbackSettings {
     #[serde(default = "default_feedback_enabled")]
     pub enabled: bool,
@@ -636,7 +628,6 @@ fn default_feedback_enabled() -> bool {
 
 /// `[runtime]`：本地 Runtime Daemon 的维护策略。
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RuntimeSettings {
     #[serde(default)]
     pub events: EventLogSettings,
@@ -644,7 +635,6 @@ pub struct RuntimeSettings {
 
 /// `runtime.events`：`events.ndjson` 全机事件总线的归档与重新开始。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct EventLogSettings {
     /// 活跃日志超过此大小时，在 daemon 启动时整文件移到 backups 并新建空日志；0 表示关闭。
     #[serde(default = "default_event_rotate_bytes")]
@@ -680,12 +670,11 @@ pub fn event_log_settings_from_config(
         .unwrap_or_default()
 }
 
-/// Deliberately *not* `deny_unknown_fields`: this is the one section both
-/// WillDeep.app and the CLI read out of the same file. Rejecting unknown keys
-/// would mean the app cannot add a field without breaking every CLI that has
-/// not been upgraded yet, which would weld the two release trains together.
-/// Unknown keys here are ignored; the model-routing editor patches only its
-/// named scalar keys, so desktop-only values survive a TUI/Web save.
+/// The whole config follows the same forward-compatibility rule: one client
+/// must be able to add a field without breaking another client that has not
+/// been upgraded yet. Unknown keys are ignored by the parser and reported as
+/// warnings; the model-routing editor patches only its named scalar keys, so
+/// desktop-only values survive a TUI/Web save.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[allow(dead_code)] // Sound fields belong to the desktop client; the CLI only carries them.
 pub struct NotificationSettings {
@@ -703,11 +692,11 @@ pub struct NotificationSettings {
 }
 
 /// 一条出站渠道。用内部标记（`kind = "..."`）而不是一堆可选字段拼成的大结构：
-/// `kind` 拼错、某个渠道不该有的字段写进来，都在解析阶段报错，不会静默忽略。
+/// `kind` 拼错仍在解析阶段报错；渠道内部的未知字段会被忽略，但 serde 的
+/// 内部 tag 缓冲会让它们不进未知字段告警列表——这是已知的诊断盲点。
 ///
-/// 这里刻意没有 `deny_unknown_fields`：`[notifications]` 整段是与桌面端共用的，
-/// 桌面端将来往里加字段时，老 CLI 不能因为不认识就拒绝启动。单个渠道的
-/// `smtp` / `resend` 子表是 CLI 自己的，那两层收紧。
+/// 解析器对整份配置都采用向前兼容：未知字段忽略并告警，老客户端不能因为
+/// 新客户端加字段就拒绝启动。这里不再单独收紧子表。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotificationChannel {
@@ -772,7 +761,6 @@ fn all_notification_events() -> Vec<NotificationEventKind> {
 
 /// 直连 SMTP。支持隐式 TLS（465）、STARTTLS（587）和明文（25，只该用于本机中继）。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SmtpChannelSettings {
     pub host: String,
     /// 不写就按 `tls` 取默认端口：implicit 465、starttls 587、none 25。
@@ -803,7 +791,6 @@ pub enum SmtpTls {
 /// Resend 的 HTTP 发信接口。Resend 自己的 SMTP 用 `smtp` 配就行（host
 /// `smtp.resend.com`、用户名 `resend`、密码填 API key）。
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ResendChannelSettings {
     /// API Key 原文，与 `api_key_env` 二选一。
     #[serde(default)]
@@ -817,7 +804,6 @@ pub struct ResendChannelSettings {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProviderProfile {
     pub provider: Option<String>,
     pub api: Option<String>,
@@ -850,7 +836,6 @@ pub(crate) const COMPRESSION_CANDIDATE_TIMEOUT_MAX_SECONDS: u64 = 600;
 pub(crate) const COMPRESSION_TIMEOUT_MAX_SECONDS: u64 = 3_600;
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SubagentProfileSettings {
     pub provider_profile: Option<String>,
     pub model: Option<String>,
@@ -911,7 +896,6 @@ pub(crate) fn subagent_settings<'a>(
 /// 换个模型；填了 `provider_profile` 则整套端点都换（例如专家档走
 /// Anthropic，其余仍走网关）。
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct WorkerTierSettings {
     pub provider_profile: Option<String>,
     pub model: Option<String>,
@@ -933,6 +917,9 @@ pub struct LoadedConfig {
     pub file: ConfigFile,
     /// 读到了但没采用的 MCP 文件。主配置解析不受影响；启动时另行列出。
     pub mcp_skipped: Vec<String>,
+    /// 本版本不认识、解析时已忽略的配置字段路径。配置可能来自更新的
+    /// 客户端；运行期不阻断，TUI/CLI 启动、`config check` 与 doctor 会列出。
+    pub unknown_fields: Vec<String>,
 }
 
 impl LoadedConfig {
@@ -952,6 +939,7 @@ impl LoadedConfig {
             return Ok(Self {
                 file,
                 mcp_skipped: skipped,
+                unknown_fields: Vec::new(),
             });
         }
         let contents = std::fs::read_to_string(&path)
@@ -959,15 +947,25 @@ impl LoadedConfig {
         // MCP 段先按宽松文档拆出来。它的字段不合法不能再让整份模型配置
         // 解析失败：拆不出来的段只告警，主配置照常读。
         let legacy = mcp_migration::take_legacy(&contents);
-        let file = parse_config_text(mcp_migration::parseable(&contents, &legacy))
-            .with_context(|| format!("parse TOML configuration: {}", path.display()))?;
+        let (file, unknown_fields) =
+            parse_config_text_with_ignored(mcp_migration::parseable(&contents, &legacy))
+                .with_context(|| format!("parse TOML configuration: {}", path.display()))?;
         validate(&file, &path)?;
         let mut file = file;
         let skipped = mcp_migration::attach(&mut file, &path, &contents, legacy)?;
         Ok(Self {
             file,
             mcp_skipped: skipped,
+            unknown_fields,
         })
+    }
+
+    /// 把解析时忽略的未知字段打到 stderr。交互式 TUI 走启动通知；其余入口
+    /// （headless、`--web`）在加载后调用一次，避免 daemon 每轮刷屏。
+    pub(crate) fn warn_unknown_fields(&self) {
+        for field in &self.unknown_fields {
+            eprintln!("warning: unknown config field ignored: {field}");
+        }
     }
 
     /// 长驻 Runtime（daemon / 进行中的会话）用：重载失败时沿用该路径上一次成功解析的快照。
@@ -1097,17 +1095,42 @@ pub fn default_config_path() -> Result<PathBuf> {
 /// `transport = "sse"` 这种）不能再让模型配置读不出来。摘掉只影响这次
 /// 解析，不改磁盘；真正迁走发生在 [`LoadedConfig::load`]。
 ///
-/// 主配置自己的语法错误原样抛出，不拿 MCP 当挡箭牌。
+/// 配置由 CLI、桌面端与 Xedit 分开发版，任何一端都可能先写出新字段。
+/// 所以这里对未知字段是向前兼容的：忽略并记录路径，由 TUI/CLI 启动提示、
+/// `config check` 和 doctor 告警；只有 TOML 语法和已知字段的类型错误才失败。
 pub(crate) fn parse_config_text(contents: &str) -> Result<ConfigFile, toml::de::Error> {
+    parse_config_text_with_ignored(contents).map(|(file, _)| file)
+}
+
+/// [`parse_config_text`] 的带诊断版本：返回被忽略字段的点分路径，例如
+/// `subagents.generalist.future_field`。调用方负责把它变成用户可见的告警。
+pub(crate) fn parse_config_text_with_ignored(
+    contents: &str,
+) -> Result<(ConfigFile, Vec<String>), toml::de::Error> {
     let value: toml::Value = toml::from_str(contents)?;
     let has_mcp = value
         .as_table()
         .and_then(|table| table.get("mcp_servers"))
         .is_some_and(|servers| !servers.as_table().is_some_and(toml::map::Map::is_empty));
-    if !has_mcp {
-        return value.try_into();
-    }
-    toml::from_str(&crate::model_routing::strip_mcp_sections(contents))
+    let value = if has_mcp {
+        toml::from_str(&crate::model_routing::strip_mcp_sections(contents))?
+    } else {
+        value
+    };
+    let mut ignored = Vec::new();
+    let file: ConfigFile = serde_ignored::deserialize(value, |path| {
+        // serde_ignored 把 Option 包装打印成 `parent?.field`；路径只需要让人
+        // 找到配置里的键，去掉问号并去重。
+        let path = path
+            .to_string()
+            .replace(".?.", ".")
+            .trim_end_matches('?')
+            .to_owned();
+        if !path.is_empty() && path != "." && !ignored.contains(&path) {
+            ignored.push(path);
+        }
+    })?;
+    Ok((file, ignored))
 }
 
 pub fn willdeep_home() -> Result<PathBuf> {

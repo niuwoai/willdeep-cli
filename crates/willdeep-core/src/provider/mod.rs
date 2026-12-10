@@ -53,7 +53,6 @@ pub enum ProviderKind {
 /// as JSON scalars so providers can map names such as `balanced` to strings,
 /// booleans, or numeric budgets without assuming one shared vocabulary.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ReasoningProfile {
     #[serde(default)]
     pub default_level: Option<String>,

@@ -1,5 +1,9 @@
 # CLI Harness 架构
 
+> 最后更新：2026-12-11 | 当前版本：v0.187.0-rc11
+
+0.187.0-rc11 把主配置解析改为向前兼容：配置结构不再使用 `deny_unknown_fields`，未知字段忽略并作为 TUI/CLI 启动、`config check` 与 doctor 的诊断告警；其余架构与行为同 rc10。
+
 > 最后更新：2026-12-10 | 当前版本：v0.187.0-rc10
 
 0.187.0-rc10 打通跨本机已授权项目的完整子会话派生与会话协作：`start_session` 可用 `target_project_id` + `target_workspace_id` 在另一个显式登记的项目目录建立 fresh 只读或独立 worktree 子会话，交互端强制提议确认卡并标注目标目录；新增 `list_authorized_projects`、`list_workspace_sessions(scope=authorized_projects)` 与跨项目 `send_session_message` 门禁。目录身份与项目成员在提议、确认和领取执行时复核，模型不能用路径越权。

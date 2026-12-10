@@ -67,7 +67,7 @@ Provider 库 + Keychain，不读明文 TOML）。两项的收敛契约现已定�
 [`SHARED_MODEL_CATALOG.md`](SHARED_MODEL_CATALOG.md)：先共享非敏感 Provider/模型目录，
 再用 `credential_ref` 接系统凭据后端，绝不把 Key 搬进共享 JSON。
 
-0.183.0-rc1 的 `[subagents.*].models`（有序模型 ID 数组）与 `model_selection`（`round_robin` / `random`，默认前者）仅扩展 rs 的可选配置，不修改共享模型目录协议或 Xedit UserDefaults，Xedit 继续按自己的配置运行。旧单 `model` 在 rs 中仍有效；非空列表优先。新版模型路由服务兼容旧面板省略新增字段的更新，保留已存列表和模式。旧 rs 二进制使用严格字段解析，不承诺读取含新键的配置；回滚旧版本前需使用原配置备份或移除这两个扩展键。
+0.183.0-rc1 的 `[subagents.*].models`（有序模型 ID 数组）与 `model_selection`（`round_robin` / `random`，默认前者）仅扩展 rs 的可选配置，不修改共享模型目录协议或 Xedit UserDefaults，Xedit 继续按自己的配置运行。旧单 `model` 在 rs 中仍有效；非空列表优先。新版模型路由服务兼容旧面板省略新增字段的更新，保留已存列表和模式。0.187.0-rc11 起，rs 主配置改为向前兼容：未知字段忽略并在 TUI/CLI 启动、`config check` 与 doctor 中告警，写回保留原键，因此新客户端写入的扩展键不会再让配置整份解析失败。已经发布的旧二进制（≤ 0.187.0-rc10）仍是严格解析，回滚到这些版本前需使用原配置备份或移除这两个扩展键。
 
 ## 契约层对齐
 

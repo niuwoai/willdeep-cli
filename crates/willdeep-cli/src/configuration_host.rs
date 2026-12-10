@@ -182,6 +182,7 @@ impl ChatConfigurationHost {
             &crate::config::LoadedConfig {
                 file: parsed,
                 mcp_skipped: Vec::new(),
+                unknown_fields: Vec::new(),
             },
             &self.parent,
             self.follow_main.clone(),

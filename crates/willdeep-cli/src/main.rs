@@ -890,6 +890,7 @@ async fn run() -> Result<()> {
         LoadedConfig {
             file: config::ConfigFile::default(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         }
     } else {
         LoadedConfig::load(cli.config.as_deref())?
@@ -911,6 +912,9 @@ async fn run() -> Result<()> {
     if !administrative && interactively_starting_tui {
         favorites_plugin::ensure_installed(&home).await?;
         video_studio_plugin::ensure_installed(&home).await?;
+    }
+    if !interactively_starting_tui {
+        loaded.warn_unknown_fields();
     }
     startup_trace.mark("builtin_plugins");
     // 匿名产品遥测。配置默认开启，WILLDEEP_TELEMETRY_DISABLED=1 可整体关掉。

@@ -60,6 +60,7 @@ pub(super) async fn run_runtime_turn_inner(
                         Ok(crate::config::LoadedConfig {
                             file: Default::default(),
                             mcp_skipped: Vec::new(),
+                            unknown_fields: Vec::new(),
                         })
                     }
                 })

@@ -8,7 +8,7 @@ pub const MAX_TIMEOUT_SECONDS: u64 = 60;
 pub(super) const MAX_ORIGINS: usize = 32;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct BrowserConfig {
     pub enabled: bool,
     pub node_path: Option<PathBuf>,
