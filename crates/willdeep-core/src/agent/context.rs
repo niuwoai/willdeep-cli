@@ -280,6 +280,15 @@ impl Agent {
         if let Some(operation) = &mut operation {
             operation.finish(compressed.as_ref().ok().map(|&(tokens, _)| tokens));
         }
+        // 压缩只是优化：共享预算拒绝压缩请求时保留原历史，让主请求自己
+        // 走 budget_limited 收尾，而不是把整个 run 变成硬错误。
+        if matches!(
+            &compressed,
+            Err(AgentError::Provider(ProviderError::SharedBudgetExceeded))
+        ) {
+            restore_notices(&mut result);
+            return Ok(result);
+        }
         let (estimated, dropped) = compressed?;
         self.sink
             .emit(AgentEvent::CompressionCompleted {

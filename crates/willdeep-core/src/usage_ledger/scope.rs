@@ -224,6 +224,19 @@ impl UsageLedgerScope {
         }
     }
 
+    /// 每次根 run 开始时重置预留池；派生的 worker scope 共享同一个池，不重置。
+    pub fn reset_budget(&self) {
+        if self.subagent {
+            return;
+        }
+        let mut budget = self.budget.lock().expect("budget lock");
+        if let Some(current) = budget.as_ref() {
+            *budget = Some(Arc::new(super::admission::SharedBudget::new(
+                current.limit(),
+            )));
+        }
+    }
+
     pub fn finishing(&self) -> bool {
         self.budget
             .lock()
@@ -358,6 +371,11 @@ impl ModelCall {
             scope.record(state, event_sequence);
         }
     }
+
+    /// 请求在发出前被预算拒绝时丢弃，不留下一条空的 usage 记录。
+    pub(crate) fn discard(mut self) {
+        self.state = None;
+    }
 }
 
 impl Drop for ModelCall {
@@ -440,6 +458,10 @@ impl Provider for LedgeredProvider {
             .budgeted(self.inner.clone(), true)
             .complete(messages, tools)
             .await;
+        if matches!(result, Err(ProviderError::SharedBudgetExceeded)) {
+            call.discard();
+            return result;
+        }
         settle_from_result(&mut call, &result, None);
         call.finish(None);
         result
@@ -462,6 +484,10 @@ impl Provider for LedgeredProvider {
             .budgeted(self.inner.clone(), true)
             .complete_with_events(messages, tools, &tap)
             .await;
+        if matches!(result, Err(ProviderError::SharedBudgetExceeded)) {
+            call.discard();
+            return result;
+        }
         let streamed = tap.usage.lock().ok().and_then(|usage| usage.clone());
         settle_from_result(&mut call, &result, streamed.as_ref());
         call.finish(None);

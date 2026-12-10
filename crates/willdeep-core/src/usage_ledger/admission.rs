@@ -1,5 +1,5 @@
 use crate::provider::{
-    Provider, ProviderError, ProviderEvent, ProviderEventSink, ProviderIdentity,
+    ModelPolicyContext, Provider, ProviderError, ProviderEvent, ProviderEventSink, ProviderIdentity,
 };
 use crate::types::{Completion, Message, ToolDefinition, Usage};
 
@@ -27,6 +27,9 @@ impl SharedBudget {
             limit,
             state: Mutex::new(State::default()),
         }
+    }
+    pub fn limit(&self) -> u64 {
+        self.limit
     }
     pub fn finishing(&self) -> bool {
         let s = self.state.lock().expect("budget lock");
@@ -123,6 +126,14 @@ impl ProviderEventSink for Tap<'_> {
     }
 }
 impl BudgetedProvider {
+    fn wrap(&self, inner: Arc<dyn Provider>) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            inner,
+            budget: self.budget.clone(),
+            worker: self.worker,
+        })
+    }
+
     fn reported(result: &Result<Completion, ProviderError>) -> Option<&Usage> {
         match result {
             Ok(completion) => completion.usage.as_ref(),
@@ -151,18 +162,29 @@ impl BudgetedProvider {
 }
 #[async_trait]
 impl Provider for BudgetedProvider {
+    fn policy_context(&self) -> Option<ModelPolicyContext> {
+        self.inner.policy_context()
+    }
+    fn with_policy_context(
+        &self,
+        context: ModelPolicyContext,
+    ) -> Result<Arc<dyn Provider>, ProviderError> {
+        Ok(self.wrap(self.inner.with_policy_context(context)?))
+    }
+    fn request_snapshot(&self) -> Option<Arc<dyn Provider>> {
+        self.inner.request_snapshot().map(|inner| self.wrap(inner))
+    }
     fn ledger_identity(&self) -> Option<ProviderIdentity> {
         self.inner.ledger_identity()
+    }
+    fn max_output_tokens(&self) -> Option<u32> {
+        self.inner.max_output_tokens()
     }
     fn output_token_limit(&self) -> u64 {
         self.inner.output_token_limit()
     }
     fn with_model(&self, model: &str) -> Result<Arc<dyn Provider>, ProviderError> {
-        Ok(Arc::new(Self {
-            inner: self.inner.with_model(model)?,
-            budget: self.budget.clone(),
-            worker: self.worker,
-        }))
+        Ok(self.wrap(self.inner.with_model(model)?))
     }
     async fn complete(
         &self,
@@ -195,6 +217,31 @@ impl Provider for BudgetedProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn budgeted_provider_forwards_capacity_limit() {
+        struct Fixed;
+        #[async_trait]
+        impl Provider for Fixed {
+            fn max_output_tokens(&self) -> Option<u32> {
+                Some(1234)
+            }
+            async fn complete(
+                &self,
+                _: &[Message],
+                _: &[ToolDefinition],
+            ) -> Result<Completion, ProviderError> {
+                unreachable!()
+            }
+        }
+        let provider = BudgetedProvider {
+            inner: Arc::new(Fixed),
+            budget: Arc::new(SharedBudget::new(10_000)),
+            worker: false,
+        };
+        assert_eq!(provider.max_output_tokens(), Some(1234));
+        assert_eq!(provider.output_token_limit(), 1234);
+    }
     fn usage(n: u64) -> Usage {
         Usage {
             total_tokens: Some(n),

@@ -796,7 +796,7 @@ impl Agent {
             })?
             .clone();
         if settings.candidates.is_empty() {
-            settings.candidates.push((self.provider()?, false));
+            settings.candidates.push((self.provider.current()?, false));
         }
         Ok(settings)
     }
@@ -1110,6 +1110,9 @@ impl Agent {
     ) -> Result<AgentOutcome, AgentError> {
         use crate::hooks::HookEvent;
 
+        if let Some(scope) = &self.usage_ledger {
+            scope.reset_budget();
+        }
         let _execution_guard = sink
             .map(|sink| sink.acquire_run())
             .transpose()
@@ -1725,6 +1728,9 @@ impl Agent {
                     continue;
                 }
                 Err(ProviderError::SharedBudgetExceeded) => {
+                    if let Some(call) = model_call.take() {
+                        call.discard();
+                    }
                     self.settle_leases(&leases, LeaseOutcome::Failed);
                     let final_text = messages
                         .iter()
