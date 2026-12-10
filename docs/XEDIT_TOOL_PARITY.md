@@ -1,6 +1,6 @@
 # Xedit 工具能力对照
 
-> 最后更新：2026-09-17 | Rust CLI：v0.77.0-rc1
+> 最后更新：2026-12-10 | Rust CLI：v0.188.0-rc1
 
 ## 结论
 
@@ -8,7 +8,7 @@ Swift App 的工具注册表已经超过一百项，但它们并不都属于 Cod
 
 ## 已在 Rust CLI 实现
 
-- 工作区：`search_files`、`grep_files`、`read_file`、`list_directory`、`create_file`、`edit_file`；
+- 工作区：`search_files`、`grep_files`、`read_file`、`view_image`（只读多模态：把工作区图片作为原生视觉结果返回）、`list_directory`、`create_file`、`edit_file`；
 - Git：`git_status`、`git_diff`、`list_worktrees`、`create_worktree`；
 - 执行：`run_command`、后台 Job、`get_job_output`、`kill_job`、`monitor`（按行把进行中的输出推给模型，合同与 Mac 共用，金样 `docs/contracts/monitor-event.v1.txt`；Mac 侧为 C2 期待做）；
 - 协作：`ask_user`、`spawn_agent`、`send_agent_message` / `stop_agent`（只动本会话起的后台子 Agent；Mac 侧为 C2 期待做）、后台结果回流；

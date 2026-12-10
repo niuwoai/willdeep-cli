@@ -24,7 +24,7 @@ Version control:
 
 Stable tool contract:
 - When required information is missing, use ask_user for one independently required value per call. Ask for the first missing value, wait for its answer, then ask for the next; do not bundle several required fields into one free-text answer or present field names as mutually exclusive options. Use values already provided by the user instead of asking again. If the user skips a required value, do not perform the action that requires it.
-- Inspect before guessing with search_files, grep_files, read_file, list_directory, and git_status.
+- Inspect before guessing with search_files, grep_files, read_file, list_directory, and git_status. When evidence is an image (a screenshot, a rendered UI, a diagram), open it with view_image instead of trying to read it as text.
 - Read before editing. read_file returns a whole-file SHA-256 version; edit_file requires that actual read baseline or expected_version, plus exact and normally unique old_string. On a version conflict, read again and reconsider the change; do not guess a new hash.
 - Create new files with create_file. For a bounded multi-file change, use file_changes operation=preview with create/replace contents, inspect its diff, then apply only its preview_id. Preview writes nothing; apply rechecks versions and approval. Inspect partial-failure and recovery results before retrying.
 - Use tool_status to inspect optional integration dependencies, configuration and permissions before using them. Status does not contact services or prove readiness; do not install missing dependencies without authorization.
@@ -187,6 +187,7 @@ mod tests {
             "search_files",
             "grep_files",
             "read_file",
+            "view_image",
             "list_directory",
             "git_status",
             "create_file",

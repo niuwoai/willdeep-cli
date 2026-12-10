@@ -4,7 +4,7 @@ use futures_util::{StreamExt, stream};
 const MAX_PARALLEL_READS: usize = 4;
 const RULE_REFRESH_NOTICE: &str = "Applicable project instructions changed. Read the refreshed instructions and reissue this read-only batch on the next round.";
 
-type ReadBatchResults = Option<VecDeque<Result<String, ToolError>>>;
+type ReadBatchResults = Option<VecDeque<Result<ToolOutput, ToolError>>>;
 
 impl Agent {
     /// Only entirely read-only batches qualify. A mixed batch retains its exact

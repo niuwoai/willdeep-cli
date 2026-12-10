@@ -1,7 +1,9 @@
 # Changelog
 
-## [0.188.0-rc1] - 2026-12-10
+## [0.188.0-rc1] - 2026-12-11
 ### Added
+- 新增只读工具 `view_image(path)`：把工作区里的 PNG/JPEG/WebP/GIF 以原生视觉载荷返回给模型，结果同时给出媒体类型、像素尺寸和字节大小。路径校验与 `read_file` 相同（拒绝绝对路径、`..` 与符号链接逃逸），单文件上限 10 MiB、1 亿像素，空文件、非图片与超出限制的文件明确报错。主会话、只读/可写子会话以及能读文件的 Worker 默认可用。
+- 工具执行结果扩展为 `ToolOutput { text, attachments }`；纯文本工具出站载荷不变。Anthropic 把工具图片编码为 `tool_result` 内的原生 `image` 块，OpenAI Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 使用 `function_call_output.output` 的 `input_image` 内容项。配置了 `image_fallback` 的纯文本主模型收到工具图片时，先由视觉模型生成描述并移除附件；描述失败只在工具结果里明确说明，不中断整轮。
 - 完整子会话支持把父会话已有图片随简报转发：`start_session` / `continue_session` 新增 `forward_current_turn_images` 与 `attachment_refs`，前者读取正在执行父 Turn 的原始附件，后者只接受父会话消息的小写 SHA-256 内容寻址引用。宿主校验归属、按内容去重、限制 12 张 / 10 MiB，并在创建 child Turn 时注入图片；目标模型无图片输入能力时非 some.im 直接拒绝，some.im 沿用视觉描述兜底。重试沿用原 assignment 的转发来源。
 - Web 与 TUI 子会话提议卡显示将随简报转发的图片数量与名称；提议确认在来源 Turn 结束后仍可解析图片。所有转发来源 Turn 会保留原图副本，供依赖等待、提议确认和重试复用，即使图片降级已改写 Core 历史。
 - `send_session_message` 支持同一套 `attachment_refs`，只接受发送方会话自己的图片消息，并要求目标模型经网关能力缓存验证支持图片（Anthropic 原生方言除外）。图片随协调消息以 HostInstruction 附件投递，不改变“同事数据不是授权”的边界；协作面板与 `/peers` 只显示图片数量与名称，Web/手机接口不返回图片字节或项目路径。

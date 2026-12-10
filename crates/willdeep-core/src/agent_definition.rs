@@ -196,7 +196,7 @@ impl AgentDefinition {
         profile.purpose = format!("{} [{}@{}]", self.purpose, self.version, self.revision()?);
         profile.hosted_job_prompt = false;
         profile.tool_names.retain(|tool| match tool.as_str() {
-            "read_file" | "list_directory" | "search_files" | "grep_files" => {
+            "read_file" | "view_image" | "list_directory" | "search_files" | "grep_files" => {
                 self.tools.iter().any(|c| c == "workspace.read")
             }
             "edit_file" | "create_file" | "file_changes" => {

@@ -358,6 +358,19 @@ struct ProfileSpec<'a> {
 }
 
 fn profile(provider: Arc<dyn Provider>, spec: ProfileSpec<'_>) -> SubagentProfile {
+    let mut tool_names = spec
+        .tools
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    // 能读文件的工种默认也能看图：截图、设计稿和报错画面是同一类证据，没必要
+    // 为每个工种手抄一遍。只看图不写盘，和 `read_file` 同属只读工具，不扩大
+    // 任何工种的写入或执行范围。
+    if tool_names.iter().any(|name| name == "read_file")
+        && !tool_names.iter().any(|name| name == "view_image")
+    {
+        tool_names.push("view_image".to_owned());
+    }
     SubagentProfile {
         definition: None,
         definition_model_bound: false,
@@ -368,7 +381,7 @@ fn profile(provider: Arc<dyn Provider>, spec: ProfileSpec<'_>) -> SubagentProfil
         models: Vec::new(),
         model_selection: super::types::ModelSelection::default(),
         provider,
-        tool_names: spec.tools.iter().map(|value| (*value).to_owned()).collect(),
+        tool_names,
         capability_prompt: spec.prompt.to_owned(),
         max_turns: spec.max_turns,
         context_window: spec.context_window,
@@ -473,6 +486,7 @@ mod tests {
                 "git_status",
                 "git_diff",
                 "git_log",
+                "view_image",
             ]
         );
         for required in [
@@ -491,6 +505,22 @@ mod tests {
             assert!(
                 reviewer.capability_prompt.contains(required),
                 "reviewer prompt lost {required}"
+            );
+        }
+    }
+
+    /// 能读文件的工种同时拿到只读的 `view_image`；不能读文件的也不会凭空多出
+    /// 一个打开工作区文件的入口。
+    #[test]
+    fn file_reading_trades_can_open_workspace_images() {
+        let provider: Arc<dyn Provider> = Arc::new(ReportProvider);
+        for profile in builtin_profiles(provider) {
+            let reads = profile.tool_names.iter().any(|name| name == "read_file");
+            let views = profile.tool_names.iter().any(|name| name == "view_image");
+            assert_eq!(
+                reads, views,
+                "{}: read_file={reads} view_image={views}",
+                profile.id
             );
         }
     }

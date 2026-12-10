@@ -10,7 +10,7 @@ impl Agent {
         &self,
         call: &ToolCall,
         plan: &mut Option<Plan>,
-    ) -> Result<String, ToolError> {
+    ) -> Result<ToolOutput, ToolError> {
         let args: serde_json::Value = serde_json::from_str(&call.arguments).map_err(|source| {
             ToolError::InvalidArguments {
                 tool: call.name.clone(),
@@ -72,7 +72,7 @@ impl Agent {
         &self,
         call: &ToolCall,
         plan: &mut Option<Plan>,
-    ) -> Result<String, ToolError> {
+    ) -> Result<ToolOutput, ToolError> {
         if call.name == "run_command" {
             return self.execute_plan_command(call, plan).await;
         }
@@ -168,6 +168,8 @@ impl Agent {
             receipt.goal_statement = active.and_then(|goal| goal.statement());
         }
         *plan = Some(next);
-        serde_json::to_string(&receipt).map_err(|error| invalid(error.to_string()))
+        serde_json::to_string(&receipt)
+            .map(ToolOutput::from)
+            .map_err(|error| invalid(error.to_string()))
     }
 }

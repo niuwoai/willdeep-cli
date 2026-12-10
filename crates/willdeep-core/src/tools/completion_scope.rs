@@ -12,6 +12,7 @@ impl ToolRegistry {
             && matches!(
                 call.name.as_str(),
                 "read_file"
+                    | "view_image"
                     | "list_directory"
                     | "search_files"
                     | "grep_files"

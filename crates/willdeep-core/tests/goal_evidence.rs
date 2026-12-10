@@ -63,7 +63,7 @@ impl Fixture {
             .expect("runtime evidence receipt")
             .1;
         let receipt = serde_json::from_str(receipt).expect("structured evidence receipt");
-        (output, receipt)
+        (output.to_string(), receipt)
     }
 
     fn check(&self, receipt: &Value) -> Result<String, String> {

@@ -3167,10 +3167,12 @@ version = "0.188.0-rc1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "globset",
  "httpdate",
  "ignore",
+ "image",
  "libc",
  "psl",
  "regex",
