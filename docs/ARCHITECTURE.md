@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc6
+> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc7
+
+0.187.0-rc7 修复 rc6 的 TUI 命令目录回归测试，使 Release 验证恢复通过；架构与用户可见行为同 rc6。
 
 0.187.0-rc6 在 TUI 增加 `/mcp` 与 `/context`：`/mcp` 读取 MCP 注册表状态并复用 OAuth PKCE 登录，`/context` 调用 `Agent::context_usage`，按与 `message_capacity` 相同的口径在本地估算系统提示词、工具 schema、各 MCP 目录、历史与输出预留；MCP 目录按服务分组，未连接服务返回未知而不是 0。子代理的 `spawn_agent.mcp_servers` 允许父 Agent 为窄工种限定可见服务。
 
