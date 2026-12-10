@@ -886,7 +886,12 @@ impl Agent {
         for (index, (candidate, hosted_prompt)) in settings.candidates.iter().enumerate() {
             time_budget.check(stage)?;
             let snapshot = candidate.request_snapshot();
-            let provider = snapshot.as_deref().unwrap_or(candidate.as_ref());
+            let base = snapshot.unwrap_or_else(|| candidate.clone());
+            let provider = match self.usage_ledger.as_ref() {
+                Some(scope) => scope.budgeted(base, true),
+                None => base,
+            };
+            let provider = provider.as_ref();
             let request_model = crate::provider::provider_model(provider);
             let model = request_model
                 .clone()

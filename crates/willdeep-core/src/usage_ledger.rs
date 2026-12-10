@@ -11,6 +11,7 @@
 //! - 只记数，不记内容：记录类型里就没有提示词、回复、推理、工具参数这类字段。
 //! - 记账是旁路：任何 IO 错误只打一条警告，从不上抛，不让回合失败或变慢。
 
+mod admission;
 mod compression;
 mod scope;
 mod sink;

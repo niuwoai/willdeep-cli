@@ -1136,6 +1136,7 @@ pub(crate) async fn build(
     } else {
         usage_ledger.with_agent_team(team_store.clone())
     };
+    usage_ledger.configure_budget(loaded.file.agent.token_budget);
     let feedback = feedback_recorder(home, &loaded.file.feedback, usage_ledger.context())
         .with_runtime_parameters(parameters);
     let web_tools = (kind == ProviderKind::SomeIm).then(|| WebToolConfig {

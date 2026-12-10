@@ -531,6 +531,8 @@ pub enum ProviderError {
         remaining_secs: f64,
         source: Box<ProviderError>,
     },
+    #[error("shared token budget cannot admit this request; preserve partial results")]
+    SharedBudgetExceeded,
     #[error("invalid reasoning profile: {0}")]
     InvalidReasoningProfile(String),
     #[error("reasoning level is not configured: {0}")]
@@ -694,6 +696,11 @@ pub trait Provider: Send + Sync {
     /// 测试替身和包装器不知道时留 `None`，调用方回落到窗口的 1/8。
     fn max_output_tokens(&self) -> Option<u32> {
         None
+    }
+
+    /// 共享预算为一次请求预留的输出上限；不知道具体值时按保守的 16K 预留。
+    fn output_token_limit(&self) -> u64 {
+        self.max_output_tokens().map(u64::from).unwrap_or(16_384)
     }
 
     fn with_model(&self, _model: &str) -> Result<Arc<dyn Provider>, ProviderError> {

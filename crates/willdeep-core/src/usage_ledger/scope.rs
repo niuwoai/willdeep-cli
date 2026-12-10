@@ -69,6 +69,7 @@ pub struct UsageLedgerScope {
     context: Arc<UsageLedgerContext>,
     agent_id: Option<String>,
     subagent: bool,
+    budget: Arc<Mutex<Option<Arc<super::admission::SharedBudget>>>>,
 }
 
 impl std::fmt::Debug for UsageLedgerScope {
@@ -91,6 +92,7 @@ impl UsageLedgerScope {
             context: Arc::new(context),
             agent_id: None,
             subagent: false,
+            budget: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -112,6 +114,7 @@ impl UsageLedgerScope {
             context: self.context.clone(),
             agent_id: Some(agent_id.to_string()),
             subagent: true,
+            budget: self.budget.clone(),
         }
     }
 
@@ -208,6 +211,44 @@ impl UsageLedgerScope {
                 threshold_tokens,
             },
         )
+    }
+
+    /// Configure once at the root; derived worker scopes never reset the pool.
+    pub fn configure_budget(&self, limit: Option<u64>) {
+        if self.subagent {
+            return;
+        }
+        let mut budget = self.budget.lock().expect("budget lock");
+        if budget.is_none() {
+            *budget = limit.map(|n| Arc::new(super::admission::SharedBudget::new(n)));
+        }
+    }
+
+    pub fn finishing(&self) -> bool {
+        self.budget
+            .lock()
+            .expect("budget lock")
+            .as_ref()
+            .is_some_and(|b| b.finishing())
+    }
+
+    pub fn shared_budget_context(&self) -> Option<String> {
+        self.budget
+            .lock()
+            .expect("budget lock")
+            .as_ref()
+            .map(|b| b.context())
+    }
+
+    pub fn budgeted(&self, provider: Arc<dyn Provider>, auxiliary: bool) -> Arc<dyn Provider> {
+        match self.budget.lock().expect("budget lock").clone() {
+            Some(budget) => Arc::new(super::admission::BudgetedProvider {
+                inner: provider,
+                budget,
+                worker: self.subagent || auxiliary,
+            }),
+            None => provider,
+        }
     }
 
     /// 开始计量一次调用。
@@ -367,6 +408,10 @@ impl ProviderEventSink for UsageTap<'_> {
 
 #[async_trait]
 impl Provider for LedgeredProvider {
+    fn output_token_limit(&self) -> u64 {
+        self.inner.output_token_limit()
+    }
+
     fn ledger_identity(&self) -> Option<ProviderIdentity> {
         self.inner.ledger_identity()
     }
@@ -390,7 +435,11 @@ impl Provider for LedgeredProvider {
     ) -> Result<Completion, ProviderError> {
         self.scope.check_budget().map_err(ProviderError::Client)?;
         let mut call = self.scope.begin(self.kind, self.inner.ledger_identity());
-        let result = self.inner.complete(messages, tools).await;
+        let result = self
+            .scope
+            .budgeted(self.inner.clone(), true)
+            .complete(messages, tools)
+            .await;
         settle_from_result(&mut call, &result, None);
         call.finish(None);
         result
@@ -408,7 +457,11 @@ impl Provider for LedgeredProvider {
             inner: events,
             usage: Mutex::new(None),
         };
-        let result = self.inner.complete_with_events(messages, tools, &tap).await;
+        let result = self
+            .scope
+            .budgeted(self.inner.clone(), true)
+            .complete_with_events(messages, tools, &tap)
+            .await;
         let streamed = tap.usage.lock().ok().and_then(|usage| usage.clone());
         settle_from_result(&mut call, &result, streamed.as_ref());
         call.finish(None);

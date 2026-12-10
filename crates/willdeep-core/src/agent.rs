@@ -586,6 +586,7 @@ impl Agent {
     /// 辅助用途的 Provider（标题、预测、看图兜底……）不在这里记，由宿主用
     /// [`crate::usage_ledger::UsageLedgerScope::auxiliary`] 包好再交进来。
     pub fn with_usage_ledger(mut self, scope: crate::usage_ledger::UsageLedgerScope) -> Self {
+        scope.configure_budget(self.config.token_budget);
         self.usage_ledger = Some(scope);
         self
     }
@@ -670,7 +671,11 @@ impl Agent {
     }
 
     fn provider(&self) -> Result<Arc<dyn Provider>, ProviderError> {
-        self.provider.current()
+        let provider = self.provider.current()?;
+        Ok(self.usage_ledger.as_ref().map_or_else(
+            || provider.clone(),
+            |scope| scope.budgeted(provider.clone(), false),
+        ))
     }
 
     /// 本轮请求真正能用的窗口：配置值，或服务端 400 报出的更小值。
@@ -1364,7 +1369,7 @@ impl Agent {
         // destructive one is permitted.
         self.tools.set_task_context(&user_message.content);
         messages.push(user_message);
-        let definitions = self.request_definitions();
+        let mut definitions = self.request_definitions();
         let previous_plan = checkpoint.restore_plan()?.or_else(|| {
             crate::conversation::project(&messages, None)
                 .into_iter()
@@ -1409,7 +1414,13 @@ impl Agent {
         let mut stream_recoveries = 0_usize;
         let mut recovering_stream = false;
         let mut stream_recovery_pending = false;
+        let mut finishing_notice = false;
         for turn in 1..=self.config.max_turns {
+            if !finishing_notice && self.usage_ledger.as_ref().is_some_and(|s| s.finishing()) {
+                messages.push(Message::host_instruction("[budget-finishing] Shared exploration budget is exhausted. Do not spawn more workers. Collect partial worker results, apply the smallest justified change, run focused verification and report remaining work honestly using the root finishing allowance."));
+                finishing_notice = true;
+                definitions.retain(|tool| tool.name != "spawn_agent");
+            }
             let plan_changed = self.tools.reconcile_plan_jobs(&mut plan);
             checkpoint.plan = plan.clone();
             rules.refresh().map_err(ToolError::Io)?;
@@ -1472,6 +1483,14 @@ impl Agent {
                 {
                     runtime_context.push_str(" Begin bounded wrap-up of the current request. For implementation work, inspect its worker reports and diff and run the necessary short regression checks; for a query, finish the answer and relevant limitations. Preserve partial work. Do not expand scope, resume unrelated work, launch broad suites or new delegation, weaken checks or claim unverified completion.");
                 }
+            }
+            if let Some(context) = self
+                .usage_ledger
+                .as_ref()
+                .and_then(|s| s.shared_budget_context())
+            {
+                runtime_context.push_str("\n\n");
+                runtime_context.push_str(&context);
             }
             let stable_system = messages[0].clone();
             self.append_pending_instructions(&mut messages);
@@ -1704,6 +1723,27 @@ impl Agent {
                     self.settle_leases(&leases, LeaseOutcome::Delivered);
                     self.sink.emit(AgentEvent::TurnPreempted { turn }).await;
                     continue;
+                }
+                Err(ProviderError::SharedBudgetExceeded) => {
+                    self.settle_leases(&leases, LeaseOutcome::Failed);
+                    let final_text = messages
+                        .iter()
+                        .rev()
+                        .find(|m| {
+                            m.role == crate::types::Role::Assistant && !m.content.trim().is_empty()
+                        })
+                        .map(|m| m.content.clone())
+                        .unwrap_or_default();
+                    return Ok(AgentOutcome {
+                        final_text,
+                        turns: turn - 1,
+                        messages,
+                        stop_reason: AgentStopReason::BudgetLimited,
+                        input_tokens,
+                        output_tokens,
+                        first_response_millis,
+                        context_summary: None,
+                    });
                 }
                 Err(error) => {
                     if stream_recovery::can_recover(&error)
@@ -2394,6 +2434,9 @@ impl Agent {
                 }
                 return result;
             }
+            if self.usage_ledger.as_ref().is_some_and(|s| s.finishing()) {
+                return Ok("[budget-finishing] New workers are disabled. Use existing partial results and finish the task with the root allowance.".into());
+            }
             let args: SpawnAgentArgs =
                 serde_json::from_value(call.parsed_arguments().map_err(|source| {
                     ToolError::InvalidArguments {
@@ -2416,6 +2459,13 @@ impl Agent {
         // A delegated run owns another Agent. Type-erasing this edge keeps
         // the parent's async state from recursively embedding the child's.
         Box::pin(async move {
+            if self
+                .usage_ledger
+                .as_ref()
+                .is_some_and(|scope| scope.finishing())
+            {
+                return;
+            }
             let (Some(routing), Some(catalog)) = (&self.routing, &self.subagents) else {
                 return;
             };
