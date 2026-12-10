@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.188.0] - 2026-12-11
+### Added
+- 模型可以直接查看工作区图片：新增只读工具 `view_image`，工具结果扩展为文本 + 原生图片附件，Anthropic、Chat Completions 与 Responses 各自按原生格式序列化；主会话、子会话与能读文件的 Worker 可用，纯文本主模型沿用 `image_fallback`。
+- 完整子会话与对等会话消息可按内容寻址引用转发父会话已有图片，提议卡显示数量与名称；目标模型不支持图片时在提交前拒绝或走 some.im 视觉兜底。
+### Fixed
+- 项目规则不再注入嵌套 Git 检出（worktree、submodule、vendored clone）的复制规则，相同文本只渲染一次并在 `Source:` 行列出全部适用目录；按本地估算，tokenhub 场景的系统提示词从约 161.7K 降到约 15K，不再挤爆会话窗口。
+### Validation
+- 项目规则 23 项单测、Clippy、rustfmt 与版本校验在合入前通过；完整 Release 流水线与跨平台产物以本次 tag 为准。
+
 ## [0.188.0-rc2] - 2026-12-11
 ### Fixed
 - 修复项目规则把整个工作区里每个嵌套 Git 检出（worktree、submodule、vendored clone）的 `AGENTS.md`/`CLAUDE.md` 全文注入系统提示词的问题：规则发现不再下钻这类检出，工具调用路径落在其中时也不加载其规则。真实案例中同一套规则因 64 份 worktree 副本膨胀到约 15 万 token，`/context` 的系统提示词达到 161.72K，超过 196.61K 会话窗口的可用容量。

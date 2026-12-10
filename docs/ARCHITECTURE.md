@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-11 | 当前版本：v0.188.0-rc2
+> 最后更新：2026-12-11 | 当前版本：v0.188.0
+
+0.188.0 把工具执行结果扩展为 `ToolOutput { text, attachments }`，图片按各协议原生载荷下发（Anthropic `tool_result` image、Chat Completions 后置 user 图片、Responses `input_image`），完整子会话与对等会话可按内容寻址引用转发父会话图片；同版收紧项目规则注入：`ProjectRules` 的目录发现停止在嵌套 Git 检出根节点，工具路径落进这类检出时也不再加载其规则，渲染阶段按内容去重并列出全部适用目录。
 
 0.188.0-rc2 收紧项目规则注入：`ProjectRules` 的目录发现停止在嵌套 Git 检出（worktree/submodule/vendored clone）根节点，工具路径落进这类检出时也不再加载其规则；渲染阶段按内容去重，相同文本只出现一次并列出全部适用目录。其余架构与 rc1 相同。
 

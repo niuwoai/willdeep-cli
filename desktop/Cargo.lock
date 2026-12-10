@@ -4693,7 +4693,7 @@ dependencies = [
 
 [[package]]
 name = "willdeep-desktop"
-version = "0.188.0-rc2"
+version = "0.188.0"
 dependencies = [
  "serde_json",
  "tauri",
