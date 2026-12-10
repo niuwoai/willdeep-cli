@@ -698,3 +698,47 @@ fn runtime_history_does_not_overwrite_a_local_turn() {
     view.runtime_snapshot(&snapshot, session, 5, false);
     assert_eq!(state(&view.reporter).result, Some("failed"));
 }
+
+#[test]
+fn observe_publishes_title_update_without_changing_activity_or_result() {
+    let session = Uuid::new_v4();
+    let mut view = ViewState::new(memory_reporter());
+    view.observe(
+        session,
+        "New session",
+        ObserveInputs {
+            running: false,
+            runtime_turn: true,
+            approval: false,
+            question: false,
+            generation: 0,
+        },
+    );
+    assert_eq!(
+        state(&view.reporter).context.title.as_deref(),
+        Some("New session")
+    );
+    view.reporter.update(
+        session,
+        Some("task-1".into()),
+        None,
+        RuntimeStatus::Done,
+        Some("New session".into()),
+    );
+    view.observe(
+        session,
+        "修复会话标题重试",
+        ObserveInputs {
+            running: false,
+            runtime_turn: true,
+            approval: false,
+            question: false,
+            generation: 0,
+        },
+    );
+    let current = state(&view.reporter);
+    assert_eq!(current.activity, "idle");
+    assert_eq!(current.result, Some("completed"));
+    assert_eq!(current.context.task_id.as_deref(), Some("task-1"));
+    assert_eq!(current.context.title.as_deref(), Some("修复会话标题重试"));
+}

@@ -802,8 +802,12 @@ pub(crate) async fn runtime_events(
     Ok(events
         .into_iter()
         .map(|event| {
-            let session_id = event_task_id(&event.message)
-                .and_then(|task_id| visible_tasks.get(&task_id).copied().flatten());
+            let session_id = if event.kind == "session.renamed" {
+                event_session_id(&event.message)
+            } else {
+                event_task_id(&event.message)
+                    .and_then(|task_id| visible_tasks.get(&task_id).copied().flatten())
+            };
             RemoteRuntimeEvent {
                 sequence: event.sequence,
                 timestamp: event.timestamp,
@@ -892,7 +896,9 @@ async fn follow_runtime_events_once(
         .await
         .context("Runtime event stream idle; reconnect to recover missed events")??
     {
-        let session_id = if let Some(task_id) = event_task_id(&event.message) {
+        let session_id = if event.kind == "session.renamed" {
+            event_session_id(&event.message)
+        } else if let Some(task_id) = event_task_id(&event.message) {
             if let Some(session_id) = visible_tasks.get(&task_id) {
                 *session_id
             } else {
@@ -972,6 +978,14 @@ fn event_task_id(message: &str) -> Option<uuid::Uuid> {
     message
         .split_whitespace()
         .find_map(|part| part.strip_prefix("task_id="))?
+        .parse()
+        .ok()
+}
+
+fn event_session_id(message: &str) -> Option<uuid::Uuid> {
+    message
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("session_id="))?
         .parse()
         .ok()
 }

@@ -331,6 +331,7 @@ pub(in crate::tui) fn ordinary_lines(
         return lines;
     }
     if workflow_ui::decode(raw).is_some()
+        || ask_user_ui::decode(raw).is_some()
         || decode_plan_entry(raw).is_some()
         || is_welcome_entry(raw)
         || raw.starts_with(TURN_DIVIDER_PREFIX)

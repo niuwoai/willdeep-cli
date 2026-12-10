@@ -97,6 +97,25 @@ fn background_title_preserves_current_history_and_later_user_title() {
 }
 
 #[test]
+fn background_title_can_upgrade_legacy_placeholder_and_reports_change() {
+    let root = std::env::temp_dir().join(format!("session-legacy-title-{}", Uuid::new_v4()));
+    let store = SessionStore::new(&root);
+    let mut session = Session::new(root.clone(), None, "");
+    assert_eq!(session.title, "New session");
+    assert_eq!(session.title_source, TitleSource::Legacy);
+    store.save(&mut session).unwrap();
+
+    let changed = store
+        .set_summarized_title(session.id, "New session", "模型恢复后的标题".into())
+        .unwrap();
+    assert!(changed);
+    let updated = store.load(session.id).unwrap();
+    assert_eq!(updated.title, "模型恢复后的标题");
+    assert_eq!(updated.title_source, TitleSource::Summarized);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn stale_metadata_save_preserves_the_entire_new_execution_snapshot() {
     let (root, store, mut stale) = fixture();
     store

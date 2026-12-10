@@ -559,6 +559,10 @@ fn colored_transcript_rows(
             lines.extend(workflow_ui::render(&card, width, language));
             continue;
         }
+        if let Some(ask_user) = ask_user_ui::decode(value) {
+            lines.extend(ask_user_ui::render(&ask_user, language));
+            continue;
+        }
         if let Some(card) = decode_plan_entry(value) {
             lines.extend(render_plan(&card.plan, width, language));
             if card.expanded {

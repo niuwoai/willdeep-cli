@@ -309,18 +309,28 @@ pub(super) fn dispatch_retitle(
     tx: &mpsc::UnboundedSender<UiMessage>,
     force: bool,
 ) {
-    if force {
+    let guard = if force {
         if session.title_source == willdeep_core::TitleSource::User {
             return;
         }
-    } else if !crate::titling::claim_summary_attempt(session) {
-        return;
-    }
+        None
+    } else {
+        let target = crate::titling::summary_target(agent, session);
+        let Some(guard) = crate::titling::claim_summary_attempt_for(session, &target) else {
+            return;
+        };
+        Some(guard)
+    };
     let messages = session.messages.clone();
     let agent = agent.clone();
     let tx = tx.clone();
     tokio::spawn(async move {
         let title = crate::titling::summarized_title(&agent, &messages).await;
+        if let Some(guard) = guard
+            && title.is_some()
+        {
+            guard.mark_succeeded();
+        }
         let _ = tx.send(UiMessage::Retitled {
             title,
             requested: force,

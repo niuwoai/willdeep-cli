@@ -175,6 +175,29 @@ impl Reporter {
         shared.1.notify_one();
     }
 
+    /// 标题在会话运行中或空闲时异步生成/改名后，保留当前活动与结果状态，仅更新上报标题。
+    pub(crate) fn update_title(&self, session: Uuid, title: Option<String>) {
+        let Some(shared) = &self.shared else { return };
+        let mut slot = shared
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(current) = slot
+            .state
+            .as_mut()
+            .filter(|state| state.context.session_id == session)
+        else {
+            return;
+        };
+        let next_title = title.and_then(truncate_report_title);
+        if current.context.title == next_title {
+            return;
+        }
+        current.context.title = next_title;
+        slot.revision = slot.revision.wrapping_add(1);
+        shared.1.notify_one();
+    }
+
     pub(crate) fn take_error(&self) -> bool {
         self.shared.as_ref().is_some_and(|shared| {
             let mut slot = shared

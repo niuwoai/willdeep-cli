@@ -120,6 +120,101 @@ fn ask_user_tool_rows_keep_the_question() {
     assert_eq!(tool_detail("ask_user", r#"{"question":"   "}"#), None);
 }
 
+#[test]
+fn ask_user_projection_preserves_full_question_answer_and_status() {
+    let long_question = format!(
+        "“关于”独立成左侧标签页后，原来的「帮助」里的版本区块怎么处理？{}",
+        "补充说明".repeat(25)
+    );
+    let call_answered = crate::ToolCall {
+        id: "ask-1".to_owned(),
+        name: "ask_user".to_owned(),
+        arguments: serde_json::json!({
+            "question": long_question,
+            "options": ["帮助只留帮助，版本进“关于”（推荐）", "两边都留"],
+            "multi_select": false
+        })
+        .to_string(),
+    };
+    let call_skipped = crate::ToolCall {
+        id: "ask-2".to_owned(),
+        name: "ask_user".to_owned(),
+        arguments: serde_json::json!({
+            "question": "推荐 App 清单按哪个来源对齐？"
+        })
+        .to_string(),
+    };
+    let call_pending = crate::ToolCall {
+        id: "ask-3".to_owned(),
+        name: "ask_user".to_owned(),
+        arguments: serde_json::json!({
+            "question": "是否需要兼容旧配置？"
+        })
+        .to_string(),
+    };
+    let messages = vec![
+        Message::user("帮我整理一下页面"),
+        Message::assistant(
+            "另外确认一下范围：",
+            vec![call_answered.clone(), call_skipped.clone(), call_pending],
+        ),
+        Message::tool(
+            &call_answered,
+            "<user_answer>帮助只留帮助 &amp; 版本进 &lt;关于&gt;（推荐）</user_answer>",
+        ),
+        Message::tool(
+            &call_skipped,
+            "tool error: approval denied: user skipped ask_user",
+        ),
+    ];
+    let projected = project(&messages, None);
+    assert_eq!(projected.len(), 2);
+    assert_eq!(projected[1].content, "另外确认一下范围：");
+    assert_eq!(projected[1].tools.len(), 3);
+
+    let first = projected[1].tools[0]
+        .ask_user
+        .as_ref()
+        .expect("answered ask_user");
+    assert_eq!(first.question, long_question);
+    assert_eq!(first.status, AskUserStatus::Answered);
+    assert_eq!(
+        first.answer.as_deref(),
+        Some("帮助只留帮助 & 版本进 <关于>（推荐）")
+    );
+
+    let second = projected[1].tools[1]
+        .ask_user
+        .as_ref()
+        .expect("skipped ask_user");
+    assert_eq!(second.question, "推荐 App 清单按哪个来源对齐？");
+    assert_eq!(second.status, AskUserStatus::Skipped);
+    assert_eq!(second.answer, None);
+
+    let third = projected[1].tools[2]
+        .ask_user
+        .as_ref()
+        .expect("pending ask_user");
+    assert_eq!(third.question, "是否需要兼容旧配置？");
+    assert_eq!(third.status, AskUserStatus::Pending);
+    assert_eq!(third.answer, None);
+
+    let redacted = ask_user_completion(
+        r#"{"question":"把 api_key=sk-1234567890abcdef 放到哪里？"}"#,
+        "<user_answer>使用 Bearer secret-token-value</user_answer>",
+        false,
+    )
+    .expect("redacted ask_user");
+    assert!(!redacted.question.contains("sk-1234567890abcdef"));
+    assert!(
+        !redacted
+            .answer
+            .as_deref()
+            .unwrap_or_default()
+            .contains("secret-token-value")
+    );
+}
+
 /// 点开后看完整命令：路径原样保留，凭据照旧打码，长度不截断。
 #[test]
 fn tool_expansion_keeps_the_whole_command_and_still_redacts_secrets() {
@@ -190,12 +285,14 @@ fn tool_only_assistant_messages_project_their_calls_with_results() {
                 detail: Some("cargo test -p x --manifest-path …".into()),
                 completed: true,
                 child_proposal_id: None,
+                ask_user: None,
             },
             ToolTrace {
                 name: "read_file".into(),
                 detail: None,
                 completed: false,
                 child_proposal_id: None,
+                ask_user: None,
             },
         ]
     );
