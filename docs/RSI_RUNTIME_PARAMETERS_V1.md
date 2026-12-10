@@ -39,7 +39,7 @@ token 以 provider 报告为依据，重复累计流式用量只计增量。若�
 Rust：
 - willdeep config runtime：只输出无凭据的有效 JSON。
 - willdeep config runtime --max-turns 24：显示包含这次显式覆盖的配置。
-- willdeep config runtime --init：创建默认完整 JSON，0600 权限，已有文件不覆盖。
+- willdeep config runtime --init：创建默认完整 JSON，0600 权限，已有文件不覆盖。写入的是本表默认（`auto_dispatch_read_only=false`），不会把 CLI 无共享文件时的本机默认 `true` 强加给 Xedit；需要两端开启时请显式写入 `true`。
 - 修改 ~/.willdeep/runtime-parameters.json 后，下一轮生效。
 
 Mac：输入区上方展开“运行配置”，可查看、复制和导出本轮实际 JSON。导出不会自动更改正在运行的参数。将审核过的 JSON 保存到共享文件即可供两端下一轮使用。

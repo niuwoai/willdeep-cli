@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::typescript_config::{self, ConfigGraph};
+use super::typescript_runtime::TrustedTypeScript;
+
 pub(super) const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
-const MAX_CONFIG_FILES: usize = 256;
-const MAX_SCANNED_ENTRIES: usize = 30_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Language {
@@ -59,8 +60,6 @@ impl Language {
     pub(super) fn initialization_options(self) -> Value {
         match self {
             Self::Rust => json!({
-                // Metadata must reload after the first VFS load to finish the
-                // crate graph. This does not enable build scripts or checks.
                 "cargo": {"buildScripts": {"enable": false}, "autoreload": true},
                 "procMacro": {"enable": false},
                 "checkOnSave": false,
@@ -73,9 +72,7 @@ impl Language {
                 "plugins": [],
                 "disableAutomaticTypingAcquisition": true,
                 "preferences": {"includePackageJsonAutoImports": "off"},
-                // The syntax server may answer definition/references while the
-                // semantic project is loading, returning only local aliases.
-                // One semantic server makes the first query wait for real symbols.
+                // One semantic server avoids partial syntax-server answers.
                 "tsserver": {"logVerbosity": "off", "useSyntaxServer": "never"}
             }),
         }
@@ -107,14 +104,19 @@ pub(super) struct Launch {
     pub(super) command: String,
     pub(super) options: Value,
     pub(super) path: String,
+    pub(super) typescript: Option<TrustedTypeScript>,
 }
 
-/// Resolve only the fixed server names, from absolute PATH directories outside
-/// the workspace. A workspace-local TypeScript installation is executable code,
-/// so do not silently select its tsserver.js or NODE_PATH plugins.
-pub(super) fn resolve_launch(language: Language, root: &Path) -> Result<Launch, String> {
+/// Resolve only fixed server names in absolute PATH directories outside the
+/// workspace. TypeScript's compiler and server are pinned here, never selected
+/// from NODE_PATH, initialization environment hooks or workspace packages.
+pub(super) async fn resolve_launch(language: Language, root: &Path) -> Result<Launch, String> {
     let paths = std::env::var_os("PATH").ok_or_else(|| language.installation_hint().to_owned())?;
-    resolve_launch_from_path(language, root, &paths)
+    let root = root.to_path_buf();
+    super::typescript_runtime::run_blocking(move || {
+        resolve_launch_from_path(language, &root, &paths)
+    })
+    .await
 }
 
 fn resolve_launch_from_path(
@@ -122,12 +124,15 @@ fn resolve_launch_from_path(
     root: &Path,
     paths: &std::ffi::OsStr,
 ) -> Result<Launch, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("resolve LSP workspace: {e}"))?;
     let mut directories = Vec::new();
     for directory in std::env::split_paths(paths).filter(|p| p.is_absolute()) {
         if let Ok(real) = directory.canonicalize()
             && real.is_dir()
-            && !directory.starts_with(root)
-            && !real.starts_with(root)
+            && !directory.starts_with(&root)
+            && !real.starts_with(&root)
             && !directories.contains(&real)
         {
             directories.push(real);
@@ -145,13 +150,13 @@ fn resolve_launch_from_path(
             candidates.push(directory.join(format!("{}{suffix}", language.executable())));
         }
     }
-    let executable = candidates
+    let mut executable = candidates
         .into_iter()
         .find(|candidate| {
             candidate.is_file()
                 && candidate
                     .canonicalize()
-                    .is_ok_and(|real| !real.starts_with(root))
+                    .is_ok_and(|real| !real.starts_with(&root))
                 && is_executable(candidate)
         })
         .ok_or_else(|| {
@@ -161,32 +166,33 @@ fn resolve_launch_from_path(
                 language.installation_hint()
             )
         })?;
-    let mut options = language.initialization_options();
+    let options = language.initialization_options();
+    let mut typescript = None;
     if language == Language::TypeScript {
-        let real = executable
+        // Pin the actual JS entry, rather than a mutable bin symlink. Keep the
+        // rustup rust-analyzer shim name unchanged for argv[0] dispatch.
+        executable = executable
             .canonicalize()
             .map_err(|e| format!("resolve TypeScript server installation: {e}"))?;
-        let mut tsserver = None;
-        for directory in real.ancestors().skip(1).take(6) {
-            for candidate in [
-                directory.join("typescript/lib/tsserver.js"),
-                directory.join("node_modules/typescript/lib/tsserver.js"),
+        for directory in executable.ancestors().skip(1).take(6) {
+            for library in [
+                directory.join("typescript/lib"),
+                directory.join("node_modules/typescript/lib"),
             ] {
-                if let Ok(real) = candidate.canonicalize()
-                    && real.is_file()
-                    && !real.starts_with(root)
-                {
-                    tsserver = Some(real);
+                if library.exists() {
+                    typescript = Some(TrustedTypeScript::resolve(&library, &root)?);
                     break;
                 }
             }
-            if tsserver.is_some() {
+            if typescript.is_some() {
                 break;
             }
         }
-        let tsserver = tsserver.ok_or("TypeScript runtime was not found beside the trusted language-server installation. Install typescript alongside typescript-language-server outside the workspace; workspace tsserver code is not executed.")?;
-        options["tsserver"]["path"] = json!(tsserver.to_string_lossy());
-        options["tsserver"]["fallbackPath"] = json!(tsserver.to_string_lossy());
+        if typescript.is_none() {
+            return Err("TypeScript runtime was not found beside the trusted language-server installation. Install typescript alongside typescript-language-server outside the workspace; workspace tsserver code is not executed.".into());
+        }
+        // The private restricted entry is supplied only after approval and graph
+        // revalidation, immediately before spawning. No stock fallback is set.
     }
     #[cfg(windows)]
     let command = format!(
@@ -212,6 +218,7 @@ fn resolve_launch_from_path(
         command,
         options,
         path: trusted_path,
+        typescript,
     })
 }
 
@@ -274,299 +281,37 @@ pub(super) async fn read_document(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "lsp source file is not UTF-8".into())
 }
 
-pub(super) async fn configuration_id(language: Language, root: &Path) -> Result<String, String> {
+pub(super) struct Configuration {
+    pub(super) id: String,
+    pub(super) typescript: Option<ConfigGraph>,
+}
+
+pub(super) async fn inspect_configuration(
+    language: Language,
+    root: &Path,
+) -> Result<Configuration, String> {
     match language {
-        Language::Rust => Ok(String::new()),
-        Language::TypeScript => validate_typescript_workspace(root).await,
+        Language::Rust => Ok(Configuration {
+            id: String::new(),
+            typescript: None,
+        }),
+        Language::TypeScript => {
+            let graph = typescript_config::inspect(root).await?;
+            Ok(Configuration {
+                id: graph.fingerprint()?,
+                typescript: Some(graph),
+            })
+        }
     }
 }
 
-/// Inspect all nested directories, including build/dist/node_modules: tsserver
-/// does not treat the caller's ignore list as a configuration boundary. Parent
-/// discovery may climb above root, even with a root workspaceFolder, so inspect
-/// every ancestor's discoverable config too. References/inheritance and source
-/// symlinks are refused rather than following an unbounded external graph.
-pub(super) async fn validate_typescript_workspace(root: &Path) -> Result<String, String> {
-    let mut directories = vec![root.to_path_buf()];
-    let mut configs = Vec::new();
-    let mut entries = 0;
-    while let Some(directory) = directories.pop() {
-        let mut reader = tokio::fs::read_dir(&directory)
-            .await
-            .map_err(|e| format!("inspect TypeScript workspace configuration: {e}"))?;
-        while let Some(entry) = reader
-            .next_entry()
-            .await
-            .map_err(|e| format!("inspect config entry: {e}"))?
-        {
-            entries += 1;
-            if entries > MAX_SCANNED_ENTRIES {
-                return Err(
-                    "TypeScript config inspection exceeded 30000 entries; use a smaller workspace"
-                        .into(),
-                );
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // Git internals cannot be queried as source files (checked below).
-            if name == ".git" {
-                continue;
-            }
-            let kind = entry
-                .file_type()
-                .await
-                .map_err(|e| format!("inspect config entry type: {e}"))?;
-            let is_config = config_name(&name);
-            if kind.is_symlink() {
-                return Err(format!(
-                    "TypeScript config inspection refuses symlinks at {}; linked sources/directories can discover uninspected parent configs",
-                    entry
-                        .path()
-                        .strip_prefix(root)
-                        .unwrap_or(&entry.path())
-                        .display()
-                ));
-            }
-            if kind.is_dir() {
-                directories.push(entry.path());
-            } else if is_config {
-                if !kind.is_file() {
-                    return Err("TypeScript configuration is not a regular file".into());
-                }
-                configs.push(entry.path());
-                if configs.len() > MAX_CONFIG_FILES {
-                    return Err("too many TypeScript configuration files".into());
-                }
-            }
-        }
-    }
-    for parent in root.ancestors().skip(1) {
-        for name in ["tsconfig.json", "jsconfig.json"] {
-            let path = parent.join(name);
-            match tokio::fs::symlink_metadata(&path).await {
-                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                    configs.push(path)
-                }
-                Ok(_) => {
-                    return Err(
-                        "parent TypeScript configuration must be a regular non-symlink file".into(),
-                    );
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!("inspect parent TypeScript configuration: {error}"));
-                }
-            }
-        }
-    }
-    if configs.len() > MAX_CONFIG_FILES {
-        return Err("too many TypeScript configuration files including parents".into());
-    }
-    configs.sort();
-    let mut digest = Sha256::new();
-    for path in configs {
-        let text = read_document(&path).await?;
-        let config: Value = serde_json::from_str(&strip_jsonc(&text)?).map_err(|e| {
-            format!(
-                "cannot validate TypeScript config {}: {e}",
-                path.strip_prefix(root).unwrap_or(&path).display()
-            )
-        })?;
-        validate_ts_config(&config).map_err(|e| {
-            format!(
-                "TypeScript config {}: {e}",
-                path.strip_prefix(root).unwrap_or(&path).display()
-            )
-        })?;
-        digest.update(path.to_string_lossy().as_bytes());
-        digest.update([0]);
-        digest.update(text.as_bytes());
-        digest.update([0]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
-}
-
-fn config_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    (lower.starts_with("tsconfig") || lower.starts_with("jsconfig")) && lower.ends_with(".json")
-}
-
-fn validate_ts_config(config: &Value) -> Result<(), String> {
-    if !config.is_object() {
-        return Err("TypeScript configuration must be an object".into());
-    }
-    if config.get("extends").is_some_and(|v| !v.is_null()) {
-        return Err("TypeScript config inheritance (extends) is disabled in the query-only profile; inherited configs can load plugins. Use a standalone workspace config.".into());
-    }
-    if config
-        .get("references")
-        .is_some_and(|p| p.as_array().is_none_or(|v| !v.is_empty()))
-    {
-        return Err("TypeScript project references are disabled in the query-only profile; referenced configurations can load plugins outside the inspected workspace".into());
-    }
-    if config
-        .pointer("/compilerOptions/plugins")
-        .is_some_and(|p| p.as_array().is_none_or(|v| !v.is_empty()))
-    {
-        return Err(
-            "TypeScript compilerOptions.plugins is disabled in the query-only LSP profile".into(),
-        );
-    }
-    Ok(())
-}
-
-/// JSONC comments and trailing commas, preserving strings and line structure.
-fn strip_jsonc(text: &str) -> Result<String, String> {
-    let mut bytes = text.as_bytes().to_vec();
-    let mut index = 0;
-    let mut quoted = false;
-    while index < bytes.len() {
-        if quoted {
-            if bytes[index] == b'\\' {
-                index += 2;
-                continue;
-            }
-            if bytes[index] == b'"' {
-                quoted = false;
-            }
-            index += 1;
-        } else if bytes[index] == b'"' {
-            quoted = true;
-            index += 1;
-        } else if bytes.get(index..index + 2) == Some(b"//") {
-            while index < bytes.len() && bytes[index] != b'\n' {
-                bytes[index] = b' ';
-                index += 1;
-            }
-        } else if bytes.get(index..index + 2) == Some(b"/*") {
-            bytes[index..index + 2].fill(b' ');
-            index += 2;
-            loop {
-                if index + 1 >= bytes.len() {
-                    return Err("unterminated TypeScript config comment".into());
-                }
-                if bytes[index..index + 2] == *b"*/" {
-                    bytes[index..index + 2].fill(b' ');
-                    index += 2;
-                    break;
-                }
-                if bytes[index] != b'\n' {
-                    bytes[index] = b' ';
-                }
-                index += 1;
-            }
-        } else {
-            index += 1;
-        }
-    }
-    quoted = false;
-    index = 0;
-    while index < bytes.len() {
-        if quoted {
-            if bytes[index] == b'\\' {
-                index += 2;
-                continue;
-            }
-            if bytes[index] == b'"' {
-                quoted = false;
-            }
-        } else if bytes[index] == b'"' {
-            quoted = true;
-        } else if bytes[index] == b',' {
-            let mut next = index + 1;
-            while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
-                next += 1;
-            }
-            if matches!(bytes.get(next), Some(b'}' | b']')) {
-                bytes[index] = b' ';
-            }
-        }
-        index += 1;
-    }
-    String::from_utf8(bytes).map_err(|_| "invalid TypeScript config encoding".into())
+pub(super) async fn configuration_id(language: Language, root: &Path) -> Result<String, String> {
+    Ok(inspect_configuration(language, root).await?.id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn jsonc_keeps_strings_and_rejects_hidden_plugin_settings() {
-        let parsed: Value = serde_json::from_str(
-            &strip_jsonc(
-                r#"{
-            // test
-            "compilerOptions": {"plugins": [{"name":"http://plugin"}],},
-        }"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(validate_ts_config(&parsed).is_err());
-        let safe: Value = serde_json::from_str(
-            &strip_jsonc(r#"{"compilerOptions": {"strict":true,}, /* ok */}"#).unwrap(),
-        )
-        .unwrap();
-        assert!(validate_ts_config(&safe).is_ok());
-        assert!(validate_ts_config(&json!({"extends":"../outside.json"})).is_err());
-    }
-    #[tokio::test]
-    async fn parent_and_nested_configs_cannot_hide_plugins_or_references() {
-        use crate::tools::lsp::tests::Fixture;
-        let fixture = Fixture::new();
-        fixture.write("workspace/a.ts", "export const a = 1;\n");
-        let root = fixture.root.join("workspace");
-        fixture.write(
-            "tsconfig.json",
-            r#"{"compilerOptions":{"plugins":[{"name":"outside-plugin"}]}}"#,
-        );
-        assert!(
-            validate_typescript_workspace(&root)
-                .await
-                .unwrap_err()
-                .contains("plugins")
-        );
-        fixture.write("tsconfig.json", "{}");
-        let before = validate_typescript_workspace(&root).await.unwrap();
-        fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true}}"#);
-        assert_ne!(before, validate_typescript_workspace(&root).await.unwrap());
-        for directory in [
-            "build",
-            "dist",
-            "target",
-            ".willdeep",
-            "node_modules/package",
-        ] {
-            let name = format!("workspace/{directory}/tsconfig.json");
-            fixture.write(&name, r#"{"references":[{"path":"/uninspected"}]}"#);
-            assert!(
-                validate_typescript_workspace(&root)
-                    .await
-                    .unwrap_err()
-                    .contains("references")
-            );
-            fixture.write(&name, "{}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn linked_directories_cannot_skip_config_inspection() {
-        use crate::tools::lsp::tests::Fixture;
-        let fixture = Fixture::new();
-        fixture.write("workspace/a.ts", "export {};\n");
-        fixture.write("external/tsconfig.json", r#"{"extends":"other"}"#);
-        std::os::unix::fs::symlink(
-            fixture.root.join("external"),
-            fixture.root.join("workspace/linked"),
-        )
-        .unwrap();
-        assert!(
-            validate_typescript_workspace(&fixture.root.join("workspace"))
-                .await
-                .unwrap_err()
-                .contains("symlinks")
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn launch_rejects_workspace_servers_and_requires_external_typescript_runtime() {
@@ -594,9 +339,18 @@ mod tests {
         let paths =
             std::env::join_paths([root.join("bin"), fixture.root.join("installed/bin")]).unwrap();
         assert!(resolve_launch_from_path(Language::TypeScript, &root, &paths).is_err());
-        let runtime = fixture.write(
+        fixture.write(
             "installed/node_modules/typescript/lib/tsserver.js",
             "// trusted fixture\n",
+        );
+        assert!(resolve_launch_from_path(Language::TypeScript, &root, &paths).is_err());
+        let runtime = fixture.write(
+            "installed/node_modules/typescript/lib/typescript.js",
+            "// trusted compiler\n",
+        );
+        fixture.write(
+            "installed/node_modules/typescript/package.json",
+            r#"{"version":"5.3.3"}"#,
         );
         let launch = resolve_launch_from_path(Language::TypeScript, &root, &paths).unwrap();
         assert!(
@@ -604,10 +358,8 @@ mod tests {
                 .command
                 .contains("installed/bin/typescript-language-server")
         );
-        assert_eq!(
-            launch.options["tsserver"]["path"],
-            runtime.to_string_lossy().as_ref()
-        );
+        assert_eq!(launch.typescript.as_ref().unwrap().runtime, runtime);
+        assert!(launch.options["tsserver"].get("path").is_none());
         assert!(!launch.path.contains("workspace"));
         assert_eq!(launch.options["disableAutomaticTypingAcquisition"], true);
         assert_eq!(launch.options["plugins"], json!([]));
@@ -617,7 +369,6 @@ mod tests {
     #[test]
     fn rust_profile_disables_automatic_execution() {
         let options = Language::Rust.initialization_options();
-        // Initial VFS discovery needs a metadata reload before quiescence.
         assert_eq!(options.pointer("/cargo/autoreload"), Some(&json!(true)));
         for pointer in [
             "/cargo/buildScripts/enable",

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -856,13 +857,17 @@ async fn set_workspace_approval_mode(
 
 /// 只展开开头的 `~`。不做通配符与变量展开：这是一个路径，不是一条 shell 命令。
 fn shellexpand_home(value: &str) -> String {
+    shellexpand_home_with_home(value, std::env::var_os("HOME").as_deref())
+}
+
+fn shellexpand_home_with_home(value: &str, home: Option<&OsStr>) -> String {
     let Some(rest) = value.strip_prefix('~') else {
         return value.to_owned();
     };
     if !(rest.is_empty() || rest.starts_with('/')) {
         return value.to_owned();
     }
-    match std::env::var_os("HOME") {
+    match home {
         Some(home) => format!("{}{rest}", home.to_string_lossy()),
         None => value.to_owned(),
     }

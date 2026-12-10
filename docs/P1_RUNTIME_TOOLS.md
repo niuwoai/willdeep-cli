@@ -1,6 +1,6 @@
 # Runtime 工具：结构查询、语义预览、浏览器与独立搜索
 
-> 开发版本：0.152.0-rc3。本文记录共享 Runtime 已实现的接口、配置和限制。设计来源见 [P1 决策](decisions/2026-11-17-p1-runtime-tools.md)，历史命令、失败修复及未覆盖范围见 [rc1 本地验收](verification/0.151.0-rc1/p1-runtime-tools.md)与 [rc2 整合经过](verification/0.151.0-rc2/p0-p1-closeout.md)，当前整合检查见 [0.152.0-rc3 验收](verification/0.152.0-rc3/p0-p1-closeout.md)与 [JSON](verification/0.152.0-rc3/p0-p1-closeout.json)；本版本已[本机安装试用](verification/0.152.0-rc3/local-installation.md)，尚未公开发布。
+> 开发版本：0.187.0-rc3。本文记录共享 Runtime 的接口、配置和限制。设计来源见 [P1 决策](decisions/2026-11-17-p1-runtime-tools.md)与 [TypeScript 配置边界](decisions/2026-11-18-typescript-lsp-config-boundary.md)；既有工具验收见 [0.152.0-rc3 记录](verification/0.152.0-rc3/p0-p1-closeout.md)，各候选版本的实际测试与安装结果分别记录，不跨版本复用验收结论。尚未公开发布。
 
 CLI、TUI 和 Web 中的模型使用同一个工具注册表，沿用 Runtime 审批、取消与权限。工具配置存在、依赖路径存在和真实连接可用是三个不同状态。
 
@@ -23,6 +23,10 @@ MCP 状态只保存配置摘要及已有请求的观察，不保存或回显端�
 `lsp` 使用固定的本地 `rust-analyzer` 或 `typescript-language-server`，支持 Rust、TypeScript 和 TSX。位置为从零起算的 UTF-16 行列。依赖和查询限制见 [P0 协议](decisions/2026-11-17-p0-coding-tools.md)。
 
 Rust 服务须支持 `experimental/serverStatus`，初始化等待健康且静止的项目状态；请求期间状态修订变化则丢弃结果。首次 VFS 加载所需的 Cargo 元数据重载允许执行，项目构建脚本、过程宏与自动编译检查继续关闭。初始化响应本身不证明项目已准备好；缺少就绪通知、错误、取消与超时均不能产生通过诊断。`status` 仅检查配置，不启动服务或沙箱探测进程。
+
+TypeScript 支持有界校验后的工作区内本地配置继承和项目引用，包括普通 Vite 的 app/node 配置。本地基配置可使用任意文件名；包名继承、外部路径及插件仍不受支持。实际服务使用可信 TypeScript 安装及应用自带的受限宿主，只读取已经验证的配置快照，并禁用插件加载和自动类型下载。配置发现遵循工作区内根目录及嵌套 `.gitignore`，不读取全局规则，显式继承和引用仍完整校验；无关构建、依赖或工具目录及原生库链接不会仅因存在而使整个工作区失败，显式配置依赖与真正读取的源码仍检查工作区边界。配置图变化会淘汰旧连接及陈旧结果；该边界不等于进程级读取沙箱。可信 TypeScript 要求有效 SemVer、主版本至少为 5；`WorkspaceWrite` 仅为宿主自有状态子目录追加故障标记写权限，原授权根和网络策略保留。源码枚举保留显式生成声明与边界内的依赖链接，依赖变化继续使缓存失效；不支持递归监视的平台使用有界非递归监视树。可信运行库内容校验在固定并发上限的后台任务中执行，等待与查询共用截止时间。
+
+`ast-grep` 与语言服务须由宿主预先安装：macOS 可用 `brew install ast-grep` 安装原生程序；rustup 工具链可用 `rustup component add rust-analyzer` 补装 Rust 组件。依赖路径存在不保证代理背后的组件可运行，安装后应核对版本并完成真实查询；工具不会自行下载。
 
 `operation=rename_preview` 由语言服务计算跨文件编辑，再返回既有 `file_changes` 预览。必须查看差异，再用该回执的 `preview_id` 调用 `file_changes` 的 `operation=apply`。预览不直接写入，语言服务的 `workspace/applyEdit` 始终拒绝。
 

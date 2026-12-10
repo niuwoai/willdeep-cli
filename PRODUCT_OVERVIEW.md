@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc2
+> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc3
+
+0.187.0-rc3 修复 `willdeep config runtime --init` 的共享默认值，避免把 CLI 的本机只读预检默认强加给 Xedit；Web 路径展开测试不再修改进程 HOME。TypeScript LSP 增加有界工作区配置图，支持本地继承、项目引用和工作区 `.gitignore`，查询走受限宿主与已校验快照。托管推理内测方案与首单客户 playbook 已归档。
 
 0.187.0-rc2 修复 MuseTerm 与 SSH 会话的代码复制：优先发送 OSC 52；MuseTerm 下终端写入成功后不再用 arboard 写一遍系统剪贴板，仅终端写入失败时回退本机剪贴板，SSH 下写不出去直接报错。
 

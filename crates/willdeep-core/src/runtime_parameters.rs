@@ -48,6 +48,19 @@ impl Default for RuntimeParameters {
 }
 
 impl RuntimeParameters {
+    /// Default written by `willdeep config runtime --init`.
+    ///
+    /// This is the shared v1 profile default, not the CLI's in-process
+    /// default. Creating the shared file must not silently enable Xedit's
+    /// serial read-only preflight and lengthen its first-token latency, so
+    /// the file uses the conservative shared value; an explicit `true` still
+    /// enables it on both clients.
+    pub fn shared_default() -> Self {
+        Self {
+            auto_dispatch_read_only: false,
+            ..Self::default()
+        }
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.schema != SCHEMA {
             return Err("unsupported runtime parameter schema".into());
@@ -168,6 +181,17 @@ mod tests {
                 &value.canonical().replace("\"token_budget\":null,", "")
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn shared_init_default_stays_conservative() {
+        assert!(RuntimeParameters::default().auto_dispatch_read_only);
+        let shared = RuntimeParameters::shared_default();
+        assert!(!shared.auto_dispatch_read_only);
+        assert_eq!(
+            shared.fingerprint(),
+            "cbbe63a9094a7d8546d52f38775bf9e8e0f5e010cfabc767a9d4ffb42ee00e1b"
         );
     }
 }

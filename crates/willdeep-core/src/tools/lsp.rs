@@ -21,6 +21,8 @@ mod rename;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod typescript_config;
+mod typescript_runtime;
 
 const MAX_RESULTS: usize = 200;
 const DEFAULT_RESULTS: usize = 60;
@@ -173,17 +175,25 @@ impl ToolRegistry {
             return Err(lsp_error("Git metadata cannot be queried as LSP source"));
         }
         let language = Language::from_path(&path).map_err(lsp_error)?;
-        let duration = Duration::from_secs(timeout);
-        // Configuration inspection also has a deadline and runs without starting
-        // any process. The same inspection runs after the result is normalized.
-        let configuration = tokio::time::timeout(
-            duration,
-            config::configuration_id(language, &self.workspace),
+        if language == Language::TypeScript {
+            typescript_config::check_query_path(&self.workspace, &path).map_err(lsp_error)?;
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+        // Configuration, trusted runtime preparation and the query share one
+        // deadline. No blocking runtime fingerprint runs on the Tokio worker.
+        let inspected = tokio::time::timeout_at(
+            deadline,
+            config::inspect_configuration(language, &self.workspace),
         )
         .await
         .map_err(|_| lsp_error("LSP configuration inspection timed out"))?
         .map_err(lsp_error)?;
-        let launch = config::resolve_launch(language, &self.workspace).map_err(lsp_error)?;
+        let configuration = inspected.id;
+        let launch =
+            tokio::time::timeout_at(deadline, config::resolve_launch(language, &self.workspace))
+                .await
+                .map_err(|_| lsp_error("LSP trusted runtime preparation timed out"))?
+                .map_err(lsp_error)?;
         // Gate the actual fixed executable command, not a convenient alias that
         // could borrow an unrelated narrow worker's command permission.
         self.gate_lsp_launch(language, &launch).await?;
@@ -194,12 +204,13 @@ impl ToolRegistry {
                 "fence":fence,
                 "configuration":configuration, "command":launch.command,
                 "options":launch.options, "trusted_path":launch.path,
+                "trusted_typescript":launch.typescript,
             }))
             .map_err(|e| lsp_error(e.to_string()))?
             .as_slice(),
         );
         let slot = self.lsp.slot(&self.workspace, language);
-        let mut cached = tokio::time::timeout(duration, slot.lock())
+        let mut cached = tokio::time::timeout_at(deadline, slot.lock())
             .await
             .map_err(|_| lsp_error("another LSP query is busy; retry after it completes"))?;
         let mut client = cached.take();
@@ -209,7 +220,7 @@ impl ToolRegistry {
         {
             client = None;
         }
-        let result = tokio::time::timeout(duration, async {
+        let result = tokio::time::timeout_at(deadline, async {
             // Approval or a preceding query may have taken time. Do not start a
             // server using configuration that changed during those waits.
             if config::configuration_id(language, &self.workspace).await? != configuration {
@@ -223,10 +234,11 @@ impl ToolRegistry {
             }
             if client.is_none() {
                 client = Some(
-                    Client::start(&self.workspace, language, &sandbox, profile, launch).await?,
+                    Client::start(&self.workspace, language, &sandbox, profile, launch, inspected.typescript).await?,
                 );
             }
             let active = client.as_mut().expect("initialized LSP client");
+            active.verify_boundary()?;
             let context = active.refresh_documents(&self.workspace, &path).await?;
             if matches!(
                 args.operation,
@@ -257,6 +269,7 @@ impl ToolRegistry {
                     "LSP execution policy changed during the query; connection retired".into(),
                 );
             }
+            active.verify_boundary()?;
             if let Some(replacements) = replacements {
                 // Same preview authorization/write-set/lock checks as the
                 // explicit tool, without nested execute or duplicate hooks.
@@ -267,6 +280,7 @@ impl ToolRegistry {
                 {
                     return Err("LSP policy/configuration changed while preparing preview; result discarded".into());
                 }
+                active.verify_boundary()?;
                 // The lease revokes the cached ID on error, timeout or task
                 // cancellation. No await remains after publishing it.
                 Ok::<String, String>(preview.publish())
@@ -306,10 +320,11 @@ impl ToolRegistry {
         } else {
             vec![Language::Rust, Language::TypeScript]
         };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT_SECONDS);
         let mut servers = Vec::new();
         for language in languages {
-            let configuration = tokio::time::timeout(
-                Duration::from_secs(DEFAULT_TIMEOUT_SECONDS),
+            let configuration = tokio::time::timeout_at(
+                deadline,
                 config::configuration_id(language, &self.workspace),
             )
             .await;
@@ -318,11 +333,19 @@ impl ToolRegistry {
                 Ok(Err(error)) => json!({"valid":false,"reason":error}),
                 Err(_) => json!({"valid":false,"reason":"configuration inspection timed out"}),
             };
-            let dependency = match config::resolve_launch(language, &self.workspace) {
-                Ok(_) => {
+            let dependency = match tokio::time::timeout_at(
+                deadline,
+                config::resolve_launch(language, &self.workspace),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {
                     json!({"available":true,"selection":"trusted installation outside workspace"})
                 }
-                Err(error) => json!({"available":false,"reason":error}),
+                Ok(Err(error)) => json!({"available":false,"reason":error}),
+                Err(_) => {
+                    json!({"available":false,"reason":"trusted runtime preparation timed out"})
+                }
             };
             servers.push(json!({
                 "language":language.name(), "command":language.command(), "dependency":dependency,
@@ -346,7 +369,8 @@ impl ToolRegistry {
             "boundaries":[
                 "Rename only produces a versioned file_changes preview; actual writes require file_changes.apply. Server commands, resource operations, annotations and workspace/applyEdit are refused.",
                 "External server code runs through command approval and the effective OS sandbox. Write/network fences do not isolate host reads.",
-                "TypeScript config inheritance, project references, plugins and symlinked configuration directories are refused. Parent and nested configs are inspected; automatic type acquisition is disabled.",
+                "TypeScript uses a bounded workspace-local configuration graph: local extends and project references are supported; packages, absolute/external edges, cycles and plugins are refused. Parent and unknown nested configs are hidden by a restricted trusted tsserver host; configs are served from immutable snapshots. Automatic type acquisition and plugin-loading host APIs are absent.",
+                "Config discovery prunes node_modules, target, dist, build, .claude, .willdeep and .git; explicit local configuration edges into them are still validated. Queries inside those directories are refused. Filesystem escapes fail the query. The compiler host boundary is not a process read sandbox.",
                 "Only supported source-file URIs inside this workspace are returned. Each opened overlay is refreshed before a query; changes to checked snapshots invalidate the result.",
                 "Missing diagnostics are not clean. Unversioned publications are unverified. Rust automatic cargo checks are disabled, so compiler/build-script diagnostics may be absent."
             ]

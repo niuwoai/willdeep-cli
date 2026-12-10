@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use super::config::{Language, Launch, read_document, snapshot, uri};
 use super::transport::Rpc;
+use super::typescript_config::ConfigGraph;
+use super::typescript_runtime::RestrictedRuntime;
 use super::{Arguments, MAX_OPEN_DOCUMENTS, Operation};
 use crate::sandbox::SandboxSpec;
 
@@ -40,6 +42,9 @@ pub(super) struct Client {
     pub(super) profile: String,
     language: Language,
     next_version: i64,
+    // Declared after Rpc so the process is terminated before owned host files
+    // are removed when a completed/failed client is dropped.
+    restricted_runtime: Option<RestrictedRuntime>,
 }
 
 impl Client {
@@ -48,10 +53,38 @@ impl Client {
         language: Language,
         sandbox: &SandboxSpec,
         profile: String,
-        launch: Launch,
+        mut launch: Launch,
+        graph: Option<ConfigGraph>,
     ) -> Result<Self, String> {
+        let restricted_runtime = match (language, &launch.typescript, graph) {
+            (Language::TypeScript, Some(trusted), Some(graph)) => {
+                if graph.root != root {
+                    return Err("TypeScript graph workspace mismatch".into());
+                }
+                let trusted = trusted.clone();
+                let runtime = super::typescript_runtime::run_blocking(move || {
+                    RestrictedRuntime::build(&trusted, &graph)
+                })
+                .await?;
+                // Both TSLS choices point to the same owned entry. Build failure
+                // returns before spawning; there is no stock/workspace fallback.
+                launch.options["tsserver"]["path"] = json!(runtime.entry());
+                launch.options["tsserver"]["fallbackPath"] = json!(runtime.entry());
+                Some(runtime)
+            }
+            (Language::Rust, None, None) => None,
+            _ => {
+                return Err(
+                    "LSP launch lacks the required trusted configuration/runtime pair".into(),
+                );
+            }
+        };
         let root_uri = uri(root)?;
-        let mut command = crate::execution::shell(&launch.command, sandbox)
+        let sandbox = match &restricted_runtime {
+            Some(runtime) => runtime.sandbox_for_host(sandbox)?,
+            None => sandbox.clone(),
+        };
+        let mut command = crate::execution::shell(&launch.command, &sandbox)
             .map_err(|e| format!("cannot construct LSP sandbox: {e}"))?;
         command
             .current_dir(root)
@@ -63,6 +96,11 @@ impl Client {
             // Environment hooks run before initialization settings take effect.
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
+            .env_remove("TS_ETW_MODULE_PATH")
+            .env_remove("TSS_DEBUG")
+            .env_remove("TSS_DEBUG_BRK")
+            .env_remove("TSS_LOG")
+            .env_remove("TSS_TRACE")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .env_remove("BASH_ENV")
@@ -102,7 +140,10 @@ impl Client {
         rpc.attach_process(child, stderr, job);
         #[cfg(not(windows))]
         rpc.attach_process(child, stderr);
-        Self::initialize(rpc, root, language, profile, launch.options).await
+        let mut client = Self::initialize(rpc, root, language, profile, launch.options).await?;
+        client.restricted_runtime = restricted_runtime;
+        client.verify_boundary()?;
+        Ok(client)
     }
 
     // from_io exercises the same initialization and query code in offline tests.
@@ -191,6 +232,7 @@ impl Client {
             profile,
             language,
             next_version: 1,
+            restricted_runtime: None,
         };
         client.wait_until_ready().await?;
         Ok(client)
@@ -206,6 +248,16 @@ impl Client {
     pub(super) async fn verify_readiness(&self, revision: Option<u64>) -> Result<(), String> {
         if self.wait_until_ready().await? != revision {
             return Err("rust-analyzer project readiness changed during query; stale result discarded; retry when project loading completes".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_boundary(&self) -> Result<(), String> {
+        if let Some(runtime) = &self.restricted_runtime {
+            runtime.verify_boundary()?;
+        }
+        if let Some(error) = self.rpc.failure() {
+            return Err(error);
         }
         Ok(())
     }

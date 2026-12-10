@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.187.0-rc3] - 2026-12-10
+### Added
+- TypeScript LSP 增加有界工作区配置图：支持安全的本地继承、项目引用与工作区 `.gitignore`，查询使用应用自带的受限宿主和已校验配置快照，禁用插件与自动类型下载；依赖、编译和工具目录不再因存在就拖垮整个工作区。
+- 托管推理内测方案与首单客户 playbook 归档到 `docs/HOSTED_INFERENCE_BETA*.md`。
+### Fixed
+- `willdeep config runtime --init` 按共享 v1 默认写入 `auto_dispatch_read_only=false`，不再把 CLI 无共享文件时的本机默认强加给 Xedit；需要两端开启时显式写 `true`。默认指纹保持 `cbbe63…`。
+- Web 路径展开测试用纯函数隔离 HOME 输入，不再修改进程环境，避免并行测试互相污染。
+
 ## [0.187.0-rc2] - 2026-12-10
 ### Fixed
 - MuseTerm 与 SSH 会话复制代码时优先发送 OSC 52。MuseTerm 下终端写入成功后不再用 arboard 写一遍系统剪贴板，仅终端写入失败时回退本机剪贴板；SSH 下只发 OSC 52，写不出去直接报错，不访问远端剪贴板。

@@ -96,7 +96,7 @@ fn runtime_profile(init: bool, max_turns: Option<usize>, config_path: Option<&Pa
         options
             .open(home.join(FILE_NAME))
             .context("create shared runtime profile without overwriting")?
-            .write_all(RuntimeParameters::default().canonical().as_bytes())?;
+            .write_all(RuntimeParameters::shared_default().canonical().as_bytes())?;
     }
     let mut parameters = match RuntimeParameters::load(&home).map_err(anyhow::Error::msg)? {
         Some(parameters) => parameters,

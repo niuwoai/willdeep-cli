@@ -3,16 +3,75 @@ use super::*;
 
 #[test]
 fn only_the_leading_tilde_is_expanded_in_a_workspace_path() {
-    // SAFETY: 测试单线程运行，这里只为断言 `~` 展开取一个确定的 HOME。
-    unsafe { std::env::set_var("HOME", "/home/tester") };
-    assert_eq!(shellexpand_home("~"), "/home/tester");
-    assert_eq!(shellexpand_home("~/Sites/app"), "/home/tester/Sites/app");
+    let home = Some(OsStr::new("/home/tester"));
+    assert_eq!(shellexpand_home_with_home("~", home), "/home/tester");
+    assert_eq!(
+        shellexpand_home_with_home("~/Sites/app", home),
+        "/home/tester/Sites/app"
+    );
     // 这是路径不是 shell 命令：`~other`、变量与通配符一律原样留着，
     // 交给 canonicalize 去失败，而不是在这里猜用户想要什么。
-    assert_eq!(shellexpand_home("~other/app"), "~other/app");
-    assert_eq!(shellexpand_home("$HOME/app"), "$HOME/app");
-    assert_eq!(shellexpand_home("/abs/path"), "/abs/path");
-    assert_eq!(shellexpand_home("relative/path"), "relative/path");
+    assert_eq!(shellexpand_home_with_home("~other/app", home), "~other/app");
+    assert_eq!(shellexpand_home_with_home("$HOME/app", home), "$HOME/app");
+    assert_eq!(shellexpand_home_with_home("/abs/path", home), "/abs/path");
+    assert_eq!(
+        shellexpand_home_with_home("relative/path", home),
+        "relative/path"
+    );
+    assert_eq!(shellexpand_home_with_home("~other", home), "~other");
+    assert_eq!(shellexpand_home_with_home("~\\app", home), "~\\app");
+    assert_eq!(
+        shellexpand_home_with_home("~/app/$HOME/*", home),
+        "/home/tester/app/$HOME/*"
+    );
+}
+
+#[test]
+fn workspace_path_expansion_preserves_a_missing_or_empty_home() {
+    for value in [
+        "",
+        "~",
+        "~/Sites/app",
+        "~other/app",
+        "$HOME/app",
+        "/abs/path",
+        "relative/path",
+    ] {
+        assert_eq!(shellexpand_home_with_home(value, None), value);
+    }
+    let empty_home = Some(OsStr::new(""));
+    assert_eq!(shellexpand_home_with_home("~", empty_home), "");
+    assert_eq!(
+        shellexpand_home_with_home("~/Sites/app", empty_home),
+        "/Sites/app"
+    );
+}
+
+#[test]
+fn workspace_path_expansion_uses_the_supplied_home_verbatim() {
+    for (home, expected) in [
+        ("/home/first", "/home/first/app"),
+        ("/home/second/", "/home/second//app"),
+        ("/home/测试", "/home/测试/app"),
+    ] {
+        assert_eq!(
+            shellexpand_home_with_home("~/app", Some(OsStr::new(home))),
+            expected
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_path_expansion_preserves_lossy_non_unicode_home_handling() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = Some(OsStr::from_bytes(b"/home/\xff"));
+    assert_eq!(shellexpand_home_with_home("~", home), "/home/\u{fffd}");
+    assert_eq!(
+        shellexpand_home_with_home("~/app", home),
+        "/home/\u{fffd}/app"
+    );
 }
 
 /// 浏览器拿到的事件里不能有正文，标题也要打码截断。

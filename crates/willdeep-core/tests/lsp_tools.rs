@@ -1,6 +1,8 @@
 //! Opt-in smoke coverage against a real, preinstalled language server.
 //! This is intentionally ignored in the deterministic unit suite.
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use willdeep_core::{ApprovalMode, ToolCall, ToolRegistry};
@@ -13,6 +15,13 @@ impl Workspace {
             std::env::temp_dir().join(format!("willdeep-lsp-smoke-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("create private smoke workspace");
         Self(root)
+    }
+
+    fn write(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create smoke fixture directory");
+        std::fs::write(&path, text).expect("write smoke fixture");
+        path
     }
 }
 
@@ -182,6 +191,316 @@ async fn real_typescript_diagnostics_invalidate_and_recover_with_document_versio
         }
         previous_version = version;
         previous_snapshot = report["document"]["version"].clone();
+    }
+}
+
+async fn assert_typescript_status_without_starting(registry: &ToolRegistry, path: &str) -> Value {
+    let status = query(registry, json!({"operation":"status","path":path})).await;
+    assert_eq!(
+        status["servers"][0]["dependency"]["available"], true,
+        "{status}"
+    );
+    assert_eq!(
+        status["servers"][0]["configuration_check"]["valid"], true,
+        "{status}"
+    );
+    assert_eq!(
+        status["servers"][0]["runtime"]["state"], "not_started",
+        "status must not spawn a server: {status}"
+    );
+    status
+}
+
+async fn assert_typescript_definition(
+    registry: &ToolRegistry,
+    path: &str,
+    caller: &str,
+    expected: &str,
+) {
+    // These fixtures use ASCII identifiers; byte and UTF-16 positions coincide.
+    let definition = query(
+        registry,
+        json!({
+            "operation":"definition","path":path,"line":1,
+            "character":caller.lines().nth(1).unwrap().find("selected").unwrap(),
+            "timeout_seconds":60,
+        }),
+    )
+    .await;
+    let results = definition["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{definition}");
+    assert_eq!(results[0]["path"], expected, "{definition}");
+}
+
+#[tokio::test]
+#[ignore = "requires explicitly selected execution and a trusted preinstalled TypeScript language server; never installs dependencies"]
+async fn real_typescript_vite_solution_references_use_app_and_node_configs() {
+    let workspace = Workspace::new();
+    let app = "import { selected } from '@app/library';\nexport const appValue = selected;\n";
+    let node = "import { selected } from '@build/library';\nexport const buildValue = selected;\n";
+    workspace.write(
+        "tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.node.json"}]}"#,
+    );
+    workspace.write(
+        "tsconfig.app.json",
+        r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"bundler","baseUrl":".","paths":{"@app/*":["src/*"]}},"include":["src"]}"#,
+    );
+    workspace.write(
+        "tsconfig.node.json",
+        r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"bundler","baseUrl":".","paths":{"@build/*":["scripts/*"]}},"include":["vite.config.ts","scripts"]}"#,
+    );
+    workspace.write("src/library.ts", "export const selected = 'app';\n");
+    workspace.write("src/main.ts", app);
+    workspace.write("scripts/library.ts", "export const selected = 'node';\n");
+    workspace.write("vite.config.ts", node);
+    let registry = ToolRegistry::new(&workspace.0, ApprovalMode::FullAccess).unwrap();
+    assert_typescript_status_without_starting(&registry, "src/main.ts").await;
+    assert_typescript_status_without_starting(&registry, "vite.config.ts").await;
+    for (path, caller, target) in [
+        ("src/main.ts", app, "src/library.ts"),
+        ("vite.config.ts", node, "scripts/library.ts"),
+    ] {
+        assert_typescript_definition(&registry, path, caller, target).await;
+        let references = query(
+            &registry,
+            json!({
+                "operation":"references","path":target,"line":0,
+                "character":"export const ".len(),"timeout_seconds":60,
+            }),
+        )
+        .await;
+        assert!(
+            references["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["path"] == path),
+            "{references}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicitly selected execution and a trusted preinstalled TypeScript language server; never installs dependencies"]
+async fn real_typescript_local_extends_arbitrary_filename_changes_alias_definition() {
+    let workspace = Workspace::new();
+    let caller = "import { selected } from '@selected/library';\nexport const result = selected;\n";
+    workspace.write(
+        "tsconfig.json",
+        r#"{"extends":"./config/project.options.json","include":["src","actual","alternate"]}"#,
+    );
+    workspace.write(
+        "config/project.options.json",
+        r#"{"extends":"./deep/compiler.settings.json","compilerOptions":{"strict":true,"noEmit":true}}"#,
+    );
+    // baseUrl belongs to the declaring file, two directories below the root.
+    // Neither inherited filename is discoverable as a tsconfig*.json file.
+    let base = "config/deep/compiler.settings.json";
+    workspace.write(
+        base,
+        r#"{"compilerOptions":{"module":"commonjs","moduleResolution":"node","baseUrl":"../..","paths":{"@selected/*":["actual/*"]}}}"#,
+    );
+    workspace.write("src/main.ts", caller);
+    workspace.write("actual/library.ts", "export const selected = 'first';\n");
+    workspace.write(
+        "alternate/library.ts",
+        "export const selected = 'second';\n",
+    );
+    workspace.write(
+        "config/deep/actual/library.ts",
+        "export const selected = 'incorrect baseUrl origin';\n",
+    );
+    let registry = ToolRegistry::new(&workspace.0, ApprovalMode::FullAccess).unwrap();
+    let before = assert_typescript_status_without_starting(&registry, "src/main.ts").await;
+    assert_typescript_definition(&registry, "src/main.ts", caller, "actual/library.ts").await;
+
+    // Editing only a reachable arbitrary config must invalidate the cached host.
+    workspace.write(
+        base,
+        r#"{"compilerOptions":{"module":"commonjs","moduleResolution":"node","baseUrl":"../..","paths":{"@selected/*":["alternate/*"]}}}"#,
+    );
+    let after = query(
+        &registry,
+        json!({"operation":"status","path":"src/main.ts"}),
+    )
+    .await;
+    assert_eq!(
+        after["servers"][0]["configuration_check"]["valid"], true,
+        "{after}"
+    );
+    assert_ne!(
+        before["servers"][0]["configuration_check"]["fingerprint"],
+        after["servers"][0]["configuration_check"]["fingerprint"],
+        "changing an inherited arbitrary config must change the profile: {after}"
+    );
+    assert_typescript_definition(&registry, "src/main.ts", caller, "alternate/library.ts").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires explicitly selected execution and a trusted preinstalled TypeScript language server; never installs dependencies"]
+async fn real_typescript_unrelated_native_scratch_symlink_does_not_refuse_workspace() {
+    let workspace = Workspace::new();
+    let external = Workspace::new();
+    let native = external.write("libsmoke.so.0", "owned inert native-library fixture\n");
+    std::fs::create_dir_all(workspace.0.join(".claude/scratch")).unwrap();
+    std::os::unix::fs::symlink(&native, workspace.0.join(".claude/scratch/libsmoke.so.0")).unwrap();
+    let caller = "import { selected } from './library';\nexport const result = selected;\n";
+    workspace.write("src/main.ts", caller);
+    workspace.write("src/library.ts", "export const selected = 'inside';\n");
+    workspace.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"strict":true,"module":"commonjs","moduleResolution":"node"},"include":["src"]}"#,
+    );
+    let registry = ToolRegistry::new(&workspace.0, ApprovalMode::FullAccess).unwrap();
+    assert_typescript_status_without_starting(&registry, "src/main.ts").await;
+    assert_typescript_definition(&registry, "src/main.ts", caller, "src/library.ts").await;
+    assert_eq!(
+        std::fs::read_to_string(&native).unwrap(),
+        "owned inert native-library fixture\n"
+    );
+}
+
+async fn assert_typescript_configuration_rejected_before_launch(
+    workspace: &Workspace,
+    expected: &[&str],
+) {
+    let launches = Arc::new(AtomicUsize::new(0));
+    let observed = launches.clone();
+    let registry = ToolRegistry::new(&workspace.0, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_approval_reporter(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+    // FullAccess reports every command gate without consulting a model. No gate
+    // reached means rejection preceded process launch, not just cache cleanup.
+    for attempted_query in [false, true] {
+        if attempted_query {
+            let error = registry
+                .execute(&ToolCall {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: "lsp".into(),
+                    arguments: json!({
+                        "operation":"definition","path":"src/main.ts","line":0,
+                        "character":"export const ".len(),"timeout_seconds":60,
+                    })
+                    .to_string(),
+                })
+                .await
+                .expect_err("unsafe configuration must not produce an LSP result")
+                .to_string();
+            for fragment in expected {
+                assert!(error.contains(fragment), "expected {fragment:?}: {error}");
+            }
+        }
+        let status = query(
+            &registry,
+            json!({"operation":"status","path":"src/main.ts"}),
+        )
+        .await;
+        assert_eq!(
+            status["servers"][0]["dependency"]["available"], true,
+            "{status}"
+        );
+        assert_eq!(
+            status["servers"][0]["configuration_check"]["valid"], false,
+            "{status}"
+        );
+        let reason = status["servers"][0]["configuration_check"]["reason"]
+            .as_str()
+            .unwrap();
+        for fragment in expected {
+            assert!(reason.contains(fragment), "expected {fragment:?}: {status}");
+        }
+        assert_eq!(
+            status["servers"][0]["runtime"]["state"], "not_started",
+            "unsafe configuration must be rejected before starting a server: {status}"
+        );
+        assert_eq!(
+            launches.load(Ordering::SeqCst),
+            0,
+            "server command gate reached: {status}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicitly selected execution and a trusted preinstalled TypeScript language server; never installs dependencies"]
+async fn real_typescript_deep_referenced_and_extended_plugins_rejected_before_launch() {
+    for referenced in [false, true] {
+        let workspace = Workspace::new();
+        workspace.write("src/main.ts", "export const selected = 1;\n");
+        if referenced {
+            workspace.write(
+                "tsconfig.json",
+                r#"{"files":[],"references":[{"path":"./projects/app"}]}"#,
+            );
+            workspace.write(
+                "projects/app/tsconfig.json",
+                r#"{"extends":"../../config/project.options.json","include":["../../src"]}"#,
+            );
+        } else {
+            workspace.write(
+                "tsconfig.json",
+                r#"{"extends":"./config/project.options.json","include":["src"]}"#,
+            );
+        }
+        workspace.write(
+            "config/project.options.json",
+            r#"{"extends":"./deep/compiler.settings.json"}"#,
+        );
+        workspace.write(
+            "config/deep/compiler.settings.json",
+            r#"{"compilerOptions":{"plugins":[{"name":"lsp-smoke-plugin-must-not-load"}]}}"#,
+        );
+        assert_typescript_configuration_rejected_before_launch(
+            &workspace,
+            &["plugins", "compiler.settings.json"],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicitly selected execution and a trusted preinstalled TypeScript language server; never installs dependencies"]
+async fn real_typescript_outside_workspace_references_rejected_before_launch() {
+    for absolute in [false, true] {
+        let workspace = Workspace::new();
+        let external = Workspace::new();
+        external.write("tsconfig.json", r#"{"include":["*.ts"]}"#);
+        external.write("external.ts", "export const external = 1;\n");
+        workspace.write("src/main.ts", "export const selected = 1;\n");
+        workspace.write(
+            "tsconfig.json",
+            r#"{"files":[],"references":[{"path":"./projects/app"}]}"#,
+        );
+        let outside = if absolute {
+            external
+                .0
+                .join("tsconfig.json")
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            format!(
+                "../../../{}/tsconfig.json",
+                external.0.file_name().unwrap().to_string_lossy()
+            )
+        };
+        workspace.write(
+            "projects/app/tsconfig.json",
+            &json!({"include":["../../src"],"references":[{"path":outside}]}).to_string(),
+        );
+        let boundary_reason = if absolute {
+            "relative workspace-local"
+        } else {
+            "escapes workspace"
+        };
+        assert_typescript_configuration_rejected_before_launch(
+            &workspace,
+            &["projects/app/tsconfig.json", boundary_reason],
+        )
+        .await;
     }
 }
 

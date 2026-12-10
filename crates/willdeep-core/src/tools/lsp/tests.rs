@@ -405,6 +405,7 @@ async fn fixed_server_gate_cannot_borrow_narrow_worker_command_permissions() {
         command: "'/trusted/bin/rust-analyzer'".into(),
         options: json!({}),
         path: "/trusted/bin".into(),
+        typescript: None,
     };
     let mut registry = ToolRegistry::new(&fixture.root, ApprovalMode::FullAccess).unwrap();
     registry.command_allowlist = Some(["cargo test".to_owned()].into_iter().collect());
