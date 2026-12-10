@@ -96,7 +96,7 @@ impl App {
         );
         if self.running {
             format!(
-                "{} · {}: {} · {} {context_pct}% · {} ↑{input} ↓{output}{cache}{queued} · Esc {} · F1",
+                "{} · {}: {} · {} {context_pct}% · {} ↑{input} ↓{output}{cache}{queued} · {} · F1",
                 self.turn_phase_summary().unwrap_or_else(|| self
                     .language
                     .text("运行中", "Running", "実行中")
@@ -156,6 +156,21 @@ mod tests {
             assert!(status.ends_with("F1"), "{status}");
             assert!(!status.contains(replaced), "{status}");
             assert!(!status.contains("Cmd/Ctrl+Enter"), "{status}");
+        }
+    }
+
+    #[test]
+    fn running_status_shows_a_single_esc_prefix() {
+        for (language, expected) in [
+            (Language::ZhCn, "Esc×2 中断"),
+            (Language::En, "Esc×2 interrupt"),
+            (Language::Ja, "Esc×2 中断"),
+        ] {
+            let mut app = App::new(Vec::new(), language);
+            app.running = true;
+            let status = app.status_line();
+            assert!(status.contains(expected), "{status}");
+            assert!(!status.contains("Esc Esc"), "{status}");
         }
     }
 }
