@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.188.0-rc2] - 2026-12-11
+### Fixed
+- 修复项目规则把整个工作区里每个嵌套 Git 检出（worktree、submodule、vendored clone）的 `AGENTS.md`/`CLAUDE.md` 全文注入系统提示词的问题：规则发现不再下钻这类检出，工具调用路径落在其中时也不加载其规则。真实案例中同一套规则因 64 份 worktree 副本膨胀到约 15 万 token，`/context` 的系统提示词达到 161.72K，超过 196.61K 会话窗口的可用容量。
+- 相同内容的规则文件只渲染一次，`Source:` 行列出全部适用目录，重复副本不再逐份计费。
+### Validation
+- 新增嵌套检出跳过、检出内工具路径、同内容多来源三项单测；`cargo test -p willdeep-core --lib project_rules` 23 项全部通过。
+
 ## [0.188.0-rc1] - 2026-12-11
 ### Added
 - 新增只读工具 `view_image(path)`：把工作区里的 PNG/JPEG/WebP/GIF 以原生视觉载荷返回给模型，结果同时给出媒体类型、像素尺寸和字节大小。路径校验与 `read_file` 相同（拒绝绝对路径、`..` 与符号链接逃逸），单文件上限 10 MiB、1 亿像素，空文件、非图片与超出限制的文件明确报错。主会话、只读/可写子会话以及能读文件的 Worker 默认可用。

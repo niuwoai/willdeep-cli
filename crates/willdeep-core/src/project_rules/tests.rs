@@ -109,6 +109,82 @@ fn opaque_shell_paths_discover_rules_in_the_workspace() {
     assert!(rules.render().contains("Source: other/AGENTS.md"));
 }
 
+#[test]
+fn nested_checkouts_do_not_donate_their_rule_files() {
+    let root = workspace();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join("AGENTS.md"), "Root rules").unwrap();
+    let worktree = root.join(".claude/worktrees/feature");
+    std::fs::create_dir_all(worktree.join("src")).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        "gitdir: /elsewhere/.git/worktrees/feature\n",
+    )
+    .unwrap();
+    std::fs::write(worktree.join("AGENTS.md"), "Worktree copy rule").unwrap();
+    std::fs::write(worktree.join("src/AGENTS.md"), "Worktree src rule").unwrap();
+    std::fs::write(root.join("other/AGENTS.md"), "Sibling rule").unwrap();
+    let mut rules = ProjectRules::new(&root).unwrap();
+    rules
+        .before_call(&ToolCall {
+            name: "run_command".to_owned(),
+            ..call(".")
+        })
+        .unwrap();
+    let rendered = rules.render();
+    assert!(rendered.contains("Root rules"));
+    assert!(rendered.contains("Sibling rule"));
+    assert!(!rendered.contains("Worktree copy rule"), "{rendered}");
+    assert!(!rendered.contains("Worktree src rule"), "{rendered}");
+}
+
+#[test]
+fn a_tool_path_inside_a_nested_checkout_does_not_load_its_rules() {
+    let root = workspace();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let worktree = root.join(".claude/worktrees/feature");
+    std::fs::create_dir_all(worktree.join("src")).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        "gitdir: /elsewhere/.git/worktrees/feature\n",
+    )
+    .unwrap();
+    std::fs::write(worktree.join("AGENTS.md"), "Worktree rule").unwrap();
+    std::fs::write(worktree.join("src/new.rs"), "//").unwrap();
+    let mut rules = ProjectRules::new(&root).unwrap();
+    rules
+        .before_call(&call(".claude/worktrees/feature/src/new.rs"))
+        .unwrap();
+    assert!(!rules.render().contains("Worktree rule"));
+}
+
+#[test]
+fn identical_rule_text_is_rendered_once_with_every_source_directory() {
+    let root = workspace();
+    std::fs::write(root.join("AGENTS.md"), "Shared rule text").unwrap();
+    std::fs::create_dir_all(root.join(".tmp/copy")).unwrap();
+    std::fs::write(root.join(".tmp/copy/AGENTS.md"), "Shared rule text").unwrap();
+    std::fs::write(root.join(".tmp/copy/CLAUDE.md"), "Distinct copy rule").unwrap();
+    let mut rules = ProjectRules::new(&root).unwrap();
+    rules
+        .before_call(&ToolCall {
+            name: "run_command".to_owned(),
+            ..call(".")
+        })
+        .unwrap();
+    let rendered = rules.render();
+    assert_eq!(
+        rendered.matches("Shared rule text").count(),
+        1,
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Source: AGENTS.md, .tmp/copy/AGENTS.md ("),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Distinct copy rule"), "{rendered}");
+}
+
 #[cfg(unix)]
 #[test]
 fn outside_rule_symlinks_are_not_loaded_as_project_instructions() {

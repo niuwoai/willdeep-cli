@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-11 | 当前版本：v0.188.0-rc1
+> 最后更新：2026-12-11 | 当前版本：v0.188.0-rc2
+
+0.188.0-rc2 收紧项目规则注入：`ProjectRules` 的目录发现停止在嵌套 Git 检出（worktree/submodule/vendored clone）根节点，工具路径落进这类检出时也不再加载其规则；渲染阶段按内容去重，相同文本只出现一次并列出全部适用目录。其余架构与 rc1 相同。
 
 0.188.0-rc1 新增只读多模态工具 `view_image`：工具执行结果从纯文本扩展为 `ToolOutput { text, attachments }`，纯文本工具的出站载荷不变。图片附件进入对应的 `role=tool` 消息；Anthropic 编码为 `tool_result` 内的原生 `image` 块，Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 使用 `function_call_output.output` 的 `input_image` 内容项。配置了 `image_fallback` 的纯文本主模型收到工具图片时，先由视觉模型生成描述并替换附件。路径校验复用 `read_file` 的 `validate_workspace_relative` + canonicalize 工作区前缀检查，格式限 PNG/JPEG/WebP/GIF，单文件上限 10 MiB、1 亿像素。同版本为完整子会话与对等会话消息补齐图片引用直传：父模型可用 `forward_current_turn_images` 或 `attachment_refs` 把已有图片随简报转给子会话，提议卡显示数量与名称；`send_session_message` 也接受同一套内容寻址引用。图片只按引用解析、严格校验父/发送方归属，HostInstruction 来源与权限边界不变。
 
