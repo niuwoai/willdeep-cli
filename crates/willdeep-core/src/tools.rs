@@ -1202,6 +1202,7 @@ impl ToolRegistry {
             "set_group_mention_limit" => self.group_conversation_tool(call).await,
             "rename_instance"
             | "list_workspace_sessions"
+            | "list_authorized_projects"
             | "send_session_message"
             | "read_session_messages"
             | "start_session"

@@ -71,6 +71,17 @@ it("keeps unanchored proposals available without duplicating the inline proposal
   expect(screen.queryByRole("heading", { name: proposal().params.title })).toBeNull();
 });
 
+it("marks a cross-project proposal with its authorized target directory", async () => {
+  mockApi([{ ...proposal({ target_project_id: "project-1", target_workspace_id: "workspace-1" }), target: {
+    project_id: "project-1", project_name: "MuseTerm", workspace_id: "workspace-1",
+    display_name: "muse", path_summary: "~/Sites/MuseTerm", git_repo: true } }]);
+  mount();
+  const card = (await screen.findByText("调查恢复流程", { selector: "h3" })).closest("li")!;
+  expect(within(card).getByText(/跨项目目标目录/)).toBeTruthy();
+  expect(within(card).getByText(/MuseTerm \/ muse（~\/Sites\/MuseTerm）/)).toBeTruthy();
+  expect(within(card).getByText(/另一个已授权的项目目录/)).toBeTruthy();
+});
+
 it("renders a complete filled proposal without input fields or automatically starting work", async () => {
   const { state } = mockApi([proposal({ context: "fork", through_turn_id: "completed-turn", workspace_mode: "worktree", worktree_base: "snapshot", model: "worker-model", subscription: "inbox", depends_on: ["prerequisite-a", "prerequisite-b"] })]);
   state.tasks = [

@@ -9,7 +9,7 @@ struct ChildCli {
     action: ChildSessionAction,
 }
 
-fn parse(args: Vec<String>) -> Result<(&'static str, serde_json::Value, Option<uuid::Uuid>)> {
+fn parse(args: Vec<String>) -> Result<(&'static str, serde_json::Value, Option<uuid::Uuid>, bool)> {
     let cli = ChildCli::try_parse_from(std::iter::once("test".to_owned()).chain(args))?;
     child_request(cli.action)
 }
@@ -39,12 +39,44 @@ fn cli_creation_serializes_subscription_and_repeated_dependency_ids() {
             request.to_string(),
             "Inspect the implementation".into(),
         ]);
-        let (operation, params, id) = parse(args).unwrap();
+        let (operation, params, id, _) = parse(args).unwrap();
         assert_eq!(operation, format!("session.child.{action}"));
         assert_eq!(params["subscription"], "auto_wake");
         assert_eq!(params["depends_on"], json!([first, second]));
         assert_eq!(id, Some(request));
     }
+}
+
+#[test]
+fn cli_cross_project_start_requires_explicit_confirmation() {
+    let parent = uuid::Uuid::new_v4();
+    let project = uuid::Uuid::new_v4();
+    let workspace = uuid::Uuid::new_v4();
+    let args = || {
+        vec![
+            "start".to_owned(),
+            "--parent".into(),
+            parent.to_string(),
+            "--title".into(),
+            "Audit".into(),
+            "--target-project".into(),
+            project.to_string(),
+            "--target-workspace".into(),
+            workspace.to_string(),
+            "--yes".into(),
+            "Read the target project".into(),
+        ]
+    };
+    let missing = args()
+        .into_iter()
+        .filter(|argument| argument != "--yes")
+        .collect::<Vec<_>>();
+    assert!(parse(missing).is_err());
+    let (operation, params, _, cross_project) = parse(args()).unwrap();
+    assert_eq!(operation, "session.child.start");
+    assert!(cross_project);
+    assert_eq!(params["target_project_id"], json!(project));
+    assert_eq!(params["target_workspace_id"], json!(workspace));
 }
 
 #[test]
@@ -81,7 +113,7 @@ fn cli_rejects_bad_or_duplicate_dependencies_and_requires_control_confirmation()
             "2".into(),
         ];
         assert!(parse(args.clone()).is_err());
-        let (_, params, _) = parse(args.into_iter().chain(["--yes".into()]).collect()).unwrap();
+        let (_, params, _, _) = parse(args.into_iter().chain(["--yes".into()]).collect()).unwrap();
         assert_eq!(params["expected_control_revision"], 2);
         assert!(params.get("request_id").is_none());
     }
@@ -92,7 +124,7 @@ fn cli_control_and_subscription_use_exact_revisions_and_envelope_request_id() {
     let parent = uuid::Uuid::new_v4();
     let child = uuid::Uuid::new_v4();
     let request = uuid::Uuid::new_v4();
-    let (operation, params, id) = parse(vec![
+    let (operation, params, id, _) = parse(vec![
         "detach".into(),
         "--parent".into(),
         parent.to_string(),
@@ -107,7 +139,7 @@ fn cli_control_and_subscription_use_exact_revisions_and_envelope_request_id() {
     assert_eq!(operation, "session.child.detach");
     assert_eq!(params["child_session_id"], json!(child));
     assert_eq!(id, Some(request));
-    let (operation, params, id) = parse(vec![
+    let (operation, params, id, _) = parse(vec![
         "subscription".into(),
         "set".into(),
         "--parent".into(),
@@ -162,7 +194,7 @@ fn unsupported_hosts_receive_no_p2_fields_and_legacy_calls_stay_compatible() {
                 | Capability::SessionChildrenDependencies
         )
     });
-    let (_, legacy, _) = parse(vec![
+    let (_, legacy, _, _) = parse(vec![
         "continue".into(),
         "--parent".into(),
         uuid::Uuid::new_v4().to_string(),

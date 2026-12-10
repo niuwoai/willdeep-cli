@@ -18,6 +18,7 @@ pub(crate) async fn peer_operation(
         matches!(
             operation,
             "session.peers"
+                | "session.authorized_projects"
                 | "session.peer.send"
                 | "session.peer.inbox"
                 | "session.peer.read"
@@ -142,6 +143,53 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
             .map_err(|error| willdeep_core::tools::ToolError::Network(error.to_string()))
     }
 
+    fn cross_project_target(
+        &self,
+        target: &str,
+    ) -> std::result::Result<bool, willdeep_core::tools::ToolError> {
+        if self.delegation_only {
+            return Ok(false);
+        }
+        let Ok(target_id) = uuid::Uuid::parse_str(target) else {
+            return Ok(false);
+        };
+        let store = willdeep_core::SessionStore::new(&self.home);
+        let (Ok(source), Ok(target)) = (store.load(self.session_id), store.load(target_id)) else {
+            // Missing Sessions are reported by the send path with a precise error.
+            return Ok(false);
+        };
+        let (Ok(source_key), Ok(target_key)) = (
+            willdeep_core::peer_sessions::project_key(&source.workspace),
+            willdeep_core::peer_sessions::project_key(&target.workspace),
+        ) else {
+            return Ok(false);
+        };
+        if source_key == target_key {
+            return Ok(false);
+        }
+        let authorized = super::local_authorized_project_keys(&self.home)
+            .map_err(|error| willdeep_core::tools::ToolError::Network(format!("{error:#}")))?;
+        if authorized.contains(&target_key) {
+            return Ok(true);
+        }
+        // Replies inside an already admitted cross-project thread are still
+        // cross-project sends; gate them even when the original sender's
+        // project is not itself in the catalog.
+        Ok(
+            willdeep_core::peer_sessions::PeerMessageStore::new(&self.home)
+                .list(self.session_id)
+                .ok()
+                .is_some_and(|notes| {
+                    notes.iter().any(|note| {
+                        note.from_session == target_id
+                            && note.to_session == self.session_id
+                            && note.sender_project_key() == target_key.as_path()
+                            && note.project_key == source_key
+                    })
+                }),
+        )
+    }
+
     fn host_context(
         &self,
     ) -> std::result::Result<Vec<(uuid::Uuid, String)>, willdeep_core::tools::ToolError> {
@@ -218,6 +266,44 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
             .map_err(|error| ToolError::Network(error.to_string()))?;
             return Ok(value.to_string());
         }
+        if call.name == "send_session_message" {
+            use serde::de::Error as _;
+            if self.delegation_only {
+                return Err(willdeep_core::tools::ToolError::UnknownTool(
+                    call.name.clone(),
+                ));
+            }
+            // Replays of the same tool call must reuse one durable request ID,
+            // so a lost acknowledgement cannot enqueue the note twice.
+            let request_id = self
+                .turn_id
+                .map(|turn| uuid::Uuid::new_v5(&turn, call.id.as_bytes()))
+                .unwrap_or_else(uuid::Uuid::new_v4);
+            let target = arguments
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| willdeep_core::tools::ToolError::InvalidArguments {
+                    tool: call.name.clone(),
+                    source: serde_json::Error::custom("session_id is required"),
+                })?;
+            let message = arguments
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| willdeep_core::tools::ToolError::InvalidArguments {
+                    tool: call.name.clone(),
+                    source: serde_json::Error::custom("message is required"),
+                })?;
+            let params = serde_json::json!({
+                "source_session_id": self.session_id,
+                "session_id": target,
+                "message": message,
+                "reply_to": arguments.get("reply_to"),
+            });
+            let value = peer_operation(&self.home, "session.peer.send", params, Some(request_id))
+                .await
+                .map_err(|error| willdeep_core::tools::ToolError::Network(format!("{error:#}")))?;
+            return Ok(value.to_string());
+        }
         if matches!(
             call.name.as_str(),
             "start_session" | "continue_session" | "retry_session_task" | "get_session_task"
@@ -260,7 +346,36 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
         }
         let result = async {
             let (operation, params) = match name {
-                "list_workspace_sessions" => ("session.peers", serde_json::json!({"id": self.session_id})),
+                "list_workspace_sessions" => {
+                    let scope = arguments
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("current_project");
+                    anyhow::ensure!(
+                        matches!(scope, "current_project" | "authorized_projects"),
+                        "unsupported session scope"
+                    );
+                    anyhow::ensure!(
+                        arguments.as_object().is_some_and(|params| params
+                            .keys()
+                            .all(|key| key == "scope")),
+                        "list_workspace_sessions only accepts scope"
+                    );
+                    (
+                        "session.peers",
+                        serde_json::json!({"id": self.session_id, "scope": scope}),
+                    )
+                }
+                "list_authorized_projects" => {
+                    anyhow::ensure!(
+                        arguments.as_object().is_some_and(|params| params.is_empty()),
+                        "list_authorized_projects accepts no arguments"
+                    );
+                    (
+                        "session.authorized_projects",
+                        serde_json::json!({"session_id": self.session_id}),
+                    )
+                }
                 "read_session_messages" => ("session.peer.inbox", serde_json::json!({"session_id": self.session_id})),
                 "send_session_message" => {
                     let target = arguments.get("session_id").and_then(serde_json::Value::as_str)
@@ -291,6 +406,8 @@ fn model_child_params(
                 "prompt",
                 "context",
                 "through_turn_id",
+                "target_project_id",
+                "target_workspace_id",
                 "workspace_mode",
                 "worktree_base",
                 "model",
@@ -495,6 +612,7 @@ mod tests {
                     from_session: source,
                     to_session: target,
                     project_key: root.clone(),
+                    from_project_key: None,
                     origin: PeerOrigin::Model,
                     body: "keep the original commit".into(),
                     reply_to: None,

@@ -5,6 +5,16 @@
 - 新增只读工具 `view_image(path)`：把工作区里的 PNG/JPEG/WebP/GIF 以原生视觉载荷返回给模型，结果同时给出媒体类型、像素尺寸和字节大小。路径校验与 `read_file` 相同（拒绝绝对路径、`..` 与符号链接逃逸），单文件上限 10 MiB、1 亿像素，空文件、非图片与超出限制的文件明确报错。主会话、只读/可写子会话以及能读文件的 Worker 默认可用。
 - 工具执行结果扩展为 `ToolOutput { text, attachments }`；纯文本工具出站载荷不变。Anthropic 把工具图片编码为 `tool_result` 内的原生 `image` 块，OpenAI Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 使用 `function_call_output.output` 的 `input_image` 内容项。配置了 `image_fallback` 的纯文本主模型收到工具图片时，先由视觉模型生成描述并移除附件；描述失败只在工具结果里明确说明，不中断整轮。
 
+## [0.187.0-rc10] - 2026-12-10
+### Added
+- 完整子会话支持跨本机已授权项目派生：`start_session` 新增 `target_project_id` / `target_workspace_id`，只接受项目目录账本中显式保存的目录；仅根会话可用，上下文必须为 `fresh`，worktree 基线只能 `head`。交互端始终生成提议卡并显著标注「跨项目目标目录」，用户确认后才创建子会话。子会话的路径沙箱、Seatbelt/bwrap 围栏与 `model_policy_workspace` 绑定目标仓库，权限上限仍为工作区可写，不继承父会话完全访问。
+- 新增只读工具 `list_authorized_projects`，返回项目与目录的稳定 ID、显示名、路径摘要和是否 Git 仓库；隐式投影与自动登记的工作区不会出现，模型不能提交任意文件系统路径。
+- 会话协作新增 `list_workspace_sessions(scope=authorized_projects)`，可发现其他显式授信项目中的活跃会话；跨项目 `send_session_message` 在模型工具层要求一次可记忆的审批，Runtime 再校验目标目录或既有跨项目线程。跨项目消息分别记录两端 Git 项目键，回复必须反向配对。
+### Fixed
+- 子会话层级说明与实现对齐：可写一级 worktree 子会话可提议一条只读孙会话，孙会话只读共享直接父会话工作区且不能再派生；其余子会话不能继续派生。
+### Validation
+- 新增协议校验、跨项目只读与 worktree 派生、撤销目标后拒绝领取、隐式/未登记目录拒绝、跨项目消息入队与反向回复、反注入上下文、Web 提议卡目标标注等单测。完整 Release 测试与跨平台结果以本次 tag 流水线为准。
+
 ## [0.187.0-rc9] - 2026-12-10
 ### Fixed
 - 修复 rc8 Release 的 Clippy 失败：`CaptureOutcome::TimedOut` 改为 `Box<CaptureHandoff>`，消除 `large_enum_variant`，前台命令的常规完成分支不再承担移交句柄的体积。

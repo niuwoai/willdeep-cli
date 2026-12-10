@@ -414,6 +414,15 @@ pub enum ChildSessionAction {
         /// Completed parent Turn to inherit when --context fork is used.
         #[arg(long)]
         through_turn: Option<uuid::Uuid>,
+        /// Explicitly authorized project to receive the child (from the project catalog).
+        #[arg(long, value_name = "PROJECT_UUID", requires = "target_workspace")]
+        target_project: Option<uuid::Uuid>,
+        /// Folder of --target-project to receive the child.
+        #[arg(long, value_name = "WORKSPACE_UUID", requires = "target_project")]
+        target_workspace: Option<uuid::Uuid>,
+        /// Confirm starting the child in another authorized project directory.
+        #[arg(long)]
+        yes: bool,
         #[arg(
             long = "workspace-mode",
             id = "child_workspace_mode",
@@ -710,13 +719,16 @@ pub(crate) async fn runtime_operation(
 
 fn child_request(
     action: ChildSessionAction,
-) -> Result<(&'static str, serde_json::Value, Option<uuid::Uuid>)> {
+) -> Result<(&'static str, serde_json::Value, Option<uuid::Uuid>, bool)> {
     Ok(match action {
         ChildSessionAction::Start {
             parent,
             title,
             context,
             through_turn,
+            target_project,
+            target_workspace,
+            yes,
             workspace,
             worktree_base,
             model,
@@ -725,15 +737,23 @@ fn child_request(
             request_id,
             prompt,
         } => {
+            let cross_project = target_project.is_some();
+            if cross_project && !yes {
+                bail!(
+                    "starting a child in another authorized project requires --yes to confirm the target directory"
+                );
+            }
             let mut params = serde_json::json!({"parent_session_id":parent, "title":title,
                 "prompt":prompt.join(" "),
                 "context": match context { ChildContextArg::Fresh => "fresh", ChildContextArg::Fork => "fork" },
                 "through_turn_id": through_turn,
+                "target_project_id": target_project,
+                "target_workspace_id": target_workspace,
                 "workspace_mode": match workspace { ChildWorkspaceArg::SharedReadOnly => "shared_read_only", ChildWorkspaceArg::Worktree => "worktree" },
                 "worktree_base": match worktree_base { ChildWorktreeBaseArg::Head => "head", ChildWorktreeBaseArg::Snapshot => "snapshot" },
                 "model": model});
             add_assignment_options(&mut params, subscription, depends_on)?;
-            ("session.child.start", params, request_id)
+            ("session.child.start", params, request_id, cross_project)
         }
         ChildSessionAction::List {
             parent,
@@ -743,16 +763,19 @@ fn child_request(
             "session.child.task.list",
             serde_json::json!({"parent_session_id":parent,"after":after,"limit":limit}),
             None,
+            false,
         ),
         ChildSessionAction::Get { parent, assignment } => (
             "session.child.task.get",
             serde_json::json!({"parent_session_id":parent,"assignment_id":assignment}),
             None,
+            false,
         ),
         ChildSessionAction::Link { parent, child } => (
             "session.child.link.get",
             serde_json::json!({"parent_session_id":parent,"child_session_id":child}),
             None,
+            false,
         ),
         ChildSessionAction::Takeover {
             parent,
@@ -795,6 +818,7 @@ fn child_request(
                 operation,
                 serde_json::json!({"parent_session_id":parent,"child_session_id":child,"expected_control_revision":expected_control_revision}),
                 request_id,
+                false,
             )
         }
         ChildSessionAction::Subscription {
@@ -810,6 +834,7 @@ fn child_request(
             "session.child.task.subscription.set",
             serde_json::json!({"parent_session_id":parent,"assignment_id":assignment,"expected_subscription_revision":expected_subscription_revision,"subscription":subscription.as_str()}),
             request_id,
+            false,
         ),
         ChildSessionAction::Continue {
             parent,
@@ -821,7 +846,7 @@ fn child_request(
         } => {
             let mut params = serde_json::json!({"parent_session_id":parent,"child_session_id":child,"prompt":prompt.join(" ")});
             add_assignment_options(&mut params, subscription, depends_on)?;
-            ("session.child.continue", params, request_id)
+            ("session.child.continue", params, request_id, false)
         }
         ChildSessionAction::Retry {
             parent,
@@ -832,6 +857,7 @@ fn child_request(
             "session.child.retry",
             serde_json::json!({"parent_session_id":parent,"assignment_id":assignment,"expected_result_revision":expected_result_revision}),
             request_id,
+            false,
         ),
         ChildSessionAction::Stop {
             parent,
@@ -841,13 +867,43 @@ fn child_request(
             "session.child.task.stop",
             serde_json::json!({"parent_session_id":parent,"assignment_id":assignment}),
             request_id,
+            false,
         ),
     })
 }
 
 async fn handle_child_session(home: &Path, action: ChildSessionAction) -> Result<()> {
-    let (operation, params, request_id) = child_request(action)?;
+    let (operation, params, request_id, cross_project) = child_request(action)?;
+    let parent = params.get("parent_session_id").cloned();
     let value = child_operation(home, operation, params, request_id).await?;
+    if cross_project {
+        // The coordinator always returns a durable proposal for a cross-project
+        // target. This client already received --yes, so it performs the single
+        // operator confirmation the proposal requires.
+        let proposal_id = value
+            .get("proposal_id")
+            .and_then(serde_json::Value::as_str)
+            .context("cross-project proposal did not return an ID")?
+            .to_owned();
+        let confirmed = child_operation(
+            home,
+            "session.child.proposal.start",
+            serde_json::json!({
+                "parent_session_id": parent.context("proposal parent Session is missing")?,
+                "proposal_id": proposal_id,
+            }),
+            None,
+        )
+        .await;
+        match confirmed {
+            Ok(task) => println!("{}", serde_json::to_string_pretty(&task)?),
+            Err(error) => {
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Err(error);
+            }
+        }
+        return Ok(());
+    }
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }

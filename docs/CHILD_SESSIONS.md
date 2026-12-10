@@ -1,8 +1,8 @@
 # 完整子会话
 
-> 当前版本：0.147.0-rc6
+> 当前版本：0.187.0-rc10
 >
-> 状态：P0/P1/P2 已实现。P2 的具体约定见[控制权、通知与依赖设计](decisions/2026-11-05-child-sessions-p2.md)，实际执行结果与平台限制见[本版验收记录](verification/0.144.0-rc1.md)。
+> 状态：P0/P1/P2 已实现；本版新增本机已授权项目之间的跨项目派生。P2 的具体约定见[控制权、通知与依赖设计](decisions/2026-11-05-child-sessions-p2.md)，实际执行结果与平台限制见[本版验收记录](verification/0.144.0-rc1.md)。
 
 完整子会话适合把一项调查、阅读或分析交给另一条完整对话。它有独立的 Session、root Agent、聊天历史与执行轮次；你可以打开它、补充信息、回答问题，并在之后继续使用。父会话收到的是具体委派的结果，不是“这条会话以后所有工作的完成通知”。
 
@@ -21,6 +21,18 @@
 可选的模型覆盖只接受父会话 Provider 配置中可用的模型，并在创建前校验工具能力、图片兼容性与真实上下文窗口。子会话按目标模型记录窗口，不继承父模型在 Profile 里的窗口数值。
 
 共享只读目录仍可能被父会话或其他进程修改，读到的文件不构成一致快照。需要固定基线、写代码、构建或执行命令验证的任务，应使用 worktree 模式或留在有授权的主会话处理。
+
+## 跨项目目标（已授权项目目录）
+
+根会话可以把新子会话派到本机另一个**已在项目目录账本中显式保存**的项目目录。模型先用 `list_authorized_projects` 读取可用的 `project_id`、`workspace_id`、显示名、路径摘要和是否 Git 仓库；它只能提交这两个稳定 ID，不能提交或猜测文件系统路径。隐式投影、自动登记、已撤销或隐藏的工作区不会出现在列表里，也不能作为目标。
+
+- 只有根会话可以指定跨项目目标；已有父来源的子会话和孙会话必须留在自己的项目。
+- 上下文必须为 `fresh`，不能继承父会话历史。
+- 工作区可以是 `shared_read_only`，或在目标 Git 仓库根创建独立 `worktree`。跨项目 worktree 只接受 `head` 基线，不会把父仓库未提交修改带过去；目标是只读工作区时，可写 worktree 会被拒绝。
+- 任何跨项目请求都会先生成持久提议，Web/TUI/CLI 必须由用户明确开始后才创建子会话和执行轮次。提议卡显著标注「跨项目目标目录」、项目名、目录名与路径摘要。
+- 子会话的路径沙箱、Seatbelt/bwrap 围栏和 `model_policy_workspace` 绑定到目标仓库；权限上限仍是工作区可写，不继承父会话的完全访问。这里的“工作区可写上限”是委派的固定上限，不会因目标目录登记为更严格的档位而进一步收紧；用户在确认卡上看到的是将要执行的目标目录。
+- 项目成员与目录身份在提议、确认和执行领取时都会复核。用户撤销项目或替换目录后，等待中的任务失败关闭，不会静默回退到父目录。
+- 跨项目 worktree 需要写目标仓库的 Git 元数据（该 worktree 的管理目录与 common dir）才能提交和查询状态；这是子会话对目标仓库的持久化面。任务结束保留 worktree 与分支，不自动合并、提交、推送或删除。
 
 | 对象 | 适用工作 | 用户入口 | 结果归属 |
 |---|---|---|---|
@@ -54,6 +66,10 @@ willdeep session child start --parent <parent-session-id> --title "调查配置�
 
 ```bash
 willdeep session child start --parent <parent-session-id> --context fork --through-turn <completed-turn-id> --workspace-mode worktree --worktree-base snapshot --child-model <model> --title "在独立工作树继续" "基于继承的历史实现并验证改动。"
+```
+
+```bash
+willdeep session child start --parent <parent-session-id> --target-project <project-id> --target-workspace <workspace-id> --workspace-mode worktree --title "在另一个项目实现" "在已授权的目标仓库完成改动并报告验证结果。"
 ```
 
 ```bash
@@ -200,12 +216,12 @@ willdeep session child start --parent <parent-session-id> --title "汇总调查�
 }
 ```
 
-响应丢失后使用原 `request_id` 和完全相同参数重放；同键异参会被拒绝。创建/续做的 prompt 上限为 16,000 个 Unicode 字符，超限应缩减简报，不能依赖静默截断。`created_from_turn_id` 为可选来源审计，模型调用由宿主绑定父会话、Turn 和请求身份，不接受模型伪造这些字段。fork 的 `through_turn_id` 必须属于父会话且已完成；worktree 要求父会话工作区是 Git 仓库根目录，非 Git 或子目录会在创建前被拒绝。完整操作参数见 [控制 API](RUNTIME_CONTROL_API.md)，唯一 DTO 定义见 [协议模块](../crates/willdeep-runtime-protocol/src/child_session.rs)。
+响应丢失后使用原 `request_id` 和完全相同参数重放；同键异参会被拒绝。创建/续做的 prompt 上限为 16,000 个 Unicode 字符，超限应缩减简报，不能依赖静默截断。`created_from_turn_id` 为可选来源审计，模型调用由宿主绑定父会话、Turn 和请求身份，不接受模型伪造这些字段。fork 的 `through_turn_id` 必须属于父会话且已完成；worktree 要求父会话工作区是 Git 仓库根目录，非 Git 或子目录会在创建前被拒绝。跨项目目标额外传 `target_project_id` 与 `target_workspace_id`，两者必须同时出现；宿主只接受项目目录账本里的显式项目成员，并且只允许 `context=fresh`、`worktree_base=head`，始终返回待用户开始的提议。`list_authorized_projects` 是只读操作，返回可提交的项目与目录稳定 ID、显示名、路径摘要和 Git 标记。完整操作参数见 [控制 API](RUNTIME_CONTROL_API.md)，唯一 DTO 定义见 [协议模块](../crates/willdeep-runtime-protocol/src/child_session.rs)。
 
 ## 验收与当前边界
 
 本轮验收使用临时 `WILLDEEP_HOME`、合成 Git 项目与 mock Provider，无远端付费模型调用，不沿用个人配置发起真实请求。Rust、严格 Clippy 与构建、Web 测试与构建、隔离 Runtime/API/CLI、宽窄真实 PTY 及浏览器的实际结果见 [0.144.0-rc1 验收记录](verification/0.144.0-rc1.md)，P0/P1 历史验收见 [0.143.0-rc1](verification/0.143.0-rc1.md)。首次失败、重跑和未覆盖项目分别记录，不将尚未通过的检查计为通过。
 
-正常使用子会话会产生所配置模型的调用与用量；只读、容量限制或 mock 验收不表示真实使用免费，也不承诺严格费用封顶。worktree 子会话的 Worker 与父会话共享家族并发、排队和预算，新增子会话不会重置额度；只读子会话仍然禁止 Worker。所有子会话都不能创建下一层子会话。真实模型表现、付费调用、Android/Xedit 新控制入口及 Linux/Windows 原生执行不在本轮已验证范围。
+正常使用子会话会产生所配置模型的调用与用量；只读、容量限制或 mock 验收不表示真实使用免费，也不承诺严格费用封顶。worktree 子会话的 Worker 与父会话共享家族并发、排队和预算，新增子会话不会重置额度；只读子会话仍然禁止 Worker。除可写一级 worktree 子会话可提议一条只读孙会话外，子会话不能继续派生；孙会话只读共享直接父会话的工作区，且不能再派生。跨项目目标只对根会话开放。真实模型表现、付费调用、Android/Xedit 新控制入口及 Linux/Windows 原生执行不在本轮已验证范围。
 
 完整方案、恢复竞态与后续阶段见 [设计决策](decisions/2026-11-04-child-sessions.md)。
