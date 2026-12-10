@@ -384,6 +384,37 @@ pub(super) fn render_transcript(
     spacing: u8,
     queued_users: &BTreeSet<usize>,
 ) -> FoldedFrame {
+    render_transcript_with_links(
+        rows,
+        labels,
+        search,
+        width,
+        language,
+        users,
+        tools,
+        attachments,
+        assistant_name,
+        spacing,
+        queued_users,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_transcript_with_links(
+    rows: &[String],
+    labels: &[Option<String>],
+    search: Option<&str>,
+    width: usize,
+    language: Language,
+    users: &BTreeMap<usize, (usize, bool)>,
+    tools: &BTreeMap<usize, (usize, Option<String>, bool)>,
+    attachments: &[Vec<MessageAttachment>],
+    assistant_name: &str,
+    spacing: u8,
+    queued_users: &BTreeSet<usize>,
+    link_badges: bool,
+) -> FoldedFrame {
     let last = rows.len().saturating_sub(1);
     let mut text = Text::default();
     let mut selection_bounds = Vec::new();
@@ -417,19 +448,23 @@ pub(super) fn render_transcript(
                 entry_width,
                 id,
                 queued_users.contains(&index),
+                link_badges,
             );
             (text, Vec::new(), mapped)
         } else if let Some(body) = displayed.strip_prefix(ASSISTANT_ROW_PREFIX) {
-            source::assistant_entry(body, search, width, assistant_name, id)
+            source::assistant_entry(body, search, width, assistant_name, id, link_badges)
         } else {
-            let text = rendering::colored_transcript_entry_with_name(
+            let mut text = rendering::colored_transcript_entry_with_name(
                 &displayed,
                 search,
                 entry_width,
                 language,
                 assistant_name,
             );
-            let mappings = source::ordinary_lines(id, &displayed, &text);
+            let mut mappings = source::ordinary_lines(id, &displayed, &text);
+            if link_badges {
+                link_open::decorate_text(&mut text, &mut mappings);
+            }
             let (text, mapped) = rendering::wrap_styled_text_sourced(text, entry_width, &mappings);
             (text, Vec::new(), mapped)
         };

@@ -42,10 +42,17 @@ pub(in crate::tui) struct SourceCell {
     pub(in crate::tui) character: char,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::tui) struct RowLinkBadge {
+    pub(in crate::tui) columns: Range<usize>,
+    pub(in crate::tui) url: String,
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::tui) struct SourceRow {
     pub(in crate::tui) fallback: SourcePoint,
     pub(in crate::tui) cells: Vec<SourceCell>,
+    pub(in crate::tui) links: Vec<RowLinkBadge>,
 }
 
 impl SourceRow {
@@ -53,6 +60,7 @@ impl SourceRow {
         Self {
             fallback: SourcePoint { id, part, byte },
             cells: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -76,6 +84,10 @@ impl SourceRow {
             cell.columns.start += by;
             cell.columns.end += by;
         }
+        for link in &mut self.links {
+            link.columns.start += by;
+            link.columns.end += by;
+        }
     }
 }
 
@@ -83,6 +95,8 @@ impl SourceRow {
 pub(in crate::tui) struct SourceLine {
     pub(in crate::tui) fallback: SourcePoint,
     pub(in crate::tui) chars: Vec<Option<SourceChar>>,
+    pub(in crate::tui) links: Vec<(usize, String)>,
+    pub(in crate::tui) skip_link_decoration: bool,
 }
 
 impl SourceLine {
@@ -111,6 +125,8 @@ impl SourceLine {
                     })
                 })
                 .collect(),
+            links: Vec::new(),
+            skip_link_decoration: false,
         }
     }
 
@@ -118,11 +134,20 @@ impl SourceLine {
         Self {
             fallback: SourcePoint { id, part, byte: 0 },
             chars: vec![None; value.chars().count()],
+            links: Vec::new(),
+            skip_link_decoration: false,
         }
     }
 
     fn append(&mut self, value: Self) {
+        let base = self.chars.len();
         self.chars.extend(value.chars);
+        self.links.extend(
+            value
+                .links
+                .into_iter()
+                .map(|(index, url)| (base + index, url)),
+        );
     }
 }
 
@@ -308,7 +333,22 @@ pub(in crate::tui) fn wrap_literal(
     raw: &str,
     width: usize,
 ) -> (Text<'static>, Vec<SourceRow>) {
-    wrap_styled_text_sourced(text, width, &literal_lines(id, part, raw))
+    wrap_literal_with_links(text, id, part, raw, width, false)
+}
+
+pub(in crate::tui) fn wrap_literal_with_links(
+    mut text: Text<'static>,
+    id: SourceId,
+    part: SourcePart,
+    raw: &str,
+    width: usize,
+    link_badges: bool,
+) -> (Text<'static>, Vec<SourceRow>) {
+    let mut mappings = literal_lines(id, part, raw);
+    if link_badges {
+        link_open::decorate_text(&mut text, &mut mappings);
+    }
+    wrap_styled_text_sourced(text, width, &mappings)
 }
 
 /// Ordinary rows are literal. Thought header and body are separate parts so
@@ -541,11 +581,25 @@ fn table_sources(
     raw_rows: &[(&str, usize)],
     rows: &[Vec<String>],
     width: usize,
+    link_badges: bool,
 ) -> Vec<SourceLine> {
-    let widths = table_column_widths(rows, width.max(1));
+    let display_rows: Vec<Vec<String>> = if link_badges {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| link_open::decorate_table_cell_text(cell))
+                    .collect()
+            })
+            .collect()
+    } else {
+        rows.to_vec()
+    };
+    let widths = table_column_widths(&display_rows, width.max(1));
     let rule = table_horizontal_rule(&widths, '┌', '┬', '┐');
-    let mut output = vec![SourceLine::synthetic(id, SourcePart::Decoration, &rule)];
-    for ((raw, offset), cells) in raw_rows.iter().zip(rows) {
+    let mut rule_source = SourceLine::synthetic(id, SourcePart::Decoration, &rule);
+    rule_source.skip_link_decoration = true;
+    let mut output = vec![rule_source];
+    for ((raw, offset), cells) in raw_rows.iter().zip(&display_rows) {
         let trimmed = raw.trim();
         let mut cell_at = raw.len() - raw.trim_start().len() + 1;
         let mut mappings = Vec::new();
@@ -571,19 +625,39 @@ fn table_sources(
                     }
                     byte += ch.len_utf8();
                 }
-                for (byte, ch) in characters {
+                let decorated: Vec<(Option<usize>, char, Option<String>)> = if link_badges {
+                    link_open::decorate_table_piece_chars(&characters)
+                } else {
+                    characters
+                        .into_iter()
+                        .map(|(byte, ch)| (Some(byte), ch, None))
+                        .collect()
+                };
+                for (source_byte, ch, link_url) in decorated {
                     let size = UnicodeWidthChar::width(ch).unwrap_or(0);
                     if columns + size > column_width && !line.chars.is_empty() {
                         mapped.push(line);
                         line = SourceLine::synthetic(id, SourcePart::Body, "");
                         columns = 0;
                     }
-                    line.append(SourceLine::literal(
-                        id,
-                        SourcePart::Body,
-                        &ch.to_string(),
-                        at + piece_at + byte,
-                    ));
+                    let char_index = line.chars.len();
+                    if let Some(byte) = source_byte {
+                        line.append(SourceLine::literal(
+                            id,
+                            SourcePart::Body,
+                            &ch.to_string(),
+                            at + piece_at + byte,
+                        ));
+                    } else {
+                        line.append(SourceLine::synthetic(
+                            id,
+                            SourcePart::Decoration,
+                            &ch.to_string(),
+                        ));
+                    }
+                    if let Some(url) = link_url {
+                        line.links.push((char_index, url));
+                    }
                     columns += size;
                     if columns >= column_width {
                         mapped.push(line);
@@ -608,6 +682,7 @@ fn table_sources(
         let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
         for line in 0..height {
             let mut mapping = SourceLine::synthetic(id, SourcePart::Decoration, "│ ");
+            mapping.skip_link_decoration = true;
             for (column, size) in widths.iter().enumerate() {
                 if column > 0 {
                     mapping.append(SourceLine::synthetic(id, SourcePart::Decoration, " │ "));
@@ -625,7 +700,9 @@ fn table_sources(
             mapping.append(SourceLine::synthetic(id, SourcePart::Decoration, " │"));
             output.push(mapping);
         }
-        output.push(SourceLine::synthetic(id, SourcePart::Decoration, &rule));
+        let mut rule_source = SourceLine::synthetic(id, SourcePart::Decoration, &rule);
+        rule_source.skip_link_decoration = true;
+        output.push(rule_source);
     }
     output
 }
@@ -635,6 +712,16 @@ pub(in crate::tui) fn assistant(
     width: usize,
     label: &str,
     id: SourceId,
+) -> (Vec<Line<'static>>, Vec<CodeBlockLines>, Vec<SourceLine>) {
+    assistant_with_links(content, width, label, id, false)
+}
+
+pub(in crate::tui) fn assistant_with_links(
+    content: &str,
+    width: usize,
+    label: &str,
+    id: SourceId,
+    link_badges: bool,
 ) -> (Vec<Line<'static>>, Vec<CodeBlockLines>, Vec<SourceLine>) {
     let mut output = Vec::new();
     let mut sources = Vec::new();
@@ -714,8 +801,8 @@ pub(in crate::tui) fn assistant(
                     0,
                 ));
             }
-            output.extend(render_markdown_table(&rows, width));
-            sources.extend(table_sources(id, &raw_rows, &rows, width));
+            output.extend(render_markdown_table(&rows, width, link_badges));
+            sources.extend(table_sources(id, &raw_rows, &rows, width, link_badges));
             continue;
         }
         for (piece_index, (piece_at, piece)) in html_pieces(raw).into_iter().enumerate() {
@@ -746,11 +833,21 @@ pub(in crate::tui) fn assistant_entry(
     width: usize,
     label: &str,
     id: SourceId,
+    link_badges: bool,
 ) -> (Text<'static>, Vec<CodeBlockLines>, Vec<SourceRow>) {
-    let (lines, blocks, mappings) = assistant(content, width, assistant_display_name(label), id);
+    let (lines, blocks, mut mappings) = assistant_with_links(
+        content,
+        width,
+        assistant_display_name(label),
+        id,
+        link_badges,
+    );
     let mut text = Text::from(lines);
     if let Some(query) = search {
         highlight_matches(&mut text, query);
+    }
+    if link_badges {
+        link_open::decorate_text(&mut text, &mut mappings);
     }
     let mut offsets = vec![0];
     for line in &text.lines {

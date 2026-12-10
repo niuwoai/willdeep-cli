@@ -1334,10 +1334,10 @@ pub(super) async fn event_loop(
                         if app.handle_prompt_selection_mouse(mouse) {
                             continue;
                         }
-                        if let Some(link_open::LinkOpenAction::Open(url)) =
-                            app.handle_link_open_mouse(mouse)
-                        {
-                            dispatch_media_action(MediaAction::OpenUrl(url), &mut app, runtime);
+                        if let Some(action) = app.handle_link_open_mouse(mouse) {
+                            if let link_open::LinkOpenAction::Open(url) = action {
+                                dispatch_media_action(MediaAction::OpenUrl(url), &mut app, runtime);
+                            }
                             continue;
                         }
                         // 代码块徽标比聊天选区先接鼠标：点右上角是复制，不是起手拖选。
