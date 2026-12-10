@@ -1934,3 +1934,92 @@ async fn declared_tools_inject_into_the_round_table_and_dispatch() {
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
     std::fs::remove_dir_all(root).expect("cleanup");
 }
+
+/// A foreground command that misses its deadline keeps running as an adopted
+/// background task instead of being killed and restarted.
+#[tokio::test]
+async fn foreground_timeout_moves_the_command_to_the_background() {
+    let root = std::env::temp_dir().join(format!("tool-handoff-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess).unwrap();
+    let result = tools
+        .run_command(CommandArgs {
+            cwd: None,
+            command: "sleep 2; printf done-after-handoff".to_owned(),
+            timeout_seconds: Some(1),
+            label: None,
+            run_in_background: None,
+            preview: false,
+            network: None,
+        })
+        .await
+        .expect("handoff result");
+    assert!(result.contains("moved to the background"), "{result}");
+    let job_id = job_id_from_handoff(&result);
+    let task = wait_for_terminal_task(&tools, &job_id).await;
+    assert_eq!(task.status, BackgroundTaskStatus::Completed);
+    let output = tools.background.full_output(&job_id).expect("job output");
+    assert!(output.contains("done-after-handoff"), "{output}");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn killing_a_handoff_stops_the_adopted_process_group() {
+    let root = std::env::temp_dir().join(format!("tool-handoff-kill-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess).unwrap();
+    let result = tools
+        .run_command(CommandArgs {
+            cwd: None,
+            command: "echo start; sleep 30; printf never".to_owned(),
+            timeout_seconds: Some(1),
+            label: None,
+            run_in_background: None,
+            preview: false,
+            network: None,
+        })
+        .await
+        .expect("handoff result");
+    let job_id = job_id_from_handoff(&result);
+    assert!(tools.background.kill(&job_id), "job should be killable");
+    let task = wait_for_terminal_task(&tools, &job_id).await;
+    assert_eq!(task.status, BackgroundTaskStatus::Killed);
+    assert!(
+        !tools
+            .background
+            .full_output(&job_id)
+            .unwrap_or_default()
+            .contains("never")
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+fn job_id_from_handoff(result: &str) -> String {
+    result
+        .split("job ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .expect("job id in handoff result")
+        .to_owned()
+}
+
+async fn wait_for_terminal_task(
+    tools: &ToolRegistry,
+    job_id: &str,
+) -> crate::background::BackgroundTaskSnapshot {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(task) = tools
+                .background
+                .snapshots()
+                .into_iter()
+                .find(|task| task.id == job_id && !task.status.is_pending())
+            {
+                break task;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("background task should reach a terminal status")
+}

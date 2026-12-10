@@ -641,6 +641,29 @@ impl BackgroundTaskRegistry {
         .expect("shell admission is unrestricted")
     }
 
+    /// Adopt work that already owns a live process (for example a foreground
+    /// command moved to the background at its deadline). Not retriable: the
+    /// process state cannot be reconstructed by calling a launcher again.
+    pub(crate) fn start_once(
+        &self,
+        kind: BackgroundTaskKind,
+        label: String,
+        future: impl Future<Output = TaskResult> + Send + 'static,
+    ) -> String {
+        self.launch(LaunchSpec {
+            run_request: None,
+            agent_id: None,
+            kind,
+            label,
+            future: Box::pin(future),
+            retry: None,
+            lifecycle: None,
+            instruction_inbox: None,
+            cancel_aware: None,
+        })
+        .expect("shell admission is unrestricted")
+    }
+
     /// 起一个监视器。`run` 拿到分配好的 `mon_xxxxxx` 句柄和取消信号，**自己**
     /// 负责在取消、超时、刷屏时停进程并发结束事件；不可重试。
     pub(crate) fn start_monitor<F, Fut>(&self, label: String, run: F) -> String

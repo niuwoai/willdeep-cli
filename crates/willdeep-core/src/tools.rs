@@ -30,6 +30,7 @@ mod detached_verification;
 pub mod edit_display;
 mod file_changes;
 mod goal_evidence;
+mod handoff;
 mod host_tools;
 mod integration_status;
 mod lsp;
@@ -51,6 +52,10 @@ const DEFAULT_READ_BYTES: usize = 64 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 60;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 600;
+/// Lifetime granted to a foreground command adopted at its deadline. Matches
+/// the background default proposed in #344; collapse this into the shared
+/// helper once that lands.
+const HANDOFF_TIMEOUT_SECS: u64 = 1800;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 128 * 1024;
 const MAX_SUPERVISOR_REQUEST_BYTES: usize = 256 * 1024;
 const BACKGROUND_SUPERVISOR_ENV: &str = "WILLDEEP_INTERNAL_BACKGROUND_SUPERVISOR";
@@ -983,13 +988,13 @@ impl ToolRegistry {
             ),
             definition(
                 "run_command",
-                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
+                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval. A foreground command that reaches its deadline is moved to the background and keeps running; the result returns a job handle and the output captured so far. Verification commands are the exception: they are terminated at the deadline because only a terminal result can count as evidence. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
                 json!({
                     "type": "object",
                     "properties": {
                         "command": {"type": "string", "description": "Shell command line."},
                         "cwd": {"type":"string", "description":"Optional workspace-relative working directory. Evidence is scoped to this directory; do not use cd wrappers."},
-                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Foreground deadline in seconds (default 60, max 600). On expiry the command is moved to the background and keeps running, unless it is a verification command."},
                         "label": {"type": "string", "description": "Optional concise action label; never include secrets."},
                         "run_in_background": {"type": "boolean", "description": "Return a job handle immediately and keep working. A completion notice is delivered automatically; do not poll or sleep."},
                         "preview": {"type": "boolean", "description": "For a temporary local server the user wants to visit, set preview=true and run_in_background=true. The preview stops after at most 600 seconds (default 600), and the turn can finish while it is still running. Check readiness separately and report the URL. Do not use for builds, tests, verification, or plan_step_id."},
@@ -2049,7 +2054,13 @@ impl ToolRegistry {
             self.verification_dirty_paths.as_ref(),
             accepted_verification,
         );
-        let output = match crate::execution::run_capture(
+        // A command cut short by the run's own time budget must not keep
+        // running after the agent stops; only the command's own deadline is
+        // handed off to the background.
+        let deadline_bound = self
+            .remaining_execution_time()
+            .is_some_and(|remaining| remaining < std::time::Duration::from_secs(timeout));
+        let output = match crate::execution::run_capture_handoff(
             &args.command,
             &command_workspace,
             &sandbox,
@@ -2058,8 +2069,11 @@ impl ToolRegistry {
         )
         .await
         {
-            Ok(output) => output,
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Ok(crate::execution::CaptureOutcome::Completed(output)) => output,
+            Ok(crate::execution::CaptureOutcome::TimedOut(handoff))
+                if accepted_verification || deadline_bound =>
+            {
+                let error = handoff.abort().await;
                 verification::report_accepted_verification(
                     self.verification_reporter
                         .as_ref()
@@ -2071,7 +2085,13 @@ impl ToolRegistry {
                     snapshot_id,
                     None,
                 );
-                let mut error_text = error.to_string();
+                let reason = if accepted_verification {
+                    "this verification command was terminated because only a terminal result can count as evidence; rerun it with a larger timeout_seconds"
+                } else {
+                    "the run's remaining time budget was exhausted, so the command was terminated instead of continuing in the background"
+                };
+                let mut error_text =
+                    format!("{error}\nThe {timeout}-second deadline killed the command: {reason}.");
                 if let Some(receipt) = Self::finish_goal_verification(
                     &self.goal_evidence,
                     goal_attempt,
@@ -2084,6 +2104,9 @@ impl ToolRegistry {
                     seconds: timeout,
                     output: error_text,
                 });
+            }
+            Ok(crate::execution::CaptureOutcome::TimedOut(handoff)) => {
+                return Ok(self.adopt_timed_out_command(handoff, description.clone(), timeout));
             }
             Err(error) => {
                 verification::report_accepted_verification(
