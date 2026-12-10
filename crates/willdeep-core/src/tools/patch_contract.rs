@@ -9,7 +9,7 @@ const MAX_INSPECTED_ENTRIES: usize = 100_000;
 
 /// Explicit task constraints; paths are workspace-relative glob patterns.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct CompletionContract {
     pub require_changed_globs: Vec<String>,
     pub preserve_existing_globs: Vec<String>,

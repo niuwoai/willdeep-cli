@@ -40,6 +40,7 @@ impl Fixture {
             ))
             .unwrap(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         }
     }
     async fn denied(&self, provider: &Arc<dyn Provider>) {

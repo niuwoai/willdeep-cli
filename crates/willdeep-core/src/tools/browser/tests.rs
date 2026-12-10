@@ -32,7 +32,7 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn explicit_config_rejects_profile_injection_relative_paths_and_wildcard_origins() {
+fn explicit_config_rejects_unsafe_patches_and_ignores_unknown_fields() {
     assert!(!BrowserConfig::default().enabled);
     assert!(BrowserConfig::default().validate().is_ok());
     for patch in [
@@ -56,7 +56,13 @@ fn explicit_config_rejects_profile_injection_relative_paths_and_wildcard_origins
         "chrome_args",
         "env",
     ] {
-        assert!(serde_json::from_value::<BrowserConfig>(json!({(forbidden):"injected"})).is_err());
+        let parsed: BrowserConfig = serde_json::from_value(json!({(forbidden):"injected"}))
+            .expect("unknown fields are ignored");
+        assert_eq!(
+            parsed,
+            BrowserConfig::default(),
+            "{forbidden} must not change a browser launch"
+        );
     }
 }
 

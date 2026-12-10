@@ -8,7 +8,7 @@ use serde::Deserialize;
 use willdeep_core::tools::{SearchBackend, SearchSettings};
 
 #[derive(Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct SearchConfig {
     pub backend: SearchBackend,
     pub api_base: Option<String>,
@@ -123,10 +123,16 @@ mod tests {
     }
 
     #[test]
-    fn search_config_rejects_inline_key_and_ignored_settings() {
-        assert!(
-            toml::from_str::<SearchConfig>("backend = 'searxng'\napi_key = 'synthetic'").is_err()
-        );
+    fn search_config_ignores_inline_key_and_rejects_invalid_settings() {
+        let config: SearchConfig = toml::from_str(
+            "backend = 'searxng'\napi_base = 'https://search.example'\napi_key = 'inline-key'",
+        )
+        .expect("unknown fields are ignored");
+        assert!(config.validate().is_ok());
+        let settings = config
+            .resolve_with_env(|_| Err(std::env::VarError::NotPresent))
+            .expect("anonymous searxng");
+        assert!(settings.api_key.is_none(), "inline key must not be read");
         for input in [
             "backend = 'other'",
             "backend = 'searxng'",

@@ -122,6 +122,7 @@ mod tests {
         let loaded = crate::config::LoadedConfig {
             file: crate::config::ConfigFile::default(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         };
         let home = std::env::temp_dir().join(format!("unused-approval-{}", uuid::Uuid::new_v4()));
         let mode = prepare(&cli, &loaded, &home, None, false, Language::En)

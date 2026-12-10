@@ -59,7 +59,7 @@ impl InputSuggestionColor {
 
 /// Terminal presentation only; never changes task or approval settings.
 #[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct UiSettings {
     pub mode: UiMode,
     pub compact_status_line: bool,
@@ -245,13 +245,13 @@ mod tests {
         let config: ConfigFile =
             toml::from_str("[ui]\nmode = 'compact'\ncompact_status_line = false").unwrap();
         assert!(!config.ui.compact_status_line);
-        for text in [
-            "[ui]\nmode = 'typo'",
-            "[ui]\ncompact_status_line = 'false'",
-            "[ui]\ncompact_status = true",
-        ] {
+        for text in ["[ui]\nmode = 'typo'", "[ui]\ncompact_status_line = 'false'"] {
             assert!(toml::from_str::<ConfigFile>(text).is_err(), "{text}");
         }
+        let (_, unknown) =
+            crate::config::parse_config_text_with_ignored("[ui]\ncompact_status = true")
+                .expect("unknown UI fields are ignored");
+        assert_eq!(unknown, vec!["ui.compact_status"]);
     }
 
     #[test]

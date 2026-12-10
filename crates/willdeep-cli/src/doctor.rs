@@ -348,6 +348,13 @@ fn check_config(options: &DoctorOptions, checks: &mut Vec<DoctorCheck>) {
     for note in crate::config::deprecations(&loaded.file) {
         checks.push(check("config", CheckStatus::Warning, note.summary()));
     }
+    for field in &loaded.unknown_fields {
+        checks.push(check(
+            "config",
+            CheckStatus::Warning,
+            format!("unknown field ignored: {field}"),
+        ));
+    }
     check_notifications(&loaded, checks);
     match loaded.select_provider(options.profile.as_deref()) {
         Ok(Some(provider)) => {

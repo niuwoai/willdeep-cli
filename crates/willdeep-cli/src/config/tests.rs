@@ -179,6 +179,7 @@ model = "claude-sonnet-4-5"
     let loaded = LoadedConfig {
         file: parsed,
         mcp_skipped: Vec::new(),
+        unknown_fields: Vec::new(),
     };
     let selected = loaded
         .select_provider(None)
@@ -188,15 +189,59 @@ model = "claude-sonnet-4-5"
 }
 
 #[test]
-fn rejects_unknown_fields() {
-    let result = toml::from_str::<ConfigFile>(
+fn ignores_unknown_fields_and_reports_their_paths() {
+    let (parsed, unknown) = parse_config_text_with_ignored(
         r#"
 version = 1
 [providers.test]
 base_url = "https://example.com/v1"
 "#,
+    )
+    .expect("unknown fields must not block the whole config");
+    assert_eq!(parsed.version, Some(1));
+    assert_eq!(unknown, vec!["providers.test.base_url"]);
+}
+
+#[test]
+fn unknown_fields_in_newer_subagent_sections_stay_readable() {
+    let (parsed, unknown) = parse_config_text_with_ignored(
+        "version = 1\n[subagents.generalist]\nprovider_profile = \"magpie\"\nmodels = [\"a\", \"b\"]\nfuture_flag = true\n",
+    )
+    .expect("a newer client's subagent section must not brick this build");
+    let generalist = parsed
+        .subagents
+        .get("generalist")
+        .expect("parse the generalist section");
+    assert_eq!(generalist.models, vec!["a", "b"]);
+    assert_eq!(unknown, vec!["subagents.generalist.future_flag"]);
+}
+
+#[test]
+fn unknown_fields_inside_optional_contract_are_reported() {
+    let (_, unknown) = parse_config_text_with_ignored(
+        "version = 1\n[agent.completion_contract]\nfuture_flag = true\n",
+    )
+    .expect("optional contract fields are forward-compatible");
+    assert_eq!(unknown, vec!["agent.completion_contract.future_flag"]);
+}
+
+#[test]
+fn loaded_config_surfaces_unknown_fields_from_disk() {
+    let root =
+        std::env::temp_dir().join(format!("willdeep-config-unknown-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("create temp config dir");
+    let path = root.join("config.toml");
+    std::fs::write(
+        &path,
+        "version = 1\n[subagents.generalist]\nfuture_flag = true\n",
+    )
+    .expect("write temp config");
+    let loaded = LoadedConfig::load(Some(&path)).expect("load config with an unknown field");
+    assert_eq!(
+        loaded.unknown_fields,
+        vec!["subagents.generalist.future_flag"]
     );
-    assert!(result.is_err());
+    std::fs::remove_dir_all(&root).expect("remove temp config dir");
 }
 
 #[test]
@@ -321,7 +366,8 @@ fn local_model_defaults_match_the_desktop_auxiliary_policy() {
 #[test]
 fn retired_context_summary_preference_still_parses_and_is_ignored() {
     // 上下文压缩不再支持本地模型，但写过这一行的 config.toml 不能因此
-    // 启动失败：本段是 deny_unknown_fields，删字段等于把旧配置判死。
+    // 启动失败：旧客户端仍严格解析这份共享配置，删字段等于把旧配置判死。
+    // 当前解析器已向前兼容，保留字段是为了旧客户端和写回时原样保留。
     for value in ["true", "false"] {
         let parsed: ConfigFile = toml::from_str(&format!(
             "version = 1\n[local_model]\nenabled = true\nprefer_for_context_summaries = {value}\n"
@@ -580,10 +626,11 @@ fn notifications_tolerate_fields_only_the_desktop_app_knows() {
 }
 
 #[test]
-fn unknown_keys_outside_notifications_are_still_rejected() {
-    let error = toml::from_str::<ConfigFile>("version = 1\nnot_a_real_key = true\n")
-        .expect_err("top-level typos must still fail loudly");
-    assert!(error.to_string().contains("unknown field"));
+fn unknown_keys_outside_notifications_are_ignored_and_reported() {
+    let (parsed, unknown) = parse_config_text_with_ignored("version = 1\nnot_a_real_key = true\n")
+        .expect("top-level typos must not block startup");
+    assert_eq!(parsed.version, Some(1));
+    assert_eq!(unknown, vec!["not_a_real_key"]);
 }
 
 #[test]

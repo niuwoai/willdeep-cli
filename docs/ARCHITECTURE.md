@@ -1,8 +1,10 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-10 | 当前版本：v0.188.0-rc1
+> 最后更新：2026-12-11 | 当前版本：v0.188.0-rc1
 
 0.188.0-rc1 新增只读多模态工具 `view_image`：工具执行结果从纯文本扩展为 `ToolOutput { text, attachments }`，纯文本工具的出站载荷不变。图片附件进入对应的 `role=tool` 消息；Anthropic 编码为 `tool_result` 内的原生 `image` 块，Chat Completions 在工具消息之后补一条带 `image_url` 的 user 消息，Responses 使用 `function_call_output.output` 的 `input_image` 内容项。配置了 `image_fallback` 的纯文本主模型收到工具图片时，先由视觉模型生成描述并替换附件。路径校验复用 `read_file` 的 `validate_workspace_relative` + canonicalize 工作区前缀检查，格式限 PNG/JPEG/WebP/GIF，单文件上限 10 MiB、1 亿像素。
+
+0.187.0-rc11 把主配置解析改为向前兼容：配置结构不再使用 `deny_unknown_fields`，未知字段忽略并作为 TUI/CLI 启动、`config check` 与 doctor 的诊断告警；其余架构与行为同 rc10。
 
 0.187.0-rc10 打通跨本机已授权项目的完整子会话派生与会话协作：`start_session` 可用 `target_project_id` + `target_workspace_id` 在另一个显式登记的项目目录建立 fresh 只读或独立 worktree 子会话，交互端强制提议确认卡并标注目标目录；新增 `list_authorized_projects`、`list_workspace_sessions(scope=authorized_projects)` 与跨项目 `send_session_message` 门禁。目录身份与项目成员在提议、确认和领取执行时复核，模型不能用路径越权。
 

@@ -624,6 +624,7 @@ fn compressor_candidates(source: &str, kind: ProviderKind) -> Vec<(String, Strin
     let loaded = crate::config::LoadedConfig {
         file,
         mcp_skipped: Vec::new(),
+        unknown_fields: Vec::new(),
     };
     compressor_candidate_configs(&loaded, &parent_config(kind, "glm-5"), kind)
         .expect("resolve compressor candidates")
@@ -779,6 +780,7 @@ fn an_unknown_compressor_profile_fails_loudly() {
     let loaded = crate::config::LoadedConfig {
         file,
         mcp_skipped: Vec::new(),
+        unknown_fields: Vec::new(),
     };
     let error = compressor_candidate_configs(
         &loaded,
@@ -806,6 +808,7 @@ compressor_timeout_seconds = 240
         )
         .unwrap(),
         mcp_skipped: Vec::new(),
+        unknown_fields: Vec::new(),
     };
     let explicit = build_compression_settings(&loaded, &parent, main.follower()).unwrap();
     assert_eq!(explicit.context_window, Some(32_768));
@@ -834,6 +837,7 @@ compressor_timeout_seconds = 240
         &LoadedConfig {
             file: crate::config::ConfigFile::default(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         },
         &parent,
         main.follower(),
@@ -871,6 +875,7 @@ fn compression_settings_reject_an_unusable_selected_profile() {
             ))
             .unwrap(),
             mcp_skipped: Vec::new(),
+        unknown_fields: Vec::new(),
         };
         assert!(build_compression_settings(&loaded, &parent, main.follower()).is_err());
     }
