@@ -71,7 +71,8 @@ mod session_maintenance;
 pub(crate) mod tui_presence;
 pub(crate) use child_sessions::{
     ASSIGNMENT_ORIGIN as CHILD_ASSIGNMENT_ORIGIN, WAKE_ORIGIN as CHILD_RESULT_WAKE_ORIGIN,
-    persisted_lineage as child_session_lineage, prepare_child_workspace_for_user_open,
+    persisted_lineage as child_session_lineage, persisted_target_root as child_session_target_root,
+    persisted_target_roots as child_session_target_roots, prepare_child_workspace_for_user_open,
 };
 pub(crate) use control_api::peer_sessions::WAKE_ORIGIN as PEER_WAKE_ORIGIN;
 pub(crate) use peer_client::{PeerSessionClient, peer_operation};
@@ -129,7 +130,8 @@ pub(crate) use workspace_store::WorkspaceAccess;
 pub(crate) use workspace_store::project_catalog::{RuntimeProject, SaveProject};
 pub(crate) use workspace_store::{
     RuntimeWorkspace, WorkspaceApprovalError, activate_remote_workspace, ensure_remote_workspace,
-    remote_workspaces, set_remote_workspace_approval_mode, validate_local_project_root,
+    local_authorized_project_keys, local_authorized_project_target, remote_workspaces,
+    set_remote_workspace_approval_mode, validate_local_project_root,
 };
 pub(crate) use worktree_review::{WorktreeReview, remote_merge, remote_review};
 

@@ -242,16 +242,38 @@ fn project_root(
 }
 
 /// Resolve a Session's owning registered project. `None` means the Session is
-/// unknown or entirely outside the registered Workspaces.
+/// unknown or entirely outside the registered Workspaces. A cross-project child
+/// belongs to its authorized target, never to its parent's project.
 pub(super) fn session_project_root(
     digests: &[SessionDigest],
     allowed: &[PathBuf],
+    targets: &HashMap<Uuid, PathBuf>,
     id: Uuid,
 ) -> Option<PathBuf> {
+    if let Some(target) = targets.get(&id) {
+        return allowed
+            .iter()
+            .any(|root| root == target)
+            .then(|| target.clone());
+    }
     let index = digests
         .iter()
         .map(|session| (session.id, session))
         .collect::<HashMap<_, _>>();
+    // A grandchild inherits its parent's cross-project target.
+    let mut ancestor = index.get(&id).and_then(|session| session.parent_session_id);
+    for _ in 0..2 {
+        let Some(current) = ancestor else { break };
+        if let Some(target) = targets.get(&current) {
+            return allowed
+                .iter()
+                .any(|root| root == target)
+                .then(|| target.clone());
+        }
+        ancestor = index
+            .get(&current)
+            .and_then(|session| session.parent_session_id);
+    }
     project_root(index.get(&id)?, &index, allowed)
 }
 

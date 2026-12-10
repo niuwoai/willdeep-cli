@@ -474,19 +474,28 @@ impl TaskManager {
             if child.delegation_read_only {
                 request.workspace_skills = Some(Vec::new());
                 request.workspace_mcp_servers = Some(Vec::new());
-            } else if let Some(parent_id) = child.parent_session_id {
-                // A writable child inherits the parent's workspace allowlists,
-                // but the service-side access mode never widens past the child.
-                let parent_workspace = self
-                    .sessions
-                    .get(parent_id)?
-                    .map(|session| session.workspace)
-                    .unwrap_or_else(|| child.workspace.clone());
+            } else if child.parent_session_id.is_some() {
+                // A writable child inherits the allowlists of the project it
+                // actually runs in: the cross-project target when present,
+                // otherwise its parent's workspace. The service-side access
+                // mode never widens past the child.
+                let policy_workspace =
+                    crate::daemon::child_session_target_root(&self.home, child.id)?
+                        .or_else(|| {
+                            child.parent_session_id.and_then(|parent_id| {
+                                self.sessions
+                                    .get(parent_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|session| session.workspace)
+                            })
+                        })
+                        .unwrap_or_else(|| child.workspace.clone());
                 let parent_policy = self
                     .workspaces
                     .list()?
                     .into_iter()
-                    .find(|workspace| workspace.root == parent_workspace);
+                    .find(|workspace| workspace.root == policy_workspace);
                 request.workspace_skills = Some(
                     parent_policy
                         .as_ref()

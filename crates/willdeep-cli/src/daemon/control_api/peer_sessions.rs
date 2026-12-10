@@ -49,7 +49,17 @@ fn wake(state: &ServerState, id: uuid::Uuid) -> anyhow::Result<()> {
 
 pub(in crate::daemon) fn recover(state: &ServerState) -> anyhow::Result<()> {
     for id in PeerMessageStore::new(&state.home).pending_receivers()? {
-        wake(state, id)?;
+        // One removed or unreadable workspace must not strand every other
+        // pending inbox.
+        if let Err(error) = wake(state, id) {
+            let _ = state.events.append(
+                "session.peer_wake_error",
+                format!(
+                    "session_id={id} error={}",
+                    willdeep_core::judge::redact_credentials(&error.to_string())
+                ),
+            );
+        }
     }
     Ok(())
 }
@@ -61,6 +71,28 @@ struct PeerSendParams {
     session_id: uuid::Uuid,
     message: String,
     reply_to: Option<uuid::Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PeerScope {
+    #[default]
+    CurrentProject,
+    AuthorizedProjects,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerListParams {
+    id: uuid::Uuid,
+    #[serde(default)]
+    scope: PeerScope,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorizedProjectsParams {
+    session_id: uuid::Uuid,
 }
 
 #[derive(Deserialize)]
@@ -98,15 +130,51 @@ fn request_excerpt(content: &str) -> String {
 }
 
 pub(super) fn list(state: &ServerState, request: &ApiRequest) -> ApiResult {
-    let params = params::<IdParams>(request)?;
+    let params = params::<PeerListParams>(request)?;
     let source = session(state, params.id)?;
     let key = project_key(&source.workspace).map_err(ApiFailure::internal)?;
+    // Discovery beyond this repository is limited to projects a person saved in
+    // the catalog. It never accepts or enumerates an arbitrary path.
+    let authorized = match params.scope {
+        PeerScope::CurrentProject => None,
+        PeerScope::AuthorizedProjects => Some(
+            state
+                .workspaces
+                .authorized_project_keys()
+                .map_err(ApiFailure::internal)?,
+        ),
+    };
+    let mut labels = std::collections::BTreeMap::new();
+    if authorized.is_some() {
+        for project in state
+            .workspaces
+            .projects()
+            .map_err(ApiFailure::internal)?
+            .into_iter()
+            .filter(|project| project.revision > 0)
+        {
+            for folder in project.folders {
+                if let Ok(folder_key) = project_key(&folder.root) {
+                    labels.insert(folder_key, project.name.clone());
+                }
+            }
+        }
+    }
     let sessions = state.sessions.list().map_err(ApiFailure::internal)?;
     let core = willdeep_core::SessionStore::new(&state.home);
     let mut peers = Vec::new();
     for candidate in sessions {
-        if candidate.status == session_store::RuntimeSessionStatus::Archived
-            || project_key(&candidate.workspace).ok().as_ref() != Some(&key)
+        if candidate.status == session_store::RuntimeSessionStatus::Archived {
+            continue;
+        }
+        let Ok(candidate_key) = project_key(&candidate.workspace) else {
+            continue;
+        };
+        let cross_project = candidate_key != key;
+        if cross_project
+            && !authorized
+                .as_ref()
+                .is_some_and(|allowed| allowed.contains(&candidate_key))
         {
             continue;
         }
@@ -135,23 +203,99 @@ pub(super) fn list(state: &ServerState, request: &ApiRequest) -> ApiResult {
                     })
             })
             .map(|step| &step.text);
+        // Another project's user request and plan are not this session's data.
+        // Discovery exposes identity and status only.
+        let (last_request, current_step) = if cross_project {
+            (None, None)
+        } else {
+            (last_request, current_step)
+        };
         peers.push(serde_json::json!({"id": candidate.id, "title": history.as_ref().map(|session| &session.title),
             "workspace": candidate.workspace, "status": candidate.status, "active_turn_id": candidate.active_turn_id,
             "branch": willdeep_core::peer_sessions::workspace_branch(&candidate.workspace), "current_step": current_step,
-            "last_user_request": last_request, "is_current": candidate.id == params.id}));
+            "last_user_request": last_request, "is_current": candidate.id == params.id,
+            "cross_project": cross_project, "project": labels.get(&candidate_key)}));
     }
     json(peers)
+}
+
+/// The only filesystem targets a model may address across projects: folders of
+/// an explicitly saved project. Implicit and auto-registered workspaces are
+/// deliberately absent.
+pub(super) fn authorized_projects(state: &ServerState, request: &ApiRequest) -> ApiResult {
+    let params = params::<AuthorizedProjectsParams>(request)?;
+    let current = session(state, params.session_id)?;
+    let current_key = project_key(&current.workspace).ok();
+    let mut projects = Vec::new();
+    let mut current_ref = None;
+    for project in state.workspaces.projects().map_err(ApiFailure::internal)? {
+        if project.revision == 0 {
+            continue;
+        }
+        let folders = project
+            .folders
+            .into_iter()
+            .map(|folder| {
+                let is_current = current_key
+                    .as_ref()
+                    .is_some_and(|key| project_key(&folder.root).ok().as_ref() == Some(key));
+                if is_current {
+                    current_ref = Some(serde_json::json!({
+                        "project_id": project.id,
+                        "workspace_id": folder.id,
+                    }));
+                }
+                serde_json::json!({
+                    "workspace_id": folder.id,
+                    "display_name": folder.name,
+                    "path_summary": crate::daemon::workspace_store::path_summary(&state.home, &folder.root),
+                    "git_repo": folder.root.join(".git").exists(),
+                    "current": is_current,
+                })
+            })
+            .collect::<Vec<_>>();
+        projects.push(serde_json::json!({
+            "project_id": project.id,
+            "project_name": project.name,
+            "folders": folders,
+        }));
+    }
+    json(serde_json::json!({"projects": projects, "current": current_ref}))
 }
 
 pub(super) fn send(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let params = params::<PeerSendParams>(request)?;
     let source = session(state, params.source_session_id)?;
     let target = session(state, params.session_id)?;
-    let key = project_key(&source.workspace).map_err(ApiFailure::internal)?;
-    if project_key(&target.workspace).map_err(ApiFailure::internal)? != key {
-        return Err(ApiFailure::invalid(
-            "Target session is outside this project",
-        ));
+    let source_key = project_key(&source.workspace).map_err(ApiFailure::internal)?;
+    let target_key = project_key(&target.workspace).map_err(ApiFailure::internal)?;
+    let from_project_key = (source_key != target_key).then(|| source_key.clone());
+    if from_project_key.is_some() {
+        // A cross-project note is admitted only when its destination is a folder
+        // of an explicitly saved project. A reply within an already admitted
+        // thread stays possible even if the original sender's project was never
+        // added to the catalog; revocation still blocks new threads.
+        let authorized = state
+            .workspaces
+            .authorized_project_keys()
+            .map_err(ApiFailure::internal)?;
+        let established_reply = params.reply_to.is_some_and(|reply_to| {
+            PeerMessageStore::new(&state.home)
+                .get(reply_to)
+                .ok()
+                .flatten()
+                .is_some_and(|note| {
+                    note.from_session == target.id
+                        && note.to_session == source.id
+                        && note.sender_project_key() == target_key.as_path()
+                        && note.project_key == source_key
+                })
+        });
+        if !authorized.contains(&target_key) && !established_reply {
+            return Err(ApiFailure::invalid(
+                "Target session is outside this project and not in an explicitly authorized project",
+            ));
+        }
     }
     // External control clients and model tools both send coordination data. Neither
     // can turn an arbitrary body into operator authorization in another session.
@@ -160,7 +304,8 @@ pub(super) fn send(state: &ServerState, request: &ApiRequest) -> ApiResult {
             id: request.request_id,
             from_session: source.id,
             to_session: target.id,
-            project_key: key,
+            project_key: target_key,
+            from_project_key,
             origin: PeerOrigin::Model,
             body: params.message,
             reply_to: params.reply_to,

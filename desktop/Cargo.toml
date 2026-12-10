@@ -1,6 +1,6 @@
 [package]
 name = "willdeep-desktop"
-version = "0.187.0-rc9"
+version = "0.187.0-rc10"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
