@@ -1057,7 +1057,10 @@ export function App() {
     return groupedChat.map((message, index) => {
       if (message.role === "workflow" && message.workflow) return <WorkflowCard key={message.id} workflow={message.workflow} language={language} messages={t} canControl={canControlWorkflow} />;
       if (message.role === "ask_user" && message.askUsers?.length) return <AskUserCard key={message.id} items={message.askUsers} messages={t} />;
-      if (message.role === "plan" || message.role === "system") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
+      if (message.role === "system") return <ChatMessageRow key={message.id} role="system" metadata={message.metadata} language={language}>
+        <ConversationCard details={message.details} messages={t} />
+      </ChatMessageRow>;
+      if (message.role === "plan") return <ConversationCard key={message.id} plan={message.plan} details={message.details} messages={t} />;
       if (message.role === "divider") return <Text key={message.id} className="turn-divider">{turnDividerText(message.content, t.yourTurn, index === groupedChat.length - 1)}</Text>;
       if (message.role === "status" && message.concise) return <Text key={message.id} className="concise-status" role="status"><span className="thinking-pulse" aria-hidden="true" />{message.concise.text} · {formatStepElapsed(Math.max(0, conciseNow - message.concise.startedAt))}</Text>;
       if (message.role === "activity") return <Box key={message.id}>

@@ -425,6 +425,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_instruction_has_no_transcript_metadata() {
+        assert!(Message::host_instruction("wake").metadata.is_none());
+        assert!(Message::user("hello").metadata.is_some());
+    }
+
+    #[test]
     fn sanitizes_incomplete_tool_history_without_touching_complete_pairs() {
         let complete = ToolCall {
             id: "call-complete".to_owned(),

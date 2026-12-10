@@ -300,9 +300,11 @@ fn approval_actions_are_stacked_localized_and_selectable() {
     let deny = approval_action_text(ApprovalDecision::Deny, Language::Ja, false);
 
     assert!(allow.contains("Y "));
+    assert!(!allow.contains("Enter"));
     assert!(allow.starts_with('▶'));
     assert!(always.contains("常に許可"));
     assert!(deny.contains("N "));
+    assert!(!deny.contains("Esc"));
     assert!(deny.contains("拒否"));
     assert_eq!(
         approval_action_style(ApprovalDecision::AllowOnce, true).bg,

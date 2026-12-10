@@ -27,9 +27,7 @@ impl App {
         if self.input.is_empty() {
             self.approval_intent.draft_gate = None;
         } else if self.approval.is_some() {
-            self.approval_intent
-                .draft_gate
-                .get_or_insert(self.museterm_gate_generation);
+            self.approval_intent.draft_gate = Some(self.museterm_gate_generation);
         }
     }
 
