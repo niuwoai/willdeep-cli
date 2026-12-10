@@ -490,13 +490,13 @@ fn prepare(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
-            if let Some(preflight) = preflight {
-                if model.is_some() {
-                    anyhow::ensure!(
-                        model.as_deref() == Some(preflight.model.as_str()),
-                        "resolved model does not match the requested override"
-                    );
-                }
+            if let Some(preflight) = preflight
+                && model.is_some()
+            {
+                anyhow::ensure!(
+                    model.as_deref() == Some(preflight.model.as_str()),
+                    "resolved model does not match the requested override"
+                );
             }
             let attachment_source = ForwardedImages::from_start(
                 &params,
