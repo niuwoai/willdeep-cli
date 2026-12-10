@@ -29,6 +29,7 @@ pub mod edit_display;
 mod file_changes;
 mod file_search;
 mod goal_evidence;
+mod handoff;
 mod host_tools;
 mod integration_status;
 mod lsp;
@@ -985,13 +986,13 @@ impl ToolRegistry {
             ),
             definition(
                 "run_command",
-                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval and runs non-interactively: never start an editor, pager, REPL or anything that waits for terminal input. A foreground command is killed at its deadline (default 120 seconds, max 600); set `timeout_seconds` for known-long commands and use `run_in_background: true` for work expected to take 30 seconds or more. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
+                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval and runs non-interactively: never start an editor, pager, REPL or anything that waits for terminal input. A foreground command that reaches its deadline is moved to the background and keeps running; the result returns a job handle and the output captured so far (verification commands are terminated at the deadline instead, because only a terminal result can count as evidence). Foreground commands default to 120 seconds and are capped at 600; set `timeout_seconds` for known-long commands and use `run_in_background: true` for work expected to take 30 seconds or more. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
                 json!({
                     "type": "object",
                     "properties": {
                         "command": {"type": "string", "description": "Shell command line. Run it non-interactively; never start an editor, pager, REPL or a prompt that waits for terminal input."},
                         "cwd": {"type":"string", "description":"Optional workspace-relative working directory. Evidence is scoped to this directory; do not use cd wrappers."},
-                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 7200, "description": "Command deadline in seconds. Foreground commands default to 120 and are capped at 600; background jobs default to 1800 (30 minutes) and are capped at 7200 (2 hours); preview is capped at 600. Set it for work that legitimately needs longer, and prefer run_in_background for anything expected to take 30 seconds or more."},
+                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 7200, "description": "Command deadline in seconds. Foreground commands default to 120 and are capped at 600; background jobs default to 1800 (30 minutes) and are capped at 7200 (2 hours); preview is capped at 600. A foreground command that reaches its deadline is moved to the background and keeps running, unless it is a verification command. Set it for work that legitimately needs longer, and prefer run_in_background for anything expected to take 30 seconds or more."},
                         "label": {"type": "string", "description": "Optional concise action label; never include secrets."},
                         "run_in_background": {"type": "boolean", "description": "Return a job handle immediately and keep working. A completion notice is delivered automatically; do not poll or sleep. Background jobs default to a 30-minute lifetime (max 2 hours); set timeout_seconds to change it."},
                         "preview": {"type": "boolean", "description": "For a temporary local server the user wants to visit, set preview=true and run_in_background=true. The preview stops after at most 600 seconds (default 600), and the turn can finish while it is still running. Check readiness separately and report the URL. Do not use for builds, tests, verification, or plan_step_id."},
@@ -1968,7 +1969,13 @@ impl ToolRegistry {
             self.verification_dirty_paths.as_ref(),
             accepted_verification,
         );
-        let output = match crate::execution::run_capture(
+        // A command cut short by the run's own time budget must not keep
+        // running after the agent stops; only the command's own deadline is
+        // handed off to the background.
+        let deadline_bound = self
+            .remaining_execution_time()
+            .is_some_and(|remaining| remaining < std::time::Duration::from_secs(timeout));
+        let output = match crate::execution::run_capture_handoff(
             &args.command,
             &command_workspace,
             &sandbox,
@@ -1977,8 +1984,11 @@ impl ToolRegistry {
         )
         .await
         {
-            Ok(output) => output,
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Ok(crate::execution::CaptureOutcome::Completed(output)) => output,
+            Ok(crate::execution::CaptureOutcome::TimedOut(handoff))
+                if accepted_verification || deadline_bound =>
+            {
+                let error = handoff.abort().await;
                 verification::report_accepted_verification(
                     self.verification_reporter
                         .as_ref()
@@ -1990,9 +2000,13 @@ impl ToolRegistry {
                     snapshot_id,
                     None,
                 );
-                let mut error_text = format!(
-                    "{error}\nThe {timeout}-second deadline killed the command. If it needs longer, rerun it with run_in_background=true or a larger timeout_seconds; do not repeat it unchanged."
-                );
+                let reason = if accepted_verification {
+                    "this verification command was terminated because only a terminal result can count as evidence; rerun it with a larger timeout_seconds"
+                } else {
+                    "the run's remaining time budget was exhausted, so the command was terminated instead of continuing in the background"
+                };
+                let mut error_text =
+                    format!("{error}\nThe {timeout}-second deadline killed the command: {reason}.");
                 if let Some(receipt) = Self::finish_goal_verification(
                     &self.goal_evidence,
                     goal_attempt,
@@ -2005,6 +2019,9 @@ impl ToolRegistry {
                     seconds: timeout,
                     output: error_text,
                 });
+            }
+            Ok(crate::execution::CaptureOutcome::TimedOut(handoff)) => {
+                return Ok(self.adopt_timed_out_command(handoff, description.clone(), timeout));
             }
             Err(error) => {
                 verification::report_accepted_verification(

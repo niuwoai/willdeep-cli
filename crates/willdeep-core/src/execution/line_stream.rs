@@ -159,7 +159,7 @@ pub(crate) async fn run_line_stream(
     #[cfg(windows)]
     group.attach_and_resume(&child)?;
     let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    let mut stderr = child.stderr.take().expect("piped stderr");
     let result = {
         let operation = async {
             #[cfg(unix)]
@@ -177,7 +177,7 @@ pub(crate) async fn run_line_stream(
             let (status, (), ()) = tokio::try_join!(
                 wait,
                 capture_lines(stdout, &mut stdout_state, &lines, max_line_chars),
-                capture(stderr, &mut stderr_state)
+                capture(&mut stderr, &mut stderr_state)
             )?;
             Ok::<_, io::Error>(status)
         };

@@ -147,7 +147,7 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
 
 /// Drains the entire stream while retaining only a bounded tail.
 async fn capture(
-    mut stream: impl tokio::io::AsyncRead + Unpin,
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
     state: &mut CaptureState,
 ) -> io::Result<()> {
     let mut buffer = [0_u8; 8192];
@@ -221,7 +221,10 @@ pub(crate) async fn run_capture(
     timeout: Duration,
     output_limit: usize,
 ) -> io::Result<std::process::Output> {
-    run_capture_logged(command, workspace, sandbox, timeout, output_limit, None).await
+    match run_capture_core(command, workspace, sandbox, timeout, output_limit, None).await? {
+        CaptureOutcome::Completed(output) => Ok(output),
+        CaptureOutcome::TimedOut(handoff) => Err(handoff.abort().await),
+    }
 }
 
 pub(crate) async fn run_capture_logged(
@@ -232,6 +235,139 @@ pub(crate) async fn run_capture_logged(
     output_limit: usize,
     log_directory: Option<&Path>,
 ) -> io::Result<std::process::Output> {
+    match run_capture_core(
+        command,
+        workspace,
+        sandbox,
+        timeout,
+        output_limit,
+        log_directory,
+    )
+    .await?
+    {
+        CaptureOutcome::Completed(output) => Ok(output),
+        CaptureOutcome::TimedOut(handoff) => Err(handoff.abort().await),
+    }
+}
+
+/// Foreground capture that leaves a live command in the caller's hands when
+/// the deadline expires, so it can be adopted by a background task instead of
+/// being killed.
+pub(crate) async fn run_capture_handoff(
+    command: &str,
+    workspace: &Path,
+    sandbox: &SandboxSpec,
+    timeout: Duration,
+    output_limit: usize,
+) -> io::Result<CaptureOutcome> {
+    run_capture_core(command, workspace, sandbox, timeout, output_limit, None).await
+}
+
+pub(crate) enum CaptureOutcome {
+    Completed(std::process::Output),
+    TimedOut(CaptureHandoff),
+}
+
+/// A foreground command that outlived its deadline. It still owns the process
+/// group, both pipe readers and the output captured so far, so a background
+/// task can keep draining the same process instead of restarting it.
+pub(crate) struct CaptureHandoff {
+    child: tokio::process::Child,
+    #[cfg(unix)]
+    group: ProcessGroup,
+    #[cfg(windows)]
+    group: windows_job::Job,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+    stdout_state: CaptureState,
+    stderr_state: CaptureState,
+}
+
+impl CaptureHandoff {
+    /// Output collected before the deadline, in the same shape as the final
+    /// result so the tool can show what already happened.
+    pub(crate) fn partial_output(&self) -> String {
+        format!(
+            "stdout:\n{}\nstderr:\n{}",
+            self.stdout_state.describe(),
+            self.stderr_state.describe()
+        )
+    }
+
+    /// Drain the adopted process until it exits on its own.
+    pub(crate) async fn finish(mut self) -> io::Result<std::process::Output> {
+        let CaptureHandoff {
+            child,
+            group,
+            stdout,
+            stderr,
+            stdout_state,
+            stderr_state,
+        } = &mut self;
+        #[cfg(unix)]
+        let wait = async {
+            observe_exit(child.id().expect("handoff child")).await?;
+            group.terminate();
+            child.wait().await
+        };
+        #[cfg(windows)]
+        let wait = async {
+            let status = child.wait().await?;
+            tokio::time::timeout(COMMAND_CLEANUP_TIMEOUT, group.terminate_and_wait())
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "command job cleanup timed out")
+                })??;
+            Ok::<_, io::Error>(status)
+        };
+        let result = async {
+            let (status, (), ()) = tokio::try_join!(
+                wait,
+                capture(stdout, stdout_state),
+                capture(stderr, stderr_state)
+            )?;
+            Ok::<_, io::Error>(status)
+        }
+        .await;
+        self.stdout_state.finish()?;
+        self.stderr_state.finish()?;
+        result.map(|status| std::process::Output {
+            status,
+            stdout: self.stdout_state.describe().into_bytes(),
+            stderr: self.stderr_state.describe().into_bytes(),
+        })
+    }
+
+    /// Kill and reap the adopted process group, producing the same error shape
+    /// as the old synchronous timeout path.
+    pub(crate) async fn abort(mut self) -> io::Error {
+        #[cfg(unix)]
+        self.group.terminate();
+        #[cfg(windows)]
+        let _ =
+            tokio::time::timeout(COMMAND_CLEANUP_TIMEOUT, self.group.terminate_and_wait()).await;
+        let _ = tokio::time::timeout(COMMAND_CLEANUP_TIMEOUT, self.child.wait()).await;
+        let _ = self.stdout_state.finish();
+        let _ = self.stderr_state.finish();
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "command execution deadline exceeded\nstdout:\n{}\nstderr:\n{}",
+                self.stdout_state.describe(),
+                self.stderr_state.describe()
+            ),
+        )
+    }
+}
+
+async fn run_capture_core(
+    command: &str,
+    workspace: &Path,
+    sandbox: &SandboxSpec,
+    timeout: Duration,
+    output_limit: usize,
+    log_directory: Option<&Path>,
+) -> io::Result<CaptureOutcome> {
     let mut stdout_state = CaptureState::new(
         output_limit,
         log_directory.map(|dir| dir.join("stdout.log")),
@@ -260,8 +396,8 @@ pub(crate) async fn run_capture_logged(
     let mut group = ProcessGroup(child.id());
     #[cfg(windows)]
     group.attach_and_resume(&child)?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
     let operation = async {
         #[cfg(unix)]
         let wait = async {
@@ -281,45 +417,44 @@ pub(crate) async fn run_capture_logged(
         };
         let (status, (), ()) = tokio::try_join!(
             wait,
-            capture(stdout, &mut stdout_state),
-            capture(stderr, &mut stderr_state)
+            capture(&mut stdout, &mut stdout_state),
+            capture(&mut stderr, &mut stderr_state)
         )?;
-        Ok(std::process::Output {
+        Ok::<_, io::Error>(std::process::Output {
             status,
             stdout: stdout_state.describe().into_bytes(),
             stderr: stderr_state.describe().into_bytes(),
         })
     };
     let result = tokio::time::timeout(timeout, operation).await;
-    let cleanup = if !matches!(&result, Ok(Ok(_))) {
-        tokio::time::timeout(COMMAND_CLEANUP_TIMEOUT, async {
-            #[cfg(unix)]
-            group.terminate();
-            #[cfg(windows)]
-            group.terminate_and_wait().await?;
-            child.wait().await?;
-            Ok::<_, io::Error>(())
-        })
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "command cleanup timed out"))
-        .and_then(|result| result)
-    } else {
-        Ok(())
-    };
-    // 超时也要收尾：被截断的日志正是最需要真实末尾的那一种。
-    stdout_state.finish()?;
-    stderr_state.finish()?;
     match result {
-        Ok(Ok(output)) => Ok(output),
-        result => {
-            let error = match result {
-                Ok(Err(error)) => error,
-                Err(_) => io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "command execution deadline exceeded",
-                ),
-                Ok(Ok(_)) => unreachable!(),
-            };
+        Ok(Ok(output)) => {
+            stdout_state.finish()?;
+            stderr_state.finish()?;
+            Ok(CaptureOutcome::Completed(output))
+        }
+        Err(_) => Ok(CaptureOutcome::TimedOut(CaptureHandoff {
+            child,
+            group,
+            stdout,
+            stderr,
+            stdout_state,
+            stderr_state,
+        })),
+        Ok(Err(error)) => {
+            let cleanup = tokio::time::timeout(COMMAND_CLEANUP_TIMEOUT, async {
+                #[cfg(unix)]
+                group.terminate();
+                #[cfg(windows)]
+                group.terminate_and_wait().await?;
+                child.wait().await?;
+                Ok::<_, io::Error>(())
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "command cleanup timed out"))
+            .and_then(|result| result);
+            stdout_state.finish()?;
+            stderr_state.finish()?;
             Err(io::Error::new(
                 error.kind(),
                 format!(
@@ -345,11 +480,11 @@ mod tests {
     async fn capture_drains_large_stream_and_retains_tail() {
         let data = vec![b'x'; 100_000];
         let mut state = CaptureState::new(31, None);
-        capture(data.as_slice(), &mut state).await.unwrap();
+        capture(&mut data.as_slice(), &mut state).await.unwrap();
         assert_eq!(state.snapshot(), vec![b'x'; 31]);
         assert_eq!(state.omitted, 99_969);
         let mut empty = CaptureState::new(0, None);
-        capture(data.as_slice(), &mut empty).await.unwrap();
+        capture(&mut data.as_slice(), &mut empty).await.unwrap();
         assert!(empty.snapshot().is_empty());
     }
 
@@ -362,7 +497,7 @@ mod tests {
         let mut state = CaptureState::new(8, Some(path.clone()));
         state.log_cap = 20;
         let data = b"0123456789abcdefghijklmnopqrstuvwxyzEND".to_vec();
-        capture(data.as_slice(), &mut state).await.unwrap();
+        capture(&mut data.as_slice(), &mut state).await.unwrap();
         state.finish().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), &data[..20]);
         assert_eq!(std::fs::read(sidecar(&path, "tail")).unwrap(), b"vwxyzEND");
@@ -373,7 +508,7 @@ mod tests {
 
         let uncapped = dir.join("stderr.log");
         let mut state = CaptureState::new(4, Some(uncapped.clone()));
-        capture(data.as_slice(), &mut state).await.unwrap();
+        capture(&mut data.as_slice(), &mut state).await.unwrap();
         state.finish().unwrap();
         assert_eq!(std::fs::read(&uncapped).unwrap(), data);
         assert!(!sidecar(&uncapped, "tail").exists());
@@ -469,6 +604,79 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("before-timeout"));
         assert!(error.to_string().contains("failure-context"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handoff_adopts_a_live_command_and_drains_its_output() {
+        let root = std::env::temp_dir().join(format!("willdeep-handoff-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let outcome = run_capture_handoff(
+            "sleep 1; printf after-handoff",
+            &root,
+            &SandboxSpec::new(SandboxPolicy::Off, []),
+            Duration::from_millis(100),
+            4096,
+        )
+        .await
+        .unwrap();
+        let CaptureOutcome::TimedOut(handoff) = outcome else {
+            panic!("expected a handoff");
+        };
+        let output = tokio::time::timeout(Duration::from_secs(10), handoff.finish())
+            .await
+            .expect("adopted command should finish")
+            .expect("drain adopted command");
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("after-handoff"), "{text}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_a_handoff_kills_the_process_group() {
+        let root =
+            std::env::temp_dir().join(format!("willdeep-handoff-drop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pid_file = root.join("leader.pid");
+        let command = format!(
+            "printf '%s' $$ > '{}' && (sleep 30; touch escaped) & wait",
+            pid_file.display()
+        );
+        let outcome = run_capture_handoff(
+            &command,
+            &root,
+            &SandboxSpec::new(SandboxPolicy::Off, []),
+            Duration::from_millis(200),
+            4096,
+        )
+        .await
+        .unwrap();
+        let CaptureOutcome::TimedOut(handoff) = outcome else {
+            panic!("expected a handoff");
+        };
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("leader pid file")
+            .trim()
+            .parse()
+            .expect("leader pid");
+        drop(handoff);
+        for _ in 0..50 {
+            // SAFETY: Signal zero only checks whether the recorded child is still live.
+            if unsafe { libc::kill(pid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // SAFETY: Signal zero only checks whether the recorded child is still live.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!root.join("escaped").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
