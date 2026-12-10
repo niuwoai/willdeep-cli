@@ -190,17 +190,17 @@ async fn authorized_scope_discovers_other_projects_and_send_requires_a_saved_tar
     let queued = send(&fixture.state, &request)
         .map_err(|error| error.message)
         .unwrap();
+    // Routing keys stay in the durable note; the public projection intentionally
+    // carries session ids and message data but never filesystem paths.
+    let stored = PeerMessageStore::new(&fixture.state.home)
+        .get(queued["id"].as_str().unwrap().parse().unwrap())
+        .unwrap()
+        .expect("the queued note must be durable");
     assert_eq!(
-        queued["project_key"],
-        fixture
-            .root
-            .join("foreign")
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .as_ref()
+        stored.project_key,
+        fixture.root.join("foreign").canonicalize().unwrap()
     );
-    assert!(queued["from_project_key"].is_string());
+    assert!(stored.from_project_key.is_some());
 
     // An unrelated directory that was never saved cannot receive a note.
     let stray = fixture.root.join("stray");
@@ -231,7 +231,11 @@ async fn authorized_scope_discovers_other_projects_and_send_requires_a_saved_tar
     let reply_note = send(&fixture.state, &reply)
         .map_err(|error| error.message)
         .unwrap();
-    assert!(reply_note["from_project_key"].is_string());
+    let reply_stored = PeerMessageStore::new(&fixture.state.home)
+        .get(reply_note["id"].as_str().unwrap().parse().unwrap())
+        .unwrap()
+        .expect("the reply must be durable");
+    assert!(reply_stored.from_project_key.is_some());
 }
 
 #[tokio::test]

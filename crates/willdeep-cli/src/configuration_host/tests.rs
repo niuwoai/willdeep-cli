@@ -180,11 +180,13 @@ async fn semantic_errors_are_rejected_before_a_plan_becomes_committable() {
         assert_eq!(result["ok"], false);
         assert!(host.plan.lock().unwrap().is_none());
     }
+    // Unknown top-level keys written by a newer client are ignored on load and
+    // kept on write-back (0.187.0-rc11), so they must not block editing either.
     std::fs::write(&path, "version = 1\nunknown_runtime_key = true\n[providers.summary]\nprovider = \"openai-compatible\"\napi_base = \"http://127.0.0.1:1/v1\"\napi_key = \"synthetic-fixture\"\nmodel = \"fixture\"\n").unwrap();
     let result = host.execute("plan", edits()).await.unwrap();
-    assert_eq!(result["ok"], false);
-    assert_eq!(result["error"], "runtime_validation_failed");
-    assert!(host.plan.lock().unwrap().is_none());
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result["error"].is_null(), "{result}");
+    assert!(host.plan.lock().unwrap().is_some());
     drop(host);
     std::fs::remove_dir_all(root).unwrap();
 }
