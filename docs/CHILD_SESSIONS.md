@@ -1,6 +1,6 @@
 # 完整子会话
 
-> 当前版本：0.147.0-rc6
+> 当前版本：0.188.0-rc1
 >
 > 状态：P0/P1/P2 已实现。P2 的具体约定见[控制权、通知与依赖设计](decisions/2026-11-05-child-sessions-p2.md)，实际执行结果与平台限制见[本版验收记录](verification/0.144.0-rc1.md)。
 
@@ -21,6 +21,17 @@
 可选的模型覆盖只接受父会话 Provider 配置中可用的模型，并在创建前校验工具能力、图片兼容性与真实上下文窗口。子会话按目标模型记录窗口，不继承父模型在 Profile 里的窗口数值。
 
 共享只读目录仍可能被父会话或其他进程修改，读到的文件不构成一致快照。需要固定基线、写代码、构建或执行命令验证的任务，应使用 worktree 模式或留在有授权的主会话处理。
+
+## 转发父会话图片
+
+父模型调用 `start_session` / `continue_session` 时，可以把父会话已有的图片随简报转给子会话，不需要也不允许在工具参数里重写 Base64。Runtime 通过 `session_children_images` 能力声明支持：
+
+- `forward_current_turn_images=true`：转发正在调用该工具的父 Turn 的图片附件。父 Turn 正在执行、截图刚发出但尚未写入 Core 历史时，Runtime 从 Turn 记录读取原图，因此不依赖消息落盘时序。
+- `attachment_refs`：最多 12 个小写 64 位 SHA-256 附件引用，指向父会话中带图片的消息。引用沿用 Web 附件查看的 `attachment_reference`（整条消息附件数组的内容寻址）。宿主会校验它确实属于当前父会话的某个 Turn 或 Core 消息；跨会话、伪造、纯文本消息和无法解析的引用都会被拒绝。模型只能传引用，不能传图片字节。
+- 两者可同时提供，按“当前 Turn 在前、引用顺序在后”合并，相同图片按内容去重；合计最多 12 张、10 MiB，与普通 Turn 的附件预算一致。
+- 子 Turn 入队前把图片放进 `CreateRuntimeTurn.attachments`。目标模型经网关验证不支持图片且不是 some.im 时直接拒绝；some.im 沿用已有的视觉模型描述兜底，描述失败会让该轮失败并显式报告。`context=fork` 对历史图片的检查保持原样。
+- 提议卡显示“将随简报转发 N 张图片”与名称。确认时重新解析引用；原父 Turn 已结束也能按提议保存的来源 Turn 找回图片。所有转发来源 Turn 都会保留原图副本（即使图片降级已改写 Core 历史），供依赖等待、提议确认和重试复用；目前不做自动回收，来源 Turn 的附件会随转发任务保留。重试沿用原 assignment 的转发来源，不会静默丢图。
+- 转发图片与简报一样是任务数据，不扩大子会话权限，也不代表父会话的操作者授权。
 
 | 对象 | 适用工作 | 用户入口 | 结果归属 |
 |---|---|---|---|
@@ -177,7 +188,7 @@ willdeep session child start --parent <parent-session-id> --title "汇总调查�
 
 ## Runtime API
 
-先从 `GET /v1/capabilities` 检查 `session_children`、`session_children_fork`、`session_children_worktree`、`session_children_model`、`session_children_workers` 与具体 `operations`。P2 操作分别检查 `session_children_control`、`session_children_subscriptions`、`session_children_dependencies`；能力查询失败时保留依赖与通知草稿，确认能力后再提交。调用走带本机 Runtime Token 的 `POST /v1/api`；不要把 Token 写进脚本、日志或示例文件。旧 Runtime 不支持时按普通会话访问历史，不应自行拼接 `session.create` 与首条消息模拟委派。
+先从 `GET /v1/capabilities` 检查 `session_children`、`session_children_fork`、`session_children_worktree`、`session_children_model`、`session_children_workers` 与具体 `operations`。P2 操作分别检查 `session_children_control`、`session_children_subscriptions`、`session_children_dependencies`；图片转发检查 `session_children_images`。能力查询失败时保留依赖与通知草稿，确认能力后再提交。调用走带本机 Runtime Token 的 `POST /v1/api`；不要把 Token 写进脚本、日志或示例文件。旧 Runtime 不支持时按普通会话访问历史，不应自行拼接 `session.create` 与首条消息模拟委派。
 
 创建示例采用统一信封，以下 UUID 是占位值；实际调用需使用已存在的父 Session ID 和本次请求的新 UUID。`context=fork` 时必须提供 `through_turn_id`；`worktree_base` 只对 `workspace_mode=worktree` 有意义；`model` 可省略：
 

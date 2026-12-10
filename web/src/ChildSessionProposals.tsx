@@ -81,6 +81,8 @@ export function ChildSessionProposals({ sessionId, proposals, tasks, language, o
           <p className="child-proposal-brief">{value.prompt}</p>
         </details>
         <p className="child-session-scope">{value.workspace_mode === "worktree" ? t.worktree : t.readOnly}</p>
+        {proposal.attachments && proposal.attachments.count > 0 && <p className="child-session-hint">{p.attachments.replace("{count}", String(proposal.attachments.count)).replace("{names}", proposal.attachments.names.join(", "))}</p>}
+        {proposal.attachments?.error && <p className="child-session-error" role="alert">{proposal.attachments.error}</p>}
         <details className="child-proposal-options"><summary>{p.options}</summary>
           <dl>
             <dt>{p.model}</dt><dd>{value.model || t.modelPlaceholder}</dd>

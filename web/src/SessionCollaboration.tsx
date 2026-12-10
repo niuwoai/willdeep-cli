@@ -8,7 +8,7 @@ import { useInspectorDismiss } from "./useInspectorDismiss";
 import "./sessionCollaboration.css";
 
 type Peer = { id: string; title: string | null; status: string; workspace: string; branch?: string | null; current_step?: string | null; last_user_request: string | null };
-type Note = { id: string; from_session: string; to_session: string; body: string; reply_to: string | null; consumed_at: number | null; read_by: string[] };
+type Note = { id: string; from_session: string; to_session: string; body: string; reply_to: string | null; consumed_at: number | null; read_by: string[]; attachment_count?: number; attachment_names?: string[] };
 const drafts = new Map<string, string>();
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -97,6 +97,7 @@ export function SessionCollaboration({ sessionId, language, onOpenSession }: {
       return <li key={note.id}>
         <header><strong>{incoming ? t.from : t.to}: {title(peer)}</strong><span className={`peer-delivery${note.consumed_at != null || replied ? " delivered" : ""}`}>{replied ? t.replied : note.consumed_at != null ? t.consumed : t.queued}</span></header>
         <p className="peer-body">{note.body}</p>
+        {!!note.attachment_count && <p className="peer-attachments">{t.attachments.replace("{count}", String(note.attachment_count)).replace("{names}", (note.attachment_names ?? []).join(", "))}</p>}
         <div className="peer-actions">
           <button type="button" onClick={() => onOpenSession(peer)}>{t.open}<ArrowUpRight size={13} /></button>
           {incoming && <button type="button" disabled={pending} onClick={() => chooseTarget(peer, note.id)}>{t.reply}</button>}

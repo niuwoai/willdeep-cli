@@ -10,6 +10,10 @@ pub(in crate::daemon) struct Assignment {
     pub root_agent_id: Uuid,
     pub turn_request_id: Uuid,
     pub prepared_generation: u64,
+    /// Parent images promised to this assignment, resolved only when its Turn is
+    /// created. References keep image bytes out of the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_source: Option<super::attachments::ForwardedImages>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

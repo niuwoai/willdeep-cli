@@ -267,8 +267,29 @@ impl willdeep_core::tools::SessionCollaboration for PeerSessionClient {
                         .ok_or_else(|| anyhow::anyhow!("session_id is required"))?;
                     let message = arguments.get("message").and_then(serde_json::Value::as_str)
                         .ok_or_else(|| anyhow::anyhow!("message is required"))?;
-                    ("session.peer.send", serde_json::json!({"source_session_id": self.session_id,
-                        "session_id": target, "message": message, "reply_to": arguments.get("reply_to")}))
+                    if let Some(refs) = arguments.get("attachment_refs") {
+                        let refs: Vec<String> = serde_json::from_value(refs.clone()).map_err(|source| {
+                            willdeep_core::tools::ToolError::InvalidArguments {
+                                tool: name.to_owned(),
+                                source,
+                            }
+                        })?;
+                        willdeep_runtime_protocol::child_session::validate_attachment_refs(&refs)
+                            .map_err(|message| {
+                                willdeep_core::tools::ToolError::InvalidArguments {
+                                    tool: name.to_owned(),
+                                    source: <serde_json::Error as serde::de::Error>::custom(
+                                        message,
+                                    ),
+                                }
+                            })?;
+                    }
+                    let mut params = serde_json::json!({"source_session_id": self.session_id,
+                        "session_id": target, "message": message, "reply_to": arguments.get("reply_to")});
+                    if let Some(refs) = arguments.get("attachment_refs") {
+                        params["attachment_refs"] = refs.clone();
+                    }
+                    ("session.peer.send", params)
                 }
                 _ => bail!("Unknown coordination tool"),
             };
@@ -297,6 +318,8 @@ fn model_child_params(
                 "notify",
                 "subscription",
                 "depends_on",
+                "forward_current_turn_images",
+                "attachment_refs",
             ],
         ),
         "continue_session" => (
@@ -307,6 +330,8 @@ fn model_child_params(
                 "notify",
                 "subscription",
                 "depends_on",
+                "forward_current_turn_images",
+                "attachment_refs",
             ],
         ),
         "retry_session_task" => (
@@ -498,6 +523,7 @@ mod tests {
                     origin: PeerOrigin::Model,
                     body: "keep the original commit".into(),
                     reply_to: None,
+                    attachments: Vec::new(),
                     created_at: 1,
                     consumed_at: None,
                     read_by: Default::default(),

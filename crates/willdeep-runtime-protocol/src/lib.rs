@@ -109,6 +109,8 @@ pub enum Capability {
     SessionChildrenControl,
     SessionChildrenSubscriptions,
     SessionChildrenDependencies,
+    /// Parent images can be forwarded to child assignments and peer notes by reference.
+    SessionChildrenImages,
     AgentObserve,
     AgentControl,
     AgentWorktree,
@@ -1367,6 +1369,7 @@ impl RuntimeCapabilities {
                 Capability::SessionChildrenControl,
                 Capability::SessionChildrenSubscriptions,
                 Capability::SessionChildrenDependencies,
+                Capability::SessionChildrenImages,
                 Capability::AgentObserve,
                 Capability::AgentControl,
                 Capability::AgentWorktree,

@@ -1,6 +1,23 @@
 use super::*;
 use std::path::Path;
-use willdeep_core::peer_sessions::PeerMessage;
+
+/// Public inbox projection. Image bytes never cross the control API; only the
+/// count and names of forwarded images are visible here.
+#[derive(serde::Deserialize)]
+struct PeerNote {
+    id: uuid::Uuid,
+    from_session: uuid::Uuid,
+    to_session: uuid::Uuid,
+    body: String,
+    #[serde(default)]
+    consumed_at: Option<u64>,
+    #[serde(default)]
+    read_by: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    attachment_count: usize,
+    #[serde(default)]
+    attachment_names: Vec<String>,
+}
 
 pub(super) fn refresh_badge(app: &mut App, session: uuid::Uuid, home: &Path) -> Result<()> {
     let store = willdeep_core::peer_sessions::PeerMessageStore::new(home);
@@ -91,7 +108,7 @@ pub(super) async fn handle(
     };
     if command == PeerCommand::List {
         let peers = call("session.peers", serde_json::json!({"id":session.id}), None).await?;
-        let notes: Vec<PeerMessage> = serde_json::from_value(
+        let notes: Vec<PeerNote> = serde_json::from_value(
             call(
                 "session.peer.inbox",
                 serde_json::json!({"session_id":session.id}),
@@ -150,6 +167,17 @@ pub(super) async fn handle(
                 note.id,
                 note.id
             ));
+            if note.attachment_count > 0 {
+                let names = note.attachment_names.join(", ");
+                let images = match app.language {
+                    Language::ZhCn => format!("附带 {} 张图片：{names}", note.attachment_count),
+                    Language::En => format!("{} image(s) attached: {names}", note.attachment_count),
+                    Language::Ja => {
+                        format!("画像 {} 枚：{names}", note.attachment_count)
+                    }
+                };
+                lines.push(format!("    {images}"));
+            }
         }
         app.append_transcript(lines.join("\n"));
         return Ok(());
@@ -174,7 +202,7 @@ pub(super) async fn handle(
     let (target, message, reply) = match command {
         PeerCommand::Send(target, text) => (target, text, None),
         PeerCommand::Reply(id, text) => {
-            let notes: Vec<PeerMessage> = serde_json::from_value(
+            let notes: Vec<PeerNote> = serde_json::from_value(
                 call(
                     "session.peer.inbox",
                     serde_json::json!({"session_id":session.id}),
@@ -226,7 +254,7 @@ mod tests {
         assert_eq!(app.peer_unread, 0);
         let id = uuid::Uuid::new_v4();
         store
-            .enqueue(PeerMessage {
+            .enqueue(willdeep_core::peer_sessions::PeerMessage {
                 id,
                 from_session: uuid::Uuid::new_v4(),
                 to_session: session,
@@ -234,6 +262,7 @@ mod tests {
                 origin: willdeep_core::peer_sessions::PeerOrigin::Model,
                 body: "note".into(),
                 reply_to: None,
+                attachments: Vec::new(),
                 created_at: 1,
                 consumed_at: None,
                 read_by: Default::default(),

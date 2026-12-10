@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc9
+> 最后更新：2026-12-10 | 当前版本：v0.188.0-rc1
+
+0.188.0-rc1 为完整子会话与对等会话消息补齐图片引用直传：父模型可用 `forward_current_turn_images` 或 `attachment_refs` 把已有图片随简报转给子会话，提议卡显示数量与名称；`send_session_message` 也接受同一套内容寻址引用。图片只按引用解析、严格校验父/发送方归属，HostInstruction 来源与权限边界不变。
 
 0.187.0-rc9 把 `CaptureOutcome::TimedOut` 的移交句柄改为 `Box`，消除 Clippy 1.94 的体积告警；架构与用户可见行为同 rc8。
 
@@ -466,6 +468,8 @@ TUI /mobile、willdeep daemon mobile ──本机控制面──▶ mobile.enabl
 可写 worktree 子会话可通过主 Harness 的 Worker 工具派工；父会话与其子会话共享一个进程内家族调度器和冻结的 `agent_team` 策略，Worker 排队/并发不因新 Session 重置。本机用量账本新增 `family_session_id`，主回合、Worker、压缩与辅助调用按记录 ID 去重后归入家族预算；每个子会话仍保留自己的 AgentRun 记录与所有权锁。只读子会话继续禁止 Worker、Shell、写入、MCP/插件副作用和继续派生；所有子会话都不安装完整子会话创建/续做工具，也不获得 peer 控制。
 
 模型可由创建请求在父 Session 的 Provider 配置内覆盖。控制层异步校验模型列表、工具能力、图片兼容性与真实上下文窗口，将窗口快照持久化到子 Core/Runtime Session；Harness 优先使用该快照，绝不继承父模型在 Profile 中的窗口数值。
+
+父 Turn 正在执行时也可把已有图片随简报转给子会话：`forward_current_turn_images` 从 Runtime Turn 记录取原图，`attachment_refs` 只接受父会话消息的内容寻址引用；宿主校验归属、按内容去重、限制 12 张 / 10 MiB，并在创建 child Turn 时写入附件。目标模型经网关验证不支持图片时，非 some.im 直接拒绝，some.im 走视觉描述兜底。HostInstruction 来源的 Turn（子任务、结果唤醒、peer 唤醒）也可携带图片，来源标记不变，图片不构成授权。对等会话消息的 `attachment_refs` 只接受发送方自己的图片消息，并要求目标模型验证支持图片；图片随 `HostInstruction` 投递。
 
 终态由对应 Turn 的最终 Task 投影为结果，先持久化 outbox，再通知父会话；报告是待核验内容，不是完成证据。父执行中在安全边界注入，Idle 时按固定 `wake_batch_id` 与 Turn request ID 续推；批次开始后冻结成员，确认消费依赖持久历史/回执，事件发布或客户端已读不能代替消费。重放按通知身份去重，保证至少一次投递并防止重复创建唤醒 Turn，不承诺模型或外部副作用 exactly-once。
 

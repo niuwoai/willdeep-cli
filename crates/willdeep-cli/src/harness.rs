@@ -663,7 +663,13 @@ pub(crate) async fn execute_noninteractive(
             history.push(notice);
         }
         let mut user_message = if built.host_input {
-            willdeep_core::Message::host_instruction(&prompt)
+            // Host-originated Turns (child assignments, result wakes and peer
+            // notes) keep their HostInstruction identity, but may still carry
+            // images forwarded from a parent Session. Images are data, not
+            // authorization; the source marker is what limits trust.
+            let mut message = willdeep_core::Message::host_instruction(&prompt);
+            message.attachments = attachments;
+            message
         } else {
             willdeep_core::Message::user_with_attachments(&prompt, attachments)
         };
