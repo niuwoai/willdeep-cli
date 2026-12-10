@@ -865,25 +865,52 @@ async fn run_once(
     if let Some(metrics) = &execution_metrics {
         agent = agent.with_stream_recovery_counter(metrics.stream_recovery_attempts.clone());
     }
+    let snapshot = super::checkpoint::PartialSnapshot::default();
     let run = Box::pin(async {
         if let Some(home) = state_home {
             super::checkpoint::run(&agent, home, workspace, agent_id, &profile.id, brief).await
         } else {
-            agent.run(brief).await
+            agent
+                .run_checkpointed(Vec::new(), crate::Message::user(brief), Some(&snapshot))
+                .await
         }
     });
     let outcome = if let Some(seconds) = timeout_seconds {
-        tokio::time::timeout(Duration::from_secs(seconds), run)
-            .await
-            .map_err(|_| {
+        match tokio::time::timeout(Duration::from_secs(seconds), run).await {
+            Ok(result) => result?,
+            Err(_) => {
                 if let Some(feedback) = &feedback {
                     feedback.record_worker_failure(crate::feedback::Signal::WorkerTimedOut, None);
                 }
                 if let Some(metrics) = &execution_metrics {
                     metrics.mark_timeout();
                 }
-                AgentError::Subagent(format!("subagent timed out after {seconds} seconds"))
-            })??
+                let partial = match state_home {
+                    Some(home) => Some(super::checkpoint::partial(home, agent_id)?),
+                    None => snapshot.outcome(),
+                };
+                let (turns, report) = partial
+                    .map(|outcome| {
+                        let facts = WorkerFacts::observe(&outcome.messages, outcome.turns);
+                        (
+                            outcome.turns,
+                            format!(
+                                "{}\n\n{}",
+                                outcome.final_text,
+                                facts.render(&profile.id, "partial", attempt, None)
+                            ),
+                        )
+                    })
+                    .unwrap_or((0, "No persisted worker observations are available.".into()));
+                return Err(AgentError::SubagentPartial {
+                    reason: crate::agent::AgentStopReason::Incomplete,
+                    turns,
+                    report: format!(
+                        "[worker-timeout] Timed out after {seconds} seconds. Pending tool effects must be reconciled; this is not a verified completion.\n\n{report}"
+                    ),
+                });
+            }
+        }
     } else {
         run.await?
     };
@@ -1270,6 +1297,73 @@ mod tests {
     }
 
     /// A successful check cannot certify an explicitly unfinished worker run.
+    #[tokio::test]
+    async fn timed_out_child_returns_observed_partial_text_without_another_model_call() {
+        assert_timeout_partial(false).await;
+    }
+
+    #[tokio::test]
+    async fn timed_out_child_returns_durable_checkpoint_partial_text() {
+        assert_timeout_partial(true).await;
+    }
+
+    async fn assert_timeout_partial(durable: bool) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct PartialThenWaiting(AtomicUsize);
+        #[async_trait]
+        impl Provider for PartialThenWaiting {
+            async fn complete(
+                &self,
+                _: &[Message],
+                _: &[ToolDefinition],
+            ) -> Result<Completion, ProviderError> {
+                if self.0.fetch_add(1, Ordering::SeqCst) > 0 {
+                    return std::future::pending().await;
+                }
+                Ok(Completion {
+                    reasoning: None,
+                    content: "observed partial implementation".into(),
+                    tool_calls: Vec::new(),
+                    finish_reason: Some("length".into()),
+                    usage: None,
+                })
+            }
+        }
+        let root = std::env::temp_dir().join(format!("worker-timeout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let provider = Arc::new(PartialThenWaiting(AtomicUsize::new(0)));
+        let mut profiles = builtin_profiles(provider.clone());
+        for profile in &mut profiles {
+            profile.timeout_seconds = Some(1);
+        }
+        let mut catalog =
+            SubagentCatalog::new(&root, profiles, Arc::new(BackgroundTaskRegistry::default()));
+        if durable {
+            catalog = catalog.with_state_home(root.join("state"));
+        }
+        let error = catalog
+            .run(
+                SpawnAgentArgs {
+                    prompt: "inspect implementation".into(),
+                    profile: Some("scout".into()),
+                    run_in_background: Some(false),
+                    ..SpawnAgentArgs::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, AgentError::SubagentPartial { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains("observed partial implementation")
+        );
+        assert!(error.to_string().contains("[worker-timeout]"));
+        assert_eq!(provider.0.load(Ordering::SeqCst), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn truncated_child_cannot_be_promoted_by_a_passing_verifier() {
         struct Truncated;

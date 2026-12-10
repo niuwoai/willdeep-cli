@@ -6,6 +6,55 @@ fn persistence_error(error: impl std::fmt::Display) -> AgentError {
     AgentError::Checkpoint(error.to_string())
 }
 
+/// A timeout never triggers another model call. Only persisted observations are returned.
+pub(super) fn partial(home: &Path, id: uuid::Uuid) -> Result<AgentOutcome, AgentError> {
+    let session = SessionStore::new(home)
+        .load(id)
+        .map_err(persistence_error)?;
+    let metadata = session.execution_checkpoint.unwrap_or_default();
+    Ok(partial_outcome(session.messages, metadata))
+}
+
+#[derive(Default)]
+pub(super) struct PartialSnapshot(std::sync::Mutex<Option<crate::checkpoint::RunCheckpoint>>);
+impl crate::checkpoint::CheckpointSink for PartialSnapshot {
+    fn save(&self, checkpoint: &crate::checkpoint::RunCheckpoint) -> Result<(), String> {
+        *self.0.lock().map_err(|e| e.to_string())? = Some(checkpoint.clone());
+        Ok(())
+    }
+}
+impl PartialSnapshot {
+    pub fn outcome(&self) -> Option<AgentOutcome> {
+        self.0
+            .lock()
+            .ok()?
+            .clone()
+            .map(|s| partial_outcome(s.messages, s.metadata))
+    }
+}
+
+fn partial_outcome(
+    messages: Vec<Message>,
+    metadata: crate::checkpoint::CheckpointMetadata,
+) -> AgentOutcome {
+    let final_text = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == crate::types::Role::Assistant && !m.content.trim().is_empty())
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    AgentOutcome {
+        final_text,
+        turns: metadata.turns,
+        messages,
+        stop_reason: crate::agent::AgentStopReason::Incomplete,
+        input_tokens: metadata.input_tokens,
+        output_tokens: metadata.output_tokens,
+        first_response_millis: None,
+        context_summary: None,
+    }
+}
+
 pub(super) async fn run(
     agent: &Agent,
     home: &Path,
