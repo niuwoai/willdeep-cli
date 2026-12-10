@@ -4,6 +4,8 @@
 
 0.188.0-rc1 为完整子会话与对等会话消息补齐图片引用直传：父模型可用 `forward_current_turn_images` 或 `attachment_refs` 把已有图片随简报转给子会话，提议卡显示数量与名称；`send_session_message` 也接受同一套内容寻址引用。图片只按引用解析、严格校验父/发送方归属，HostInstruction 来源与权限边界不变。
 
+0.187.0-rc10 打通跨本机已授权项目的完整子会话派生与会话协作：`start_session` 可用 `target_project_id` + `target_workspace_id` 在另一个显式登记的项目目录建立 fresh 只读或独立 worktree 子会话，交互端强制提议确认卡并标注目标目录；新增 `list_authorized_projects`、`list_workspace_sessions(scope=authorized_projects)` 与跨项目 `send_session_message` 门禁。目录身份与项目成员在提议、确认和领取执行时复核，模型不能用路径越权。
+
 0.187.0-rc9 把 `CaptureOutcome::TimedOut` 的移交句柄改为 `Box`，消除 Clippy 1.94 的体积告警；架构与用户可见行为同 rc8。
 
 0.187.0-rc8 修复审批示例测试未设置已读视口导致完整测试挂起的问题；架构与用户可见行为同 rc7。
@@ -360,6 +362,7 @@ Agent Loop 只理解：
 - 拒绝绝对路径和 `..`；
 - 已有文件 canonicalize 后再次检查工作区前缀，阻止符号链接逃逸；
 - 新文件检查最近存在的父目录，阻止通过符号链接写出工作区；
+- 跨项目目录只来自 `$WILLDEEP_HOME/runtime/project-catalog.json` 中用户显式保存的项目成员，模型只能提交 `project_id` + `workspace_id`，不能提交路径；隐式、自动登记、已撤销的工作区不可跨项目寻址。跨项目子会话在提议、确认与领取执行三个边界复核项目成员和目录身份，交互端必须经用户确认；跨项目协调消息在发送前要求一次可记忆的审批，消息正文仍只是数据，不构成授权；
 - 审批档位 `strict` / `smart` / `workspace-write`（默认）/ `full-access` 与 Xedit 逐档对齐，判定集中在 `willdeep-core::tools::approval`；档位是 `SharedApprovalMode` 原子句柄，TUI（`/permissions`、Shift+Tab）、进程内 Agent 与 Runtime 任务共享同一份，切档对正在跑的一轮立即生效。Runtime 侧由 `daemon::approval_modes` 登记活跃任务句柄，会话档位经 `session.update_approval_mode` 持久化在 Runtime 会话上，`read_only` 工作区策略是硬上限；
 - 根 Agent 与子 Agent 均有 `AgentInstructionInbox`，主循环每次调用模型前排空；用户插话以 `OperatorInput` 注入，父 Agent 指令保持宿主来源。Runtime 控制面 `turn.steer` 可向在途任务的内存收件箱投递，正常收尾时未消费输入通过 `steer_undelivered` 事件交回；该接口没有进程崩溃后的持久回收保证，且前台工具/审批等待期间不等于模型已读取。当前 Runtime TUI/Web 默认提交仍走持久 Turn 队列，宿主即时反馈真实任务状态和投递状态，不将入队显示成模型已读；领取队列记录失败时按会话去重并以指数退避重试，Runtime 排空因人工等待撤销时重新唤醒可调度会话；本地执行保持原插话机制；
 - `strict` 对写入和命令逐次审批；`smart` 放行已通过工作区边界校验的创建和编辑；
@@ -457,7 +460,7 @@ TUI /mobile、willdeep daemon mobile ──本机控制面──▶ mobile.enabl
 
 ### 完整子会话（0.144.0-rc1 P0/P1/P2）
 
-完整子会话是独立 Runtime Session/root Agent，不使用 Worker Agent/Run 充当对话身份。`parent_session_id` 保存委派来源与家族归属，活动树形展示还需检查 `delegation_detached`；`started_by` 继续仅表示历史分叉来源，不能重新挂回已脱离会话。任务提出者/创建者与活动树形 parent 是独立概念。当前仍只允许有权父会话派生一层，不提供子再派生或兄弟任务提案入口。定义与分期见 [完整方案](decisions/2026-11-04-child-sessions.md)，使用见 [完整子会话](CHILD_SESSIONS.md)。
+完整子会话是独立 Runtime Session/root Agent，不使用 Worker Agent/Run 充当对话身份。`parent_session_id` 保存委派来源与家族归属，活动树形展示还需检查 `delegation_detached`；`started_by` 继续仅表示历史分叉来源，不能重新挂回已脱离会话。任务提出者/创建者与活动树形 parent 是独立概念。委派最多两层：可写的一级 worktree 子会话可提议一条只读孙会话，孙会话只读共享直接父会话工作区且不能再派生；根会话还可经目录账本显式授权的项目目标派生 fresh 子会话。定义与分期见 [完整方案](decisions/2026-11-04-child-sessions.md)，使用见 [完整子会话](CHILD_SESSIONS.md)。
 
 协议由 `willdeep-runtime-protocol::child_session` 唯一维护，capability 为 `session_children`（另声明 `session_children_fork/worktree/model/workers`）；`session.child.start/continue/retry` 与 `session.child.task.get/list/stop` 共用 Daemon 协调器，CLI/TUI/Web 和模型宿主不分别拼接创建与首消息。每次委派有独立 `assignment_id`、固定请求身份及对应 child Turn，续做/显式重试创建新 assignment/Turn，保留原会话历史与旧结果。Turn/Task 是执行状态的权威来源，Idle 仅表示当前没有执行，不代表整条子会话永久完成。
 
@@ -465,7 +468,9 @@ TUI /mobile、willdeep daemon mobile ──本机控制面──▶ mobile.enabl
 
 上下文支持 `fresh` 与 `fork`。fork 只读取父会话已完成 Turn 的不可变消息前缀，校验压缩代次、消息边界与工具调用闭合，复制内联附件并清空 Goal、计划、队列、执行检查点、压缩检查点和运行游标；不使用手动 fork 的 `ensure_manageable` 闸门，也不等待父会话空闲。工作区支持 `shared_read_only` 与 `worktree`。worktree 在子 Turn 取得执行槽后创建，默认从已提交 HEAD 建立；`snapshot` 基线通过受控 patch 与未跟踪文件复制冻结父目录修改，并记录补丁摘要、未跟踪文件数和基线 commit。子会话 workspace 固定为该 worktree，权限最多为 `WorkspaceWrite`，不继承父会话 `FullAccess`；任务结束保留 worktree 和分支，不自动合并、提交、推送或删除。
 
-可写 worktree 子会话可通过主 Harness 的 Worker 工具派工；父会话与其子会话共享一个进程内家族调度器和冻结的 `agent_team` 策略，Worker 排队/并发不因新 Session 重置。本机用量账本新增 `family_session_id`，主回合、Worker、压缩与辅助调用按记录 ID 去重后归入家族预算；每个子会话仍保留自己的 AgentRun 记录与所有权锁。只读子会话继续禁止 Worker、Shell、写入、MCP/插件副作用和继续派生；所有子会话都不安装完整子会话创建/续做工具，也不获得 peer 控制。
+跨项目派生只接受 `list_authorized_projects` 返回的 `project_id` + `workspace_id`，由 `WorkspaceStore::authorized_project_target` 经显式项目成员与目录身份复核解析为唯一规范根；隐式、自动登记、已撤销或只读目录不会成为可写目标。只有根会话可用，`context` 必须为 `fresh`，`worktree_base` 只能 `head`，目标 worktree 从目标仓库根创建。跨项目请求无论客户端来源一律生成持久提议，只有用户在 Web/TUI/CLI 明确开始后才创建子会话；领取执行前再次复核目标仍是同一显式项目成员，撤销后失败关闭。子会话的路径沙箱、Seatbelt/bwrap 根与 `model_policy_workspace` 绑定到目标仓库，权限上限仍是 `WorkspaceWrite`。
+
+可写 worktree 子会话可通过主 Harness 的 Worker 工具派工；父会话与其子会话共享一个进程内家族调度器和冻结的 `agent_team` 策略，Worker 排队/并发不因新 Session 重置。本机用量账本新增 `family_session_id`，主回合、Worker、压缩与辅助调用按记录 ID 去重后归入家族预算；每个子会话仍保留自己的 AgentRun 记录与所有权锁。只读子会话继续禁止 Worker、Shell、写入、MCP/插件副作用和继续派生；孙会话不安装完整子会话创建/续做工具，也不获得 peer 控制；只有根会话与可写一级 worktree 子会话按血缘获得对应委派工具。
 
 模型可由创建请求在父 Session 的 Provider 配置内覆盖。控制层异步校验模型列表、工具能力、图片兼容性与真实上下文窗口，将窗口快照持久化到子 Core/Runtime Session；Harness 优先使用该快照，绝不继承父模型在 Profile 中的窗口数值。
 

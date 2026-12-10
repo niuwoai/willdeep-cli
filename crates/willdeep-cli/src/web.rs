@@ -1406,7 +1406,27 @@ async fn sessions(
         eprintln!("{}", serde_json::json!({"level":"warn","event":"session_project_groups_read_failed","reason":error.to_string()}));
         Default::default()
     });
+    let target_home = state.home.clone();
+    let target_roots = tokio::task::spawn_blocking(move || {
+        crate::daemon::child_session_target_roots(&target_home)
+    })
+    .await
+    .map_err(|error| WebError::internal(error.to_string()))?
+    .map_err(|error| WebError::internal(error.to_string()))?;
     let project = |id, workspace: &PathBuf, parent| {
+        // A cross-project child belongs to its authorized target project and is
+        // visible only when that project is in the browser allowlist. A
+        // grandchild inherits the target through its ancestry.
+        let mut ancestor = Some(id);
+        for _ in 0..3 {
+            let Some(current) = ancestor else { break };
+            if let Some(target) = target_roots.get(&current) {
+                return allowed.contains(target).then(|| target.clone());
+            }
+            ancestor = session_workspaces
+                .get(&current)
+                .and_then(|(_, parent)| *parent);
+        }
         if allowed.contains(workspace) {
             return Some(workspace.clone());
         }

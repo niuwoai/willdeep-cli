@@ -37,6 +37,8 @@ export type StartChildOptions = ChildTaskOptions & {
   context?: "fresh" | "fork";
   /** Omit for the latest completed parent Turn; the Web proxy resolves it. */
   throughTurnId?: string | null;
+  targetProjectId?: string | null;
+  targetWorkspaceId?: string | null;
   workspaceMode?: "shared_read_only" | "worktree";
   worktreeBase?: "head" | "snapshot";
   model?: string | null;
@@ -45,14 +47,22 @@ export type ChildTaskPage = { tasks: ChildTask[]; next_cursor: string | null };
 export type ChildProposal = {
   id: string; created_at: number; dismissed: boolean; error?: string | null;
   attachments?: { count: number; names: string[]; error?: string | null } | null;
+  /** Present only when the proposal targets another explicitly authorized project. */
+  target?: ChildProposalTarget | null;
   params: {
     parent_session_id: string; created_from_turn_id?: string | null;
     title: string; prompt: string; context: "fresh" | "fork";
-    through_turn_id?: string | null; workspace_mode: "shared_read_only" | "worktree";
+    through_turn_id?: string | null;
+    target_project_id?: string | null; target_workspace_id?: string | null;
+    workspace_mode: "shared_read_only" | "worktree";
     worktree_base: "head" | "snapshot"; model?: string | null;
     notify: "none" | "on_task_terminal"; subscription?: ChildSubscription | null;
     depends_on?: string[];
   };
+};
+export type ChildProposalTarget = {
+  project_id: string; project_name: string; workspace_id: string;
+  display_name: string; path_summary: string; git_repo: boolean;
 };
 export type ChildProposalPage = { proposals: ChildProposal[]; can_delegate?: boolean };
 export const childTaskTerminal = (status: ChildTaskStatus) => ["completed", "partial", "failed", "cancelled", "interrupted", "blocked"].includes(status);
@@ -104,6 +114,7 @@ export const startChildTask = (parent: string, options: StartChildOptions, reque
   title: options.title, prompt: options.prompt, request_id: requestId,
   context: options.context ?? "fresh",
   through_turn_id: options.throughTurnId ?? null,
+  ...(options.targetProjectId ? { target_project_id: options.targetProjectId, target_workspace_id: options.targetWorkspaceId } : {}),
   workspace_mode: options.workspaceMode ?? "shared_read_only",
   worktree_base: options.worktreeBase ?? "head",
   model: options.model ?? null, ...taskOptionsBody(options),

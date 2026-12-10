@@ -43,6 +43,15 @@ pub(in crate::daemon) async fn ensure_for_claim(
     let Some(link) = link else {
         return Ok(());
     };
+    if let (Some(project_id), Some(workspace_id)) =
+        (link.target_project_id, link.target_workspace_id)
+    {
+        let target = state
+            .workspaces
+            .authorized_project_target(project_id, workspace_id)
+            .context("cross-project child target is no longer an authorized project folder")?;
+        validate_target_root(&target, &link)?;
+    }
     if link.workspace_mode != ChildSessionWorkspaceMode::Worktree {
         return Ok(());
     }
@@ -148,9 +157,9 @@ fn user_owned_link(
     if read_only {
         anyhow::ensure!(
             link.worktree.is_none()
-                && source
-                    .as_ref()
-                    .is_none_or(|source| workspace == source.workspace),
+                && source.as_ref().is_none_or(|source| {
+                    link.target_workspace_id.is_some() || workspace == source.workspace
+                }),
             "read-only child workspace binding changed"
         );
     } else {
@@ -167,9 +176,10 @@ fn user_owned_link(
             workspace == expected
                 && Path::new(&spec.path) == workspace
                 && Path::new(&spec.root_workspace).is_absolute()
-                && source
-                    .as_ref()
-                    .is_none_or(|source| Path::new(&spec.root_workspace) == source.workspace)
+                && source.as_ref().is_none_or(|source| {
+                    link.target_workspace_id.is_some()
+                        || Path::new(&spec.root_workspace) == source.workspace
+                })
                 && spec.branch == branch,
             "child worktree does not match its fixed path, branch or original repository"
         );
@@ -184,8 +194,47 @@ fn same_binding(left: &ChildSessionWorktree, right: &ChildSessionWorktree) -> bo
         && left.base == right.base
 }
 
+/// A cross-project relation must still resolve to the same explicit project
+/// folder. Used before execution claims and before a local user opens a child.
+fn validate_target_root(target: &RuntimeWorkspace, link: &ChildSessionLink) -> Result<()> {
+    let expected = match link.workspace_mode {
+        ChildSessionWorkspaceMode::SharedReadOnly => Path::new(&link.workspace),
+        ChildSessionWorkspaceMode::Worktree => Path::new(
+            &link
+                .worktree
+                .as_ref()
+                .context("worktree relation is missing its binding")?
+                .root_workspace,
+        ),
+    };
+    anyhow::ensure!(
+        target.root.as_path() == expected,
+        "cross-project child target changed; refusing to use it"
+    );
+    Ok(())
+}
+
+fn validate_target_binding(home: &Path, link: &ChildSessionLink) -> Result<()> {
+    let (Some(project_id), Some(workspace_id)) = (link.target_project_id, link.target_workspace_id)
+    else {
+        anyhow::ensure!(
+            link.target_project_id.is_none() && link.target_workspace_id.is_none(),
+            "child relation has an incomplete cross-project target binding"
+        );
+        return Ok(());
+    };
+    let target = crate::daemon::local_authorized_project_target(home, project_id, workspace_id)
+        .context("cross-project child target is no longer an authorized project folder")?;
+    validate_target_root(&target, link)
+}
+
 fn prepare_for_user_open(home: &Path, parent: Uuid, child: Uuid, workspace: &Path) -> Result<bool> {
     let children = ChildStore::new(home);
+    // Revalidate a cross-project target before the delegated fast path so a
+    // revoked project cannot keep an already prepared child openable.
+    let current =
+        children.transaction(|ledger| Ok(control::link(ledger, parent, child)?.clone()))?;
+    validate_target_binding(home, &current)?;
     let original = children.transaction(|ledger| {
         let link = control::link(ledger, parent, child)?;
         if link.control_state == ChildSessionControlState::Delegated && workspace.exists() {
@@ -197,6 +246,7 @@ fn prepare_for_user_open(home: &Path, parent: Uuid, child: Uuid, workspace: &Pat
     let Some(original) = original else {
         return Ok(false);
     };
+    validate_target_binding(home, &original)?;
     let Some(spec) = original.worktree else {
         return Ok(false);
     };
@@ -1136,6 +1186,173 @@ mod tests {
             .unwrap();
         assert_eq!(claimed.request.workspace, workspace);
         assert_eq!(fixture.link().worktree, Some(prepared));
+    }
+
+    fn authorize_repository(state: &ServerState, root: &Path) -> (Uuid, Uuid) {
+        let (workspace, _) = state
+            .workspaces
+            .register(crate::daemon::workspace_store::RegisterWorkspace {
+                root: root.to_path_buf(),
+                name: Some("Target".into()),
+                access: crate::daemon::WorkspaceAccess::Smart,
+                provider_profile: None,
+                skills: Vec::new(),
+                mcp_servers: Vec::new(),
+            })
+            .unwrap();
+        let candidate = state.workspaces.prepare_project_folder(root).unwrap();
+        let project = Uuid::new_v4();
+        state
+            .workspaces
+            .save_project(
+                project,
+                crate::daemon::SaveProject {
+                    name: "Target project".into(),
+                    revision: 0,
+                    operation_id: Uuid::new_v4(),
+                    folders: vec![
+                        crate::daemon::workspace_store::project_catalog::ProjectFolder::Candidate {
+                            candidate_id: candidate.candidate_id,
+                        },
+                    ],
+                    confirm_delete: false,
+                },
+            )
+            .unwrap();
+        state
+            .workspaces
+            .project_member(project, workspace.id)
+            .unwrap();
+        (project, workspace.id)
+    }
+
+    #[tokio::test]
+    async fn cross_project_worktree_is_cut_from_the_authorized_target_repository() {
+        let (home, parent_repo, _) = repository();
+        let target_repo = home.parent().unwrap().join("target-repo");
+        std::fs::create_dir_all(&target_repo).unwrap();
+        git_ok(&target_repo, &["init", "-q"]);
+        git_ok(&target_repo, &["config", "user.name", "WillDeep Test"]);
+        git_ok(
+            &target_repo,
+            &["config", "user.email", "test@example.invalid"],
+        );
+        std::fs::write(target_repo.join("target.txt"), "target\n").unwrap();
+        git_ok(&target_repo, &["add", "target.txt"]);
+        git_ok(&target_repo, &["commit", "-q", "-m", "target initial"]);
+        let target_head = git_text(&target_repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        let target_root = target_repo.canonicalize().unwrap();
+
+        let sessions = crate::daemon::tests::test_runtime_session_store(&home);
+        let parent = sessions
+            .create(session_store::CreateRuntimeSession {
+                id: None,
+                workspace: parent_repo.canonicalize().unwrap(),
+                profile: None,
+                model: None,
+                config: None,
+                title: Some("Parent".into()),
+            })
+            .unwrap()
+            .id;
+        let (sender, _scheduled) = tokio::sync::mpsc::unbounded_channel();
+        let state = crate::daemon::tests::test_server_state_with_scheduler(&home, sessions, sender);
+        let (project, workspace) = authorize_repository(&state, &target_root);
+
+        let proposal = dispatch_for_test(
+            &state,
+            &willdeep_runtime_protocol::ApiRequest::new(
+                "session.child.start",
+                serde_json::json!({
+                    "parent_session_id": parent,
+                    "title": "Implement in the target project",
+                    "prompt": "Commit a small change in the target repository",
+                    "workspace_mode": "worktree",
+                    "target_project_id": project,
+                    "target_workspace_id": workspace,
+                }),
+            ),
+        )
+        .unwrap();
+        assert_eq!(proposal["status"], "awaiting_user_start");
+        assert_eq!(proposal["target"]["project_name"], "Target project");
+        assert_eq!(proposal["target"]["display_name"], "Target");
+        assert_eq!(proposal["target"]["git_repo"], true);
+        let task: ChildSessionTask = serde_json::from_value(
+            dispatch_for_test(
+                &state,
+                &willdeep_runtime_protocol::ApiRequest::new(
+                    "session.child.proposal.start",
+                    serde_json::json!({"parent_session_id": parent, "proposal_id": proposal["proposal_id"]}),
+                ),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(task.target_project_id, Some(project));
+        assert_eq!(task.target_workspace_id, Some(workspace));
+
+        let mut claimed = state
+            .sessions
+            .claim_next(task.child_session_id)
+            .unwrap()
+            .unwrap();
+        ensure_for_claim(&state, &mut claimed.request)
+            .await
+            .unwrap();
+        let link = state
+            .sessions
+            .children
+            .transaction(|ledger| {
+                Ok(ledger
+                    .links
+                    .values()
+                    .find(|link| link.child_session_id == task.child_session_id)
+                    .cloned())
+            })
+            .unwrap()
+            .unwrap();
+        let prepared = link.worktree.unwrap();
+        assert_eq!(Path::new(&prepared.root_workspace), target_root.as_path());
+        assert_eq!(prepared.base_commit, target_head);
+        assert_eq!(claimed.request.workspace, PathBuf::from(&prepared.path));
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&prepared.path).join("target.txt")).unwrap(),
+            "target\n"
+        );
+        assert_eq!(
+            state
+                .sessions
+                .get(task.child_session_id)
+                .unwrap()
+                .unwrap()
+                .workspace,
+            Path::new(&prepared.path)
+        );
+
+        // Revoking the project must stop the claim path even though the link
+        // and prepared worktree still exist.
+        state
+            .workspaces
+            .save_project(
+                project,
+                crate::daemon::SaveProject {
+                    name: "Target project".into(),
+                    revision: 1,
+                    operation_id: Uuid::new_v4(),
+                    folders: Vec::new(),
+                    confirm_delete: true,
+                },
+            )
+            .unwrap();
+        assert!(
+            ensure_for_claim(&state, &mut claimed.request)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

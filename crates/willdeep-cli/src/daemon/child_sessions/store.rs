@@ -255,6 +255,27 @@ impl ChildStore {
             "unsupported child session ledger schema {}",
             ledger.schema
         );
+        // A cross-project target is a pair. Refusing a half-pair here keeps
+        // later authorization branches from silently skipping the target check.
+        for (id, link) in &ledger.links {
+            anyhow::ensure!(
+                link.target_project_id.is_some() == link.target_workspace_id.is_some(),
+                "child relation {id} has an incomplete cross-project target binding"
+            );
+        }
+        for entry in ledger.assignments.values() {
+            anyhow::ensure!(
+                entry.task.target_project_id.is_some() == entry.task.target_workspace_id.is_some(),
+                "child assignment has an incomplete cross-project target binding"
+            );
+            if let Some(link) = ledger.links.get(&entry.task.link_id) {
+                anyhow::ensure!(
+                    entry.task.target_project_id == link.target_project_id
+                        && entry.task.target_workspace_id == link.target_workspace_id,
+                    "child assignment target disagrees with its relation"
+                );
+            }
+        }
         let result = call(&mut ledger)?;
         self.persist(&mut ledger)?;
         // File drop releases the lock on every error path too.
@@ -318,6 +339,31 @@ impl ChildStore {
     #[cfg(test)]
     pub fn host_context(&self, parent: Uuid) -> Result<Vec<(Uuid, String)>> {
         self.host_context_for_turn(parent, None)
+    }
+
+    /// Read durable relations without taking the control lock or creating the
+    /// ledger. Session listings use this on a poll path.
+    pub(in crate::daemon) fn persisted_links(&self) -> Result<Vec<ChildSessionLink>> {
+        match std::fs::read(&self.path) {
+            Ok(data) => {
+                let ledger = serde_json::from_slice::<Ledger>(&data)
+                    .context("decode child session ledger")?;
+                anyhow::ensure!(
+                    ledger.schema == CHILD_SESSION_SCHEMA,
+                    "unsupported child session ledger schema {}",
+                    ledger.schema
+                );
+                for link in ledger.links.values() {
+                    anyhow::ensure!(
+                        link.target_project_id.is_some() == link.target_workspace_id.is_some(),
+                        "child relation has an incomplete cross-project target binding"
+                    );
+                }
+                Ok(ledger.links.into_values().collect())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error).context("read child session ledger"),
+        }
     }
 
     /// 本父会话派出、还没到终态的子会话。只读：不改账本、不建文件。
@@ -470,6 +516,7 @@ fn notification_context(task: &ChildSessionTask) -> String {
     let data = serde_json::json!({
         "assignment_id": task.assignment_id, "child_session_id": task.child_session_id,
         "child_turn_id": task.child_turn_id, "status": task.status,
+        "target_project_id": task.target_project_id, "target_workspace_id": task.target_workspace_id,
         "result_revision": result.revision, "final_task_id": result.final_task_id,
         "summary": result.summary,
         "summary_truncated": result.report.as_ref().is_some_and(|report| report.chars().count() > CHILD_SESSION_SUMMARY_MAX_CHARS),

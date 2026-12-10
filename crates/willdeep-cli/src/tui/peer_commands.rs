@@ -259,6 +259,7 @@ mod tests {
                 from_session: uuid::Uuid::new_v4(),
                 to_session: session,
                 project_key: root.clone(),
+                from_project_key: None,
                 origin: willdeep_core::peer_sessions::PeerOrigin::Model,
                 body: "note".into(),
                 reply_to: None,

@@ -32,6 +32,11 @@ pub(super) fn requires_confirmation(state: &ServerState, request: &ApiRequest) -
         return Ok(false);
     }
     let params: StartChildSessionParams = serde_json::from_value(request.params.clone())?;
+    // An explicit project target always crosses a trust boundary, even in
+    // direct-execution clients. Only a person may admit that work.
+    if params.target_workspace_id.is_some() {
+        return Ok(true);
+    }
     let Some(turn_id) = params.created_from_turn_id else {
         return Ok(false);
     };
@@ -167,7 +172,7 @@ pub(super) fn create(
             existing.params == params,
             "proposal request_id conflicts with different parameters"
         );
-        let mut reply = reply(ledger, existing);
+        let mut reply = reply(state, ledger, existing);
         reply["attachments"] = attachment_summary(state, existing);
         retain_source_turn(state, existing)?;
         return Ok(reply);
@@ -179,6 +184,7 @@ pub(super) fn create(
         params.created_from_turn_id,
     )?;
     ensure_child_workspace_mode(&source, params.workspace_mode)?;
+    super::resolve_target_workspace(state, &source, &params)?;
     anyhow::ensure!(
         ledger
             .proposals
@@ -205,7 +211,7 @@ pub(super) fn create(
         anyhow::bail!("{error}");
     }
     retain_source_turn(state, &proposal)?;
-    let mut result = reply(ledger, &proposal);
+    let mut result = reply(state, ledger, &proposal);
     result["attachments"] = summary;
     ledger.proposals.insert(proposal.id, proposal);
     Ok(result)
@@ -221,21 +227,51 @@ fn attachment_summary(state: &ServerState, proposal: &Proposal) -> serde_json::V
     .unwrap_or(serde_json::Value::Null)
 }
 
-fn reply(ledger: &Ledger, proposal: &Proposal) -> serde_json::Value {
+/// Detail shown on the confirmation card so a person sees the exact authorized
+/// project directory before any child Session exists.
+fn target_label(
+    state: &ServerState,
+    params: &StartChildSessionParams,
+) -> Option<serde_json::Value> {
+    let project_id = params.target_project_id?;
+    let workspace_id = params.target_workspace_id?;
+    let target = state
+        .workspaces
+        .authorized_project_target(project_id, workspace_id)
+        .ok()?;
+    let project_name = state
+        .workspaces
+        .projects()
+        .ok()?
+        .into_iter()
+        .find(|project| project.id == project_id)
+        .map(|project| project.name)?;
+    Some(serde_json::json!({
+        "project_id": project_id,
+        "project_name": project_name,
+        "workspace_id": workspace_id,
+        "display_name": target.name,
+        "path_summary": crate::daemon::workspace_store::path_summary(&state.home, &target.root),
+        "git_repo": target.root.join(".git").exists(),
+    }))
+}
+
+fn reply(state: &ServerState, ledger: &Ledger, proposal: &Proposal) -> serde_json::Value {
     serde_json::json!({"proposal_id": proposal.id,
         "status": if proposal.dismissed { "dismissed" } else if started(ledger, proposal) { "started" } else { "awaiting_user_start" },
         "title": proposal.params.title,
+        "target": target_label(state, &proposal.params),
         "error": assignment(ledger, proposal).and_then(|entry| entry.task.error.as_deref()),
         "instruction": "A filled proposal is available in the conversation. The user must select Start before any child Session or Turn is created. Do not call another tool to start it, poll it, or say it is already running."})
 }
 
 pub(super) fn list(
-    sessions: &RuntimeSessionStore,
+    state: &ServerState,
     ledger: &Ledger,
     request: &ApiRequest,
 ) -> Result<serde_json::Value> {
     let params: ParentRef = serde_json::from_value(request.params.clone())?;
-    let can_delegate = parent(sessions, ledger, params.parent_session_id, None).is_ok();
+    let can_delegate = parent(&state.sessions, ledger, params.parent_session_id, None).is_ok();
     let mut proposals = ledger
         .proposals
         .values()
@@ -254,11 +290,12 @@ pub(super) fn list(
                 assignment(ledger, proposal).and_then(|entry| entry.task.error.as_deref()),
             )?;
             value["attachments"] = attachments::summary(
-                sessions,
+                &state.sessions,
                 ForwardedImages::from_start(&proposal.params, proposal.params.created_from_turn_id)
                     .as_ref(),
             )
             .unwrap_or(serde_json::Value::Null);
+            value["target"] = target_label(state, &proposal.params).unwrap_or_default();
             Ok(value)
         })
         .collect::<Result<Vec<_>>>()?;

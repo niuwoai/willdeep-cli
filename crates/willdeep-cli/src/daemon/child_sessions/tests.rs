@@ -114,6 +114,174 @@ impl Drop for Fixture {
     }
 }
 
+fn authorize_target(fixture: &Fixture, root: &std::path::Path) -> (Uuid, Uuid, PathBuf) {
+    std::fs::create_dir_all(root).unwrap();
+    let (workspace, _) = fixture
+        .state
+        .workspaces
+        .register(crate::daemon::workspace_store::RegisterWorkspace {
+            root: root.to_path_buf(),
+            name: Some("Other project".into()),
+            access: crate::daemon::WorkspaceAccess::Smart,
+            provider_profile: None,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+        })
+        .unwrap();
+    let candidate = fixture
+        .state
+        .workspaces
+        .prepare_project_folder(root)
+        .unwrap();
+    let project = Uuid::new_v4();
+    fixture
+        .state
+        .workspaces
+        .save_project(
+            project,
+            crate::daemon::SaveProject {
+                name: "Other project".into(),
+                revision: 0,
+                operation_id: Uuid::new_v4(),
+                folders: vec![
+                    crate::daemon::workspace_store::project_catalog::ProjectFolder::Candidate {
+                        candidate_id: candidate.candidate_id,
+                    },
+                ],
+                confirm_delete: false,
+            },
+        )
+        .unwrap();
+    let saved = fixture
+        .state
+        .workspaces
+        .project_member(project, workspace.id)
+        .unwrap();
+    (project, workspace.id, saved.root)
+}
+
+fn target_request(fixture: &Fixture, project: Uuid, workspace: Uuid) -> ApiRequest {
+    let mut request = fixture.request();
+    request.params["target_project_id"] = serde_json::json!(project);
+    request.params["target_workspace_id"] = serde_json::json!(workspace);
+    request
+}
+
+#[test]
+fn cross_project_read_only_child_binds_the_authorized_target() {
+    let fixture = Fixture::new();
+    let (project, workspace, root) = authorize_target(&fixture, &fixture.root.join("other"));
+
+    // An explicit project target always yields a proposal, even without a
+    // conversational Turn: only a person may admit cross-project work.
+    let request = target_request(&fixture, project, workspace);
+    let created = dispatch_for_test(&fixture.state, &request).unwrap();
+    assert_eq!(created["status"], "awaiting_user_start");
+    assert_eq!(created["target"]["project_id"], project.to_string());
+    assert_eq!(created["target"]["project_name"], "Other project");
+    assert_eq!(created["target"]["git_repo"], false);
+
+    let page = dispatch_for_test(
+        &fixture.state,
+        &ApiRequest::new(
+            "session.child.proposal.list",
+            serde_json::json!({"parent_session_id": fixture.parent}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        page["proposals"][0]["target"]["workspace_id"],
+        workspace.to_string()
+    );
+
+    let task: ChildSessionTask = serde_json::from_value(
+        dispatch_for_test(
+            &fixture.state,
+            &ApiRequest::new(
+                "session.child.proposal.start",
+                serde_json::json!({"parent_session_id": fixture.parent,
+                    "proposal_id": created["proposal_id"]}),
+            ),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(task.target_project_id, Some(project));
+    assert_eq!(task.target_workspace_id, Some(workspace));
+    let child = fixture
+        .state
+        .sessions
+        .get(task.child_session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.workspace, root);
+    assert!(child.delegation_read_only);
+    let core = willdeep_core::SessionStore::new(&fixture.root)
+        .load(task.child_session_id)
+        .unwrap();
+    // Cross-project attribution follows the target repository, not the parent.
+    assert_eq!(core.model_policy_workspace.as_deref(), Some(root.as_path()));
+}
+
+#[test]
+fn cross_project_child_rejects_implicit_unregistered_and_grandchild_targets() {
+    let fixture = Fixture::new();
+    let implicit_root = fixture.root.join("implicit");
+    std::fs::create_dir_all(&implicit_root).unwrap();
+    let implicit = fixture
+        .state
+        .workspaces
+        .ensure_registered(&implicit_root)
+        .unwrap();
+    let implicit_request = target_request(&fixture, implicit.id, implicit.id);
+    assert!(dispatch_for_test(&fixture.state, &implicit_request).is_err());
+
+    let unregistered = target_request(&fixture, Uuid::new_v4(), Uuid::new_v4());
+    assert!(dispatch_for_test(&fixture.state, &unregistered).is_err());
+
+    let (project, workspace, _) = authorize_target(&fixture, &fixture.root.join("other"));
+    let params: StartChildSessionParams = serde_json::from_value(serde_json::json!({
+        "parent_session_id": fixture.parent,
+        "title": "Nested", "prompt": "Read the target",
+        "target_project_id": project, "target_workspace_id": workspace,
+    }))
+    .unwrap();
+    params.validate().unwrap();
+    let mut nested = fixture.state.sessions.get(fixture.parent).unwrap().unwrap();
+    nested.parent_session_id = Some(Uuid::new_v4());
+    let error = resolve_target_workspace(&fixture.state, &nested, &params).unwrap_err();
+    assert!(error.to_string().contains("root Session"));
+}
+
+#[test]
+fn cross_project_worktree_refuses_a_read_only_target_folder() {
+    let fixture = Fixture::new();
+    let (project, workspace, _) = authorize_target(&fixture, &fixture.root.join("other"));
+    fixture
+        .state
+        .workspaces
+        .register(crate::daemon::workspace_store::RegisterWorkspace {
+            root: fixture.root.join("other"),
+            name: Some("Other project".into()),
+            access: crate::daemon::WorkspaceAccess::ReadOnly,
+            provider_profile: None,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+        })
+        .unwrap();
+    let params: StartChildSessionParams = serde_json::from_value(serde_json::json!({
+        "parent_session_id": fixture.parent,
+        "title": "Write", "prompt": "Change the target",
+        "workspace_mode": "worktree",
+        "target_project_id": project, "target_workspace_id": workspace,
+    }))
+    .unwrap();
+    params.validate().unwrap();
+    let source = fixture.state.sessions.get(fixture.parent).unwrap().unwrap();
+    let error = resolve_target_workspace(&fixture.state, &source, &params).unwrap_err();
+    assert!(error.to_string().contains("read-only"));
+}
+
 #[test]
 fn idle_reconciliation_does_not_advance_the_ledger_revision() {
     let fixture = Fixture::new();

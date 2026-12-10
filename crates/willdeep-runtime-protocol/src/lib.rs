@@ -1478,6 +1478,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "session.create_registered",
     "session.list",
     "session.peers",
+    "session.authorized_projects",
     "session.peer.send",
     "session.peer.inbox",
     "session.peer.read",
