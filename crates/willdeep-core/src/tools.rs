@@ -968,7 +968,7 @@ impl ToolRegistry {
                     "label":{"type":"string"},
                     "profile":{"type":"string","description":"Built-in responsibility or installed specialist definition_id. Use agent_library_read to discover current user/ or official/ ids. Independent of worker_tier; runtime validates the current catalog."},
                     "worker_tier":{"type":"string","enum":["standard","advanced","expert"],"description":"Model tier. Defaults to standard; expert requires the escalation ticket."},
-                    "mcp_servers":{"type":"array","items":{"type":"string"},"description":"Optional MCP server allowlist for a generalist worker. Omit to keep every connected server; an empty array gives the worker no MCP tools. Unknown names are rejected."},
+                    "mcp_servers":{"type":"array","items":{"type":"string"},"description":"Optional MCP server allowlist. Omit to keep every connected server for a generalist worker; other profiles have no MCP unless this field lists servers. An empty array gives the worker no MCP tools. Unknown names are rejected."},
                     "run_in_background":{"type":"boolean","default":true,"description":"Set false only to wait for the report in this tool call."},
                     "target_file":{"type":"string","description":"Single write target for the editor profile."},
                     "target_command":{"type":"string","description":"Exact command returned by a denied/unavailable child review. Valid only with ops_runner; the parent asks the human for one-time approval and authorizes no decorated or substituted command."},

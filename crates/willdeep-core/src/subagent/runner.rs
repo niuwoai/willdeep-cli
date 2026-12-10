@@ -733,6 +733,15 @@ async fn run_once(
     if !profile.write_scope.writes_this_run(has_targets) {
         allowed.retain(|name| !WRITE_TOOLS.contains(&name.as_str()));
     }
+    // 窄工种默认没有 MCP 网关；父会话显式给了 mcp_servers 时，这里为它
+    // 打开两个网关工具。MCP 调用本身仍走审批。
+    if mcp.is_some() {
+        for name in ["list_mcp_tools", "call_mcp_tool"] {
+            if !allowed.iter().any(|existing| existing == name) {
+                allowed.push(name.to_owned());
+            }
+        }
+    }
     // 黑板对每个工种都开：写一条笔记不碰工作区，只读工种也能用。
     if board.is_some() {
         allowed.extend(["board_post".to_owned(), "board_read".to_owned()]);

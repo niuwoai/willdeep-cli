@@ -118,7 +118,7 @@ model_selection = "round_robin"
 
 - **写工具只在带了已批准写集合的那一次出现。** 没声明写范围时 `create_file` / `edit_file` 直接不进它的工具面——不是先给上再靠审批拦。给一个没有写集合的 Worker 注册写工具，等于把整个工作区交给它（写目标为空的语义是「不限制写到哪」，那是主 Agent 的用法）。
 - **MCP 是动态网关，不是免审批通道。** 它可以 `list_mcp_tools` 按需检索、`call_mcp_tool` 调用，外部副作用仍走审批；窄工种拿不到 MCP，因为窄工种的价值就在于范围窄。
-- **父会话可以收窄 Worker 的 MCP 白名单。** `spawn_agent` 的 `mcp_servers` 省略时保留全部已连接服务；`[]` 表示这个 Worker 完全不给 MCP（两个网关工具都不挂）；列出名字时 `list_mcp_tools` 只返回这些服务的工具，`call_mcp_tool` 对名单外返回 UnknownTool。名字必须在当前注册表里，未知名字直接拒绝派工；给没有 MCP 网关的窄工种设置该字段也会被拒绝。
+- **父会话可以收窄或授予 Worker 的 MCP 白名单。** `spawn_agent` 的 `mcp_servers` 省略时，`generalist` 保留全部已连接服务，其它工种没有 MCP；`[]` 表示这个 Worker 完全不给 MCP（两个网关工具都不挂）；列出名字时，任何工种都能拿到这些服务的网关，`list_mcp_tools` 只返回名单内工具，`call_mcp_tool` 对名单外返回 UnknownTool。名字必须在当前注册表里，未知名字直接拒绝派工。
 
 后台 Worker 与父会话**共享已批准的精确动作**（`~/.willdeep/always-allow.json`）。共享的是精确项不是命令族：父会话批过 `cargo test` 才等于 Worker 也能跑 `cargo test`，不等于它能跑任意 `cargo`。没有这条，一个后台 Worker 会在人刚刚批过的同一条命令上再卡一次，而它自己没有审批 UI，只能失败回来。
 

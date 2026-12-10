@@ -1028,16 +1028,6 @@ impl SubagentCatalog {
         let mcp_allowlist = match &args.mcp_servers {
             None => None,
             Some(names) => {
-                if !profile
-                    .tool_names
-                    .iter()
-                    .any(|name| name == "list_mcp_tools")
-                {
-                    return Err(AgentError::Subagent(format!(
-                        "profile {} has no MCP gateway; mcp_servers requires generalist",
-                        profile.id
-                    )));
-                }
                 super::types::validate_mcp_servers(names).map_err(AgentError::Subagent)?;
                 let Some(registry) = self.mcp.as_ref() else {
                     return Err(AgentError::Subagent(
@@ -1085,9 +1075,10 @@ impl SubagentCatalog {
             global_rules: self.global_rules.clone(),
             safety_judge: self.safety_judge.clone(),
             approved_command,
-            // 只给兜底工种。窄工种声明里也没有那两个工具名，双重保险。
-            // 空白名单等于明确不给 MCP：连两个网关工具都不挂。
-            mcp: (profile.id == "generalist"
+            // 兜底工种默认拿到完整网关；窄工种只有在父会话显式给了
+            // `mcp_servers` 时才开一条按白名单收窄的通道。空白名单等于明确
+            // 不给 MCP：连两个网关工具都不挂。
+            mcp: ((profile.id == "generalist" || args.mcp_servers.is_some())
                 && !args
                     .mcp_servers
                     .as_ref()
