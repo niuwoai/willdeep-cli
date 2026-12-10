@@ -257,6 +257,10 @@ async fn issue_create(
     }
 }
 
+pub(super) fn derived_terminal_tab(device: Uuid, request: Uuid) -> Uuid {
+    Uuid::new_v5(&device, format!("mobile-terminal-tab:{request}").as_bytes())
+}
+
 pub(super) fn derived_session(device: Uuid, request: Uuid) -> Uuid {
     Uuid::new_v5(
         &device,

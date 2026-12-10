@@ -2,7 +2,7 @@
 
 > 最后更新：2026-12-10 | 当前版本：v0.187.0-rc1
 
-0.187.0-rc1 把 CI 分成两档：develop/main 的日常推送与 PR 只跑 `syntax.yml` 的语法检查（Rust 格式解析、Ruby/JS/Shell 语法），不编译、不跑测试；完整 CI 只在版本 tag 上由 `ci.yml` 与 `release.yml` 的 `workflow_call` 运行，`Linux x86_64-unknown-linux-gnu` 检查随发版保留。develop 分支保护不再要求该检查，其余保护不变。见[决策](decisions/2026-12-10-ci-syntax-only-until-tag.md)。
+0.187.0-rc1 把 CI 分成两档：develop/main 的日常推送与 PR 只跑 `syntax.yml` 的语法检查（Rust 格式解析、Ruby/JS/Shell 语法），不编译、不跑测试；完整 CI 只在版本 tag 上由 `ci.yml` 与 `release.yml` 的 `workflow_call` 运行，`Linux x86_64-unknown-linux-gnu` 检查随发版保留。develop 分支保护不再要求该检查，其余保护不变。见[决策](decisions/2026-12-10-ci-syntax-only-until-tag.md)。同版本回合并 main 的 MuseTerm 终端标签接入：手机可读取、按设备授权后新建并自然语言操控 Mac 终端标签，状态变化与执行进度近实时推送；实现约束见下文「终端标签」两段。
 
 TUI 底栏把“真正工作中”的阶段文字交给 `status_shimmer` 单独着色：完整与紧凑布局共用同一实现，只对准备请求、等待模型、思考、接收回复和执行工具着色，审批、提问、后台等待、通知与结束态保持静止；`NO_COLOR`/`TERM=dumb` 直接退化为普通文字。高光位置由单调时钟决定，不保存逐字符状态；动画由独立 100ms 定时器触发纯视觉重绘，跳过一秒刷新里的 Runtime 快照、写盘和通知，也不会读取或消费限时提示。
 
@@ -41,6 +41,10 @@ OpenCode 执行仅在 Apple 芯片 Mac 上开放，且只接受经沙箱内预�
 `turn.queue.update` 的 `send_now` 在会话与轮次锁下持久保存新顺序，活动任务继续持有原轮次执行权。根会话的纯文本优先项在活动轮下一次模型请求前经检查点送达，消息带上原队列 ID；其余情况随后由 Runtime 调度认领优先项。检查点要求见[队列决策](decisions/2026-11-24-queue-send-now-claude-parity.md)。
 
 MuseTerm 公网移动接入使用 `mobile-control` 运行独立控制空间。内层 TLS 由 Mac 网关终止，外层复用现有 WSS 只转发密文。控制空间不连接普通 WillDeep Daemon；其私有存储和受限 MCP 工具与普通项目隔离。设备授权沿用逐连接重校验，撤销时丢弃旧快照并关闭连接。
+
+终端标签是控制空间上的第三种手机能力，走本机专用 MCP 助手的窄接口：目录读取与新建标签各由一条手机命令承载，回复只带标签 ID、标题、运行状态、是否为当前标签和 Agent 状态，快照以 `museterm_terminal_tabs` 标注本机是否支持。新建终端标签需管理面按设备单独授权，已配对不等于能开终端；新建的目标标签 UUID 由设备与请求派生，重试保持幂等。该新建调用属本机专用旁路，不进入工具发现，模型无从调用。旧 Mac 不支持时功能整体关闭，列表与新建回报同一安全错误。受限助手的失败一律为固定安全错误码，子进程使用固定系统 PATH，标题类字段先脱敏再转发。Mac 通过 `initialize.capabilities.experimental.museterm_terminal_tabs: true` 显式声明标签能力，后台探测不会阻塞首个快照；握手总限 15 秒、单次调用 20 秒、列表整体 35 秒、新建整体 60 秒。
+
+`mobile-control --access-epoch UUID` 将接入身份写入独立的 `access-state.json`，与 `control-conversations/` 聊天记录分开。该文件在私有 HOME 的排他锁下通过 0600 文件原子替换并同步落盘，保存 TLS 证书和私钥、绑定的中继来源与房间、设备 token 的 SHA-256、原始绝对过期时间、逐设备授权和新建请求墓碑；不保存设备原始 token 或未消费配对码。新建请求先预留落盘，再调用 Mac，重复请求只读目录，原标签关闭后不重建；撤销先落盘再确认。相同代次重启恢复原身份且不延长设备有效期；新代次换证书、房间并清空设备授权，聊天目录不变。不提供代次时保持进程内身份。设备续接不代表终端 AI 会话续接。
 
 局域网网关仅在短暂的内存临界区检查和变更授权，不在其中等待 Runtime、读取会话历史或写手机连接。快照按设备授权版本过滤，授权变更时丢弃旧快照或中止未完成的发送；已受理的 Runtime 操作继续独立执行。新建回执保留已退休的请求 ID，释放进行中名额而不重放请求。
 

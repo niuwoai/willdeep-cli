@@ -34,6 +34,8 @@ pub(super) struct Entry {
     pub(super) text: String,
 }
 
+const MAX_CONTEXT_SUMMARY_CHARS: usize = 1_500;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Conversation {
@@ -43,6 +45,18 @@ pub(super) struct Conversation {
     pub(super) initial: bool,
     pub(super) message_base: u64,
     pub(super) messages: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tab_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tab_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_agent_activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) context_summary: Option<String>,
 }
 
 impl Conversation {
@@ -55,18 +69,90 @@ impl Conversation {
             initial,
             message_base: 0,
             messages: Vec::new(),
+            tab_id: None,
+            tab_title: None,
+            last_directory: None,
+            last_agent_kind: None,
+            last_agent_activity: None,
+            context_summary: None,
+        }
+    }
+
+    pub(super) fn for_tab(id: Uuid, title: Option<String>) -> Self {
+        let mut record = Self::new(id, false);
+        record.tab_id = Some(id);
+        record.tab_title = title.filter(|t| !t.trim().is_empty());
+        record
+    }
+
+    pub(super) fn sync_tab_metadata(
+        &mut self,
+        title: Option<&str>,
+        directory: Option<&str>,
+        agent_kind: Option<&str>,
+        agent_activity: Option<&str>,
+    ) {
+        self.tab_id = Some(self.id);
+        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            self.tab_title = Some(super::super::chat::clip(title, TITLE_CHARS));
+        }
+        if let Some(dir) = directory.map(str::trim).filter(|d| !d.is_empty()) {
+            self.last_directory = Some(super::super::chat::clip(dir, 260));
+        }
+        if let Some(kind) = agent_kind.map(str::trim).filter(|k| !k.is_empty()) {
+            self.last_agent_kind = Some(kind.to_owned());
+        }
+        if let Some(activity) = agent_activity.map(str::trim).filter(|a| !a.is_empty()) {
+            self.last_agent_activity = Some(activity.to_owned());
         }
     }
 
     pub(super) fn push(&mut self, role: Role, text: String) {
         self.messages.push(Entry { role, text });
         let excess = self.messages.len().saturating_sub(MAX_STORED_MESSAGES);
-        self.messages.drain(..excess);
-        self.message_base = self.message_base.saturating_add(excess as u64);
+        if excess > 0 {
+            let mut summary = self.context_summary.take().unwrap_or_default();
+            for evicted in self.messages.drain(..excess) {
+                let speaker = match evicted.role {
+                    Role::User => "U",
+                    Role::Assistant => "A",
+                };
+                let snippet = super::super::chat::clip(
+                    evicted.text.trim().lines().next().unwrap_or_default(),
+                    140,
+                );
+                if !snippet.is_empty() {
+                    if !summary.is_empty() {
+                        summary.push('\n');
+                    }
+                    summary.push_str(speaker);
+                    summary.push_str(": ");
+                    summary.push_str(&snippet);
+                }
+            }
+            if summary.chars().count() > MAX_CONTEXT_SUMMARY_CHARS {
+                let keep_from = summary
+                    .char_indices()
+                    .rev()
+                    .nth(MAX_CONTEXT_SUMMARY_CHARS - 1)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0);
+                summary = summary[keep_from..].to_owned();
+            }
+            if !summary.is_empty() {
+                self.context_summary = Some(summary);
+            }
+            self.message_base = self.message_base.saturating_add(excess as u64);
+        }
         self.updated_at = epoch();
     }
 
     pub(super) fn title(&self) -> String {
+        if let Some(title) = self.tab_title.as_deref().map(str::trim)
+            && !title.is_empty()
+        {
+            return super::super::chat::clip(title, TITLE_CHARS);
+        }
         self.messages
             .iter()
             .find(|m| matches!(m.role, Role::User))
@@ -133,7 +219,10 @@ impl Disk {
             .context("mobile control state directory already in use")?;
         for entry in fs::read_dir(&home)? {
             ensure!(
-                matches!(entry?.file_name().to_str(), Some(LOCK | RECORDS)),
+                matches!(
+                    entry?.file_name().to_str(),
+                    Some(LOCK | RECORDS | "access-state.json" | "access-state.new")
+                ),
                 "mobile control state directory contains unrelated files"
             );
         }
@@ -240,7 +329,7 @@ fn prospective_real_path(path: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn open_file(path: &Path, write: bool) -> Result<File> {
+pub(in crate::lan_chat) fn open_file(path: &Path, write: bool) -> Result<File> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = OpenOptions::new()
         .read(true)
@@ -262,6 +351,6 @@ fn open_file(path: &Path, write: bool) -> Result<File> {
 }
 
 #[cfg(not(unix))]
-fn open_file(_path: &Path, _write: bool) -> Result<File> {
+pub(in crate::lan_chat) fn open_file(_path: &Path, _write: bool) -> Result<File> {
     anyhow::bail!("mobile control requires private Unix state files")
 }

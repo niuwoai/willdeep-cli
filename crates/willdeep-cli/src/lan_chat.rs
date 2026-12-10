@@ -1,6 +1,7 @@
 //! MuseTerm's scoped TLS gateway. Runtime remains the only chat executor;
 //! the parent pipe grants authority and the network API offers only typed chat operations.
 
+mod access;
 mod chat;
 mod control;
 mod public_relay;
@@ -81,10 +82,16 @@ struct Device {
     name: String,
     token_hash: [u8; 32],
     expires: Instant,
+    expires_at: u64,
+    terminal_creates: BTreeSet<Uuid>,
     grants: BTreeMap<Uuid, Grant>,
     create_workspace: Option<Uuid>,
     creates: BTreeMap<Uuid, CreateState>,
     retired_creates: BTreeSet<Uuid>,
+    /// Dedicated mobile control only: this device may open a MuseTerm terminal.
+    terminal_create: bool,
+    /// Dedicated mobile control only: this device may control terminal tabs via the Mac brain.
+    terminal_control: bool,
     last_selected: Option<Uuid>,
     changes: watch::Sender<u64>,
     /// Closing a dedicated device's lease terminates its in-flight turns.
@@ -97,10 +104,16 @@ impl Device {
             name,
             token_hash,
             expires,
+            expires_at: access::unix_now()
+                .unwrap_or(0)
+                .saturating_add(expires.saturating_duration_since(Instant::now()).as_secs()),
+            terminal_creates: BTreeSet::new(),
             grants: BTreeMap::new(),
             create_workspace: None,
             creates: BTreeMap::new(),
             retired_creates: BTreeSet::new(),
+            terminal_create: false,
+            terminal_control: false,
             last_selected: None,
             changes: watch::channel(0).0,
             control_lease: None,
@@ -124,6 +137,14 @@ impl Device {
         self.grants.len() < MAX_GRANTS
             && self.creates.len() < MAX_CREATES
             && self.creates.len() + self.retired_creates.len() < MAX_CREATE_HISTORY
+    }
+
+    fn allows_terminal_create(&self) -> bool {
+        self.terminal_create
+    }
+
+    fn allows_terminal_control(&self) -> bool {
+        self.terminal_control
     }
 
     fn view(&self) -> DeviceView {
@@ -195,11 +216,51 @@ struct Gateway {
     certificate_der: String,
     relay_room: Option<public_relay::Room>,
     registry: Mutex<Registry>,
+    access_store: Option<access::Store>,
     sockets: Arc<Semaphore>,
     snapshot_projections: Arc<Semaphore>,
 }
 
 impl Gateway {
+    fn save_access(&self, registry: &Registry) -> Result<(), access::SaveError> {
+        self.access_store
+            .as_ref()
+            .map_or(Ok(()), |store| store.save(registry))
+    }
+
+    async fn reserve_tab_create(&self, id: Uuid, request: Uuid) -> Result<bool, &'static str> {
+        let mut registry = self.registry.lock().await;
+        let device = registry
+            .devices
+            .get_mut(&id)
+            .filter(|d| d.active())
+            .ok_or("unknown_device")?;
+        if !device.terminal_create {
+            return Err("terminal_create_not_authorized");
+        }
+        if device.terminal_creates.contains(&request) {
+            return Ok(true);
+        }
+        if device.terminal_creates.len() >= MAX_CREATE_HISTORY {
+            return Err("terminal_create_request_limit");
+        }
+        // Reserve durably before allowing a side effect. A cancellation or an
+        // ambiguous response consumes this ID, preventing recreation after close.
+        device.terminal_creates.insert(request);
+        if let Err(error) = self.save_access(&registry) {
+            if !error.committed() {
+                registry
+                    .devices
+                    .get_mut(&id)
+                    .expect("admitted device")
+                    .terminal_creates
+                    .remove(&request);
+            }
+            return Err(error.code());
+        }
+        Ok(false)
+    }
+
     // This is the admission point for phone commands. Only synchronous state
     // transitions belong in the closure; never wait on Runtime, disk or a peer.
     async fn with_device<T>(&self, id: Uuid, f: impl FnOnce(&mut Device) -> T) -> Option<T> {
@@ -335,6 +396,12 @@ async fn claim(State(gateway): State<Arc<Gateway>>, Json(claim): Json<Claim>) ->
         }
     }
     registry.devices.insert(id, device);
+    if let Err(error) = gateway.save_access(&registry) {
+        if !error.committed() {
+            registry.devices.remove(&id);
+        }
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     (
         [(header::CACHE_CONTROL, "no-store")],
         mobile_api_response(json!({
@@ -400,6 +467,10 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
         close_revoked(&mut socket).await;
         return;
     };
+    let mut control_changes = gateway
+        .control
+        .as_ref()
+        .map(|runtime| runtime.subscribe_changes());
     let mut refresh = time::interval(SNAPSHOT_INTERVAL);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_snapshot = None;
@@ -408,6 +479,12 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
             _ = time::sleep_until(expires.into()) => break,
             _ = refresh.tick() => None,
             changed = changes.changed() => if changed.is_ok() { None } else { break; },
+            changed = async {
+                match control_changes.as_mut() {
+                    Some(rx) => rx.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            } => if changed { None } else { break; },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<chat::PhoneRequest>(&text) {
                     Ok(request) => Some(request),
@@ -418,17 +495,64 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
             },
         };
         let snapshot_id = match request {
-            Some(request) if request.kind == "session.list" => Some(request.id),
+            Some(request) if request.kind == "session.list" => {
+                if let Some(runtime) = &gateway.control
+                    && runtime.terminal_tabs_supported()
+                {
+                    let _ =
+                        time::timeout(Duration::from_secs(3), runtime.terminal_tabs(None)).await;
+                }
+                Some(request.id)
+            }
             Some(request) => {
-                let Some((revision, lease)) = gateway
-                    .with_device(id, |d| (d.revision(), d.control_lease.clone()))
+                let Some((revision, lease, terminal_create, terminal_control)) = gateway
+                    .with_device(id, |d| {
+                        (
+                            d.revision(),
+                            d.control_lease.clone(),
+                            d.allows_terminal_create(),
+                            d.allows_terminal_control(),
+                        )
+                    })
                     .await
                 else {
                     break;
                 };
                 let command = async {
                     if let Some(runtime) = &gateway.control {
-                        let device = DeviceControl { expires, lease };
+                        let tab_create_replayed = if matches!(
+                            request.kind.as_str(),
+                            "museterm.tabs.create" | "session.create"
+                        ) && request.session_id.is_none()
+                            && chat::empty_payload(&request.payload)
+                            && runtime.terminal_tabs_supported()
+                        {
+                            match gateway.reserve_tab_create(id, request.id).await {
+                                Ok(replayed) => replayed,
+                                Err(code) => {
+                                    if request.kind == "session.create" {
+                                        return chat::receipt(
+                                            "ack",
+                                            request.id,
+                                            request.id,
+                                            "session.create",
+                                            "rejected",
+                                            None,
+                                        );
+                                    }
+                                    return chat::error(&request, code);
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        let device = DeviceControl {
+                            expires,
+                            lease,
+                            terminal_create,
+                            terminal_control,
+                            tab_create_replayed,
+                        };
                         control::command_for(&device, runtime, id, &mut selected, request).await
                     } else {
                         chat::command(&gateway, id, revision, &mut selected, request).await
@@ -458,8 +582,16 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
         // Retain an explicit list's correlation ID when authorization changes
         // while its snapshot is being computed. Never send the obsolete view.
         loop {
-            let Some((revision, view)) =
-                gateway.with_device(id, |d| (d.revision(), d.view())).await
+            let Some((revision, view, terminal_create, terminal_control)) = gateway
+                .with_device(id, |d| {
+                    (
+                        d.revision(),
+                        d.view(),
+                        d.allows_terminal_create(),
+                        d.allows_terminal_control(),
+                    )
+                })
+                .await
             else {
                 close_revoked(&mut socket).await;
                 return;
@@ -467,7 +599,8 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
             let mut next = selected;
             let project = async {
                 if let Some(runtime) = &gateway.control {
-                    control::snapshot(runtime, &mut next).await
+                    control::snapshot_for(runtime, terminal_create, terminal_control, &mut next)
+                        .await
                 } else {
                     chat::snapshot(&gateway, view, &mut next).await
                 }
@@ -511,6 +644,11 @@ async fn phone(gateway: Arc<Gateway>, id: Uuid, mut socket: WebSocket) {
 pub(super) struct DeviceControl {
     pub(super) expires: Instant,
     pub(super) lease: Option<watch::Sender<()>>,
+    /// Dedicated control lane only: this device may open a MuseTerm terminal.
+    pub(super) terminal_create: bool,
+    /// Dedicated control lane only: this device may control terminal tabs via the Mac brain.
+    pub(super) terminal_control: bool,
+    pub(super) tab_create_replayed: bool,
 }
 
 async fn while_authorized<T>(
@@ -570,6 +708,8 @@ struct Admin {
     workspace_id: Option<Uuid>,
     #[serde(default)]
     send: bool,
+    #[serde(default)]
+    tabs: Option<Vec<control::model::TabSummary>>,
 }
 
 async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static str> {
@@ -670,8 +810,9 @@ async fn manage(gateway: &Gateway, request: &Admin) -> Result<Value, &'static st
 }
 
 /// Control lane management. There is no workspace registration, no per-session
-/// share and no send or create grant: a successful claim owns the space, and
-/// revoking the device tears its turns down with the sender.
+/// share and no conversation grant: a successful claim owns the chat space, and
+/// revoking the device tears its turns down with the sender. Opening a MuseTerm
+/// terminal tab stays a separate per-device grant, never implied by the claim.
 async fn manage_control(
     gateway: &Gateway,
     control: &control::Runtime,
@@ -685,6 +826,11 @@ async fn manage_control(
             let id = request.id.parse().map_err(|_| "invalid_request_id")?;
             let session = control.create_admin(id).await?;
             return Ok(json!({"session_id":session}));
+        }
+        "push_tabs" => {
+            let tabs = request.tabs.clone().ok_or("tabs_required")?;
+            let count = control.apply_pushed_tabs(tabs).await?;
+            return Ok(json!({"count":count}));
         }
         "stop" => return Ok(json!({"stopping":true})),
         _ => {}
@@ -714,18 +860,87 @@ async fn manage_control(
         "devices" => Ok(
             json!({"devices":registry.devices.iter().map(|(id, d)| json!({
                 "id":id,"name":d.name,"session_id":"","can_send":d.control_lease.is_some(),
+                "can_create_terminal_tab":d.allows_terminal_create(),
+                "can_control_terminal":d.allows_terminal_control(),
                 "grants":[],"create_workspace_id":""
             })).collect::<Vec<_>>()}),
         ),
         "revoke" => {
             let id = request.device_id.ok_or("device_required")?;
-            registry.devices.remove(&id).ok_or("unknown_device")?;
+            let device = registry.devices.remove(&id).ok_or("unknown_device")?;
+            let saved = gateway.save_access(&registry);
+            if let Err(error) = saved
+                && !error.committed()
+            {
+                registry.devices.insert(id, device);
+                return Err(error.code());
+            }
+            device.invalidate();
+            drop(device);
             drop(registry);
             control.revoke(id).await;
+            saved.map_err(access::SaveError::code)?;
             Ok(json!({}))
         }
         // Sending is part of the paired space; there is nothing to grant or share.
-        "grant" | "unshare" | "grant_create" | "revoke_create" => Ok(json!({})),
+        // Opening a terminal tab stays an explicit per-device grant.
+        "grant_terminal_create" | "revoke_terminal_create" => {
+            let id = request.device_id.ok_or("device_required")?;
+            let device = registry.devices.get_mut(&id).ok_or("unknown_device")?;
+            let previous = device.terminal_create;
+            device.terminal_create = request.action == "grant_terminal_create";
+            if let Err(error) = gateway.save_access(&registry) {
+                if !error.committed() {
+                    registry
+                        .devices
+                        .get_mut(&id)
+                        .expect("grant target")
+                        .terminal_create = previous;
+                } else {
+                    registry
+                        .devices
+                        .get(&id)
+                        .expect("grant target")
+                        .invalidate();
+                }
+                return Err(error.code());
+            }
+            registry
+                .devices
+                .get(&id)
+                .expect("grant target")
+                .invalidate();
+            Ok(json!({}))
+        }
+        "grant_terminal_control" | "revoke_terminal_control" => {
+            let id = request.device_id.ok_or("device_required")?;
+            let device = registry.devices.get_mut(&id).ok_or("unknown_device")?;
+            let previous = device.terminal_control;
+            device.terminal_control = request.action == "grant_terminal_control";
+            if let Err(error) = gateway.save_access(&registry) {
+                if !error.committed() {
+                    registry
+                        .devices
+                        .get_mut(&id)
+                        .expect("grant target")
+                        .terminal_control = previous;
+                } else {
+                    registry
+                        .devices
+                        .get(&id)
+                        .expect("grant target")
+                        .invalidate();
+                }
+                return Err(error.code());
+            }
+            registry
+                .devices
+                .get(&id)
+                .expect("grant target")
+                .invalidate();
+            Ok(json!({}))
+        }
+        "grant" | "unshare" | "grant_create" | "revoke_create" => Err("unsupported_action"),
         _ => Err("unsupported_action"),
     }
 }
@@ -770,7 +985,7 @@ pub(crate) async fn serve(bind: SocketAddrV4) -> Result<()> {
         bind.ip().is_loopback() || bind.ip().is_private(),
         "bind a private IPv4 address"
     );
-    serve_gateway(bind, None, None).await
+    serve_gateway(bind, None, None, None).await
 }
 
 pub(crate) async fn serve_public(relay_origin: Option<&str>) -> Result<()> {
@@ -778,6 +993,7 @@ pub(crate) async fn serve_public(relay_origin: Option<&str>) -> Result<()> {
     serve_gateway(
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         Some(origin),
+        None,
         None,
     )
     .await
@@ -789,6 +1005,7 @@ pub(crate) async fn serve_control(
     state_dir: &std::path::Path,
     helper: &std::path::Path,
     relay_origin: Option<&str>,
+    access_epoch: Option<Uuid>,
 ) -> Result<()> {
     let origin = public_relay::Origin::parse(relay_origin)?;
     let provider_source = crate::config::default_config_path()?;
@@ -801,6 +1018,7 @@ pub(crate) async fn serve_control(
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         Some(origin),
         Some(control),
+        access_epoch,
     )
     .await
 }
@@ -809,6 +1027,7 @@ async fn serve_gateway(
     bind: SocketAddrV4,
     public: Option<public_relay::Origin>,
     control: Option<Arc<control::Runtime>>,
+    access_epoch: Option<Uuid>,
 ) -> Result<()> {
     ensure!(
         !std::io::stdin().is_terminal(),
@@ -840,17 +1059,37 @@ async fn serve_gateway(
         }
     };
 
-    let params = rcgen::CertificateParams::new(vec![bind.ip().to_string()])?;
-    let key = rcgen::KeyPair::generate()?;
-    let cert = params.self_signed(&key)?;
+    let access_store = match access_epoch {
+        Some(epoch) => {
+            ensure!(
+                control.is_some() && public.is_some(),
+                "access epoch requires the dedicated control lane"
+            );
+            let origin_key = match public.as_ref().expect("public lane") {
+                public_relay::Origin::Public => "public".to_owned(),
+                public_relay::Origin::Loopback(port) => format!("loopback:{port}"),
+            };
+            Some(access::Store::open(&home, epoch, &origin_key)?)
+        }
+        None => None,
+    };
+    let (certificate, private_key) = match &access_store {
+        Some(store) => store.tls(),
+        None => {
+            let key = rcgen::KeyPair::generate()?;
+            let cert =
+                rcgen::CertificateParams::new(vec![bind.ip().to_string()])?.self_signed(&key)?;
+            (cert.der().to_vec(), key.serialize_der())
+        }
+    };
     let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()
     .with_single_cert(
-        vec![cert.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        vec![rustls::pki_types::CertificateDer::from(certificate.clone())],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(private_key).into(),
     )?;
     let acceptor = TlsAcceptor::from(Arc::new(tls));
     let listener = tokio::net::TcpListener::bind(bind)
@@ -858,11 +1097,24 @@ async fn serve_gateway(
         .context("bind mobile gateway")?;
     let endpoint = listener.local_addr()?;
     let (room, relay) = if let Some(origin) = public {
-        let room = public_relay::Room::generate()?;
+        let room = match &access_store {
+            Some(store) => store.room(),
+            None => public_relay::Room::generate()?,
+        };
         let relay = public_relay::Relay::connect(origin, &room).await?;
         (Some(room), Some(relay))
     } else {
         (None, None)
+    };
+    let registry = match &access_store {
+        Some(store) => {
+            let registry = store.registry()?;
+            // Durably quarantine expired or clock-anomalous device records before
+            // publishing a ready gateway; they must not revive on a later restart.
+            store.save(&registry)?;
+            registry
+        }
+        None => Registry::default(),
     };
     let control_lane = control.is_some();
     let control_runtime = control.clone();
@@ -871,9 +1123,10 @@ async fn serve_gateway(
         home,
         daemon_pid,
         base_url: format!("https://{endpoint}"),
-        certificate_der: b64::STANDARD.encode(cert.der()),
+        certificate_der: b64::STANDARD.encode(&certificate),
         relay_room: room,
-        registry: Mutex::new(Registry::default()),
+        registry: Mutex::new(registry),
+        access_store,
         sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         snapshot_projections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
     });
@@ -964,6 +1217,7 @@ mod tests {
             certificate_der: String::new(),
             relay_room: None,
             registry: Mutex::new(Registry::default()),
+            access_store: None,
             sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             snapshot_projections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         };
@@ -1123,6 +1377,7 @@ done
             certificate_der: String::new(),
             relay_room: None,
             registry: Mutex::new(Registry::default()),
+            access_store: None,
             sockets: Arc::new(Semaphore::new(1)),
             snapshot_projections: Arc::new(Semaphore::new(1)),
         });
@@ -1137,6 +1392,7 @@ done
             session_id: None,
             workspace_id: None,
             send: false,
+            tabs: None,
         }
     }
 
@@ -1232,11 +1488,310 @@ done
         let device = DeviceControl {
             expires: Instant::now() + Duration::from_secs(60),
             lease: None,
+            terminal_create: false,
+            terminal_control: false,
+            tab_create_replayed: false,
         };
         let reply =
             control::command_for(&device, runtime, Uuid::new_v4(), &mut None, request).await;
         assert_eq!(reply["type"], "error");
         assert_eq!(reply["payload"]["message"], "send_not_authorized");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The fixture helper predates the tab lane, so this Mac keeps the feature
+    /// closed rather than failing per request.
+    #[tokio::test]
+    async fn an_old_mac_keeps_terminal_tabs_closed_instead_of_failing_per_request() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let runtime = gateway.control.as_ref().unwrap();
+        assert!(!runtime.terminal_tabs_supported());
+        let mut selected = None;
+        let snapshot = control::snapshot(runtime, &mut selected).await;
+        assert_eq!(snapshot["museterm_terminal_tabs"], false);
+        for kind in ["museterm.tabs.list", "museterm.tabs.create"] {
+            let request: chat::PhoneRequest = serde_json::from_value(json!({
+                "id": Uuid::new_v4(), "type": kind, "payload": {}
+            }))
+            .unwrap();
+            let device = DeviceControl {
+                expires: Instant::now() + Duration::from_secs(60),
+                lease: None,
+                terminal_create: true,
+                terminal_control: false,
+                tab_create_replayed: false,
+            };
+            let reply =
+                control::command_for(&device, runtime, Uuid::new_v4(), &mut selected, request)
+                    .await;
+            assert_eq!(reply["type"], "error");
+            assert_eq!(reply["payload"]["message"], "terminal_tabs_unsupported");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn terminal_create_needs_its_own_per_device_grant_and_is_reported_in_devices() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        // The first paired device is the only one, so it is the grant target.
+        let device_id = gateway
+            .registry
+            .lock()
+            .await
+            .devices
+            .keys()
+            .copied()
+            .next()
+            .expect("the claim registered one device");
+        async fn first_row(gateway: &Arc<Gateway>) -> Value {
+            manage(gateway, &admin("devices", "devices")).await.unwrap()["devices"]
+                .as_array()
+                .unwrap()
+                .first()
+                .unwrap()
+                .clone()
+        }
+        assert_eq!(
+            first_row(&gateway).await["can_create_terminal_tab"],
+            false,
+            "a claim never grants a terminal"
+        );
+        let grant = Admin {
+            id: "grant".into(),
+            action: "grant_terminal_create".into(),
+            device_id: Some(device_id),
+            session_id: None,
+            workspace_id: None,
+            send: false,
+            tabs: None,
+        };
+        manage(&gateway, &grant).await.unwrap();
+        assert_eq!(first_row(&gateway).await["can_create_terminal_tab"], true);
+        // The helper's absence is what closes the feature on this Mac, not the
+        // missing grant, so the grant alone must not open a tab.
+        let runtime = gateway.control.as_ref().unwrap();
+        assert!(!runtime.terminal_tabs_supported());
+        manage(
+            &gateway,
+            &Admin {
+                id: "revoke".into(),
+                action: "revoke_terminal_create".into(),
+                device_id: grant.device_id,
+                session_id: None,
+                workspace_id: None,
+                send: false,
+                tabs: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(first_row(&gateway).await["can_create_terminal_tab"], false);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn access_commit_failures_keep_memory_and_visible_permissions_consistent() {
+        let (root, mut gateway) = harness().await;
+        let epoch = Uuid::new_v4();
+        let home = gateway.home.clone();
+        Arc::get_mut(&mut gateway).unwrap().access_store =
+            Some(access::Store::open(&home, epoch, "fixture").unwrap());
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let device_id = *gateway.registry.lock().await.devices.keys().next().unwrap();
+        let store = gateway.access_store.as_ref().unwrap();
+        let request = |action: &str| Admin {
+            id: "fault".into(),
+            action: action.into(),
+            device_id: Some(device_id),
+            session_id: None,
+            workspace_id: None,
+            send: false,
+            tabs: None,
+        };
+        for (action, before) in [
+            ("grant_terminal_create", false),
+            ("revoke_terminal_create", true),
+        ] {
+            store.inject_failure(1);
+            assert_eq!(
+                manage(&gateway, &request(action)).await.unwrap_err(),
+                "access_state_not_saved"
+            );
+            assert_eq!(
+                gateway.registry.lock().await.devices[&device_id].terminal_create,
+                before
+            );
+            let disk = access::Store::open(&home, epoch, "fixture")
+                .unwrap()
+                .registry()
+                .unwrap();
+            assert_eq!(disk.devices[&device_id].terminal_create, before);
+            store.inject_failure(2);
+            assert_eq!(
+                manage(&gateway, &request(action)).await.unwrap_err(),
+                "access_state_commit_uncertain"
+            );
+            assert_eq!(
+                gateway.registry.lock().await.devices[&device_id].terminal_create,
+                !before
+            );
+            let disk = access::Store::open(&home, epoch, "fixture")
+                .unwrap()
+                .registry()
+                .unwrap();
+            assert_eq!(disk.devices[&device_id].terminal_create, !before);
+        }
+        store.inject_failure(1);
+        assert_eq!(
+            manage(&gateway, &request("revoke")).await.unwrap_err(),
+            "access_state_not_saved"
+        );
+        assert!(
+            gateway
+                .registry
+                .lock()
+                .await
+                .devices
+                .contains_key(&device_id)
+        );
+        store.inject_failure(2);
+        assert_eq!(
+            manage(&gateway, &request("revoke")).await.unwrap_err(),
+            "access_state_commit_uncertain"
+        );
+        assert!(
+            !gateway
+                .registry
+                .lock()
+                .await
+                .devices
+                .contains_key(&device_id)
+        );
+        assert!(
+            access::Store::open(&home, epoch, "fixture")
+                .unwrap()
+                .registry()
+                .unwrap()
+                .devices
+                .is_empty()
+        );
+        gateway.control.as_ref().unwrap().shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_control_grant_toggles_per_device_and_reports_in_devices() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let device_id = *gateway.registry.lock().await.devices.keys().next().unwrap();
+        let devices = manage(&gateway, &admin("devices", "d1")).await.unwrap();
+        assert_eq!(devices["devices"][0]["can_control_terminal"], false);
+
+        let grant = Admin {
+            id: "g1".into(),
+            action: "grant_terminal_control".into(),
+            device_id: Some(device_id),
+            session_id: None,
+            workspace_id: None,
+            send: false,
+            tabs: None,
+        };
+        manage(&gateway, &grant).await.unwrap();
+        let devices = manage(&gateway, &admin("devices", "d2")).await.unwrap();
+        assert_eq!(devices["devices"][0]["can_control_terminal"], true);
+
+        let revoke = Admin {
+            id: "r1".into(),
+            action: "revoke_terminal_control".into(),
+            device_id: Some(device_id),
+            session_id: None,
+            workspace_id: None,
+            send: false,
+            tabs: None,
+        };
+        manage(&gateway, &revoke).await.unwrap();
+        let devices = manage(&gateway, &admin("devices", "d3")).await.unwrap();
+        assert_eq!(devices["devices"][0]["can_control_terminal"], false);
+
+        gateway.control.as_ref().unwrap().shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn push_tabs_sanitizes_deduplicates_and_wakes_watchers() {
+        let (root, gateway) = harness().await;
+        let runtime = gateway.control.as_ref().unwrap();
+        let mut watcher = runtime.subscribe_changes();
+        assert!(!watcher.has_changed().unwrap());
+
+        let tab_id = Uuid::new_v4();
+        let payload = json!({
+            "id": "push-1",
+            "action": "push_tabs",
+            "tabs": [{
+                "id": tab_id,
+                "title": "dev/museterm",
+                "state": "exited(0)",
+                "isSelected": true,
+                "agentKind": "agy",
+                "agentActivity": "working"
+            }]
+        });
+        let request: Admin = serde_json::from_value(payload).unwrap();
+        let reply = manage(&gateway, &request).await.unwrap();
+        assert_eq!(reply["count"], 1);
+        assert!(watcher.has_changed().unwrap());
+        let _ = watcher.borrow_and_update();
+
+        // Pushing the exact same normalized tab list does not fire a redundant notification.
+        let reply = manage(&gateway, &request).await.unwrap();
+        assert_eq!(reply["count"], 1);
+        assert!(!watcher.has_changed().unwrap());
+
+        // Rejects invalid/duplicate tab IDs cleanly.
+        let bad: Admin = serde_json::from_value(json!({
+            "id": "push-bad",
+            "action": "push_tabs",
+            "tabs": [
+                {"id": tab_id, "title": "a", "state": "running", "isSelected": true},
+                {"id": tab_id, "title": "b", "state": "running", "isSelected": false}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            manage(&gateway, &bad).await.unwrap_err(),
+            "invalid_terminal_tab_directory"
+        );
+
+        runtime.shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_renders_streaming_progress_while_turn_is_running() {
+        let (root, gateway) = harness().await;
+        claim_with(&gateway, &pair(&gateway).await).await;
+        let runtime = gateway.control.as_ref().unwrap();
+        let session = conversation_ids(&gateway).await[0];
+        let mut selected = Some(session);
+
+        runtime
+            .set_test_progress(session, Uuid::new_v4(), "正在向终端输入指令…".into())
+            .await;
+        let snap = control::snapshot(runtime, &mut selected).await;
+        let messages = snap["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[0]["content"], "正在向终端输入指令…");
+        assert_eq!(messages[0]["is_streaming"], true);
+
+        runtime.clear_test_progress(session).await;
+        let snap = control::snapshot(runtime, &mut selected).await;
+        assert!(snap["messages"].as_array().unwrap().is_empty());
+
+        runtime.shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -282,6 +282,9 @@ enum CliCommand {
         /// Absolute path to the local MuseTerm MCP helper executable.
         #[arg(long, value_name = "PATH")]
         mcp_helper: PathBuf,
+        /// Stable access identity for process restarts; rotate on explicit disable.
+        #[arg(long, value_name = "UUID")]
+        access_epoch: Option<uuid::Uuid>,
         /// Relay origin override for loopback testing.
         #[arg(long, value_name = "ORIGIN")]
         relay_origin: Option<String>,
@@ -811,7 +814,16 @@ async fn run() -> Result<()> {
                 state_dir,
                 mcp_helper,
                 relay_origin,
-            } => lan_chat::serve_control(&state_dir, &mcp_helper, relay_origin.as_deref()).await,
+                access_epoch,
+            } => {
+                lan_chat::serve_control(
+                    &state_dir,
+                    &mcp_helper,
+                    relay_origin.as_deref(),
+                    access_epoch,
+                )
+                .await
+            }
             CliCommand::DesktopServe => web::serve_desktop(cli.config.as_deref()).await,
             CliCommand::Identity { action } => {
                 identity_cmd::identity_command(action, &willdeep_home()?)
