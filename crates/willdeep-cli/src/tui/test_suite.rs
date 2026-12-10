@@ -202,7 +202,7 @@ mod command_tests {
             .into_iter()
             .map(|(command, _)| command)
             .collect();
-        assert_eq!(commands.len(), 42);
+        assert_eq!(commands.len(), 44);
         // 面板一屏只画得下 8 条，后面这些此前完全看不到。
         for command in [
             "/reasoning",
@@ -225,6 +225,8 @@ mod command_tests {
             "/plugin",
             "/short",
             "/verbose",
+            "/mcp",
+            "/context",
         ] {
             assert!(commands.contains(&command), "{command} 不在命令目录里");
         }
