@@ -54,6 +54,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<等级>|set <等级>|default|auto|reset]",
             "/compress",
             "/model [模型名]",
+            "/mcp [oauth <名字>]",
             "/permissions [档位]",
             "/routing",
             "/mobile [show|hide|off]",
@@ -95,6 +96,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<level>|set <level>|default|auto|reset]",
             "/compress",
             "/model [model]",
+            "/mcp [oauth <name>]",
             "/permissions [mode]",
             "/routing",
             "/mobile [show|hide|off]",
@@ -136,6 +138,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<レベル>|set <レベル>|default|auto|reset]",
             "/compress",
             "/model [モデル名]",
+            "/mcp [oauth <名前>]",
             "/permissions [モード]",
             "/routing",
             "/mobile [show|hide|off]",
@@ -337,6 +340,14 @@ pub(super) fn command_candidates(language: Language) -> Vec<(&'static str, &'sta
                 "列出、筛选或切换当前模型",
                 "List, filter, or switch the current model",
                 "現在のモデルを一覧・絞り込み・切替",
+            ),
+        ),
+        (
+            "/mcp",
+            language.text(
+                "列出 MCP 服务与登录状态；Enter 为选中的服务授权，或用 /mcp oauth <name>",
+                "List MCP servers and sign-in state; Enter authorizes the selected server, or use /mcp oauth <name>",
+                "MCP サーバーとログイン状態を一覧。Enter で選択中のサーバーを認証、または /mcp oauth <name>",
             ),
         ),
         (

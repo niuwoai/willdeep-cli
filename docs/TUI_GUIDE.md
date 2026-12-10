@@ -377,6 +377,7 @@ tmux set -g mouse on
 | `/goal <目标>` | 保存持续目标并立即开始执行，后续消息继续携带目标；`/goal off` 关闭。目标按 Core Session 持久保存，重启及切换会话/工作区后恢复 |
 | `/compress` | 立即用压缩模型（some.im 默认 `someim-32b-compressor`，其它 Provider 为会话模型）总结较旧历史，保留最近六条消息并保存会话。历史不足八条时不消耗模型请求 |
 | `/model [模型名]` | 查看或切换当前 Session 模型 |
+| `/mcp [oauth <名字>]` | 打开 MCP 服务面板：列出传输、启停、鉴权与 OAuth 登录状态；↑/↓ 或鼠标选中，Enter 为选中的 OAuth 服务打开授权，也可直接 `/mcp oauth <名字>`。面板里输入即过滤 |
 | `/reasoning [等级]` | 查看或切换当前 Session 思考等级；`set <等级>` 可显式选择同名命令等级；`default` / `auto` / `reset` 清除覆盖并跟随 Provider 默认 |
 | `/permissions [档位]` | 切换审批模式（严格 / 智能审核 / 工作区可写 / 完全访问）；`default <档位>` 写入配置；Shift+Tab 快速循环前三档 |
 | `/routing` | 持久配置 Root、Worker、Deep 的 Provider、模型、上下文窗口和路由预算 |

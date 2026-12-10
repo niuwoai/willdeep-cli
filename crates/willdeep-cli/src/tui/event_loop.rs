@@ -1,5 +1,35 @@
 use super::*;
 
+/// `/mcp` 面板的选择：OAuth 服务交给后台登录，其他行只解释为什么不需要授权。
+fn apply_mcp_picker_action(
+    app: &mut App,
+    action: mcp_ui::McpPickerAction,
+    runtime: &TuiRuntime,
+    language: Language,
+    session_id: uuid::Uuid,
+) {
+    match action {
+        mcp_ui::McpPickerAction::None => {}
+        mcp_ui::McpPickerAction::Close => app.mcp_picker = None,
+        mcp_ui::McpPickerAction::Authorize(name) => {
+            app.mcp_picker = None;
+            mcp_commands::authorize(
+                app,
+                name,
+                runtime.home.clone(),
+                runtime.runtime_submit.config.clone(),
+                language,
+                runtime.tx.clone(),
+                session_id,
+            );
+        }
+        mcp_ui::McpPickerAction::Notice(message) => {
+            app.mcp_picker = None;
+            app.append_transcript(format!("System: {message}"));
+        }
+    }
+}
+
 /// 群列表面板的选择在这里落地。打开会话本身要动 Runtime，不在按键分支里做，
 /// 只把目标记下来交给主循环。
 fn apply_group_picker_action(app: &mut App, action: GroupPickerAction, language: Language) {
@@ -1304,6 +1334,18 @@ pub(super) async fn event_loop(
                         }
                         continue;
                     }
+                    if app.mcp_picker.is_some() {
+                        match mouse.kind {
+                            MouseEventKind::ScrollUp => app.mcp_picker_scroll(-1),
+                            MouseEventKind::ScrollDown => app.mcp_picker_scroll(1),
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                let action = app.activate_mcp_picker_at(mouse.column, mouse.row);
+                                apply_mcp_picker_action(&mut app, action, runtime, language, session.id);
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if app.session_picker.is_some() {
                         if mouse.kind==MouseEventKind::Down(MouseButton::Left) {
                             app.activate_session_picker_at(mouse.column,mouse.row);
@@ -1733,6 +1775,11 @@ pub(super) async fn event_loop(
                     if app.group_picker.is_some(){
                         let action=app.handle_group_picker_key(key);
                         apply_group_picker_action(&mut app,action,language);
+                        continue;
+                    }
+                    if app.mcp_picker.is_some() {
+                        let action = app.handle_mcp_picker_key(key);
+                        apply_mcp_picker_action(&mut app, action, runtime, language, session.id);
                         continue;
                     }
                     if app.session_picker.is_some(){
@@ -2233,6 +2280,14 @@ pub(super) async fn event_loop(
                             if prompt.trim()=="/compress" {
                                 if let Err(error)=dispatch_compress(&mut app,session,store,&agent,&runtime.tx,runtime.runtime_submit.config.as_deref(),&runtime.provider_config) {
                                     app.append_transcript(format!("Error: {}: {error:#}",language.text("无法开始上下文压缩","Could not start context compression","コンテキスト圧縮を開始できません")));
+                                }
+                                continue;
+                            }
+                            if let Some(parsed)=mcp_commands::parse(&prompt) {
+                                match parsed {
+                                    Ok(mcp_commands::McpCommand::Open)=>mcp_commands::open(&mut app,&runtime.home,runtime.runtime_submit.config.as_deref(),language),
+                                    Ok(mcp_commands::McpCommand::Oauth(name))=>mcp_commands::authorize(&mut app,name,runtime.home.clone(),runtime.runtime_submit.config.clone(),language,runtime.tx.clone(),session.id),
+                                    Err(usage)=>app.append_transcript(format!("Error: {usage}")),
                                 }
                                 continue;
                             }
