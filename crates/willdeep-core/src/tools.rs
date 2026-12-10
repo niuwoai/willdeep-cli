@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -1110,6 +1110,11 @@ impl ToolRegistry {
         }
         tools.retain(|tool| self.policy_allows_tool(&tool.name));
         tools
+    }
+
+    /// Estimated token size of the MCP catalog by server, for diagnostics.
+    pub fn mcp_schema_tokens_by_server(&self) -> BTreeMap<String, Option<u64>> {
+        self.mcp.schema_tokens_by_server()
     }
 
     pub(crate) fn allows_agent_tool(&self, name: &str) -> bool {

@@ -483,6 +483,22 @@ pub struct CompressionSettings {
     pub timeout: Option<std::time::Duration>,
 }
 
+/// Local, read-only estimate of where a request's window goes. Numbers are
+/// approximations from `token_estimate`, not provider billing. MCP entries
+/// describe each server's catalog (what `list_mcp_tools` could return), not
+/// the two fixed gateway schemas that ride in every turn.
+#[derive(Clone, Debug)]
+pub struct ContextUsage {
+    pub window: u64,
+    pub system_prompt: u64,
+    pub tools: u64,
+    pub mcp_servers: std::collections::BTreeMap<String, Option<u64>>,
+    pub history: u64,
+    pub output_reserve: u64,
+    pub total: u64,
+    pub remaining: u64,
+}
+
 pub struct Agent {
     /// 主模型。与「跟主模型一样」的那些兜底共用一格，`/model` 一换全跟着换。
     provider: crate::provider::MainModelHandle,

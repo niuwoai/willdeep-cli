@@ -301,6 +301,45 @@ impl Agent {
         Ok(result)
     }
 
+    pub fn context_usage(&self, messages: &[Message]) -> Result<ContextUsage, String> {
+        let rules = crate::project_rules::ProjectRules::restore(self.tools.workspace(), messages)
+            .map_err(|error| format!("load project rules: {error}"))?;
+        let system = self
+            .stable_system_message(&rules)
+            .map_err(|error| error.to_string())?;
+        let system_prompt = text_tokens(&system.content).saturating_add(8);
+        let tools = tool_schema_tokens(&self.request_definitions());
+        let mcp_servers = self.tools.mcp_schema_tokens_by_server();
+        let history = if messages
+            .first()
+            .is_some_and(|message| message.role == Role::System)
+        {
+            estimate_tokens(&messages[1..])
+        } else {
+            estimate_tokens(messages)
+        };
+        let window = self.effective_context_window();
+        let output_reserve = self
+            .completion_reserve()
+            .map(u64::from)
+            .unwrap_or(window / OUTPUT_RESERVE_DIVISOR);
+        let output_reserve = output_reserve.min(window.saturating_sub(tools) / 2).max(1);
+        let total = system_prompt
+            .saturating_add(tools)
+            .saturating_add(history)
+            .saturating_add(output_reserve);
+        Ok(ContextUsage {
+            window,
+            system_prompt,
+            tools,
+            mcp_servers,
+            history,
+            output_reserve,
+            total,
+            remaining: window.saturating_sub(total),
+        })
+    }
+
     /// Stable rules shared by automatic and manual compression. Runtime state
     /// belongs in the request tail and must never invalidate a saved summary.
     pub(super) fn stable_system_message(
