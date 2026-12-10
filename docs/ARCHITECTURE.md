@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc5
+> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc6
+
+0.187.0-rc6 在 TUI 增加 `/mcp` 与 `/context`：`/mcp` 读取 MCP 注册表状态并复用 OAuth PKCE 登录，`/context` 调用 `Agent::context_usage`，按与 `message_capacity` 相同的口径在本地估算系统提示词、工具 schema、各 MCP 目录、历史与输出预留；MCP 目录按服务分组，未连接服务返回未知而不是 0。子代理的 `spawn_agent.mcp_servers` 允许父 Agent 为窄工种限定可见服务。
 
 0.187.0-rc5 增加共享 token 预算准入：根 Agent、子代理、压缩与辅助请求共用一个预留池，请求发出前按序列化输入、协议开销和输出上限预留；worker 与辅助请求最多占 75%，根 Agent 保留最后 25% 收尾。预算耗尽后主循环注入一次收尾指令、移除 `spawn_agent` 并在执行入口拒绝新增 Worker，主请求无法准入时返回 budget_limited 部分快照。子代理超时返回持久化部分结果与 WorkerFacts，不额外调用模型补写总结。见[共享预算与部分结果交接](SHARED_BUDGET_FINISHING.md)。
 

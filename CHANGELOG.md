@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.187.0-rc6] - 2026-12-10
+### Added
+- TUI 新增 `/mcp`：列出 MCP 服务、传输方式与登录状态，可在面板中选中授权；Ctrl+O 为远程 HTTP 服务补 `[oauth]` 后直接进入授权流程。
+- 子代理 MCP 白名单：`spawn_agent.mcp_servers` 可限定 Worker 可见的服务；窄工种需父 Agent 显式授权后才挂载 MCP 网关。
+- TUI 新增 `/context`：本地估算系统提示词、工具 schema、各 MCP 目录、对话历史与输出预留，未连接服务单独标注；不发模型请求。
+
 ## [0.187.0-rc5] - 2026-12-10
 ### Added
 - 共享 token 预算：主 Agent、子代理与辅助请求共用一个准入池，按序列化输入、协议开销与输出上限预留；worker 与辅助请求最多占 75%，根 Agent 保留最后 25% 收尾额度。预算耗尽后注入一次收尾指令、移除 `spawn_agent` 并拒绝新增 Worker；主请求无法准入时返回 budget_limited 部分快照。
