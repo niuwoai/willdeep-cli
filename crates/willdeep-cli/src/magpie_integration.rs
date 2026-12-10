@@ -557,6 +557,7 @@ pub async fn pin_new(
         LoadedConfig {
             file: ConfigFile::default(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         }
     };
     let mut cli = crate::Cli::bare();

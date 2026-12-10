@@ -10,7 +10,7 @@ pub const DEFAULT_MAX_CONCURRENT: usize = 8;
 pub const DEFAULT_MAX_QUEUED: usize = 64;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct AgentTeamSettings {
     pub max_concurrent: usize,
     pub max_queued: usize,

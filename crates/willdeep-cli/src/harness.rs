@@ -952,6 +952,7 @@ pub(crate) async fn build(
     let mut effective = LoadedConfig {
         file: loaded.file.clone(),
         mcp_skipped: loaded.mcp_skipped.clone(),
+        unknown_fields: loaded.unknown_fields.clone(),
     };
     if let Some(parameters) = willdeep_core::runtime_parameters::RuntimeParameters::load(home)
         .map_err(anyhow::Error::msg)?

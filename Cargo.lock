@@ -2270,6 +2270,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "serde_json"
 version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3101,7 +3111,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "willdeep"
-version = "0.187.0-rc9"
+version = "0.187.0-rc10"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3134,6 +3144,7 @@ dependencies = [
  "ring",
  "rust-embed",
  "serde",
+ "serde_ignored",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
@@ -3152,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "willdeep-core"
-version = "0.187.0-rc9"
+version = "0.187.0-rc10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3179,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "willdeep-runtime-client"
-version = "0.187.0-rc9"
+version = "0.187.0-rc10"
 dependencies = [
  "bytes",
  "futures-util",
@@ -3194,7 +3205,7 @@ dependencies = [
 
 [[package]]
 name = "willdeep-runtime-protocol"
-version = "0.187.0-rc9"
+version = "0.187.0-rc10"
 dependencies = [
  "chrono",
  "chrono-tz",

@@ -9,20 +9,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_defaults_disabled_and_rejects_unknown_fields() {
+    fn browser_defaults_disabled_and_ignores_unknown_fields() {
         let default: BrowserSettings = toml::from_str("").unwrap();
         assert!(!default.enabled);
         assert!(default.validate().is_ok());
-        assert!(
-            toml::from_str::<BrowserSettings>("enabled = false\nuser_profile = '/tmp/profile'")
-                .is_err()
-        );
-        assert!(
-            toml::from_str::<BrowserSettings>(
-                "enabled = false\nnode_options = '--require untrusted'"
-            )
-            .is_err()
-        );
+        let legacy: BrowserSettings =
+            toml::from_str("enabled = false\nuser_profile = '/tmp/profile'")
+                .expect("ignore an older client's browser field");
+        assert!(!legacy.enabled);
+        let newer: BrowserSettings =
+            toml::from_str("enabled = false\nnode_options = '--require untrusted'")
+                .expect("ignore a newer client's browser field");
+        assert!(!newer.enabled);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.187.0-rc10] - 2026-12-11
+### Fixed
+- 主配置解析改为向前兼容：未知字段不再让整份 `config.toml` 解析失败，而是忽略并在 TUI/CLI 启动、`config check` 与 doctor 中以告警列出。这样 CLI、桌面端或 Xedit 任一端先写出新字段时，另一端不会整页读不出来；写回仍保留未知键（`[intake]` 整段重建时会合并旧键；`--onboarding` 整份重写除外）。本次桌面端 0.180.1 读取含 `[subagents.*].models` 的配置正是这一场景；已经发布的 ≤ rc9 二进制无法回溯修复，需升级或临时移除扩展键。
+
 ## [0.187.0-rc9] - 2026-12-10
 ### Fixed
 - 修复 rc8 Release 的 Clippy 失败：`CaptureOutcome::TimedOut` 改为 `Box<CaptureHandoff>`，消除 `large_enum_variant`，前台命令的常规完成分支不再承担移交句柄的体积。

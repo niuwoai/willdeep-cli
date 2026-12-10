@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-10 | 当前版本：v0.187.0-rc9
+> 最后更新：2026-12-11 | 当前版本：v0.187.0-rc10
+
+0.187.0-rc10 把主配置解析改为向前兼容：配置结构不再使用 `deny_unknown_fields`，未知字段忽略并作为 TUI/CLI 启动、`config check` 与 doctor 的诊断告警；其余架构与行为同 rc9。
 
 0.187.0-rc9 把 `CaptureOutcome::TimedOut` 的移交句柄改为 `Box`，消除 Clippy 1.94 的体积告警；架构与用户可见行为同 rc8。
 

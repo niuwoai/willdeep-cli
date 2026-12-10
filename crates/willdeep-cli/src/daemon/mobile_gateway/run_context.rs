@@ -29,6 +29,7 @@ fn loaded(
         crate::config::LoadedConfig {
             file: crate::config::ConfigFile::default(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         }
     };
     Ok((session, config))
@@ -470,6 +471,7 @@ mod model_policy_tests {
             ))
             .unwrap(),
             mcp_skipped: Vec::new(),
+            unknown_fields: Vec::new(),
         };
         for _ in 0..2 {
             assert_eq!(
