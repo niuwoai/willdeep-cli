@@ -161,8 +161,8 @@ impl PeerMessageStore {
                         item.id == reply
                             && item.from_session == input.to_session
                             && item.to_session == input.from_session
-                            && original_sender == &input.project_key
-                            && &item.project_key == reply_sender
+                            && original_sender == input.project_key.as_path()
+                            && item.project_key.as_path() == reply_sender
                     }),
                     "reply target is outside this conversation"
                 );
