@@ -499,6 +499,8 @@ pub struct ConversationItem {
     /// 消息（摘要、归档引用）是空，空着就别显示，不要拿会话当前模型填。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<crate::types::MessageMetadata>,
 }
 
 /// Both surfaces use exactly this projection when reopening or refreshing a
@@ -624,6 +626,7 @@ pub fn project(messages: &[Message], current_plan: Option<&Plan>) -> Vec<Convers
         }
         let mut entry = item(role, content.to_owned(), message.attachments.len());
         entry.attachment_reference = attachment_reference(&message.attachments);
+        entry.metadata = message.metadata;
         if role == "user" {
             entry.content = visible_user_text(&message.content).to_owned();
             // A context-only turn has no operator bubble to display.
@@ -846,6 +849,7 @@ fn item(role: &'static str, content: String, attachment_count: usize) -> Convers
         details: Vec::new(),
         tools: Vec::new(),
         model: None,
+        metadata: None,
     }
 }
 

@@ -12,7 +12,7 @@ use crate::provider::{Provider, ProviderError};
 use crate::routing::{RoutingGuard, RoutingTier};
 use crate::subagent::{SpawnAgentArgs, SubagentCatalog};
 use crate::tools::{ToolError, ToolRegistry};
-use crate::types::{Message, ToolCall, Usage, sanitize_tool_history};
+use crate::types::{Message, MessageMetadata, ToolCall, Usage, sanitize_tool_history};
 
 mod completion_scope;
 mod context;
@@ -1642,7 +1642,12 @@ impl Agent {
                 if !partial.content.is_empty() {
                     messages.push(
                         Message::assistant(&partial.content, Vec::new())
-                            .with_model(reply_model.clone()),
+                            .with_model(reply_model.clone())
+                            .with_metadata(MessageMetadata::reply(
+                                crate::usage_ledger::now_millis(),
+                                partial.usage.as_ref(),
+                                run_started.elapsed(),
+                            )),
                     );
                 }
                 if let Some(usage) = &partial.usage {
@@ -1759,6 +1764,8 @@ impl Agent {
             // 思考型模型要求把这一轮的思维链随 assistant 消息回传，否则下一轮
             // 带着工具调用的历史会被上游整条拒掉。
             let reasoning = completion.reasoning.clone();
+            let reply_usage = completion.usage.clone();
+            let reply_elapsed = run_started.elapsed();
             let usage_known = completion.usage.as_ref().is_some_and(|usage| {
                 usage.total_tokens.is_some()
                     || (usage.input_tokens.is_some() && usage.output_tokens.is_some())
@@ -1786,7 +1793,12 @@ impl Agent {
                 if !completion.content.is_empty() {
                     partial_history.push(
                         Message::assistant(&completion.content, Vec::new())
-                            .with_model(reply_model.clone()),
+                            .with_model(reply_model.clone())
+                            .with_metadata(MessageMetadata::reply(
+                                crate::usage_ledger::now_millis(),
+                                Some(&usage),
+                                run_started.elapsed(),
+                            )),
                     );
                 }
                 checkpoint.record(&partial_history, turn, input_tokens, output_tokens)?;
@@ -1795,7 +1807,12 @@ impl Agent {
                 {
                     messages.push(
                         Message::assistant(&completion.content, Vec::new())
-                            .with_model(reply_model.clone()),
+                            .with_model(reply_model.clone())
+                            .with_metadata(MessageMetadata::reply(
+                                crate::usage_ledger::now_millis(),
+                                Some(&usage),
+                                run_started.elapsed(),
+                            )),
                     );
                     messages.push(Message::host_instruction("[budget-limited] The token budget was exhausted after this provider response. None of the tool calls proposed in that response were executed. Resume from the saved results and outstanding work when more budget is available."));
                     checkpoint.record(&messages, turn, input_tokens, output_tokens)?;
@@ -1838,8 +1855,15 @@ impl Agent {
             if response_incomplete {
                 incomplete_responses += 1;
                 // Truncated tool calls are not executable, even if their JSON happens to parse.
-                messages
-                    .push(Message::assistant(&content, Vec::new()).with_model(reply_model.clone()));
+                messages.push(
+                    Message::assistant(&content, Vec::new())
+                        .with_model(reply_model.clone())
+                        .with_metadata(MessageMetadata::reply(
+                            crate::usage_ledger::now_millis(),
+                            reply_usage.as_ref(),
+                            reply_elapsed,
+                        )),
+                );
                 if incomplete_responses >= MAX_INCOMPLETE_RESPONSES
                     || completion.finish_reason.as_deref() == Some("content_filter")
                 {
@@ -1881,8 +1905,15 @@ impl Agent {
                 if content.is_empty() {
                     return Err(AgentError::EmptyResponse);
                 }
-                messages
-                    .push(Message::assistant(&content, Vec::new()).with_model(reply_model.clone()));
+                messages.push(
+                    Message::assistant(&content, Vec::new())
+                        .with_model(reply_model.clone())
+                        .with_metadata(MessageMetadata::reply(
+                            crate::usage_ledger::now_millis(),
+                            reply_usage.as_ref(),
+                            reply_elapsed,
+                        )),
+                );
                 let queued_input = turn < self.config.max_turns
                     && checkpoint.can_commit_queued_input()
                     && self.append_queued_operator_input(&mut messages, &mut |candidate| {
@@ -2042,7 +2073,12 @@ impl Agent {
             messages.push(
                 Message::assistant(content, completion.tool_calls.clone())
                     .with_reasoning(reasoning)
-                    .with_model(reply_model),
+                    .with_model(reply_model)
+                    .with_metadata(MessageMetadata::reply(
+                        crate::usage_ledger::now_millis(),
+                        reply_usage.as_ref(),
+                        reply_elapsed,
+                    )),
             );
             checkpoint.record(&messages, turn, input_tokens, output_tokens)?;
             let all_reads = completion

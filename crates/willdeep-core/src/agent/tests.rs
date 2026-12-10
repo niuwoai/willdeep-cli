@@ -1989,6 +1989,7 @@ async fn persisted_orphan_tool_results_are_removed_before_provider_replay() {
             tool_calls: Vec::new(),
             attachments: Vec::new(),
             model: None,
+            metadata: None,
         },
         Message::assistant("old answer", Vec::new()),
     ];
