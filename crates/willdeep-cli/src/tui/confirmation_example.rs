@@ -55,6 +55,11 @@ mod tests {
                 .push(encode_clipboard_image(1, 1, vec![255, 0, 0, 255]).unwrap());
             let (tx, mut rx) = channel();
             assert!(try_submit(&mut app, &tx));
+            // Allow is gated on having read the body; give the viewport the
+            // state a rendered one-line body would have.
+            app.approval_view.body = Rect::new(0, 0, 40, 1);
+            app.approval_view.total_lines = 1;
+            app.approval_view.visible_since = Some(Instant::now());
             assert!(app.input.text().is_empty());
             assert_eq!(app.attachments.len(), 1);
             assert!(app.queued_prompts.is_empty());
