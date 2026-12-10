@@ -299,10 +299,10 @@ fn approval_actions_are_stacked_localized_and_selectable() {
     let always = approval_action_text(ApprovalDecision::AlwaysAllow, Language::Ja, false);
     let deny = approval_action_text(ApprovalDecision::Deny, Language::Ja, false);
 
-    assert!(allow.contains("Y / Enter"));
+    assert!(allow.contains("Y "));
     assert!(allow.starts_with('▶'));
     assert!(always.contains("常に許可"));
-    assert!(deny.contains("N / Esc"));
+    assert!(deny.contains("N "));
     assert!(deny.contains("拒否"));
     assert_eq!(
         approval_action_style(ApprovalDecision::AllowOnce, true).bg,

@@ -14,6 +14,8 @@ use crate::subagent::{SpawnAgentArgs, SubagentCatalog};
 use crate::tools::{ToolError, ToolRegistry};
 use crate::types::{Message, MessageMetadata, ToolCall, Usage, sanitize_tool_history};
 
+mod approval_intent;
+pub use approval_intent::ApprovalIntent;
 mod completion_scope;
 mod context;
 mod dispatch;

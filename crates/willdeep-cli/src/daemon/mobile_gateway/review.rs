@@ -201,6 +201,7 @@ mod tests {
             task_id: uuid::Uuid::new_v4(),
             description,
             always_allow_available: false,
+            allow_delayed_review: false,
             created_at: 1,
         }
     }

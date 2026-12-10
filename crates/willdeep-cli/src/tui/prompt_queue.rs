@@ -1226,6 +1226,7 @@ mod tests {
             task_id: uuid::Uuid::new_v4(),
             description: "pending tool".into(),
             always_allow_available: false,
+            allow_delayed_review: false,
         });
         assert!(app.queued_steering_ready());
         app.note_steering_delivered("first", message_time::now());

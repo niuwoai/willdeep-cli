@@ -15,8 +15,6 @@ pub(super) fn route(app: &mut App, value: String) -> PasteAction {
     }
     if let Some(dialog) = app.question.as_mut() {
         dialog.answer.insert(&value);
-    } else if app.approval.is_some() {
-        app.handle_approval_text(&value);
     } else if app.permission_picker.is_some() {
         // Permission selection does not accept pasted input.
     } else if app.attachment_panel.is_some() {
@@ -39,7 +37,12 @@ pub(super) fn route(app: &mut App, value: String) -> PasteAction {
         picker.editor.insert(&value);
         return PasteAction::RefreshSessionPicker;
     } else {
+        if app.approval.is_some() {
+            app.approval_view.focused = false;
+            app.focus = FocusPane::Prompt;
+        }
         app.handle_paste(value);
+        app.note_approval_draft();
     }
     PasteAction::Done
 }
@@ -127,9 +130,13 @@ mod tests {
         assert_eq!(app.input.selected_text(), Some("draft"));
         assert!(app.attachments.is_empty());
         route(&mut app, "unrecognized approval text".to_owned());
-        assert!(app.approval.is_some());
         route(&mut app, "yes".to_owned());
-        assert_eq!(approval.try_recv(), Ok(ApprovalDecision::AllowOnce));
+        assert!(app.input.text().contains("yes"));
+        assert!(app.approval.is_some());
+        assert!(matches!(
+            approval.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
     }
 
     #[tokio::test]
@@ -200,7 +207,7 @@ mod tests {
         app.approval = Some(("Run tests".to_owned(), false, sender));
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         terminal
-            .draw(|frame| human_gate_ui::render(frame, &mut app))
+            .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
             .unwrap();
         let overlap = app
             .approval_action_hits
@@ -257,7 +264,7 @@ mod tests {
                     route(&mut app, answer.clone());
                     let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
                     terminal
-                        .draw(|frame| human_gate_ui::render(frame, &mut app))
+                        .draw(|frame| human_gate_ui::render_for_test(frame, &mut app))
                         .unwrap();
                     let cursor = terminal.get_cursor_position().unwrap();
                     assert!(app.question_rect.contains(cursor));

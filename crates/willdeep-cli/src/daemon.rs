@@ -490,6 +490,8 @@ pub(crate) enum InteractionKind {
     Approval {
         description: String,
         always_allow_available: bool,
+        #[serde(default)]
+        allow_delayed_review: bool,
     },
     Question {
         question: String,
@@ -1289,42 +1291,7 @@ impl RuntimeApprover {
     }
 }
 
-#[async_trait]
-impl willdeep_core::Approver for RuntimeApprover {
-    async fn approve(
-        &self,
-        description: &str,
-        always_allow_available: bool,
-    ) -> willdeep_core::ApprovalDecision {
-        match self
-            .interact(InteractionKind::Approval {
-                description: description.to_owned(),
-                always_allow_available,
-            })
-            .await
-        {
-            Ok(InteractionResolution::AllowOnce) => willdeep_core::ApprovalDecision::AllowOnce,
-            Ok(InteractionResolution::AlwaysAllow) if always_allow_available => {
-                willdeep_core::ApprovalDecision::AlwaysAllow
-            }
-            _ => willdeep_core::ApprovalDecision::Deny,
-        }
-    }
-
-    async fn ask_user(&self, request: willdeep_core::UserQuestion) -> Option<String> {
-        match self
-            .interact(InteractionKind::Question {
-                question: request.question,
-                options: request.options,
-                multi_select: request.multi_select,
-            })
-            .await
-        {
-            Ok(InteractionResolution::Answer(answer)) => answer,
-            _ => None,
-        }
-    }
-}
+mod runtime_approver;
 
 /// Progress sink for daemon lifecycle work. The CLI prints; the TUI routes
 /// lines into the transcript, where a stray `println!` would corrupt the

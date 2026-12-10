@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum ParkedRemoteDialog {
-    Approval(ApprovalRequest),
+    Approval(ApprovalRequest, bool),
     Question(AskDialog),
 }
 
@@ -33,8 +33,10 @@ pub(super) fn reconcile_parked_dialogs(app: &mut App) {
             .any(|gate| gate.id() == id && gate.parked())
     {
         if let Some(request) = app.approval.take() {
+            let review = app.approval_view.allow_delayed_review;
             app.parked_remote_dialogs
-                .insert(id, ParkedRemoteDialog::Approval(request));
+                .insert(id, ParkedRemoteDialog::Approval(request, review));
+            app.present_approval(None);
         }
         if let Some(dialog) = app.question.take() {
             app.parked_remote_dialogs
@@ -643,6 +645,7 @@ mod tests {
             task_id: uuid::Uuid::new_v4(),
             description: "original operation".into(),
             always_allow_available: false,
+            allow_delayed_review: false,
             parked: true,
         }];
         reconcile_parked_dialogs(&mut app);
@@ -651,7 +654,7 @@ mod tests {
             receiver.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ));
-        let ParkedRemoteDialog::Approval((_, _, sender)) =
+        let ParkedRemoteDialog::Approval((_, _, sender), _) =
             app.parked_remote_dialogs.remove(&id).unwrap()
         else {
             panic!("approval identity changed");
@@ -676,13 +679,14 @@ mod tests {
         let (sender, mut receiver) = oneshot::channel();
         app.parked_remote_dialogs.insert(
             id,
-            ParkedRemoteDialog::Approval(("read directory".into(), false, sender)),
+            ParkedRemoteDialog::Approval(("read directory".into(), false, sender), false),
         );
         app.runtime_gates.push(crate::daemon::RemoteGate::Approval {
             id,
             task_id: uuid::Uuid::new_v4(),
             description: "read directory".into(),
             always_allow_available: false,
+            allow_delayed_review: false,
             parked: false,
         });
         // 恢复缓存中的 sender 不访问磁盘或 Runtime；使用唯一隔离路径即可。

@@ -55,19 +55,33 @@ pub(super) fn render(
             )
         );
     let width = canvas.width.saturating_sub(2).max(1) as usize;
+    let preferred = app.input.visual_line_count(width).clamp(3, 6) as u16;
+    let approval_rows = human_gate_ui::approval_rows(
+        app,
+        canvas.height,
+        if app.composer_expanded {
+            4
+        } else {
+            preferred + 3
+        },
+    );
     let lines = if app.composer_expanded {
-        canvas.height.saturating_sub(3)
+        canvas.height.saturating_sub(3 + approval_rows)
     } else {
-        app.input.visual_line_count(width).clamp(3, 6) as u16
+        preferred
     };
-    let areas = Layout::vertical([
+    let layout = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(0),
         Constraint::Length(u16::from(!app.attachments.is_empty())),
+        Constraint::Length(approval_rows),
         Constraint::Length(lines + 1),
         Constraint::Length(u16::from(show_status)),
     ])
     .split(canvas);
+    app.approval_rect = layout[3];
+    let areas: std::rc::Rc<[Rect]> =
+        vec![layout[0], layout[1], layout[2], layout[4], layout[5]].into();
     app.transcript_rect = Rect {
         width: chat_canvas.width,
         ..areas[0]

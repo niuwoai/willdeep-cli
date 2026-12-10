@@ -127,6 +127,17 @@ pub struct UserQuestion {
 #[async_trait]
 pub trait Approver: Send + Sync {
     async fn approve(&self, description: &str, always_allow_available: bool) -> ApprovalDecision;
+
+    /// Presentation hint from a trusted tool policy, not part of the human approval itself.
+    async fn approve_with_review(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        _allow_delayed_review: bool,
+    ) -> ApprovalDecision {
+        self.approve(description, always_allow_available).await
+    }
+
     async fn ask_user(&self, _question: UserQuestion) -> Option<String> {
         None
     }

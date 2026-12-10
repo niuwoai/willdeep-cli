@@ -84,6 +84,7 @@ impl Fixture {
             InteractionKind::Approval {
                 description: "open the browser".into(),
                 always_allow_available: true,
+                allow_delayed_review: false,
             }
         };
         let receiver = self
