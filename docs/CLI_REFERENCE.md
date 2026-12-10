@@ -268,9 +268,10 @@ willdeep doctor --bundle ./willdeep-diagnostic.zip
 ```bash
 willdeep mcp list [--json]              # 传输（stdio / http）、启用状态、鉴权与登录状态
 willdeep mcp add <name> [--transport stdio|http] [-e KEY=VALUE]... \
-    [-H 'Name: value']... [--bearer-env ENV] [--startup-timeout-seconds 30] \
-    [--disabled] -- <command> [args...]
-willdeep mcp add <name> [--transport http] <url>   # 只给一个 URL 时按 http 记
+    [-H 'Name: value']... [--token TOKEN | --bearer-env ENV | --oauth] \
+    [--oauth-client-id ID] [--oauth-client-secret-env ENV] [--oauth-scope SCOPE]... \
+    [--startup-timeout-seconds 30] [--disabled] -- <command> [args...]
+willdeep mcp add [--transport http] [--oauth] <name> <url>   # 只给一个 URL 时按 http 记；--oauth 开启 OAuth（可走动态注册）
 willdeep mcp remove <name>
 willdeep mcp login <name> [--timeout 300] [--no-browser]
 willdeep mcp logout <name>

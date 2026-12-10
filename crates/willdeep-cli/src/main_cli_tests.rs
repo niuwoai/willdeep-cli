@@ -79,6 +79,52 @@ fn only_failed_tools_carry_their_command_and_output() {
 }
 
 #[test]
+fn mcp_add_parses_transport_and_oauth_flags_around_name_and_url() {
+    for argv in [
+        vec![
+            "willdeep",
+            "mcp",
+            "add",
+            "--transport",
+            "http",
+            "--oauth",
+            "bytebase",
+            "http://127.0.0.1:18082/mcp",
+        ],
+        vec![
+            "willdeep",
+            "mcp",
+            "add",
+            "bytebase",
+            "--transport",
+            "http",
+            "--oauth",
+            "http://127.0.0.1:18082/mcp",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(&argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+        match cli.command {
+            Some(CliCommand::Mcp {
+                action:
+                    mcp_cmd::McpAction::Add {
+                        name,
+                        transport,
+                        oauth,
+                        command_or_url,
+                        ..
+                    },
+            }) => {
+                assert_eq!(name, "bytebase");
+                assert_eq!(transport.as_deref(), Some("http"));
+                assert!(oauth);
+                assert_eq!(command_or_url, vec!["http://127.0.0.1:18082/mcp"]);
+            }
+            other => panic!("unexpected command for {argv:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn external_command_requires_explicit_run_flag_and_rejects_unknown_arguments() {
     let inspect = Cli::try_parse_from(["willdeep", "external", "hermes"]).unwrap();
     assert!(matches!(

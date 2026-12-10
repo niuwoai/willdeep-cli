@@ -65,3 +65,19 @@ it("本地命令的参数和变量按行拆开", () => {
   expect(body).not.toHaveProperty("url");
   expect(body).not.toHaveProperty("token");
 });
+
+it("OAuth 认证即使留空动态注册参数也会携带 oauth 开关", () => {
+  const body = draftToRequest({
+    ...emptyDraft(),
+    name: "bytebase", transport: "http", url: "http://127.0.0.1:18082/mcp", auth: "oauth",
+  });
+  expect(body).toEqual({
+    name: "bytebase",
+    url: "http://127.0.0.1:18082/mcp",
+    headers: {},
+    oauth: true,
+    oauth_client_id: null,
+    oauth_client_secret_env: null,
+    oauth_scopes: [],
+  });
+});
