@@ -7,7 +7,7 @@
 use crate::background::{BackgroundTaskKind, BackgroundTaskStatus, TaskResult};
 use crate::execution::CaptureHandoff;
 
-use super::{HANDOFF_TIMEOUT_SECS, ToolRegistry};
+use super::ToolRegistry;
 
 impl ToolRegistry {
     pub(super) fn adopt_timed_out_command(
@@ -17,7 +17,7 @@ impl ToolRegistry {
         timeout: u64,
     ) -> String {
         let partial = handoff.partial_output();
-        let background_timeout = HANDOFF_TIMEOUT_SECS;
+        let background_timeout = super::command_wait::timeout_seconds(None, None, true);
         let job_id = self
             .background
             .start_once(BackgroundTaskKind::Shell, label, async move {
