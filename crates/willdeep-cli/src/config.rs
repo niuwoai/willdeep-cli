@@ -1043,6 +1043,26 @@ pub(crate) fn add_mcp_server(
     mcp_files::write_server(&directory, name, server)
 }
 
+/// Add an empty `[oauth]` table to an existing MCP server without touching its
+/// other fields. `/mcp` uses this when a remote HTTP server turns out to need
+/// OAuth although its file never declared it.
+pub(crate) fn enable_mcp_oauth(config_path: Option<&Path>, name: &str) -> Result<PathBuf> {
+    let mut server = list_mcp_servers(config_path)?
+        .0
+        .get(name)
+        .cloned()
+        .with_context(|| format!("no MCP server {name}"))?;
+    if server.oauth.is_none() {
+        server.oauth = Some(willdeep_core::mcp::McpOAuthConfig::default());
+    }
+    server
+        .validate(name)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let directory = mcp_files::directory_for(config_path)?;
+    let _guard = mcp_files::lock(&directory)?;
+    mcp_files::write_server(&directory, name, &server)
+}
+
 /// 读出 `$WILLDEEP_HOME/.mcp/` 里的全部服务。目录不存在就是一份空名单。
 /// `skipped` 是读到了但没采用的文件，文本里的 token 值已经换成占位。
 pub(crate) fn list_mcp_servers(

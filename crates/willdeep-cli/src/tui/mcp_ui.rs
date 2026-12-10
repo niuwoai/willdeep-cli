@@ -29,6 +29,9 @@ pub(super) enum McpPickerAction {
     Close,
     /// Run the OAuth login flow for this server.
     Authorize(String),
+    /// Add `[oauth]` to a remote HTTP server that never declared it, then
+    /// start the authorization flow.
+    EnableOauth(String),
     /// The row does not need OAuth; show why instead of starting a login.
     Notice(String),
 }
@@ -114,6 +117,12 @@ impl App {
             KeyCode::Delete => {
                 picker.editor.delete();
                 query_changed = true;
+            }
+            KeyCode::Char('o')
+                if key.modifiers.contains(KeyModifiers::CONTROL) && !picker.filtered.is_empty() =>
+            {
+                let index = picker.filtered[picker.selected.min(picker.filtered.len() - 1)];
+                return mcp_oauth_shortcut(&picker.rows[index], self.language);
             }
             KeyCode::Char(character)
                 if !key.modifiers.intersects(
@@ -202,6 +211,21 @@ fn mcp_picker_choice(row: &McpServerRow, language: Language) -> McpPickerAction 
     }
 }
 
+fn mcp_oauth_shortcut(row: &McpServerRow, language: Language) -> McpPickerAction {
+    if row.transport != "http" {
+        McpPickerAction::Notice(language.pick(
+            format!("{} 是 stdio 服务，没有 OAuth 授权。", row.name),
+            format!("{} is a stdio server; OAuth does not apply.", row.name),
+            format!(
+                "{} は stdio サーバーのため、OAuth 認証はありません。",
+                row.name
+            ),
+        ))
+    } else {
+        McpPickerAction::EnableOauth(row.name.clone())
+    }
+}
+
 pub(super) fn render_mcp_picker(f: &mut ratatui::Frame<'_>, app: &mut App) {
     app.mcp_picker_rect = Rect::default();
     app.mcp_picker_hits.clear();
@@ -261,7 +285,7 @@ pub(super) fn render_mcp_picker(f: &mut ratatui::Frame<'_>, app: &mut App) {
         Paragraph::new(lines).block(
             Block::default()
                 .title(format!(
-                    "{} · {}/{} · ↑/↓/PgUp/PgDn · {} · Esc",
+                    "{} · {}/{} · ↑/↓/PgUp/PgDn · {} · Ctrl+O OAuth · Esc",
                     app.language.text("MCP 服务", "MCP servers", "MCP サーバー"),
                     if picker.filtered.is_empty() {
                         0
@@ -309,6 +333,12 @@ pub(super) fn mcp_picker_line(row: &McpServerRow, selected: bool, language: Lang
         } else {
             language.text(" · Enter 授权", " · Enter to authorize", " · Enter で認証")
         }
+    } else if row.transport == "http" {
+        language.text(
+            " · Ctrl+O 启用 OAuth",
+            " · Ctrl+O to enable OAuth",
+            " · Ctrl+O で OAuth を有効化",
+        )
     } else {
         ""
     };
@@ -369,6 +399,29 @@ mod tests {
         match app.handle_mcp_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) {
             McpPickerAction::Notice(message) => assert!(message.contains("local"), "{message}"),
             _ => panic!("expected a notice for static auth"),
+        }
+    }
+
+    #[test]
+    fn ctrl_o_enables_oauth_only_for_http_servers() {
+        let mut app = App::new(Vec::new(), Language::En);
+        let mut stdio = row("filesystem", false, false);
+        stdio.transport = "stdio";
+        app.open_mcp_picker(vec![stdio, row("bytebase", false, false)]);
+        // Both rows use no OAuth; names sort bytebase first.
+        match app.handle_mcp_picker_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)) {
+            McpPickerAction::EnableOauth(name) => assert_eq!(name, "bytebase"),
+            _ => panic!("expected the OAuth shortcut on an HTTP row"),
+        }
+
+        let mut app = App::new(Vec::new(), Language::En);
+        let mut stdio = row("filesystem", false, false);
+        stdio.transport = "stdio";
+        app.open_mcp_picker(vec![stdio, row("bytebase", false, false)]);
+        app.handle_mcp_picker_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        match app.handle_mcp_picker_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)) {
+            McpPickerAction::Notice(message) => assert!(message.contains("stdio"), "{message}"),
+            _ => panic!("expected a stdio notice"),
         }
     }
 

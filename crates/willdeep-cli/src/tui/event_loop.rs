@@ -23,6 +23,18 @@ fn apply_mcp_picker_action(
                 session_id,
             );
         }
+        mcp_ui::McpPickerAction::EnableOauth(name) => {
+            app.mcp_picker = None;
+            mcp_commands::enable_oauth_and_authorize(
+                app,
+                name,
+                runtime.home.clone(),
+                runtime.runtime_submit.config.clone(),
+                language,
+                runtime.tx.clone(),
+                session_id,
+            );
+        }
         mcp_ui::McpPickerAction::Notice(message) => {
             app.mcp_picker = None;
             app.append_transcript(format!("System: {message}"));
