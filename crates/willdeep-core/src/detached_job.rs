@@ -155,7 +155,9 @@ impl DetachedJobStore {
         use std::io::Write;
         // Validate before creating a job or starting any process.
         let _ = crate::execution::shell(command, sandbox)?;
-        if command.trim().is_empty() || !(1..=600).contains(&timeout_seconds) {
+        if command.trim().is_empty()
+            || !(1..=crate::tools::MAX_BACKGROUND_TIMEOUT_SECS).contains(&timeout_seconds)
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "invalid detached command or timeout",

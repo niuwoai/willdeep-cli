@@ -4,9 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use globset::Glob;
 use ignore::WalkBuilder;
-use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -29,6 +27,7 @@ mod delegation;
 mod detached_verification;
 pub mod edit_display;
 mod file_changes;
+mod file_search;
 mod goal_evidence;
 mod host_tools;
 mod integration_status;
@@ -49,8 +48,11 @@ const DEFAULT_MAX_RESULTS: usize = 60;
 const MAX_RESULTS: usize = 200;
 const DEFAULT_READ_BYTES: usize = 64 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
-const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 120;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_BACKGROUND_TIMEOUT_SECS: u64 = 1800;
+pub(crate) const MAX_BACKGROUND_TIMEOUT_SECS: u64 = 7200;
+const PREVIEW_TIMEOUT_SECS: u64 = 600;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 128 * 1024;
 const MAX_SUPERVISOR_REQUEST_BYTES: usize = 256 * 1024;
 const BACKGROUND_SUPERVISOR_ENV: &str = "WILLDEEP_INTERNAL_BACKGROUND_SUPERVISOR";
@@ -983,15 +985,15 @@ impl ToolRegistry {
             ),
             definition(
                 "run_command",
-                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
+                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval and runs non-interactively: never start an editor, pager, REPL or anything that waits for terminal input. A foreground command is killed at its deadline (default 120 seconds, max 600); set `timeout_seconds` for known-long commands and use `run_in_background: true` for work expected to take 30 seconds or more. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "Shell command line."},
+                        "command": {"type": "string", "description": "Shell command line. Run it non-interactively; never start an editor, pager, REPL or a prompt that waits for terminal input."},
                         "cwd": {"type":"string", "description":"Optional workspace-relative working directory. Evidence is scoped to this directory; do not use cd wrappers."},
-                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 7200, "description": "Command deadline in seconds. Foreground commands default to 120 and are capped at 600; background jobs default to 1800 (30 minutes) and are capped at 7200 (2 hours); preview is capped at 600. Set it for work that legitimately needs longer, and prefer run_in_background for anything expected to take 30 seconds or more."},
                         "label": {"type": "string", "description": "Optional concise action label; never include secrets."},
-                        "run_in_background": {"type": "boolean", "description": "Return a job handle immediately and keep working. A completion notice is delivered automatically; do not poll or sleep."},
+                        "run_in_background": {"type": "boolean", "description": "Return a job handle immediately and keep working. A completion notice is delivered automatically; do not poll or sleep. Background jobs default to a 30-minute lifetime (max 2 hours); set timeout_seconds to change it."},
                         "preview": {"type": "boolean", "description": "For a temporary local server the user wants to visit, set preview=true and run_in_background=true. The preview stops after at most 600 seconds (default 600), and the turn can finish while it is still running. Check readiness separately and report the URL. Do not use for builds, tests, verification, or plan_step_id."},
                         "plan_step_id": {"type":"string", "description":"Stable plan step id when this background command implements the entire step. Runtime binds the actual attempt and updates its terminal status immediately. Requires run_in_background=true."},
                         "network": {"type": "boolean", "description": "Set true only when the command must reach the network and the fence denied it (the previous result carried <sandbox-denied> about the network). The user is asked to allow this exact command with network access."}
@@ -1174,8 +1176,8 @@ impl ToolRegistry {
                 self.require_mcp_approval(&args.name).await?;
                 Ok(self.mcp.call(&args.name, args.arguments).await?)
             }
-            "search_files" => self.search_files(parse(call)?),
-            "grep_files" => self.grep_files(parse(call)?),
+            "search_files" => self.search_files(parse(call)?).await,
+            "grep_files" => self.grep_files(parse(call)?).await,
             "read_file" => self.read_file(parse(call)?).await,
             "file_changes" => self.file_changes(call).await,
             "lsp" => self.lsp(call).await,
@@ -1290,107 +1292,6 @@ impl ToolRegistry {
     }
     fn read_skill(&self, args: ReadSkillArgs) -> Result<String, ToolError> {
         Ok(self.skills.read(&args.name, args.resource.as_deref())?)
-    }
-
-    fn search_files(&self, args: SearchArgs) -> Result<String, ToolError> {
-        if args.query.is_empty() {
-            return Ok("query is empty".to_owned());
-        }
-        if let Some(output) =
-            self.search_with_rg(&args.query, true, true, None, None, args.max_results)
-        {
-            return Ok(output);
-        }
-        let query = args.query.to_lowercase();
-        self.search(None, None, args.max_results, |line| {
-            line.to_lowercase().contains(&query)
-        })
-    }
-
-    fn grep_files(&self, args: GrepArgs) -> Result<String, ToolError> {
-        let regex = RegexBuilder::new(&args.pattern)
-            .case_insensitive(!args.case_sensitive.unwrap_or(false))
-            .build()
-            .map_err(|error| ToolError::InvalidRegex(error.to_string()))?;
-        let include = args
-            .include
-            .as_deref()
-            .map(|pattern| {
-                Glob::new(pattern)
-                    .map(|glob| glob.compile_matcher())
-                    .map_err(|error| ToolError::InvalidGlob(error.to_string()))
-            })
-            .transpose()?;
-        if let Some(output) = self.search_with_rg(
-            &args.pattern,
-            false,
-            !args.case_sensitive.unwrap_or(false),
-            args.path.as_deref(),
-            args.include.as_deref(),
-            args.max_results,
-        ) {
-            return Ok(output);
-        }
-        self.search(
-            args.path.as_deref(),
-            include.as_ref(),
-            args.max_results,
-            |line| regex.is_match(line),
-        )
-    }
-
-    fn search_with_rg(
-        &self,
-        pattern: &str,
-        fixed_strings: bool,
-        ignore_case: bool,
-        relative_path: Option<&str>,
-        include: Option<&str>,
-        max_results: Option<usize>,
-    ) -> Option<String> {
-        let search_path = match relative_path {
-            Some(path) if !path.is_empty() => {
-                self.resolve_existing(path).ok()?;
-                path
-            }
-            _ => ".",
-        };
-        let limit = max_results
-            .unwrap_or(DEFAULT_MAX_RESULTS)
-            .clamp(1, MAX_RESULTS);
-        let mut command = std::process::Command::new("rg");
-        command.current_dir(&self.workspace).args([
-            "--line-number",
-            "--no-heading",
-            "--color",
-            "never",
-        ]);
-        if fixed_strings {
-            command.arg("--fixed-strings");
-        }
-        if ignore_case {
-            command.arg("--ignore-case");
-        }
-        if let Some(glob) = include {
-            command.args(["--glob", glob]);
-        }
-        let output = command.args(["--", pattern, search_path]).output().ok()?;
-        if !output.status.success() && output.status.code() != Some(1) {
-            return None;
-        }
-        let mut lines = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .take(limit)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if lines.len() == limit && String::from_utf8_lossy(&output.stdout).lines().count() > limit {
-            lines.push(format!("... truncated at {limit} results"));
-        }
-        Some(if lines.is_empty() {
-            "No matches found.".to_owned()
-        } else {
-            lines.join("\n")
-        })
     }
 
     fn search<F>(
@@ -1895,11 +1796,29 @@ impl ToolRegistry {
             (!args.preview && !accepted_verification && self.command_allowlist.is_none())
                 .then(|| command_wait::leading_sleep_seconds(&args.command))
                 .flatten();
+        let wants_background = args.run_in_background.unwrap_or(false) || automatic_delay.is_some();
+        if args
+            .timeout_seconds
+            .is_some_and(|seconds| seconds > MAX_COMMAND_TIMEOUT_SECS)
+            && !wants_background
+            && !args.preview
+        {
+            return Err(ToolError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "timeout_seconds above 600 requires run_in_background=true",
+            )));
+        }
         let timeout = command_wait::timeout_seconds(
             args.timeout_seconds
-                .or(args.preview.then_some(MAX_COMMAND_TIMEOUT_SECS)),
+                .or(args.preview.then_some(PREVIEW_TIMEOUT_SECS)),
             automatic_delay,
+            wants_background,
         );
+        let timeout = if args.preview {
+            timeout.min(PREVIEW_TIMEOUT_SECS)
+        } else {
+            timeout
+        };
         let command_duration = self
             .remaining_execution_time()
             .map_or(std::time::Duration::from_secs(timeout), |remaining| {
@@ -1911,7 +1830,7 @@ impl ToolRegistry {
                 output: "Run time budget exhausted; command was not started.".into(),
             });
         }
-        if args.run_in_background.unwrap_or(false) || automatic_delay.is_some() {
+        if wants_background {
             // A new asynchronous attempt revokes old success immediately. Detached
             // jobs cannot publish Goal evidence without this live authority.
             let _ = self.begin_goal_verification(&evidence_command, accepted_verification);
@@ -2071,7 +1990,9 @@ impl ToolRegistry {
                     snapshot_id,
                     None,
                 );
-                let mut error_text = error.to_string();
+                let mut error_text = format!(
+                    "{error}\nThe {timeout}-second deadline killed the command. If it needs longer, rerun it with run_in_background=true or a larger timeout_seconds; do not repeat it unchanged."
+                );
                 if let Some(receipt) = Self::finish_goal_verification(
                     &self.goal_evidence,
                     goal_attempt,

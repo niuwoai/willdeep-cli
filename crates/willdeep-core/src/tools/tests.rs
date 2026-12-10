@@ -795,8 +795,8 @@ async fn human_preapproval_is_exact_and_does_not_authorize_a_decorated_command()
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
-#[test]
-fn search_files_returns_literal_matches_with_rg_or_fallback() {
+#[tokio::test]
+async fn search_files_returns_literal_matches_with_rg_or_fallback() {
     let root = workspace("search");
     std::fs::write(root.join("sample.rs"), "fn alpha() {}\n").expect("fixture");
     let registry = ToolRegistry::new(&root, ApprovalMode::Strict).expect("registry");
@@ -805,6 +805,7 @@ fn search_files_returns_literal_matches_with_rg_or_fallback() {
             query: "ALPHA".to_owned(),
             max_results: None,
         })
+        .await
         .expect("search");
     assert!(output.contains("sample.rs:1:"));
     std::fs::remove_dir_all(root).expect("cleanup");
@@ -1932,5 +1933,31 @@ async fn declared_tools_inject_into_the_round_table_and_dispatch() {
     let out = tools.execute(&call).await.expect("declared tool executes");
     assert!(out.contains("sunny"), "{out}");
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn oversized_foreground_timeout_requires_background_execution() {
+    let root = std::env::temp_dir().join(format!("tool-timeout-cap-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess).unwrap();
+    let error = tools
+        .run_command(CommandArgs {
+            cwd: None,
+            command: "printf ok".to_owned(),
+            timeout_seconds: Some(MAX_BACKGROUND_TIMEOUT_SECS),
+            label: None,
+            run_in_background: None,
+            preview: false,
+            network: None,
+        })
+        .await
+        .expect_err("foreground timeout above the cap is rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("requires run_in_background=true"),
+        "{error}"
+    );
     std::fs::remove_dir_all(root).expect("cleanup");
 }

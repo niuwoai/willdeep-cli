@@ -25,14 +25,25 @@ pub(super) fn leading_sleep_seconds(command: &str) -> Option<u64> {
     (seconds >= MIN_BACKGROUND_WAIT_SECONDS).then_some(seconds)
 }
 
-pub(super) fn timeout_seconds(explicit: Option<u64>, automatic_delay: Option<u64>) -> u64 {
+pub(super) fn timeout_seconds(
+    explicit: Option<u64>,
+    automatic_delay: Option<u64>,
+    background: bool,
+) -> u64 {
+    let (default, max) = if background {
+        (
+            super::DEFAULT_BACKGROUND_TIMEOUT_SECS,
+            super::MAX_BACKGROUND_TIMEOUT_SECS,
+        )
+    } else {
+        (
+            super::DEFAULT_COMMAND_TIMEOUT_SECS,
+            super::MAX_COMMAND_TIMEOUT_SECS,
+        )
+    };
     explicit
-        .unwrap_or_else(|| {
-            automatic_delay
-                .unwrap_or(0)
-                .saturating_add(super::DEFAULT_COMMAND_TIMEOUT_SECS)
-        })
-        .clamp(1, super::MAX_COMMAND_TIMEOUT_SECS)
+        .unwrap_or_else(|| automatic_delay.unwrap_or(0).saturating_add(default))
+        .clamp(1, max)
 }
 
 pub(super) fn started_notice(started: String, delay: Option<u64>) -> String {
@@ -87,15 +98,27 @@ mod tests {
 
     #[test]
     fn automatic_default_includes_wait_but_explicit_timeouts_remain_authoritative() {
-        assert_eq!(timeout_seconds(None, Some(240)), 300);
-        assert_eq!(timeout_seconds(Some(10), Some(240)), 10);
         assert_eq!(
-            timeout_seconds(None, Some(u64::MAX)),
+            timeout_seconds(None, Some(240), false),
+            240 + super::super::DEFAULT_COMMAND_TIMEOUT_SECS
+        );
+        assert_eq!(timeout_seconds(Some(10), Some(240), false), 10);
+        assert_eq!(
+            timeout_seconds(None, Some(u64::MAX), false),
             super::super::MAX_COMMAND_TIMEOUT_SECS
         );
         assert_eq!(
-            timeout_seconds(None, None),
+            timeout_seconds(None, None, false),
             super::super::DEFAULT_COMMAND_TIMEOUT_SECS
+        );
+        assert_eq!(
+            timeout_seconds(None, None, true),
+            super::super::DEFAULT_BACKGROUND_TIMEOUT_SECS
+        );
+        assert_eq!(timeout_seconds(Some(1800), None, true), 1800);
+        assert_eq!(
+            timeout_seconds(Some(u64::MAX), None, true),
+            super::super::MAX_BACKGROUND_TIMEOUT_SECS
         );
         let notice = started_notice("Background job started: job_fixture".into(), Some(240));
         assert_eq!(notice_wait_seconds(&notice), Some(240));

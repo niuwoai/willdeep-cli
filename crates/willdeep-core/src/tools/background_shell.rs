@@ -183,7 +183,7 @@ pub async fn run_background_supervisor() -> anyhow::Result<()> {
         "background command is empty"
     );
     anyhow::ensure!(
-        request.timeout_seconds > 0 && request.timeout_seconds <= MAX_COMMAND_TIMEOUT_SECS,
+        request.timeout_seconds > 0 && request.timeout_seconds <= MAX_BACKGROUND_TIMEOUT_SECS,
         "background command timeout is invalid"
     );
     let workspace = request.workspace.canonicalize()?;
