@@ -434,7 +434,8 @@ fn load_bindings(home: &std::path::Path) -> Vec<BindingView> {
 ///
 /// 只做行级手术：凡是 `[intake]`、`[intake.*]`、`[[intake.*]]` 开头的段落连同
 /// 段内内容一起摘掉，再把新序列化的块追加到文件末尾。段内的注释会一起消失
-/// ——页面上会提示这一点。
+/// ——页面上会提示这一点。调用方先用 [`merge_unknown_intake_keys`] 把旧文件里
+/// 本版本不认识的键合并进新块，避免编辑时静默丢掉新客户端写入的字段。
 fn splice_intake(original: &str, block: &str) -> String {
     let mut kept = String::with_capacity(original.len() + block.len());
     let mut dropping = false;
@@ -609,6 +610,122 @@ fn settings_block(settings: &IntakeSettings) -> anyhow::Result<String> {
         .to_owned())
 }
 
+/// `[intake]` 段是整段重建的：把原文里本版本不认识的键合并回来，避免用
+/// 旧客户端编辑公网入口时静默删掉新客户端写入的字段。数组按 `slug` / `name`
+/// 身份键对齐后递归合并；文档里已删掉的元素不会复活。
+fn merge_unknown_intake_keys(original: &str, block: &str) -> anyhow::Result<String> {
+    if original.trim().is_empty() {
+        return Ok(block.to_owned());
+    }
+    let old: toml::Value = toml::from_str(original)
+        .map_err(|error| anyhow::anyhow!("cannot parse the existing configuration: {error}"))?;
+    let Some(old_intake) = old.get("intake") else {
+        return Ok(block.to_owned());
+    };
+    let mut new: toml::Value = toml::from_str(block)?;
+    let Some(new_intake) = new.get_mut("intake") else {
+        return Ok(block.to_owned());
+    };
+    merge_keep_unknown(old_intake, new_intake, IntakeNode::Root);
+    Ok(toml::to_string_pretty(&new)?.trim_end().to_owned())
+}
+
+/// 合并时要知道当前表里哪些键是本版本认识的。认识的键以新块为准（用户可能
+/// 刚把它清空），不认识的键才从旧块搬回来。这张表必须和 [`settings_block`]
+/// 同步；漏掉的键会被当成未知键保留，不会丢数据。
+#[derive(Clone, Copy)]
+enum IntakeNode {
+    Root,
+    Site,
+    Form,
+    Field,
+    Webhook,
+}
+
+impl IntakeNode {
+    fn known(self) -> &'static [&'static str] {
+        match self {
+            Self::Root => &[
+                "enabled",
+                "listen",
+                "public_url",
+                "cloudflare_tunnel",
+                "cloudflare_tunnel_token",
+                "sites",
+                "forms",
+                "webhooks",
+            ],
+            Self::Site => &["slug", "root"],
+            Self::Form => &["slug", "title", "workspace", "session", "prompt", "fields"],
+            Self::Field => &[
+                "name",
+                "label",
+                "type",
+                "required",
+                "options",
+                "allow_decimal",
+                "min",
+                "max",
+            ],
+            Self::Webhook => &["slug", "workspace", "session", "prompt", "secret_env"],
+        }
+    }
+
+    fn child(self, key: &str) -> Option<Self> {
+        match (self, key) {
+            (Self::Root, "sites") => Some(Self::Site),
+            (Self::Root, "forms") => Some(Self::Form),
+            (Self::Form, "fields") => Some(Self::Field),
+            (Self::Root, "webhooks") => Some(Self::Webhook),
+            _ => None,
+        }
+    }
+}
+
+fn merge_keep_unknown(old: &toml::Value, new: &mut toml::Value, node: IntakeNode) {
+    match (old, new) {
+        (toml::Value::Table(old_table), toml::Value::Table(new_table)) => {
+            for (key, value) in old_table {
+                if node.known().contains(&key.as_str()) {
+                    if let Some(new_value) = new_table.get_mut(key)
+                        && let Some(child) = node.child(key)
+                    {
+                        merge_keep_unknown(value, new_value, child);
+                    }
+                    // 已知键在新块里缺席表示用户清空了它，不能从旧块复活。
+                } else if !new_table.contains_key(key) {
+                    new_table.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        (toml::Value::Array(old_items), toml::Value::Array(new_items)) => {
+            for new_item in new_items {
+                let Some(identity) = table_identity(new_item) else {
+                    continue;
+                };
+                let Some(old_item) = old_items
+                    .iter()
+                    .find(|old_item| table_identity(old_item).as_ref() == Some(&identity))
+                else {
+                    continue;
+                };
+                merge_keep_unknown(old_item, new_item, node);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn table_identity(value: &toml::Value) -> Option<(String, String)> {
+    let table = value.as_table()?;
+    ["slug", "name"].iter().find_map(|key| {
+        table
+            .get(*key)
+            .and_then(toml::Value::as_str)
+            .map(|value| ((*key).to_owned(), value.to_owned()))
+    })
+}
+
 fn save_settings(
     config_path: &std::path::Path,
     home: &std::path::Path,
@@ -625,7 +742,10 @@ fn save_settings(
             );
         }
     };
-    let next = splice_intake(&original, &settings_block(settings)?);
+    let next = splice_intake(
+        &original,
+        &merge_unknown_intake_keys(&original, &settings_block(settings)?)?,
+    );
     // 整个文件重新解析一遍：段外的内容一个字都没动，出错只可能是我们拼错了。
     crate::config::parse_config_text(&next)
         .map_err(|error| anyhow::anyhow!("the edited configuration would not parse: {error}"))?;
@@ -762,6 +882,101 @@ mod tests {
     fn empty_file_gets_just_the_intake_block() {
         let block = "[intake]\nenabled = false\nlisten = \"127.0.0.1:9857\"";
         assert_eq!(splice_intake("", block), block);
+    }
+
+    #[test]
+    fn saving_intake_preserves_unknown_fields_from_newer_clients() {
+        let original = r#"version = 1
+[intake]
+enabled = true
+listen = "127.0.0.1:9857"
+future_field = "keep"
+
+[[intake.sites]]
+slug = "blog"
+root = "/tmp/blog"
+future_site_key = 42
+
+[[intake.forms]]
+slug = "apply"
+title = "申请"
+workspace = "/tmp/apply"
+future_form_key = true
+
+[[intake.forms.fields]]
+name = "email"
+label = "邮箱"
+type = "email"
+required = true
+future_field_key = "keep"
+"#;
+        let merged =
+            merge_unknown_intake_keys(original, &settings_block(&settings()).unwrap()).unwrap();
+        let parsed: toml::Value = toml::from_str(&merged).unwrap();
+        let intake = parsed.get("intake").expect("intake table");
+        assert_eq!(
+            intake.get("future_field").and_then(toml::Value::as_str),
+            Some("keep")
+        );
+        let site = intake
+            .get("sites")
+            .and_then(toml::Value::as_array)
+            .and_then(|sites| {
+                sites
+                    .iter()
+                    .find(|site| site.get("slug").and_then(toml::Value::as_str) == Some("blog"))
+            })
+            .expect("blog site");
+        assert_eq!(
+            site.get("future_site_key")
+                .and_then(toml::Value::as_integer),
+            Some(42)
+        );
+        let form = intake
+            .get("forms")
+            .and_then(toml::Value::as_array)
+            .and_then(|forms| {
+                forms
+                    .iter()
+                    .find(|form| form.get("slug").and_then(toml::Value::as_str) == Some("apply"))
+            })
+            .expect("apply form");
+        assert_eq!(
+            form.get("future_form_key").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        let field = form
+            .get("fields")
+            .and_then(toml::Value::as_array)
+            .and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|field| field.get("name").and_then(toml::Value::as_str) == Some("email"))
+            })
+            .expect("email field");
+        assert_eq!(
+            field.get("future_field_key").and_then(toml::Value::as_str),
+            Some("keep")
+        );
+    }
+
+    #[test]
+    fn saving_intake_does_not_resurrect_cleared_known_fields() {
+        let original = "version = 1\n[intake]\nenabled = false\nlisten = \"127.0.0.1:9857\"\npublic_url = \"https://old.example\"\ncloudflare_tunnel = true\n";
+        let mut settings = settings();
+        settings.enabled = false;
+        settings.public_url.clear();
+        settings.cloudflare_tunnel = false;
+        let merged =
+            merge_unknown_intake_keys(original, &settings_block(&settings).unwrap()).unwrap();
+        let parsed: toml::Value = toml::from_str(&merged).unwrap();
+        let intake = parsed.get("intake").expect("intake table");
+        assert_eq!(
+            intake.get("enabled").and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        assert!(intake.get("public_url").is_none(), "{merged}");
+        assert!(intake.get("cloudflare_tunnel").is_none(), "{merged}");
     }
 
     #[test]

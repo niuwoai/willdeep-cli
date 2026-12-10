@@ -397,6 +397,26 @@ fn startup_notices(runtime: &TuiRuntime, language: Language) -> Vec<String> {
             };
             notices.push(format!("System: {text}"));
         }
+        if !loaded.unknown_fields.is_empty() {
+            let mut fields = loaded
+                .unknown_fields
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if loaded.unknown_fields.len() > 5 {
+                fields.push_str(&format!(" (+{} more)", loaded.unknown_fields.len() - 5));
+            }
+            let text = language
+                .text(
+                    "配置里有本版本不认识的字段：{fields}；已忽略。它们来自更新的客户端时，升级后才会生效；如果是拼写错误，请改正",
+                    "Ignored config fields this build does not know: {fields}. Fields written by a newer client take effect after upgrading; fix them if they are typos",
+                    "このビルドが知らない設定フィールドを無視しました: {fields}。新しいクライアントが書いた項目は、対応版へ更新すると有効になります。タイプミスなら修正してください",
+                )
+                .replace("{fields}", &fields);
+            notices.push(format!("System: {text}"));
+        }
     }
     notices
 }

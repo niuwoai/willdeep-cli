@@ -10,6 +10,10 @@
 ### Fixed
 - 修复父 Turn 刚收到截图、Core 历史尚未落盘时无法转发给子会话的断层：Runtime Turn 记录保留原图，转发不再依赖消息持久化时序。
 
+## [0.187.0-rc11] - 2026-12-11
+### Fixed
+- 主配置解析改为向前兼容：未知字段不再让整份 `config.toml` 解析失败，而是忽略并在 TUI/CLI 启动、`config check` 与 doctor 中以告警列出。这样 CLI、桌面端或 Xedit 任一端先写出新字段时，另一端不会整页读不出来；写回仍保留未知键（`[intake]` 整段重建时会合并旧键；`--onboarding` 整份重写除外）。本次桌面端 0.180.1 读取含 `[subagents.*].models` 的配置正是这一场景；已经发布的 ≤ rc10 二进制无法回溯修复，需升级或临时移除扩展键。
+
 ## [0.187.0-rc10] - 2026-12-10
 ### Added
 - 完整子会话支持跨本机已授权项目派生：`start_session` 新增 `target_project_id` / `target_workspace_id`，只接受项目目录账本中显式保存的目录；仅根会话可用，上下文必须为 `fresh`，worktree 基线只能 `head`。交互端始终生成提议卡并显著标注「跨项目目标目录」，用户确认后才创建子会话。子会话的路径沙箱、Seatbelt/bwrap 围栏与 `model_policy_workspace` 绑定目标仓库，权限上限仍为工作区可写，不继承父会话完全访问。

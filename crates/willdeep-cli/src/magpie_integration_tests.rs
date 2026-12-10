@@ -127,6 +127,7 @@ fn configured() -> LoadedConfig {
         )
         .unwrap(),
         mcp_skipped: Vec::new(),
+        unknown_fields: Vec::new(),
     }
 }
 fn foreground() -> crate::Cli {

@@ -393,8 +393,12 @@ Web 左栏可直接切换语言，选择保存在当前浏览器的 localStorage
 
 ```bash
 willdeep config init     # 用私有权限创建示例文件，不覆盖已有配置
-willdeep config check    # 解析并严格校验
+willdeep config check    # 解析并校验；未知字段逐条列成告警
 willdeep config show     # 打印校验后配置，内联 api_key 替换为 [REDACTED]
 ```
+
+配置由 CLI、桌面端与 Xedit 分开发版。主配置解析对未知字段向前兼容：本版本不认识的键会被忽略，并在 TUI/CLI 启动提示、`config check` 与 `doctor` 中列为告警；只有 TOML 语法错误和已知字段的类型错误会让启动失败。保存设置时绝大多数路径只 patch 目标键；`[intake]` 段整体重建，但会把旧文件里本版本不认识的键合并保留。首次设置（`--onboarding`）会整份重写配置；在已有配置上重跑前先备份。
+
+`$WILLDEEP_HOME/.mcp/*.toml` 仍按单文件严格解析；不认识的字段只会跳过该服务并告警，不影响主配置。
 
 生产配置推荐只使用 `api_key_env`。
