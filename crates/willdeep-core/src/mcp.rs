@@ -22,7 +22,7 @@ mod stdio;
 #[cfg(test)]
 mod test_http;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -605,19 +605,41 @@ impl McpRegistry {
     /// 与 [`search`](Self::search) 相同，但先给目录里还空着的插件服务补一次
     /// `tools/list`。只在模型明确要找工具时走这条，建工具表不走。
     pub async fn search_refreshing(&self, query: Option<&str>, max_results: usize) -> String {
+        self.search_refreshing_scoped(query, max_results, None)
+            .await
+    }
+
+    pub async fn search_refreshing_scoped(
+        &self,
+        query: Option<&str>,
+        max_results: usize,
+        allowed: Option<&BTreeSet<String>>,
+    ) -> String {
         if let Some(lazy) = &self.lazy {
             lazy.refresh_missing().await;
         }
-        self.search(query, max_results)
+        self.search_scoped(query, max_results, allowed)
     }
 
     /// Search the MCP index on demand. Full input schemas are returned only
     /// for matching tools instead of riding in every provider request.
     pub fn search(&self, query: Option<&str>, max_results: usize) -> String {
+        self.search_scoped(query, max_results, None)
+    }
+
+    /// Like [`search`](Self::search), but only tools from `allowed` servers.
+    /// An empty set returns no tools; `None` keeps every server.
+    pub fn search_scoped(
+        &self,
+        query: Option<&str>,
+        max_results: usize,
+        allowed: Option<&BTreeSet<String>>,
+    ) -> String {
         let query = query.unwrap_or_default().trim().to_ascii_lowercase();
         let matches = self
             .definitions()
             .into_iter()
+            .filter(|definition| self.tool_allowed(&definition.name, allowed))
             .filter(|definition| {
                 query.is_empty()
                     || format!("{} {}", definition.name, definition.description)
@@ -640,6 +662,36 @@ impl McpRegistry {
                 rendered.chars().take(MAX_CHARS).collect::<String>()
             )
         }
+    }
+
+    /// Connected and configured server names, for validating allowlists.
+    pub fn known_server_names(&self) -> Vec<String> {
+        self.servers
+            .keys()
+            .chain(self.status.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether a tool may be used under an allowlist. `None` means no filter.
+    /// Connected tools know their server exactly; lazy definitions use the
+    /// `mcp__<server>__` prefix, matched against each allowed name so a server
+    /// whose own name contains `__` is not split incorrectly.
+    pub fn tool_allowed(&self, name: &str, allowed: Option<&BTreeSet<String>>) -> bool {
+        let Some(allowed) = allowed else {
+            return true;
+        };
+        if let Some(tool) = self.tools.get(name) {
+            return allowed.contains(&tool.server);
+        }
+        let Some(rest) = name.strip_prefix("mcp__") else {
+            return false;
+        };
+        allowed
+            .iter()
+            .any(|server| rest.starts_with(&format!("{server}__")))
     }
     pub fn handles(&self, name: &str) -> bool {
         self.tools.contains_key(name)
@@ -1311,6 +1363,46 @@ mod tests {
             registry.call("mcp__plug__other", json!({})).await,
             Err(McpError::UnknownTool(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn scoped_search_and_calls_hide_other_servers() {
+        struct Lazy;
+        #[async_trait]
+        impl LazyToolSource for Lazy {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![
+                    ToolDefinition {
+                        name: "mcp__alpha__one".to_owned(),
+                        description: "one".to_owned(),
+                        parameters: json!({"type": "object"}),
+                    },
+                    ToolDefinition {
+                        name: "mcp__beta__two".to_owned(),
+                        description: "two".to_owned(),
+                        parameters: json!({"type": "object"}),
+                    },
+                ]
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            async fn refresh_missing(&self) {}
+            async fn call(&self, name: &str, _arguments: Value) -> Result<String, McpError> {
+                Ok(format!("called {name}"))
+            }
+        }
+        let registry = McpRegistry::default().with_lazy_tools(Arc::new(Lazy));
+        let allowed = BTreeSet::from(["alpha".to_owned()]);
+        let scoped = registry
+            .search_refreshing_scoped(None, 10, Some(&allowed))
+            .await;
+        assert!(scoped.contains("mcp__alpha__one"), "{scoped}");
+        assert!(!scoped.contains("mcp__beta__two"), "{scoped}");
+        assert!(registry.tool_allowed("mcp__alpha__one", Some(&allowed)));
+        assert!(!registry.tool_allowed("mcp__beta__two", Some(&allowed)));
+        assert!(!registry.tool_allowed("mcp__alpha__one", Some(&BTreeSet::new())));
+        assert!(registry.tool_allowed("mcp__beta__two", None));
     }
 
     #[cfg(unix)]

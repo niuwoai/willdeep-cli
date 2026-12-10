@@ -2084,3 +2084,107 @@ async fn oversized_foreground_timeout_requires_background_execution() {
     );
     std::fs::remove_dir_all(root).expect("cleanup");
 }
+
+#[tokio::test]
+async fn worker_mcp_allowlist_filters_search_and_calls() {
+    struct Lazy;
+    #[async_trait]
+    impl crate::mcp::LazyToolSource for Lazy {
+        fn definitions(&self) -> Vec<crate::types::ToolDefinition> {
+            ["alpha", "beta"]
+                .into_iter()
+                .map(|server| crate::types::ToolDefinition {
+                    name: format!("mcp__{server}__tool"),
+                    description: format!("{server} tool"),
+                    parameters: serde_json::json!({"type": "object"}),
+                })
+                .collect()
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        async fn refresh_missing(&self) {}
+        async fn call(
+            &self,
+            name: &str,
+            _arguments: serde_json::Value,
+        ) -> Result<String, crate::mcp::McpError> {
+            Ok(format!("called {name}"))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("tool-mcp-scope-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let registry = Arc::new(crate::mcp::McpRegistry::default().with_lazy_tools(Arc::new(Lazy)));
+    let allowed = Arc::new(BTreeSet::from(["alpha".to_owned()]));
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_mcp_scoped(registry, Some(allowed));
+
+    let list = tools
+        .execute(&ToolCall {
+            id: "list".to_owned(),
+            name: "list_mcp_tools".to_owned(),
+            arguments: serde_json::json!({}).to_string(),
+        })
+        .await
+        .expect("list scoped tools");
+    assert!(list.contains("mcp__alpha__tool"), "{list}");
+    assert!(!list.contains("mcp__beta__tool"), "{list}");
+
+    let denied = tools
+        .execute(&ToolCall {
+            id: "denied".to_owned(),
+            name: "call_mcp_tool".to_owned(),
+            arguments: serde_json::json!({
+                "name": "mcp__beta__tool",
+                "arguments": {}
+            })
+            .to_string(),
+        })
+        .await;
+    assert!(
+        matches!(denied, Err(ToolError::UnknownTool(_))),
+        "{denied:?}"
+    );
+
+    let allowed_call = tools
+        .execute(&ToolCall {
+            id: "allowed".to_owned(),
+            name: "call_mcp_tool".to_owned(),
+            arguments: serde_json::json!({
+                "name": "mcp__alpha__tool",
+                "arguments": {}
+            })
+            .to_string(),
+        })
+        .await
+        .expect("allowed tool call");
+    assert!(
+        allowed_call.contains("called mcp__alpha__tool"),
+        "{allowed_call}"
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn spawn_agent_schema_exposes_mcp_allowlist() {
+    let root = std::env::temp_dir().join(format!("tool-spawn-schema-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess).unwrap();
+    let spawn = tools
+        .definitions()
+        .into_iter()
+        .find(|definition| definition.name == "spawn_agent")
+        .expect("spawn_agent definition");
+    assert!(
+        spawn
+            .parameters
+            .get("properties")
+            .and_then(|properties| properties.get("mcp_servers"))
+            .is_some(),
+        "{}",
+        spawn.parameters
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}

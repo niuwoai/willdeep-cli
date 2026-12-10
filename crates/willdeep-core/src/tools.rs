@@ -266,6 +266,8 @@ pub struct ToolRegistry {
     approver: Arc<dyn Approver>,
     skills: Arc<SkillCatalog>,
     mcp: Arc<McpRegistry>,
+    /// Optional server allowlist for a scoped worker. `None` keeps every server.
+    mcp_allowlist: Option<Arc<BTreeSet<String>>>,
     /// 已启用、已审批插件的声明工具（`contributes.tools`）。它们直接进每回合工具表，
     /// 名字带插件前缀，模型像调内置工具一样调。见 [`crate::plugin::declared_tools`]。
     declared_tools: Option<Arc<dyn crate::plugin::DeclaredToolSource>>,
@@ -428,6 +430,7 @@ impl ToolRegistry {
             approver: Arc::new(DenyApprover),
             skills: Arc::new(SkillCatalog::default()),
             mcp: Arc::new(McpRegistry::default()),
+            mcp_allowlist: None,
             declared_tools: None,
             web: None,
             background: Arc::new(BackgroundTaskRegistry::default()),
@@ -563,6 +566,19 @@ impl ToolRegistry {
 
     pub fn with_mcp(mut self, mcp: Arc<McpRegistry>) -> Self {
         self.mcp = mcp;
+        self.mcp_allowlist = None;
+        self
+    }
+
+    /// Attach the MCP gateway with a server allowlist. Workers use this so a
+    /// generalist can be limited to the servers the parent selected.
+    pub fn with_mcp_scoped(
+        mut self,
+        mcp: Arc<McpRegistry>,
+        allowlist: Option<Arc<BTreeSet<String>>>,
+    ) -> Self {
+        self.mcp = mcp;
+        self.mcp_allowlist = allowlist;
         self
     }
     /// 挂插件声明工具源：已启用、已审批插件的声明工具进每回合工具表。
@@ -952,6 +968,7 @@ impl ToolRegistry {
                     "label":{"type":"string"},
                     "profile":{"type":"string","description":"Built-in responsibility or installed specialist definition_id. Use agent_library_read to discover current user/ or official/ ids. Independent of worker_tier; runtime validates the current catalog."},
                     "worker_tier":{"type":"string","enum":["standard","advanced","expert"],"description":"Model tier. Defaults to standard; expert requires the escalation ticket."},
+                    "mcp_servers":{"type":"array","items":{"type":"string"},"description":"Optional MCP server allowlist. Omit to keep every connected server for a generalist worker; other profiles have no MCP unless this field lists servers. An empty array gives the worker no MCP tools. Unknown names are rejected."},
                     "run_in_background":{"type":"boolean","default":true,"description":"Set false only to wait for the report in this tool call."},
                     "target_file":{"type":"string","description":"Single write target for the editor profile."},
                     "target_command":{"type":"string","description":"Exact command returned by a denied/unavailable child review. Valid only with ops_runner; the parent asks the human for one-time approval and authorizes no decorated or substituted command."},
@@ -1177,12 +1194,20 @@ impl ToolRegistry {
                 let args: ListMcpToolsArgs = parse(call)?;
                 Ok(self
                     .mcp
-                    .search_refreshing(args.query.as_deref(), args.max_results.unwrap_or(10))
+                    .search_refreshing_scoped(
+                        args.query.as_deref(),
+                        args.max_results.unwrap_or(10),
+                        self.mcp_allowlist.as_deref(),
+                    )
                     .await)
             }
             "call_mcp_tool" => {
                 let args: CallMcpToolArgs = parse(call)?;
-                if !self.mcp.handles(&args.name) {
+                if !self.mcp.handles(&args.name)
+                    || !self
+                        .mcp
+                        .tool_allowed(&args.name, self.mcp_allowlist.as_deref())
+                {
                     return Err(ToolError::UnknownTool(args.name));
                 }
                 self.require_mcp_approval(&args.name).await?;
@@ -1233,6 +1258,9 @@ impl ToolRegistry {
                 Ok(source.call(name, arguments).await?)
             }
             name if self.mcp.handles(name) => {
+                if !self.mcp.tool_allowed(name, self.mcp_allowlist.as_deref()) {
+                    return Err(ToolError::UnknownTool(name.to_owned()));
+                }
                 self.require_mcp_approval(name).await?;
                 let arguments =
                     call.parsed_arguments()

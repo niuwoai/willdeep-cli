@@ -375,6 +375,8 @@ pub(super) struct SubagentRun {
     /// 已连接的 MCP 服务。只有兜底工种拿得到（在 catalog 那边决定），因为窄
     /// 工种的价值就在于范围窄。
     pub(super) mcp: Option<Arc<crate::mcp::McpRegistry>>,
+    /// Server allowlist applied to that gateway; `None` keeps every server.
+    pub(super) mcp_allowlist: Option<Arc<BTreeSet<String>>>,
     /// 父会话的 always-allow 存储路径，见
     /// [`SubagentCatalog::with_always_allow_store`](super::catalog::SubagentCatalog::with_always_allow_store)。
     pub(super) always_allow_store: Option<PathBuf>,
@@ -452,6 +454,7 @@ async fn run_subagent_inner(
         safety_judge,
         approved_command,
         mcp,
+        mcp_allowlist,
         always_allow_store,
         state_home,
         parent_approval_mode,
@@ -557,6 +560,7 @@ async fn run_subagent_inner(
             approved_command.clone(),
             command_review_context.clone(),
             mcp.clone(),
+            mcp_allowlist.clone(),
             always_allow_store.clone(),
             &sandbox,
             state_home.as_deref(),
@@ -692,6 +696,7 @@ async fn run_once(
     approved_command: Option<String>,
     command_review_context: String,
     mcp: Option<Arc<crate::mcp::McpRegistry>>,
+    mcp_allowlist: Option<Arc<BTreeSet<String>>>,
     always_allow_store: Option<PathBuf>,
     sandbox: &crate::sandbox::SandboxSpec,
     state_home: Option<&Path>,
@@ -728,6 +733,15 @@ async fn run_once(
     if !profile.write_scope.writes_this_run(has_targets) {
         allowed.retain(|name| !WRITE_TOOLS.contains(&name.as_str()));
     }
+    // 窄工种默认没有 MCP 网关；父会话显式给了 mcp_servers 时，这里为它
+    // 打开两个网关工具。MCP 调用本身仍走审批。
+    if mcp.is_some() {
+        for name in ["list_mcp_tools", "call_mcp_tool"] {
+            if !allowed.iter().any(|existing| existing == name) {
+                allowed.push(name.to_owned());
+            }
+        }
+    }
     // 黑板对每个工种都开：写一条笔记不碰工作区，只读工种也能用。
     if board.is_some() {
         allowed.extend(["board_post".to_owned(), "board_read".to_owned()]);
@@ -754,7 +768,7 @@ async fn run_once(
     if let Some(mcp) = mcp {
         // 动态网关：Worker 按需检索工具，而不是每一轮都为整份目录付上下文。
         // 调用仍走各自的审批路径——多一条查询通道不等于多一份权限。
-        tools = tools.with_mcp(mcp);
+        tools = tools.with_mcp_scoped(mcp, mcp_allowlist);
     }
     if let Some(judge) = safety_judge {
         tools = tools.with_safety_judge(judge);
@@ -1207,6 +1221,7 @@ mod tests {
             safety_judge: None,
             approved_command: None,
             mcp: None,
+            mcp_allowlist: None,
             always_allow_store: None,
             state_home: Some(home.clone()),
             parent_approval_mode: None,
