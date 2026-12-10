@@ -1,7 +1,7 @@
 //! The bundled page's read-only view. The iframe supplies neither a scope nor a
 //! runtime object ID. The browser host supplies its current workspace and session.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
@@ -495,13 +495,15 @@ async fn resolve_approval(
     let home = state.home.clone();
     let (exists, registered) = tokio::task::spawn_blocking(move || {
         let digests = SessionStore::new(&home).digests();
-        (
+        let targets = crate::daemon::child_session_target_roots(&home)
+            .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?;
+        Ok::<_, WebError>((
             digests.iter().any(|digest| digest.id == session),
-            attention::session_project_root(&digests, &allowed_roots, session),
-        )
+            attention::session_project_root(&digests, &allowed_roots, &targets, session),
+        ))
     })
     .await
-    .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?;
+    .map_err(|_| WebError::internal("runtimeActivityUnavailable"))??;
     if !exists {
         return Err(WebError::not_found("runtimeActivityGateGone"));
     }
@@ -603,7 +605,9 @@ async fn resolve_session_workspace(
         .collect::<HashSet<_>>();
     let project = project.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        session_workspace(&SessionStore::new(&home), &allowed, &project, id)
+        let targets = crate::daemon::child_session_target_roots(&home)
+            .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?;
+        session_workspace(&SessionStore::new(&home), &allowed, &targets, &project, id)
     })
     .await
     .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
@@ -620,7 +624,9 @@ async fn resolve_session_workspace_anywhere(
         .map(|workspace| workspace.root)
         .collect::<HashSet<_>>();
     tokio::task::spawn_blocking(move || {
-        session_any_workspace(&SessionStore::new(&home), &allowed, id)
+        let targets = crate::daemon::child_session_target_roots(&home)
+            .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?;
+        session_any_workspace(&SessionStore::new(&home), &allowed, &targets, id)
     })
     .await
     .map_err(|_| WebError::internal("runtimeActivityUnavailable"))?
@@ -629,10 +635,17 @@ async fn resolve_session_workspace_anywhere(
 fn session_any_workspace(
     store: &SessionStore,
     allowed: &HashSet<PathBuf>,
+    targets: &HashMap<Uuid, PathBuf>,
     id: Uuid,
 ) -> Result<PathBuf, WebError> {
     let denied = || WebError::forbidden("runtimeActivityScopeDenied");
     let session = store.load(id).map_err(|_| denied())?;
+    if let Some(target) = targets.get(&id) {
+        return allowed
+            .contains(target)
+            .then(|| target.clone())
+            .ok_or_else(denied);
+    }
     if allowed.contains(&session.workspace) {
         return Ok(session.workspace);
     }
@@ -647,13 +660,14 @@ fn session_any_workspace(
 fn session_workspace(
     store: &SessionStore,
     allowed: &HashSet<PathBuf>,
+    targets: &HashMap<Uuid, PathBuf>,
     project: &FsPath,
     id: Uuid,
 ) -> Result<PathBuf, WebError> {
     let denied = || WebError::forbidden("runtimeActivityScopeDenied");
     let session = store.load(id).map_err(|_| denied())?;
     let parent = session.parent_session_id.and_then(|id| store.load(id).ok());
-    if belongs_to_project(&session, parent.as_ref(), allowed, project) {
+    if belongs_to_project(&session, parent.as_ref(), allowed, targets, project) {
         Ok(session.workspace)
     } else {
         Err(denied())
@@ -664,14 +678,21 @@ fn belongs_to_project(
     session: &Session,
     parent: Option<&Session>,
     allowed: &HashSet<PathBuf>,
+    targets: &HashMap<Uuid, PathBuf>,
     project: &FsPath,
 ) -> bool {
-    allowed.contains(project)
-        && if allowed.contains(&session.workspace) {
-            session.workspace == project
-        } else {
-            parent.is_some_and(|parent| parent.workspace == project)
-        }
+    if !allowed.contains(project) {
+        return false;
+    }
+    if let Some(target) = targets.get(&session.id) {
+        // A cross-project child belongs to its authorized target only.
+        return target == project;
+    }
+    if allowed.contains(&session.workspace) {
+        session.workspace == project
+    } else {
+        parent.is_some_and(|parent| parent.workspace == project)
+    }
 }
 
 fn warn_failure(context: &str, error: &impl std::fmt::Display) {
@@ -1151,20 +1172,36 @@ mod tests {
             digest(outsider, "/private", None),
         ];
         let allowed = vec![PathBuf::from("/project")];
+        let targets = HashMap::from([(child, PathBuf::from("/other-project"))]);
+        // A cross-project child is attributed to its target, not its parent,
+        // and stays invisible while that target is outside the allowlist.
         assert_eq!(
-            attention::session_project_root(&digests, &allowed, child),
-            Some(PathBuf::from("/project"))
-        );
-        assert_eq!(
-            attention::session_project_root(&digests, &allowed, parent),
-            Some(PathBuf::from("/project"))
-        );
-        assert_eq!(
-            attention::session_project_root(&digests, &allowed, outsider),
+            attention::session_project_root(&digests, &allowed, &targets, child),
             None
         );
         assert_eq!(
-            attention::session_project_root(&digests, &allowed, Uuid::new_v4()),
+            attention::session_project_root(
+                &digests,
+                &[PathBuf::from("/project"), PathBuf::from("/other-project")],
+                &targets,
+                child
+            ),
+            Some(PathBuf::from("/other-project"))
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, &HashMap::new(), child),
+            Some(PathBuf::from("/project"))
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, &HashMap::new(), parent),
+            Some(PathBuf::from("/project"))
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, &HashMap::new(), outsider),
+            None
+        );
+        assert_eq!(
+            attention::session_project_root(&digests, &allowed, &HashMap::new(), Uuid::new_v4()),
             None
         );
     }
@@ -1203,7 +1240,7 @@ mod tests {
             (&child, Some(&parent), &child.workspace, false),
         ] {
             assert_eq!(
-                belongs_to_project(session, origin, &allowed, selected),
+                belongs_to_project(session, origin, &allowed, &HashMap::new(), selected),
                 expected
             );
         }

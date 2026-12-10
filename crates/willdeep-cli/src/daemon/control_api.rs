@@ -364,6 +364,7 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
             super::session_maintenance::dispatch(state, &request)
         }
         "session.peers" => peer_sessions::list(state, &request),
+        "session.authorized_projects" => peer_sessions::authorized_projects(state, &request),
         "session.peer.send" => peer_sessions::send(state, &request),
         "session.peer.inbox" | "session.peer.read" => peer_sessions::inbox(state, &request),
         "session.create" => session_create(state, &request).await,

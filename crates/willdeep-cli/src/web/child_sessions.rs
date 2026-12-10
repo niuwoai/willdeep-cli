@@ -86,6 +86,10 @@ pub(super) struct Start {
     #[serde(default)]
     through_turn_id: Option<Id>,
     #[serde(default)]
+    target_project_id: Option<Id>,
+    #[serde(default)]
+    target_workspace_id: Option<Id>,
+    #[serde(default)]
     workspace_mode: Option<String>,
     #[serde(default)]
     worktree_base: Option<String>,
@@ -162,27 +166,86 @@ async fn authorize_child(
     parent: &Session,
     child: Id,
 ) -> Result<(), WebError> {
-    if !SessionStore::new(&state.home).path(child).exists() {
-        // Waiting dependencies may not have prepared a Core conversation yet.
-        // Their durable Link still authorizes status/control through this parent.
-        let link: willdeep_runtime_protocol::child_session::ChildSessionLink =
-            serde_json::from_value(
-                call(
-                    state,
-                    "session.child.link.get",
-                    serde_json::json!({
-                        "parent_session_id": parent.id, "child_session_id": child
-                    }),
-                    None,
+    let prepared = SessionStore::new(&state.home).path(child).exists();
+    // The durable Link authorizes status/control even before a waiting
+    // dependency has prepared Core state. It also records a cross-project
+    // target, which replaces the parent-workspace checks below.
+    let link: willdeep_runtime_protocol::child_session::ChildSessionLink = serde_json::from_value(
+        call(
+            state,
+            "session.child.link.get",
+            serde_json::json!({
+                "parent_session_id": parent.id, "child_session_id": child
+            }),
+            None,
+        )
+        .await?,
+    )
+    .map_err(|error| WebError::internal(error.to_string()))?;
+    if link.parent_session_id != parent.id || link.child_session_id != child {
+        return Err(WebError::forbidden(
+            "child conversation relation did not match",
+        ));
+    }
+    if let (Some(project_id), Some(workspace_id)) =
+        (link.target_project_id, link.target_workspace_id)
+    {
+        let target =
+            crate::daemon::local_authorized_project_target(&state.home, project_id, workspace_id)
+                .map_err(|_| {
+                WebError::forbidden("child conversation target project is no longer authorized")
+            })?;
+        let expected = match link.workspace_mode {
+            willdeep_runtime_protocol::child_session::ChildSessionWorkspaceMode::SharedReadOnly => {
+                std::path::Path::new(&link.workspace)
+            }
+            willdeep_runtime_protocol::child_session::ChildSessionWorkspaceMode::Worktree => {
+                std::path::Path::new(
+                    &link
+                        .worktree
+                        .as_ref()
+                        .ok_or_else(|| {
+                            WebError::forbidden("child worktree binding is missing its target")
+                        })?
+                        .root_workspace,
                 )
-                .await?,
-            )
-            .map_err(|error| WebError::internal(error.to_string()))?;
-        if link.parent_session_id != parent.id || link.child_session_id != child {
+            }
+        };
+        if target.root.as_path() != expected {
             return Err(WebError::forbidden(
-                "child conversation relation did not match",
+                "child conversation target directory changed",
             ));
         }
+        if !prepared {
+            return Ok(());
+        }
+        authorized_event_session(state, child).await?;
+        let session = SessionStore::new(&state.home)
+            .load(child)
+            .map_err(|_| WebError::not_found("child conversation was not found"))?;
+        let expected_workspace = match link.workspace_mode {
+            willdeep_runtime_protocol::child_session::ChildSessionWorkspaceMode::SharedReadOnly => {
+                target.root.clone()
+            }
+            willdeep_runtime_protocol::child_session::ChildSessionWorkspaceMode::Worktree => {
+                std::path::PathBuf::from(
+                    &link
+                        .worktree
+                        .ok_or_else(|| {
+                            WebError::forbidden("child worktree binding is missing its target")
+                        })?
+                        .path,
+                )
+            }
+        };
+        if session.parent_session_id != Some(parent.id) || session.workspace != expected_workspace {
+            return Err(WebError::forbidden(
+                "child conversation workspace is not the authorized project target",
+            ));
+        }
+        return Ok(());
+    }
+    if !prepared {
         return Ok(());
     }
     authorized_event_session(state, child).await?;
@@ -404,6 +467,8 @@ pub(super) async fn start(
         "parent_session_id":id, "title":body.title, "prompt":body.prompt,
         "context":context,
         "through_turn_id":through_turn_id,
+        "target_project_id":body.target_project_id,
+        "target_workspace_id":body.target_workspace_id,
         "workspace_mode":body.workspace_mode.unwrap_or_else(|| "shared_read_only".into()),
         "worktree_base":body.worktree_base.unwrap_or_else(|| "head".into()),
         "model":body.model

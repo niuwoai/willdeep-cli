@@ -135,11 +135,26 @@ impl RuntimeSessionStore {
     ) -> Result<RuntimeSession> {
         let read_only = link.workspace_mode == ChildSessionWorkspaceMode::SharedReadOnly;
         let workspace = PathBuf::from(&link.workspace);
-        let policy = self.model_policy_context(source.id)?;
-        let policy_workspace = policy
-            .workspace()
-            .context("child model policy owner missing")?
-            .to_path_buf();
+        // A cross-project child is attributed to the target repository, not to
+        // the parent's project. Same-project children keep the existing family
+        // ancestry lookup (which also covers grandchildren).
+        let policy_workspace = if link.target_workspace_id.is_some() {
+            match link.workspace_mode {
+                ChildSessionWorkspaceMode::SharedReadOnly => workspace.clone(),
+                ChildSessionWorkspaceMode::Worktree => PathBuf::from(
+                    &link
+                        .worktree
+                        .as_ref()
+                        .context("worktree relation is missing its binding")?
+                        .root_workspace,
+                ),
+            }
+        } else {
+            self.model_policy_context(source.id)?
+                .workspace()
+                .context("child model policy owner missing")?
+                .to_path_buf()
+        };
         if let Some(existing) = self.get(task.child_session_id)? {
             anyhow::ensure!(
                 existing.parent_session_id == Some(source.id)
@@ -222,7 +237,13 @@ impl RuntimeSessionStore {
             reasoning_level: source.reasoning_level.clone(),
             config: core.config,
             magpie_integration: source.magpie_integration,
-            approval_mode: source.approval_mode,
+            // Persist the effective delegated ceiling, not the parent's
+            // preference: a delegated Turn never runs above it.
+            approval_mode: Some(if read_only {
+                crate::daemon::WorkspaceAccess::ReadOnly
+            } else {
+                crate::daemon::WorkspaceAccess::WorkspaceWrite
+            }),
             mobile_skills: source.mobile_skills.clone(),
             mobile_plugins: source.mobile_plugins.clone(),
             status: RuntimeSessionStatus::Idle,

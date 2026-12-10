@@ -12,6 +12,17 @@ struct Proposal {
     id: uuid::Uuid,
     params: StartChildSessionParams,
     error: Option<String>,
+    /// Present only when the proposal targets another registered project.
+    #[serde(default)]
+    target: Option<TargetLabel>,
+}
+
+#[derive(Deserialize)]
+struct TargetLabel {
+    project_name: String,
+    display_name: String,
+    path_summary: String,
+    git_repo: bool,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +311,31 @@ impl Panel {
             title.push(Line::styled("…", border));
         }
         header.extend(title);
+        if let Some(target) = &proposal.target {
+            // Cross-project delegation must be unmistakable on the card: the
+            // user is authorizing work in a different registered directory.
+            let label = lang.text(
+                "跨项目目标目录",
+                "CROSS-PROJECT TARGET",
+                "クロスプロジェクト対象",
+            );
+            let repository = if target.git_repo {
+                lang.text(" · Git", " · Git", " · Git")
+            } else {
+                lang.text(" · 非 Git", " · not Git", " · Git 以外")
+            };
+            header.extend(wrap(Text::from(Line::styled(
+                format!(
+                    "⚠ {label}：{} / {}（{}）{repository}",
+                    terminal_safe_text(&target.project_name),
+                    terminal_safe_text(&target.display_name),
+                    terminal_safe_text(&target.path_summary),
+                ),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ))));
+        }
         let choices = [
             lang.text("Ctrl+Y 新会话", "Ctrl+Y New session", "Ctrl+Y 新規"),
             lang.text(

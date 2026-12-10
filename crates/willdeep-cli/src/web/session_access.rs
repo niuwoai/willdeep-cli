@@ -69,6 +69,21 @@ pub(super) fn delegated_project_workspace(
 
 pub(super) fn project_for_session(home: &std::path::Path, session: &Session) -> Option<PathBuf> {
     let store = SessionStore::new(home);
+    // A cross-project child belongs to its authorized target project, not to
+    // the parent's project. A grandchild inherits the same target through its
+    // ancestry. An unreadable ledger fails closed instead of falling back to
+    // the parent's project.
+    if session.parent_session_id.is_some() {
+        let targets = crate::daemon::child_session_target_roots(home).ok()?;
+        let mut ancestor = Some(session.id);
+        for _ in 0..3 {
+            let Some(id) = ancestor else { break };
+            if let Some(target) = targets.get(&id) {
+                return Some(target.clone());
+            }
+            ancestor = store.load(id).ok().and_then(|item| item.parent_session_id);
+        }
+    }
     delegated_project_workspace(
         home,
         session.id,

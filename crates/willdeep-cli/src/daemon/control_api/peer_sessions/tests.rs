@@ -65,6 +65,175 @@ impl Drop for Fixture {
     }
 }
 
+fn authorize(fixture: &Fixture, root: &Path) -> (uuid::Uuid, uuid::Uuid) {
+    let (workspace, _) = fixture
+        .state
+        .workspaces
+        .register(crate::daemon::workspace_store::RegisterWorkspace {
+            root: root.to_path_buf(),
+            name: Some("Other project".into()),
+            access: crate::daemon::WorkspaceAccess::Smart,
+            provider_profile: None,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+        })
+        .unwrap();
+    let candidate = fixture
+        .state
+        .workspaces
+        .prepare_project_folder(root)
+        .unwrap();
+    let project = uuid::Uuid::new_v4();
+    fixture
+        .state
+        .workspaces
+        .save_project(
+            project,
+            crate::daemon::SaveProject {
+                name: "Other project".into(),
+                revision: 0,
+                operation_id: uuid::Uuid::new_v4(),
+                folders: vec![
+                    crate::daemon::workspace_store::project_catalog::ProjectFolder::Candidate {
+                        candidate_id: candidate.candidate_id,
+                    },
+                ],
+                confirm_delete: false,
+            },
+        )
+        .unwrap();
+    fixture
+        .state
+        .workspaces
+        .project_member(project, workspace.id)
+        .unwrap();
+    (project, workspace.id)
+}
+
+#[tokio::test]
+async fn authorized_project_listing_is_explicit_only() {
+    let fixture = Fixture::new();
+    let implicit = fixture.root.join("implicit");
+    std::fs::create_dir_all(&implicit).unwrap();
+    fixture
+        .state
+        .workspaces
+        .ensure_registered(&implicit)
+        .unwrap();
+    let (_, foreign_workspace) = authorize(&fixture, &fixture.root.join("foreign"));
+    let listed = authorized_projects(
+        &fixture.state,
+        &ApiRequest::new(
+            "session.authorized_projects",
+            serde_json::json!({"session_id": fixture.source}),
+        ),
+    )
+    .map_err(|error| error.message)
+    .unwrap();
+    let projects = listed["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0]["project_name"], "Other project");
+    let folders = projects[0]["folders"].as_array().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0]["workspace_id"], foreign_workspace.to_string());
+    assert_eq!(folders[0]["git_repo"], false);
+    assert!(
+        folders[0]["path_summary"]
+            .as_str()
+            .unwrap()
+            .contains("foreign")
+    );
+    assert_eq!(folders[0]["current"], false);
+    assert!(listed["current"].is_null());
+    // The implicit, auto-registered workspace is not addressable.
+    assert!(
+        projects
+            .iter()
+            .flat_map(|project| project["folders"].as_array().unwrap())
+            .all(|folder| folder["path_summary"] != implicit.to_string_lossy().as_ref())
+    );
+}
+
+#[tokio::test]
+async fn authorized_scope_discovers_other_projects_and_send_requires_a_saved_target() {
+    let fixture = Fixture::new();
+    authorize(&fixture, &fixture.root.join("foreign"));
+    let current = list(
+        &fixture.state,
+        &ApiRequest::new(
+            "session.peers",
+            serde_json::json!({"id": fixture.source, "scope": "current_project"}),
+        ),
+    )
+    .map_err(|error| error.message)
+    .unwrap();
+    assert_eq!(current.as_array().unwrap().len(), 2);
+    let authorized = list(
+        &fixture.state,
+        &ApiRequest::new(
+            "session.peers",
+            serde_json::json!({"id": fixture.source, "scope": "authorized_projects"}),
+        ),
+    )
+    .map_err(|error| error.message)
+    .unwrap();
+    let authorized = authorized.as_array().unwrap();
+    assert_eq!(authorized.len(), 3);
+    let cross = authorized
+        .iter()
+        .find(|peer| peer["id"] == fixture.foreign.to_string())
+        .unwrap();
+    assert_eq!(cross["cross_project"], true);
+    assert_eq!(cross["project"], "Other project");
+
+    let request = fixture.request(fixture.foreign);
+    let queued = send(&fixture.state, &request)
+        .map_err(|error| error.message)
+        .unwrap();
+    assert_eq!(
+        queued["project_key"],
+        fixture
+            .root
+            .join("foreign")
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert!(queued["from_project_key"].is_string());
+
+    // An unrelated directory that was never saved cannot receive a note.
+    let stray = fixture.root.join("stray");
+    std::fs::create_dir_all(&stray).unwrap();
+    let stray = fixture
+        .state
+        .sessions
+        .create(session_store::CreateRuntimeSession {
+            id: None,
+            workspace: stray,
+            profile: None,
+            model: None,
+            config: None,
+            title: None,
+        })
+        .unwrap()
+        .id;
+    assert!(send(&fixture.state, &fixture.request(stray)).is_err());
+
+    // The target can answer inside the admitted thread even though the source
+    // project was never added to the catalog.
+    let mut reply = ApiRequest::new(
+        "session.peer.send",
+        serde_json::json!({"source_session_id": fixture.foreign, "session_id": fixture.source,
+            "message": "Acknowledged.", "reply_to": queued["id"]}),
+    );
+    reply.request_id = uuid::Uuid::new_v4();
+    let reply_note = send(&fixture.state, &reply)
+        .map_err(|error| error.message)
+        .unwrap();
+    assert!(reply_note["from_project_key"].is_string());
+}
+
 #[tokio::test]
 async fn discovers_project_peers_and_queues_without_claiming_consumption() {
     let fixture = Fixture::new();
