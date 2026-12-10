@@ -93,6 +93,8 @@ impl ToolRegistry {
         command
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .current_dir(&self.workspace)
             .args(["--line-number", "--no-heading", "--color", "never"]);
         if fixed_strings {
