@@ -1,4 +1,4 @@
-import type { AskUserEntry } from "./AskUserCard";
+import type { AskUserEntry } from "./askUser";
 
 type ActivityStep = { label: string; status: "active" | "pending" | "done" | "failed" };
 

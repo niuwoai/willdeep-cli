@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { AskUserCard, upsertAskUserMessage, type AskUserEntry } from "./AskUserCard";
+import { AskUserCard } from "./AskUserCard";
+import { upsertAskUserMessage, type AskUserEntry } from "./askUser";
 import { messages } from "./i18n";
 import { groupActivityMessages } from "./runActivity";
 

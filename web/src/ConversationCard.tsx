@@ -1,4 +1,4 @@
-import type { AskUserTrace } from "./AskUserCard";
+import type { AskUserTrace } from "./askUser";
 import type { Messages } from "./i18n";
 import type { WorkflowRun } from "./workflowApi";
 import { Markdown } from "./Markdown";
