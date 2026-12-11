@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.188.2] - 2026-12-11
+### Fixed
+- Web/Desktop 聊天回复保留单个换行：Markdown 渲染链增加 `remark-breaks`，一句一行的诗、地址或清单不再被 CommonMark 的软换行合并成一段；终端 TUI 不受影响。
+### Validation
+- `yarn --cwd web test` 665 项通过，新增单换行渲染单测；`yarn --cwd web build` 成功。
+
 ## [0.188.1] - 2026-12-11
 ### Fixed
 - 修复 0.188.0 发版流水线中的两处过期测试，用户可见行为不变：配置编辑按 0.187.0-rc11 的向前兼容语义接受并保留未知顶层字段，不再期待 `runtime_validation_failed`；对等会话测试改为从持久化记录校验跨项目路由键，不再要求公开响应暴露文件系统路径。0.188.0 的 tag 未生成 GitHub Release 或 npm 产物。
