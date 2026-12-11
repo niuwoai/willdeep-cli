@@ -44,7 +44,7 @@ it("shows the pairing code only after a deliberate click and clears it on close"
 it("closes the dialog from its close icon and drops the pairing code", async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
     if (path.endsWith("/enable")) return Response.json({ status: { enabled: true, connected: false, phone_active: false }, width: 2, modules: [true, false, false, true] });
     if (path.endsWith("/disable")) return new Response(null, { status: 204 });
     return Response.json({ enabled: false, connected: false, phone_active: false });

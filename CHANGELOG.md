@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.188.4] - 2026-12-12
+### Fixed
+- 修复 0.188.3 发版流水线中的 ESLint 失败：`DesktopMobilePairing` 关闭图标单测去掉未使用的 `init` 参数；用户可见行为不变。0.188.3 的 tag 已推送但 Verify 未过，未生成可用的 GitHub Release / npm 产物。
+### Validation
+- 本机 `yarn --cwd web test DesktopMobilePairing` 覆盖关闭图标用例；完整 Release 流水线与 Windows/Linux 桌面安装包以本次 tag 为准。
+
 ## [0.188.3] - 2026-12-12
 ### Fixed
 - 未跟踪 diff 内容指纹加硬上限：与展示侧对齐，最多全文指纹 512 个未跟踪路径、单文件 4MiB，另加合计 32MiB 读盘预算；超限只哈希路径元数据哨兵并标记 `untracked_fingerprint_incomplete`，daemon 打一条降级日志。不再把 GOCACHE / `.scratch` 一类爆炸未跟踪树的全文哈希卡在每个 `edit_file`/`run_command` 前后，避免 Runtime 假死。路径增删仍通过 porcelain status 进入 snapshot id；预算内小文件的内容变化仍可归因。不改 runtime 协议 `DiffSnapshot` 字段。
