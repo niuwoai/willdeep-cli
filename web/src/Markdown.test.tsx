@@ -122,3 +122,8 @@ it("leaves inline code without a copy control and reports a failed copy", async 
   fireEvent.click(screen.getByRole("button", { name: "Copy" }));
   expect((await screen.findByRole("status")).textContent).toBe("Couldn't copy");
 });
+
+it("keeps single newlines as line breaks in chat prose", () => {
+  const { container } = render(<Markdown copy={markdownCopy(messages.en)} content={"你说爱我，像雨落进杯里，\n一声轻响，整座屋子都湿了。"} />);
+  expect(container.querySelectorAll(".markdown-body br")).toHaveLength(1);
+});

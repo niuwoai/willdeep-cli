@@ -1,6 +1,7 @@
 import { memo, useContext, useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import { Check, Copy } from "lucide-react";
 import { type MarkdownCopyLabels } from "./markdownCopy";
 import { CopyLabelsContext, MarkdownMessageContext } from "./markdownCopyContext";
@@ -12,7 +13,9 @@ import { CopyFieldCard } from "./CopyFieldCard";
 import { MarkdownLink } from "./FileArtifactChip";
 import { writeClipboard } from "./markdownClipboard";
 
-const remarkPlugins = [remarkGfm];
+// Chat replies are prose: a single newline is a deliberate line break, not a
+// CommonMark soft break that collapses into a space.
+const remarkPlugins = [remarkGfm, remarkBreaks];
 const COPIED_VISIBLE_MS = 2000;
 
 const components: Components = {
