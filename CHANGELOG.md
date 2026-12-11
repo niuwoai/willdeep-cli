@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.188.5] - 2026-12-12
+### Fixed
+- 修复 0.188.4 发版流水线 Clippy：删除已被预算指纹替代、仅测试路径引用的 `untracked_fingerprint`，消除 `-D warnings` 下的 `dead_code`。用户可见行为不变。0.188.4 的 tag 已推送但 Verify 未过，未生成可用的 GitHub Release / npm 产物。
+### Validation
+- `cargo test -p willdeep --bin willdeep daemon::diff_review::fingerprints::` 与本地 Clippy 覆盖该路径；完整 Release 与桌面安装包以本次 tag 为准。
+
 ## [0.188.4] - 2026-12-12
 ### Fixed
 - 修复 0.188.3 发版流水线中的 ESLint 失败：`DesktopMobilePairing` 关闭图标单测去掉未使用的 `init` 参数；用户可见行为不变。0.188.3 的 tag 已推送但 Verify 未过，未生成可用的 GitHub Release / npm 产物。

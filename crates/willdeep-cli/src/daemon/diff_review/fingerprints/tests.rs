@@ -205,7 +205,13 @@ fn directory_without_git_metadata_is_not_silently_skipped() {
     let fixture = Fixture::new();
     let directory = fixture.workspace.join("ordinary-directory");
     std::fs::create_dir_all(&directory).unwrap();
-    let error = untracked_fingerprint(&directory, &mut DefaultHasher::new(), 0).unwrap_err();
+    let error = fingerprint_untracked_with_budget(
+        &directory,
+        &mut DefaultHasher::new(),
+        0,
+        &mut UntrackedFingerprintBudget::new(),
+    )
+    .unwrap_err();
     let diagnostic = format!("{error:#}");
     assert!(diagnostic.contains("ordinary-directory"), "{diagnostic}");
     assert!(diagnostic.contains("metadata is missing"), "{diagnostic}");

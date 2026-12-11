@@ -122,21 +122,6 @@ fn repository_fingerprint(
     .with_context(|| format!("Cannot fingerprint nested repository {}", path.display()))
 }
 
-pub(super) fn untracked_fingerprint(
-    path: &Path,
-    hasher: &mut DefaultHasher,
-    depth: usize,
-) -> Result<()> {
-    let metadata = std::fs::symlink_metadata(path)
-        .with_context(|| format!("Cannot inspect verification input {}", path.display()))?;
-    if metadata.is_dir() {
-        "nested-repository".hash(hasher);
-        repository_fingerprint(path, hasher, depth, false)
-    } else {
-        content_fingerprint(path, hasher)
-    }
-}
-
 /// 未跟踪路径的内容指纹，受条数 / 单文件 / 合计字节预算约束。
 /// 超限时改哈希路径元数据哨兵，并标记 `budget.incomplete`。
 pub(super) fn fingerprint_untracked_with_budget(
