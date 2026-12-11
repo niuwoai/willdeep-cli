@@ -437,6 +437,7 @@ mod tests {
                 additions: 0,
                 deletions: 0,
                 has_conflicts: false,
+                untracked_fingerprint_incomplete: false,
             },
             selected: 0,
             content: None,

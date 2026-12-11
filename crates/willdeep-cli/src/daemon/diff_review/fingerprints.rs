@@ -28,8 +28,29 @@ pub(super) fn repository_head(workspace: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
-pub(super) fn snapshot_id(workspace: &Path, status: &[u8], head: Option<&str>) -> Result<String> {
+pub(super) fn snapshot_id(
+    workspace: &Path,
+    status: &[u8],
+    head: Option<&str>,
+) -> Result<(String, bool)> {
     snapshot_id_at_depth(workspace, status, head, 0)
+}
+
+/// 未跟踪内容指纹的条数 / 合计字节预算。
+pub(super) struct UntrackedFingerprintBudget {
+    remaining_files: usize,
+    remaining_bytes: u64,
+    pub incomplete: bool,
+}
+
+impl UntrackedFingerprintBudget {
+    pub(super) fn new() -> Self {
+        Self {
+            remaining_files: UNTRACKED_SCAN_MAX_FILES,
+            remaining_bytes: UNTRACKED_FINGERPRINT_MAX_TOTAL_BYTES,
+            incomplete: false,
+        }
+    }
 }
 
 /// Keep broken Git metadata distinguishable from an uninitialized gitlink.
@@ -94,7 +115,8 @@ fn repository_fingerprint(
             ],
         )?;
         let head = repository_head(path)?;
-        snapshot_id_at_depth(path, &status, head.as_deref(), depth + 1)?.hash(hasher);
+        let (nested_id, _) = snapshot_id_at_depth(path, &status, head.as_deref(), depth + 1)?;
+        nested_id.hash(hasher);
         Ok(())
     })()
     .with_context(|| format!("Cannot fingerprint nested repository {}", path.display()))
@@ -113,6 +135,94 @@ pub(super) fn untracked_fingerprint(
     } else {
         content_fingerprint(path, hasher)
     }
+}
+
+/// 未跟踪路径的内容指纹，受条数 / 单文件 / 合计字节预算约束。
+/// 超限时改哈希路径元数据哨兵，并标记 `budget.incomplete`。
+pub(super) fn fingerprint_untracked_with_budget(
+    path: &Path,
+    hasher: &mut DefaultHasher,
+    depth: usize,
+    budget: &mut UntrackedFingerprintBudget,
+) -> Result<()> {
+    if budget.remaining_files == 0 || budget.remaining_bytes == 0 {
+        budget.incomplete = true;
+        return fingerprint_untracked_meta(path, hasher, "untracked-content-skipped");
+    }
+
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            budget.remaining_files -= 1;
+            "missing".hash(hasher);
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Cannot inspect verification input {}", path.display()));
+        }
+    };
+
+    if metadata.is_dir() {
+        budget.remaining_files -= 1;
+        "nested-repository".hash(hasher);
+        return repository_fingerprint(path, hasher, depth, false);
+    }
+
+    if metadata.file_type().is_symlink() {
+        budget.remaining_files -= 1;
+        return content_fingerprint(path, hasher);
+    }
+
+    anyhow::ensure!(metadata.is_file(), "unsupported verification input type");
+    let len = metadata.len();
+    if len > UNTRACKED_SCAN_MAX_BYTES {
+        budget.incomplete = true;
+        budget.remaining_files -= 1;
+        return fingerprint_untracked_meta(path, hasher, "untracked-content-oversized");
+    }
+    if len > budget.remaining_bytes {
+        budget.incomplete = true;
+        budget.remaining_files -= 1;
+        return fingerprint_untracked_meta(path, hasher, "untracked-content-skipped");
+    }
+
+    budget.remaining_files -= 1;
+    budget.remaining_bytes -= len;
+    content_fingerprint(path, hasher)
+}
+
+fn fingerprint_untracked_meta(path: &Path, hasher: &mut DefaultHasher, reason: &str) -> Result<()> {
+    reason.hash(hasher);
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            "symlink".hash(hasher);
+            std::fs::read_link(path)?.hash(hasher);
+        }
+        Ok(metadata) if metadata.is_file() => {
+            "file-meta".hash(hasher);
+            metadata.len().hash(hasher);
+            metadata.permissions().readonly().hash(hasher);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode().hash(hasher);
+            }
+        }
+        Ok(metadata) if metadata.is_dir() => {
+            "dir-meta".hash(hasher);
+        }
+        Ok(_) => {
+            "other-meta".hash(hasher);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "missing".hash(hasher);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("Cannot inspect {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Git may expand a directory with a broken gitfile into ordinary untracked
@@ -141,7 +251,7 @@ fn snapshot_id_at_depth(
     status: &[u8],
     head: Option<&str>,
     depth: usize,
-) -> Result<String> {
+) -> Result<(String, bool)> {
     let mut hasher = DefaultHasher::new();
     // Two clean checkouts can contain entirely different code.
     head.hash(&mut hasher);
@@ -177,6 +287,7 @@ fn snapshot_id_at_depth(
         }
     }
     let mut checked = BTreeSet::new();
+    let mut budget = UntrackedFingerprintBudget::new();
     for file in parse_status(status)
         .into_values()
         .filter(|file| file.kind == DiffFileKind::Untracked)
@@ -185,9 +296,9 @@ fn snapshot_id_at_depth(
         // A trailing slash must not cause symlink_metadata to follow a link.
         let path = workspace.join(file.path.trim_end_matches('/'));
         validate_untracked_ancestors(workspace, &path, &mut checked)?;
-        untracked_fingerprint(&path, &mut hasher, depth)?;
+        fingerprint_untracked_with_budget(&path, &mut hasher, depth, &mut budget)?;
     }
-    Ok(format!("diff-{:016x}", hasher.finish()))
+    Ok((format!("diff-{:016x}", hasher.finish()), budget.incomplete))
 }
 
 pub(super) fn content_fingerprint(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
