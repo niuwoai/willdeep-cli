@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.188.3-rc1] - 2026-12-12
+### Fixed
+- 未跟踪 diff 内容指纹加硬上限：与展示侧对齐，最多全文指纹 512 个未跟踪路径、单文件 4MiB，另加合计 32MiB 读盘预算；超限只哈希路径元数据哨兵并标记 `untracked_fingerprint_incomplete`，daemon 打一条降级日志。不再把 GOCACHE / `.scratch` 一类爆炸未跟踪树的全文哈希卡在每个 `edit_file`/`run_command` 前后，避免 Runtime 假死。路径增删仍通过 porcelain status 进入 snapshot id；预算内小文件的内容变化仍可归因。不改 runtime 协议 `DiffSnapshot` 字段。
+### Validation
+- `cargo test -p willdeep --bin willdeep daemon::diff_review::` 33 项通过，含爆炸未跟踪、预算内内容变更、超大未跟踪跳过全文等新增单测。
+
 ## [0.188.2] - 2026-12-11
 ### Fixed
 - Web/Desktop 聊天回复保留单个换行：Markdown 渲染链增加 `remark-breaks`，一句一行的诗、地址或清单不再被 CommonMark 的软换行合并成一段；终端 TUI 不受影响。
