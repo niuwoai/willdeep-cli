@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Dialog, Portal, Text } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Smartphone } from "lucide-react";
+import { Smartphone, X } from "lucide-react";
 import type { Language } from "./i18n";
 import { desktopMobileText } from "./desktopMobileMessages";
 import "./desktopMobilePairing.css";
@@ -28,9 +28,12 @@ export function DesktopMobilePairing({ language }: { language: Language }) {
   const failure = enable.error ?? disable.error ?? status.error;
   return <>
     <button type="button" className="desktop-mobile-entry" onClick={() => setOpen(true)}><Smartphone size={15} aria-hidden="true" />{t.entry}</button>
-    <Dialog.Root open={open} onOpenChange={({ open: next }) => { setOpen(next); if (!next) setPairing(null); }}>
-      <Portal><Dialog.Backdrop bg="var(--shadow)" /><Dialog.Positioner><Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="440px" w="92vw">
-        <Dialog.Header><Dialog.Title>{t.title}</Dialog.Title></Dialog.Header>
+      <Dialog.Root open={open} onOpenChange={({ open: next }) => { setOpen(next); if (!next) setPairing(null); }}>
+        <Portal><Dialog.Backdrop bg="var(--shadow)" /><Dialog.Positioner><Dialog.Content className="desktop-mobile-dialog" bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="14px" maxW="440px" w="92vw">
+          <Dialog.Header>
+            <Dialog.Title>{t.title}</Dialog.Title>
+            <button type="button" className="desktop-mobile-close" aria-label={t.close} title={t.close} onClick={() => setOpen(false)}><X size={16} aria-hidden="true" /></button>
+          </Dialog.Header>
         <Dialog.Body>
           {status.isPending && <Text>{t.loading}</Text>}
           {!status.isPending && <Text>{current === null || current === undefined ? t.unavailable : current.enabled ? t.enabled : t.inactive}{current?.connected ? ` · ${t.connected}` : ""}{current?.phone_active ? ` · ${t.phoneActive}` : ""}</Text>}

@@ -1,5 +1,11 @@
 .desktop-mobile-entry { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; font: inherit; font-size: 12px; }
 .desktop-mobile-entry:hover, .desktop-mobile-entry:focus-visible { background: var(--bg-panel); color: var(--text); }
+.desktop-mobile-dialog { outline: none; }
+.desktop-mobile-dialog:focus, .desktop-mobile-dialog:focus-visible { outline: none; box-shadow: none; }
+.desktop-mobile-dialog [role="heading"]:focus, .desktop-mobile-dialog [role="heading"]:focus-visible { outline: none; box-shadow: none; }
+.desktop-mobile-close { display: inline-flex; align-items: center; justify-content: center; padding: 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.desktop-mobile-close:hover { background: var(--bg-panel); color: var(--text); }
+.desktop-mobile-close:focus, .desktop-mobile-close:focus-visible { outline: none; box-shadow: none; }
 .desktop-mobile-qr { display: grid; width: min(100%, 320px); aspect-ratio: 1; margin: 16px auto; padding: 14px; background: #fff; }
 .desktop-mobile-qr span { background: #fff; }
 .desktop-mobile-qr span.dark { background: #000; }

@@ -41,6 +41,24 @@ it("shows the pairing code only after a deliberate click and clears it on close"
   await waitFor(() => expect(screen.queryByRole("img", { name: "绑定 WillDeep Mobile" })).toBeNull());
 });
 
+it("closes the dialog from its close icon and drops the pairing code", async () => {
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/enable")) return Response.json({ status: { enabled: true, connected: false, phone_active: false }, width: 2, modules: [true, false, false, true] });
+    if (path.endsWith("/disable")) return new Response(null, { status: 204 });
+    return Response.json({ enabled: false, connected: false, phone_active: false });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(<ChakraProvider value={defaultSystem}><QueryClientProvider client={client}><DesktopMobilePairing language="zh-CN" /></QueryClientProvider></ChakraProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "绑定手机" }));
+  await screen.findByText("尚未开启手机连接");
+  fireEvent.click(screen.getByRole("button", { name: "生成配对码" }));
+  await screen.findByRole("img", { name: "绑定 WillDeep Mobile" });
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+  await waitFor(() => expect(screen.queryByText("绑定 WillDeep Mobile")).toBeNull());
+});
+
 it("disables a mobile connection and removes the pairing code", async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
