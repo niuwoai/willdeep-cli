@@ -1,8 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-12 | 当前版本：v0.188.3-rc1
+> 最后更新：2026-12-12 | 当前版本：v0.188.3
 
-0.188.3-rc1 在 `diff_review` 的 `snapshot_id_at_depth` / `capture` 路径为未跟踪内容指纹增加条数与字节预算；超限降级为元数据哨兵并在本地快照标记 `untracked_fingerprint_incomplete`，不扩展 runtime 协议。其余架构与 0.188.2 相同。
+0.188.3 在 `diff_review` 的 `snapshot_id_at_depth` / `capture` 路径为未跟踪内容指纹增加条数与字节预算；超限降级为元数据哨兵并在本地快照标记 `untracked_fingerprint_incomplete`，不扩展 runtime 协议。其余架构与 0.188.2 相同。
 
 0.188.2 在 Web Markdown 渲染链加入 `remark-breaks`，把聊天气泡中的软换行按硬换行渲染；其余架构与 0.188.1 相同。
 
