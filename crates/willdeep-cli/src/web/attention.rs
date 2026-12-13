@@ -12,6 +12,8 @@ use willdeep_runtime_protocol::{
 use super::{WebError, WebState, failure_domain_name, now_seconds, registered_web_workspaces};
 use crate::daemon::tui_bridge::{self, RemoteAttentionSnapshot};
 
+mod history;
+
 const ATTENTION_TITLE_CHARS: usize = 160;
 /// One slot of the sandboxed page. Keep it equal to the other plugin labels so a
 /// long command never pushes the rest of the page out of view.
@@ -97,7 +99,7 @@ pub(super) async fn attention_sessions(
             WebError::internal(format!("load attention Session summaries: {error}"))
         })?;
     let visible = visible_sessions(&digests, &allowed, workspace);
-    let snapshot = tui_bridge::remote_attention_snapshot(&state.home)
+    let mut snapshot = tui_bridge::remote_attention_snapshot(&state.home)
         .await
         .map_err(WebError::from_anyhow)?;
     let timestamp = now_seconds();
@@ -129,6 +131,7 @@ pub(super) async fn attention_sessions(
         .buffer_unordered(LATEST_TURN_CONCURRENCY)
         .try_collect::<HashMap<_, _>>()
         .await?;
+    history::exclude_nonblocking(&state.home, &mut snapshot, &latest, timestamp).await;
     Ok(aggregate_attention(&snapshot, &visible, &latest, timestamp))
 }
 
@@ -154,7 +157,7 @@ pub(super) async fn attention_sessions_across_workspaces(
             WebError::internal(format!("load attention Session summaries: {error}"))
         })?;
     let visible = visible_sessions_all(&digests, &allowed);
-    let snapshot = tui_bridge::remote_attention_snapshot(&state.home)
+    let mut snapshot = tui_bridge::remote_attention_snapshot(&state.home)
         .await
         .map_err(WebError::from_anyhow)?;
     let timestamp = now_seconds();
@@ -176,6 +179,7 @@ pub(super) async fn attention_sessions_across_workspaces(
         .buffer_unordered(LATEST_TURN_CONCURRENCY)
         .try_collect::<HashMap<_, _>>()
         .await?;
+    history::exclude_nonblocking(&state.home, &mut snapshot, &latest, timestamp).await;
     Ok(aggregate_workspace_attention(
         &snapshot, &visible, &names, &latest, timestamp,
     ))

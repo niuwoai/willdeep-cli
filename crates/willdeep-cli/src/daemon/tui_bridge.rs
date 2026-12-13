@@ -8,6 +8,7 @@ pub(crate) enum RemoteGate {
         task_id: uuid::Uuid,
         description: String,
         always_allow_available: bool,
+        task_allow_available: bool,
         allow_delayed_review: bool,
     },
     Question {
@@ -1147,6 +1148,7 @@ pub(crate) async fn runtime_snapshot(
             task_id: approval.task_id,
             description: approval.description.clone(),
             always_allow_available: approval.always_allow_available,
+            task_allow_available: approval.task_allow_available,
             allow_delayed_review: approval.allow_delayed_review,
         });
         let item = willdeep_core::AttentionItem::approval(approval.description);
@@ -1706,6 +1708,9 @@ pub(crate) async fn resolve_remote_approval(
             willdeep_runtime_protocol::ApprovalDecision::AllowOnce
         }
         willdeep_core::ApprovalDecision::Deny => willdeep_runtime_protocol::ApprovalDecision::Deny,
+        willdeep_core::ApprovalDecision::AllowTask => {
+            willdeep_runtime_protocol::ApprovalDecision::AllowTask
+        }
         willdeep_core::ApprovalDecision::AlwaysAllow => {
             willdeep_runtime_protocol::ApprovalDecision::AlwaysAllow
         }

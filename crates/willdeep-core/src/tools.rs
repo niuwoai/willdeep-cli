@@ -118,6 +118,7 @@ pub struct WebToolConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalDecision {
     AllowOnce,
+    AllowTask,
     Deny,
     AlwaysAllow,
 }
@@ -141,6 +142,18 @@ pub trait Approver: Send + Sync {
         _allow_delayed_review: bool,
     ) -> ApprovalDecision {
         self.approve(description, always_allow_available).await
+    }
+
+    /// New clients may offer a scoped choice. Old approvers keep their current UI.
+    async fn approve_with_scope(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        allow_delayed_review: bool,
+        _task_allow_available: bool,
+    ) -> ApprovalDecision {
+        self.approve_with_review(description, always_allow_available, allow_delayed_review)
+            .await
     }
 
     async fn ask_user(&self, _question: UserQuestion) -> Option<String> {
@@ -998,7 +1011,7 @@ impl ToolRegistry {
                     "prompt":{"type":"string","description":"Free-text instruction. Still required when `task` is present; keep it to what the packet does not already say."},
                     "label":{"type":"string"},
                     "profile":{"type":"string","description":"Built-in responsibility or installed specialist definition_id. Use agent_library_read to discover current user/ or official/ ids. Independent of worker_tier; runtime validates the current catalog."},
-                    "worker_tier":{"type":"string","enum":["standard","advanced","expert"],"description":"Model tier. Defaults to standard; expert requires the escalation ticket."},
+                    "worker_tier":{"type":"string","enum":["auto","standard","advanced","expert"],"description":"Omit for the role model. auto may use the configured advanced tier for multi-file work, never expert. Explicit expert requires an escalation ticket."},
                     "mcp_servers":{"type":"array","items":{"type":"string"},"description":"Optional MCP server allowlist. Omit to keep every connected server for a generalist worker; other profiles have no MCP unless this field lists servers. An empty array gives the worker no MCP tools. Unknown names are rejected."},
                     "run_in_background":{"type":"boolean","default":true,"description":"Set false only to wait for the report in this tool call."},
                     "target_file":{"type":"string","description":"Single write target for the editor profile."},
@@ -1907,10 +1920,9 @@ impl ToolRegistry {
             )));
         }
         let approved_mode = self.approval_mode();
-        self.gate_command_at(&args.command, &description, &command_workspace)
+        let mut sandbox = self
+            .gate_run_command(&args, &description, &command_workspace, wants_background)
             .await?;
-        // 围栏跟着档位走：审批刚按哪一档放行，命令就套哪一档的围栏。
-        let mut sandbox = self.effective_sandbox();
         if args.network.unwrap_or(false)
             && sandbox.policy.is_enforcing()
             && !sandbox.allows_network()
@@ -2435,6 +2447,7 @@ impl ToolRegistry {
 
 mod agent_control;
 mod approval;
+mod task_approval;
 use approval::ApprovalReporter;
 pub use approval::{
     ApprovalMode, ApprovalSource, ApprovalTrace, SharedApprovalMode, current_action_id,

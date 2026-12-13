@@ -115,6 +115,7 @@ impl App {
     /// 最上层的弹层，顺序与键盘 `Esc` 的优先级严格一致（见 `tui.rs` 的按键分发）。
     fn topmost_overlay(&self) -> Option<OverlayLayer> {
         let layers = [
+            self.credentials.is_some().then_some(OverlayLayer::Blocking),
             (self.mobile_qr.is_some()).then_some(OverlayLayer::Dismissible(
                 DismissibleOverlay::MobileQr,
                 self.mobile_qr_rect,

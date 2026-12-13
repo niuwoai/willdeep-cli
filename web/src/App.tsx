@@ -82,6 +82,7 @@ import { queueRequest } from "./runtimeQueueApi";
 import { RuntimeHumanGates } from "./RuntimeHumanGates";
 import { SentAttachments } from "./SentAttachments";
 import { AttachmentManager } from "./AttachmentManager";
+import { CredentialCenter, CredentialRequests } from "./CredentialCenter";
 import { attachmentText } from "./attachmentMessages";
 import { COMPOSER_FILE_ACCEPT, ComposerFileError, readComposerFile } from "./composerFileUpload";
 import { attachmentError, attachmentPayload, chatBodyFits, draftAttachmentsFit, shouldAttachPastedText, MAX_ATTACHMENTS, MAX_IMAGE_BASE64, type DraftAttachment, type AttachmentPayload } from "./attachmentModel";
@@ -97,6 +98,7 @@ import { runtimeFailureMessage, runtimeFailureReference, type RuntimeFailure } f
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WorkflowCard } from "./WorkflowCard";
 import { cacheWorkflow, workflowFromEvent, type WorkflowRun } from "./workflowApi";
+import { SessionArtifactsPanel, SessionArtifactsToggle } from "./SessionArtifacts";
 import { DesktopChangesPanel, DesktopChangesToggle, DesktopVersions } from "./DesktopChanges";
 import { DesktopMobilePairing } from "./DesktopMobilePairing";
 import { useDesktopChanges } from "./useDesktopChanges";
@@ -254,6 +256,12 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) throw new Error(value.error ?? response.statusText); return value as T;
 }
 
+function loadRuntimeActivity(workspace: string, session: string) {
+  const query = new URLSearchParams({ workspace });
+  if (session) query.set("session", session);
+  return json<RuntimeActivity>(`/api/runtime/activity?${query}`, { cache: "no-store" });
+}
+
 async function mutate(url: string, init: RequestInit) {
   const response = await fetch(url, init);
   if (!response.ok) throw new Error((await response.text()) || response.statusText);
@@ -331,7 +339,8 @@ export function App() {
   const [language, setLanguage] = useState<Language>(detectLanguage); const t = messages[language];
   const desktop = desktopText(language);
   const [projectsHidden, setProjectsHidden] = useState(false);
-  const [changesOpen, setChangesOpen] = useState(false);
+  const [sidePanel, setSidePanel] = useState<"changes" | "artifacts" | null>(null);
+  const changesOpen = sidePanel === "changes";
   const [theme, setTheme] = useState<ThemeMode>(storedThemeMode);
   // 主题写在根元素上，样式表按 data-theme 取变量；跟随系统那档不写属性，交给
   // prefers-color-scheme。用 layout effect：它先于所有子组件的 effect 落地，
@@ -891,19 +900,30 @@ export function App() {
   useEffect(() => {
     if (!workspace) { setRuntimeActivity({ tools: [], artifacts: [], agents: [], tasks: [], gates: [], attention_count: 0 }); return; }
     let active = true;
-    // 上一轮没回来就跳过这一轮，避免慢响应时请求堆积、把服务端 CPU 顶满。
-    let inFlight = false;
+    // Activity and session history can finish independently. A slow or failed
+    // history read must not keep a resolved attention item on screen.
+    let activityInFlight = false;
+    let historyInFlight = false;
     const refresh = () => {
-      if (inFlight) return Promise.resolve();
-      inFlight = true;
       const requestedSession = sessionIdRef.current;
-      const ticket = gateSync.request();
-      return Promise.all([json<RuntimeActivity>(`/api/runtime/activity?workspace=${encodeURIComponent(workspace)}${sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : ""}`), json<Session[]>("/api/sessions")])
-        .then(async ([runtime, currentSessions]) => {
-          if (!active || requestedSession !== sessionIdRef.current) return;
-          const current = gateSync.snapshot(ticket, runtime);
-          if (!current) return;
-          setRuntimeActivity(current); setSessions(currentSessions);
+      if (!activityInFlight) {
+        activityInFlight = true;
+        const ticket = gateSync.request();
+        void loadRuntimeActivity(workspace, requestedSession)
+          .then(runtime => {
+            if (!active || workspace !== workspaceRef.current || requestedSession !== sessionIdRef.current) return;
+            const current = gateSync.snapshot(ticket, runtime);
+            if (current) setRuntimeActivity(current);
+          })
+          .catch(() => undefined)
+          .finally(() => { activityInFlight = false; });
+      }
+      if (historyInFlight) return;
+      historyInFlight = true;
+      return json<Session[]>("/api/sessions")
+        .then(async (currentSessions) => {
+          if (!active || workspace !== workspaceRef.current || requestedSession !== sessionIdRef.current) return;
+          setSessions(currentSessions);
           const visible = currentSessions.find((item) => item.id === sessionIdRef.current);
           const revision = visible ? `${visible.id}:${visible.updated_at}:${t.attachmentCount}` : "";
           if (!visible || activeRunRef.current || displayRevisionRef.current === revision) return;
@@ -920,7 +940,7 @@ export function App() {
           }
         })
         .catch(() => undefined)
-        .finally(() => { inFlight = false; });
+        .finally(() => { historyInFlight = false; });
     };
     const stop = observeGates(() => void refresh());
     void refresh(); const timer = window.setInterval(refresh, 2000);
@@ -1040,7 +1060,7 @@ export function App() {
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.updated_at - a.updated_at);
   }, [sessions, workspace]);
   const selectedSession = useMemo(() => sessions.find((item) => item.id === sessionId), [sessions, sessionId]);
-  const desktopChanges = useDesktopChanges(workspace, sessionId, selectedSession?.updated_at ?? 0, isDesktop || changesOpen);
+  const desktopChanges = useDesktopChanges(workspace, sessionId, selectedSession?.updated_at ?? 0, changesOpen);
   const childParentId = selectedSession?.parent_session_id ?? (sessionRelation?.id === sessionId ? sessionRelation.parent : null);
   const childReadOnly = selectedSession?.delegation_read_only ?? (sessionRelation?.id === sessionId && sessionRelation.readOnly);
   const childDetached = selectedSession?.delegation_detached ?? (sessionRelation?.id === sessionId && sessionRelation.detached);
@@ -1222,6 +1242,9 @@ export function App() {
     const currentSessionId = event.session_id || activeSessionRef.current;
     const currentTurnId = event.turn_id || activeTurnRef.current;
     if (currentSessionId && currentTurnId) saveRuntimeCursor(currentSessionId, currentTurnId, event.cursor);
+    if (event.type === "completed" || event.type === "partial" || event.type === "error") {
+      refreshTurnAttention();
+    }
     if (event.type === "completed" || event.type === "partial") {
       setChat((current) => current.map((message) => {
         if (message.id !== runId) return message;
@@ -1430,7 +1453,7 @@ export function App() {
       while (!terminal && !controller.signal.aborted) {
         try {
           const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/stream?after=${cursor}&language=${encodeURIComponent(language)}`, { signal: controller.signal, headers: { accept: "text/event-stream" } });
-          if (response.status === 409) { terminal = true; break; }
+          if (response.status === 409) { terminal = true; refreshTurnAttention(); break; }
           if (!response.ok && response.status >= 400 && response.status < 500) {
             terminalError = `${t.requestFailed}: ${(await response.text()) || t.requestFailed}`;
             terminal = true;
@@ -1504,6 +1527,11 @@ export function App() {
   function enterWorkspace(target: Workspace, entry: WorkspaceEntry) {
     ++workspaceEntryRevision.current;
     const changed = target.path !== workspaceRef.current;
+    if (changed) {
+      gateSync.invalidate();
+      setAttentionOpen(false);
+      setRuntimeActivity({ tools: [], artifacts: [], agents: [], tasks: [], gates: [], attention_count: 0 });
+    }
     draftProjectMember.current = entry.project ?? null;
     if (changed || entry.fresh) switchDesktopDraft(target.path, entry.session?.id ?? "");
     if (entry.fresh) {
@@ -1653,11 +1681,20 @@ export function App() {
     } catch { /* 读不到就保留现值；真正的切换失败会在面板里报出来 */ }
   }
 
+  function refreshTurnAttention() {
+    if (workspace !== workspaceRef.current) return;
+    // A completed stream can still leave other blockers in this session.
+    // Re-read the host's reasons rather than dismissing the entire session.
+    gateSync.invalidate();
+    void refreshRuntimeActivity().catch(() => undefined);
+    notifyGates();
+  }
+
   async function refreshRuntimeActivity() {
     if (!workspace || workspace !== workspaceRef.current) return;
     const requested = sessionIdRef.current;
     const ticket = gateSync.request();
-    const runtime = await json<RuntimeActivity>("/api/runtime/activity?workspace=" + encodeURIComponent(workspace) + (requested ? "&session=" + encodeURIComponent(requested) : ""));
+    const runtime = await loadRuntimeActivity(workspace, requested);
     if (requested !== sessionIdRef.current || workspace !== workspaceRef.current) return;
     const current = gateSync.snapshot(ticket, runtime);
     if (current) setRuntimeActivity(current);
@@ -1681,7 +1718,7 @@ export function App() {
     void refreshRuntimeActivity().catch(() => undefined);
   }
 
-  async function resolveRuntimeApproval(id: string, decision: "allow_once" | "deny" | "always_allow") {
+  async function resolveRuntimeApproval(id: string, decision: "allow_once" | "allow_task" | "deny" | "always_allow") {
     return submitRuntimeGate(id, "approvals/" + encodeURIComponent(id) + "/resolve", { decision });
   }
 
@@ -1836,7 +1873,7 @@ export function App() {
       else if (path) desktopActionHandlers.current.openNewProject(path);
     };
     const newSession = () => desktopActionHandlers.current.beginNewSession();
-    const toggleChanges = () => setChangesOpen((open) => !open);
+    const toggleChanges = () => setSidePanel((open) => open === "changes" ? null : "changes");
     window.addEventListener("willdeep-desktop-workspace", openFolder);
     window.addEventListener("willdeep-desktop-new-session", newSession);
     window.addEventListener("willdeep-desktop-toggle-changes", toggleChanges);
@@ -2293,6 +2330,7 @@ export function App() {
   // 同一个 descriptor，不会出现入口属于 A、侧栏属于 B 的半切换状态。
   const railNav = <PluginRail entries={pluginEntries} selection={rail} messages={t} brandLabel={agentText("brand", language)} schedulesLabel={scheduleText("title", language)} agentsLabel={agentText("title", language)} experimentsLabel={agentText("experimentTitle", language)} agentsGroupLabel={agentText("navigationGroup", language)} showCli={isDesktop} onSelect={(next) => { if (hashForRail(next) === hashForRail(rail)) return; if (!allowAgentNavigation(agentDirtyRef.current, language)) return; if (rail.kind === "schedules" && scheduleDirtyRef.current && !window.confirm(scheduleText("discard", language))) return; scheduleDirtyRef.current = false; setPluginSelectedItem(null); setRail(next); }} />;
   const setupGuide = <>
+    <CredentialRequests language={language} />
     {workspaceApproval.pending && <WorkspaceApprovalGuide key={workspaceApproval.pending.revision} path={workspaceApproval.pending.workspace.path} language={language} messages={t} onSave={workspaceApproval.apply} onCancel={cancelWorkspaceEntry} />}
     {showSetup ? <ConfigurationSettings compact messages={t} language={language} onDone={finishSetup} /> : setupLoadFailed ? <Box role="alert" className="provider-setup">{t.setupCheckFailed}</Box> : null}
   </>;
@@ -2678,11 +2716,17 @@ export function App() {
         <h1>{selectedSession?.title || t.newSession}</h1>
       </div>
       <div className="conversation-tools">
-      {workspace && runtimeActivity.attention_count > 0 && <button type="button" className="conversation-attention" aria-label={`${t.needsAttention} ${runtimeActivity.attention_count}`} onClick={() => setAttentionOpen(true)}>
+      <CredentialCenter language={language} />
+      {workspace && runtimeActivity.attention_count > 0 && <button type="button" className="conversation-attention" aria-label={`${t.needsAttention} ${runtimeActivity.attention_count}`} onClick={() => {
+        setAttentionOpen(true);
+        void refreshRuntimeActivity().catch(() => undefined);
+      }}>
         {t.needsAttention} <span>{runtimeActivity.attention_count}</span>
       </button>}
-      {workspace && <DesktopChangesToggle language={language} count={desktopChanges.data?.snapshot?.files.length ?? 0}
-        open={changesOpen} onToggle={() => setChangesOpen((open) => !open)} />}
+      {sessionId && <SessionArtifactsToggle language={language} open={sidePanel === "artifacts"}
+        onToggle={() => setSidePanel((open) => open === "artifacts" ? null : "artifacts")} />}
+      {workspace && <DesktopChangesToggle language={language} summary={desktopChanges.data?.snapshot?.summary}
+        open={changesOpen} onToggle={() => setSidePanel((open) => open === "changes" ? null : "changes")} />}
       {sessionId && <SessionCollaboration key={`peers-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={(id) => void loadSession(id)} />}
       {sessionId && !childReadOnly && <SharePanel key={`share-${sessionId}`} sessionId={sessionId} language={language} open={shareOpen} onOpenChange={setShareOpen} />}
       {sessionId && <ConversationSchedules key={sessionId} sessionId={sessionId} workspace={selectedSession?.workspace ?? workspace} workspaces={workspaces} language={language} messages={t} onOpenSession={(id, turnId) => void loadSession(id, turnId ?? undefined)} />}
@@ -2821,7 +2865,9 @@ export function App() {
     </Container>
     </Flex>
     {workspace && changesOpen && <DesktopChangesPanel key={desktopDraftId(workspace, sessionId)}
-      workspace={workspace} session={sessionId} language={language} query={desktopChanges} onClose={() => setChangesOpen(false)} />}
+      workspace={workspace} session={sessionId} language={language} query={desktopChanges} onClose={() => setSidePanel(null)} />}
+    {sessionId && sidePanel === "artifacts" && <SessionArtifactsPanel session={sessionId} language={language}
+      busy={busy || !!selectedSession?.active} onClose={() => setSidePanel(null)} />}
     {pluginOverlays}
   </Flex></Box>;
 }

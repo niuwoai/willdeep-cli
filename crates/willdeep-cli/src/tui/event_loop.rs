@@ -544,6 +544,13 @@ fn handle_gallery(
     request: crate::gallery::GalleryRequest,
     out: &mut impl std::io::Write,
 ) {
+    if app.credentials.is_some() {
+        if let crate::gallery::GalleryRequest::Paste { nonce, .. } = request {
+            let _ = crate::gallery::reject(out, &nonce, "private input");
+            let _ = out.flush();
+        }
+        return;
+    }
     match request {
         crate::gallery::GalleryRequest::Paste { nonce, png } => {
             let Some(attachment) = crate::gallery::attachment_from_png(&png) else {
@@ -711,6 +718,7 @@ pub(super) async fn event_loop(
         app.publish_gallery();
     }
     let mut terminal_input = terminal_input::TerminalInput::default();
+    let mut credentials = credential_ui::Controller::new(runtime);
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
     // Status sweep refresh only; deliberately separate from `refresh`, whose tick
     // performs Runtime snapshots, disk writes and notification work.
@@ -783,7 +791,7 @@ pub(super) async fn event_loop(
         }
         update_notice::show_when_idle(&mut app, &runtime.home);
         // Ctrl+E / Ctrl+G：终端和事件流都在这一层，按键分支里交不出去。
-        if std::mem::take(&mut app.pending_external_editor) {
+        if app.credentials.is_none() && std::mem::take(&mut app.pending_external_editor) {
             open_external_editor(term, &mut events, &mut app, language).await?;
             terminal_input.external_editor_resumed(&mut app);
         }
@@ -1117,7 +1125,9 @@ pub(super) async fn event_loop(
             _=animation.tick(), if app.animation_allowed()=>{
                 animation_frame = true;
             },
+            response=credentials.next()=>credentials.receive(&mut app,response),
             _=refresh.tick()=>{
+                credentials.poll(&mut app);
                 app.save_message_times();
                 if let Err(error)=peer_commands::refresh_badge(&mut app,session.id,&runtime.home) {
                     app.notice=Some(format!("{}: {error}",language.text("读取协作未读失败","Cannot read peer inbox","連携受信箱を取得できません")));
@@ -1293,7 +1303,19 @@ pub(super) async fn event_loop(
             },
             // 滚轮合并时被打断出来的事件排在真正的输入前面：它们发生得更早，
             // 晚一圈处理会让按键看起来像丢了。
-            event=next_terminal_event(&mut events, &mut deferred_events)=>if let Some(event)=event { match event {
+            event=next_terminal_event(&mut events, &mut deferred_events)=>{
+                let Some(event)=event else {
+                    if app.credentials.is_some() { break; }
+                    continue;
+                };
+                // A private dialog owns the entire event, including paste, before
+                // the composer, history, approvals or global shortcuts see it.
+                if app.credentials.is_some() {
+                    interrupt_esc_deadline=None;
+                    credentials.handle(&mut app,event);
+                    continue;
+                }
+                match event {
                 Event::Paste(value)=>{
                     if paste::route(&mut app, value) == paste::PasteAction::RefreshSessionPicker {
                         refresh_session_picker(&mut app,runtime,session).await;
@@ -2011,6 +2033,10 @@ pub(super) async fn event_loop(
                         }
                         continue;
                     }
+                    if key.code==KeyCode::Enter && credential_ui::is_command(app.input.text()) {
+                        credentials.open(&mut app);
+                        continue;
+                    }
                     if app.handle_command_key(key) || app.handle_skill_key(key, &runtime.skills) || app.handle_reference_key(key) { continue; }
                     if is_clipboard_image_paste_key(key) {
                         app.paste_clipboard_image();
@@ -2452,6 +2478,7 @@ pub(super) async fn event_loop(
                 UiMessage::Gallery(request)=>handle_gallery(&mut app, request, &mut io::stdout()),
                 #[cfg(unix)]
                 UiMessage::GalleryInputStopped(failure)=>{
+                    if app.credentials.is_some() { break; }
                     let message = app.language.text(
                         "终端输入转发已停止。请退出并重新打开这个终端会话；已交给 Runtime 的任务仍在后台。",
                         "Terminal input forwarding stopped. Exit and reopen this terminal session; work already handed to the Runtime stays in the background.",
@@ -2511,7 +2538,7 @@ pub(super) async fn event_loop(
                 UiMessage::Agent(AgentEvent::SubagentVerdict{id,verifier_passed,attempts,..})=>{if let Some(passed)=verifier_passed{app.record_progress(format!("{} {} · {} · {attempts} {}",language.text("子 Agent","Subagent","サブエージェント"),id.to_string().get(..8).unwrap_or("agent"),if passed{language.text("验证通过","verified","検証通過")}else{language.text("验证未通过","not verified","検証失敗")},language.text("次尝试","attempt(s)","回試行")));}},
                 UiMessage::Agent(AgentEvent::GoalContinuationInjected{rung})=>app.record_progress(format!("{} · {rung:?}",language.text("目标未达成 · 继续推进","Goal not met · continuing","目標未達成 · 継続します"))),
                 UiMessage::Agent(AgentEvent::GoalBudgetLimited{reason})=>app.record_progress(format!("{} · {reason:?}",language.text("目标预算耗尽 · 转入收尾","Goal budget exhausted · wrapping up","目標の予算を使い切りました · まとめに移ります"))),
-                UiMessage::Approval(v,a,s,review)=>{let detail=v.clone();if app.enqueue_approval_with_review((v,a,s),review){runtime.notifier.attention_required(RuntimeStatus::WaitingApproval,"tool_approval",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
+                UiMessage::Approval(v,a,s,review,task)=>{let detail=v.clone();if app.enqueue_scoped_approval((v,a,s),approval_state::ApprovalHints{delayed:review,task}){runtime.notifier.attention_required(RuntimeStatus::WaitingApproval,"tool_approval",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
                 UiMessage::ApprovalIntent(reply)=>approval_intent::receive(&mut app, session.id, reply),
                 UiMessage::Question(request,sender)=>{let checked=vec![false;request.options.len()];let detail=request.question.clone();if app.enqueue_question(AskDialog{request,selected:0,checked,answer:PromptEditor::default(),sender}){runtime.notifier.attention_required(RuntimeStatus::WaitingAnswer,"ask_user",detail);execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;}},
                 UiMessage::Finished(Ok(mut outcome), ownership)=>{app.note_turn_outcome(turn_status::TurnOutcome::from_stop_reason(outcome.stop_reason));museterm.finished(session.id, if outcome.stop_reason.is_complete() { RuntimeStatus::Done } else { RuntimeStatus::Partial });crate::harness::present_partial_outcome(&mut outcome, language);runtime.notifier.task_stopped(&outcome);if let Some(text)=crate::harness::partial_outcome_status_text(outcome.stop_reason,outcome.turns,language){app.append_transcript(format!("System: {text}"));}app.note_reply(&outcome.final_text);if matches!(outcome.stop_reason,willdeep_core::AgentStopReason::GoalComplete){app.note_goal_completed();}app.append_turn_stats(Some(&outcome));persist_finished_outcome(session,store,outcome)?;drop(ownership);dispatch_retitle(session,&agent,&runtime.tx,false);requeue_undelivered_steering(&mut app,&agent);app.finish_turn();wake_for_kernel_events(&mut app,session,store,&agent,runtime)?;dispatch_input_suggestion(&app,session,&agent,&runtime.tx);},
@@ -2576,6 +2603,7 @@ pub(super) async fn event_loop(
             },
         }
     }
+    credentials.shutdown(&mut app).await;
     // 干净退出时告诉终端这一轮结束了；没有 `bye`，终端会把草稿缩略图一直挂着。
     if crate::gallery::active() {
         let mut out = io::stdout();

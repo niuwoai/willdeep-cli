@@ -84,6 +84,8 @@ pub(super) struct ExecutionMetrics {
     pub(super) stream_recovery_attempts: std::sync::Arc<AtomicU64>,
     timed_out: AtomicBool,
     failure_reason: Mutex<Option<FailureReason>>,
+    // One slot per run, independent of model text and the optional usage ledger.
+    pub(super) terminal_check: Mutex<Option<willdeep_runtime_protocol::agent_team::WorkerCheck>>,
     model: Mutex<Option<String>>,
 }
 

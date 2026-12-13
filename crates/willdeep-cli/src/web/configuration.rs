@@ -264,7 +264,9 @@ pub(super) struct ProviderUpdate {
 pub(super) async fn list(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<ProviderSettings>, WebError> {
-    read_settings(&state.config_path)
+    let home = state.settings_writable.then_some(state.home.as_path());
+    read_settings(&state.config_path, home)
+        .await
         .map(Json)
         .map_err(WebError::from_anyhow)
 }
@@ -279,7 +281,8 @@ pub(super) async fn update(
         ));
     }
     let _guard = state.settings_write_lock.lock().await;
-    save_provider(&state.config_path, update)
+    save_provider(&state.config_path, &state.home, update)
+        .await
         .map_err(|error| {
             if error
                 .to_string()
@@ -289,15 +292,17 @@ pub(super) async fn update(
             } else {
                 WebError::bad_request(error.to_string())
             }
-        })
-        .and_then(|_| {
-            read_settings(&state.config_path)
-                .map(Json)
-                .map_err(WebError::from_anyhow)
-        })
+        })?;
+    read_settings(&state.config_path, Some(&state.home))
+        .await
+        .map(Json)
+        .map_err(WebError::from_anyhow)
 }
 
-fn read_settings(path: &std::path::Path) -> anyhow::Result<ProviderSettings> {
+async fn read_settings(
+    path: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> anyhow::Result<ProviderSettings> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -308,38 +313,45 @@ fn read_settings(path: &std::path::Path) -> anyhow::Result<ProviderSettings> {
     } else {
         crate::config::parse_config_text(&contents).context("parse provider configuration")?
     };
-    let providers = file
-        .providers
-        .iter()
-        .map(|(id, profile)| {
-            let reasoning = profile.reasoning.clone();
-            let reasoning_levels = willdeep_core::provider::reasoning_levels(reasoning.as_ref());
-            let reasoning_builtin = reasoning
+    let env = crate::provider_settings::ProviderEnvironment::read();
+    let mut providers = Vec::with_capacity(file.providers.len());
+    for (id, profile) in &file.providers {
+        let mut api_key_configured = profile.api_key.as_ref().is_some_and(|key| !key.is_empty())
+            || profile
+                .api_key_env
                 .as_ref()
-                .is_none_or(|reasoning| reasoning.levels.is_empty());
-            ProviderSummary {
-                id: id.clone(),
-                provider: profile
-                    .provider
-                    .clone()
-                    .unwrap_or_else(|| "openai-compatible".to_owned()),
-                api: profile
-                    .api
-                    .clone()
-                    .unwrap_or_else(|| "chat-completions".to_owned()),
-                api_base: profile.api_base.clone().unwrap_or_default(),
-                model: profile.model.clone().unwrap_or_default(),
-                api_key_configured: profile.api_key.as_ref().is_some_and(|key| !key.is_empty())
-                    || profile
-                        .api_key_env
-                        .as_ref()
-                        .is_some_and(|key| !key.is_empty()),
-                reasoning,
-                reasoning_levels,
-                reasoning_builtin,
-            }
-        })
-        .collect();
+                .is_some_and(|key| !key.is_empty());
+        if !api_key_configured
+            && let Some(home) = home
+            && let Some(origin) = super::setup::profile_origin(&env, id, profile)
+        {
+            api_key_configured = crate::credentials::configured(home, id, &origin)
+                .await
+                .unwrap_or(false);
+        }
+        let reasoning = profile.reasoning.clone();
+        let reasoning_levels = willdeep_core::provider::reasoning_levels(reasoning.as_ref());
+        let reasoning_builtin = reasoning
+            .as_ref()
+            .is_none_or(|reasoning| reasoning.levels.is_empty());
+        providers.push(ProviderSummary {
+            id: id.clone(),
+            provider: profile
+                .provider
+                .clone()
+                .unwrap_or_else(|| "openai-compatible".to_owned()),
+            api: profile
+                .api
+                .clone()
+                .unwrap_or_else(|| "chat-completions".to_owned()),
+            api_base: profile.api_base.clone().unwrap_or_default(),
+            model: profile.model.clone().unwrap_or_default(),
+            api_key_configured,
+            reasoning,
+            reasoning_levels,
+            reasoning_builtin,
+        });
+    }
     Ok(ProviderSettings {
         revision: crate::model_routing::revision(&contents),
         default_provider: file.default_provider,
@@ -348,7 +360,11 @@ fn read_settings(path: &std::path::Path) -> anyhow::Result<ProviderSettings> {
     })
 }
 
-fn save_provider(path: &std::path::Path, update: ProviderUpdate) -> anyhow::Result<()> {
+async fn save_provider(
+    path: &std::path::Path,
+    home: &std::path::Path,
+    update: ProviderUpdate,
+) -> anyhow::Result<()> {
     use anyhow::{Context, bail};
     let current = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
@@ -414,6 +430,33 @@ fn save_provider(path: &std::path::Path, update: ProviderUpdate) -> anyhow::Resu
     let existing = old.providers.get(&update.id);
     if key.is_empty() && existing.is_none() {
         bail!("API key is required for a new provider");
+    }
+
+    // The legacy form knows only whether a key exists. Never let it shadow
+    // a managed key with plaintext, or silently move the profile to a new origin.
+    if let Some(profile) = existing
+        && profile.api_key.as_deref().is_none_or(str::is_empty)
+        && profile.api_key_env.as_deref().is_none_or(str::is_empty)
+        && let Some(origin) = super::setup::profile_origin(
+            &crate::provider_settings::ProviderEnvironment::read(),
+            &update.id,
+            profile,
+        )
+        && (!key.is_empty()
+            || crate::credential_api::origin(update.api_base.trim())
+                .ok()
+                .as_ref()
+                != Some(&origin))
+    {
+        if crate::credentials::configured(home, &update.id, &origin).await? {
+            bail!(
+                "Manage the saved key in Credentials before changing the API key or service origin"
+            );
+        }
+        // An external editor can change the file while the keychain worker runs.
+        if std::fs::read_to_string(path)? != current {
+            bail!(crate::model_routing::STALE_CONFIG_MESSAGE);
+        }
     }
 
     let mut patched = current;

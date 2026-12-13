@@ -16,8 +16,14 @@ export class GateSync {
     return this.visible(activity);
   }
 
-  close(id: string) {
+  // A terminal event or workspace switch makes every earlier poll obsolete,
+  // even if the first request for the new state fails.
+  invalidate() {
     this.accepted = ++this.next;
+  }
+
+  close(id: string) {
+    this.invalidate();
     this.closed.add(id);
     if (this.closed.size > 512) this.closed.delete(this.closed.values().next().value!);
   }
@@ -25,7 +31,28 @@ export class GateSync {
   visible(activity: RuntimeActivity) {
     const gates = activity.gates.filter(({ id }) => !this.closed.has(id));
     const removed = activity.gates.length - gates.length;
-    return removed ? { ...activity, gates, attention_count: Math.max(0, activity.attention_count - removed) } : activity;
+    const sessions = activity.attention_sessions;
+    if (!sessions) {
+      // Older runtimes only supplied a gate count.
+      return removed ? { ...activity, gates, attention_count: Math.max(0, activity.attention_count - removed) } : activity;
+    }
+    if (!removed && sessions.length === activity.attention_count) return activity;
+
+    // The badge counts sessions, not gates. Only retire a reason when every
+    // gate of that kind in this session is known to have been answered here.
+    // Gates are session-scoped, while the attention list spans the workspace.
+    const owner = new Map(activity.tasks.map(task => [task.id, task.session_id]));
+    const visible = sessions.flatMap(session => {
+      const related = activity.gates.filter(gate => owner.get(gate.task_id) === session.session_id);
+      const reasons = session.reasons.filter(reason => {
+        if (reason.status !== "waiting_approval" && reason.status !== "waiting_answer") return true;
+        const kind = reason.status === "waiting_approval" ? "approval" : "question";
+        const matches = related.filter(gate => gate.kind === kind);
+        return !matches.length || matches.some(gate => !this.closed.has(gate.id));
+      });
+      return reasons.length ? [{ ...session, reasons }] : [];
+    });
+    return { ...activity, gates, attention_sessions: visible, attention_count: visible.length };
   }
 }
 

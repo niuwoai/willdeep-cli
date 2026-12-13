@@ -292,6 +292,7 @@ fn default_agent_wait_timeout_ms() -> u64 {
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     AllowOnce,
+    AllowTask,
     Deny,
     AlwaysAllow,
 }
@@ -854,6 +855,8 @@ pub struct PendingApproval {
     pub task_id: uuid::Uuid,
     pub description: String,
     pub always_allow_available: bool,
+    #[serde(default)]
+    pub task_allow_available: bool,
     #[serde(default)]
     pub allow_delayed_review: bool,
     pub created_at: u64,
@@ -2124,10 +2127,17 @@ mod tests {
             task_id: task.id,
             description: "run tests".to_owned(),
             always_allow_available: true,
+            task_allow_available: false,
             allow_delayed_review: false,
             created_at: 1,
         };
-        let json = serde_json::to_value(&approval).unwrap();
+        let mut json = serde_json::to_value(&approval).unwrap();
+        json.as_object_mut().unwrap().remove("task_allow_available");
+        assert!(
+            !serde_json::from_value::<PendingApproval>(json.clone())
+                .unwrap()
+                .task_allow_available
+        );
         assert!(json.get("resolution").is_none());
         assert!(json.get("resolved_at").is_none());
 

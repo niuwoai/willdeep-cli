@@ -51,15 +51,22 @@ pub fn pasted_text_block(name: &str, content: &str) -> String {
     )
 }
 
+// Custom API key headers are not part of a redirect client's standard list
+// of headers to strip. Never replay an authenticated request to a new URL.
+fn deny_redirects(config: &ProviderConfig) -> bool {
+    config.magpie_integration || !config.api_key.trim().is_empty()
+}
+
 pub fn client(config: &ProviderConfig) -> Result<Client, ProviderError> {
     let mut builder = Client::builder()
         .timeout(std::time::Duration::from_secs(config.request_timeout_secs))
         .user_agent(CLIENT_USER_AGENT);
+    if deny_redirects(config) {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
     if config.magpie_integration {
         config.validate()?;
-        builder = builder
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
+        builder = builder.no_proxy();
         let url = super::magpie::integration_url(&config.base_url)?;
         if url.host_str() == Some("localhost") {
             // Never consult DNS/hosts for this externally supplied hostname.
@@ -106,12 +113,26 @@ pub fn openai_auth(request: RequestBuilder, config: &ProviderConfig) -> RequestB
     apply_some_im_headers(request, config)
 }
 
+// Mirror reqwest's bearer_auth handling for the nonstandard header. Let the
+// request builder retain its normal error behavior on malformed credentials.
+struct SensitiveKey<'a>(&'a str);
+
+impl TryFrom<SensitiveKey<'_>> for reqwest::header::HeaderValue {
+    type Error = reqwest::header::InvalidHeaderValue;
+
+    fn try_from(key: SensitiveKey<'_>) -> Result<Self, Self::Error> {
+        let mut value = Self::from_str(key.0)?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+}
+
 pub fn anthropic_auth(request: RequestBuilder, config: &ProviderConfig) -> RequestBuilder {
     let request = apply_client_headers(request);
     let request = if config.kind == ProviderKind::SomeIm {
         request.bearer_auth(config.api_key.trim())
     } else {
-        request.header("x-api-key", config.api_key.trim())
+        request.header("x-api-key", SensitiveKey(config.api_key.trim()))
     };
     let request = request.header("anthropic-version", "2023-06-01");
     apply_some_im_headers(request, config)
@@ -372,12 +393,19 @@ fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
 
 fn safe_error_body(status: StatusCode, bytes: &[u8], api_key: Option<&str>) -> String {
     let length = bytes.len().min(ERROR_BODY_LIMIT);
+    let key = api_key.filter(|key| !key.is_empty());
+    // A truncated credential cannot be found by exact replacement. Do not
+    // display a partial body from an authenticated request in that case.
+    if key.is_some() && bytes.len() > length {
+        return format!("{status} [truncated]");
+    }
     let mut body = String::from_utf8_lossy(&bytes[..length]).into_owned();
+    if let Some(key) = key {
+        // Strip the whole key before touching prefixes such as "sk-".
+        body = body.replace(key, "[REDACTED]");
+    }
     for marker in ["Bearer ", "sk-", "api_key\":\""] {
         body = body.replace(marker, "[REDACTED]");
-    }
-    if let Some(api_key) = api_key.filter(|key| !key.is_empty()) {
-        body = body.replace(api_key, "[REDACTED]");
     }
     if bytes.len() > length {
         body.push_str(" [truncated]");
@@ -824,6 +852,71 @@ mod tests {
                 Some(crate::VERSION)
             );
         }
+    }
+
+    #[test]
+    fn authenticated_headers_are_sensitive_and_disable_redirects() {
+        for (kind, dialect, header) in [
+            (
+                ProviderKind::Anthropic,
+                ApiDialect::AnthropicMessages,
+                "x-api-key",
+            ),
+            (
+                ProviderKind::SomeIm,
+                ApiDialect::AnthropicMessages,
+                "authorization",
+            ),
+            (
+                ProviderKind::OpenAiCompatible,
+                ApiDialect::ChatCompletions,
+                "authorization",
+            ),
+        ] {
+            let config = ProviderConfig::new(
+                kind,
+                dialect,
+                "https://provider.test",
+                "sk-header-canary",
+                "test",
+            );
+            assert!(deny_redirects(&config));
+            let builder = client(&config).unwrap().post(&config.base_url);
+            let request = if dialect == ApiDialect::AnthropicMessages {
+                anthropic_auth(builder, &config)
+            } else {
+                openai_auth(builder, &config)
+            }
+            .build()
+            .unwrap();
+            assert!(request.headers()[header].is_sensitive());
+            assert!(!format!("{request:?}").contains("header-canary"));
+        }
+        let mut config = ProviderConfig::new(
+            ProviderKind::Anthropic,
+            ApiDialect::AnthropicMessages,
+            "https://provider.test",
+            "bad\nkey",
+            "test",
+        );
+        let builder = client(&config).unwrap().post(&config.base_url);
+        assert!(anthropic_auth(builder, &config).build().is_err());
+        config.api_key.clear();
+        assert!(!deny_redirects(&config));
+        config.magpie_integration = true;
+        assert!(deny_redirects(&config));
+    }
+
+    #[test]
+    fn provider_error_never_exposes_the_key_tail_or_a_truncated_prefix() {
+        let key = "sk-prefix-canary-and-sensitive-suffix";
+        let body = format!("Bearer {key} rejected, bad token {key}");
+        let safe = safe_error_body(StatusCode::UNAUTHORIZED, body.as_bytes(), Some(key));
+        assert!(safe.contains("rejected"));
+        assert!(!safe.contains("canary") && !safe.contains("sensitive-suffix"));
+        let long = format!("{}{key}", "x".repeat(ERROR_BODY_LIMIT - 20));
+        let safe = safe_error_body(StatusCode::BAD_REQUEST, long.as_bytes(), Some(key));
+        assert!(safe.ends_with("[truncated]") && !safe.contains("canary"));
     }
 
     #[test]

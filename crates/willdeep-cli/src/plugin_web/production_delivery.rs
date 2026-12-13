@@ -13,6 +13,8 @@ const CHUNK_BYTES: usize = 64 * 1024;
 pub(super) struct Options {
     #[serde(default)]
     download: bool,
+    /// Session gallery requests carry an additional ownership constraint.
+    session: Option<Uuid>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -58,6 +60,24 @@ pub(super) async fn serve(
     .await
     .map_err(|_| invalid())?;
     let current = &runtime["workflow"];
+    if let Some(id) = options.session {
+        let home = state.home.clone();
+        let workspace = tokio::task::spawn_blocking(move || {
+            let session = willdeep_core::SessionStore::new(&home).load(id).ok()?;
+            if session.id != id {
+                return None;
+            }
+            session.workspace.canonicalize().ok()
+        })
+        .await
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+        if current["input"]["origin_session_id"] != json!(id)
+            || current["input"]["workspace"] != json!(workspace)
+        {
+            return Err(invalid());
+        }
+    }
     if current["status"] != "completed" || current["usage"]["unknown_requests"] != json!([]) {
         return Err(invalid());
     }

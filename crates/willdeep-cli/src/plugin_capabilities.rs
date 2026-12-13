@@ -812,6 +812,10 @@ pub(crate) struct PluginAiHost<'a> {
     pub usage_context: Option<(uuid::Uuid, PathBuf)>,
     /// Set only by the metered production executor, never by page parameters.
     pub production_prompt: bool,
+    /// Real conversation owner, separate from a workflow accounting ID.
+    pub origin_session: Option<uuid::Uuid>,
+    /// Background production ownership never authorizes an interactive prompt.
+    pub production_session: Option<uuid::Uuid>,
     /// 参照图、技能读取用的工作区白名单。
     pub workspaces: Vec<PathBuf>,
 }
@@ -885,6 +889,8 @@ pub(crate) async fn ai_generate_image(
         home: &state.home,
         config_path: &state.config_path,
         usage_context: None,
+        origin_session: None,
+        production_session: None,
         production_prompt: false,
         workspaces: workspace_roots(&state),
     };
@@ -938,7 +944,7 @@ pub(crate) async fn generate_image(
 
     let config = crate::config::LoadedConfig::load(Some(host.config_path))
         .map_err(|error| PluginWebError::Internal(error.to_string()))?;
-    let (base, key) = someim_credentials(&config.file)
+    let (base, configured_key) = someim_credentials(&config.file)
         .ok_or_else(|| PluginWebError::BadRequest("unavailable".to_owned()))?;
 
     let mut policy_config = willdeep_core::provider::ProviderConfig::new(
@@ -958,11 +964,28 @@ pub(crate) async fn generate_image(
     willdeep_core::provider::policy::check_route(&policy_config, &model, &endpoint)
         .map_err(|error| PluginWebError::BadRequest(error.to_string()))?;
 
-    // Check generation permission before uploading reference bytes.
+    // Check the route and all reference paths before requesting a credential.
+    let paths = request
+        .reference_image_paths
+        .iter()
+        .map(|path| resolve_reference_path(host.home, path, &host.workspaces))
+        .collect::<Result<Vec<_>, _>>()?;
+    let managed;
+    let key = if let Some(key) = configured_key.as_deref() {
+        key
+    } else {
+        managed = crate::credential_api::adapter_key(
+            host,
+            "some-im",
+            &base,
+            &format!("{plugin} · image generation · {model}"),
+        )
+        .await?;
+        managed.expose()
+    };
     let mut references = Vec::new();
-    for path in &request.reference_image_paths {
-        let resolved = resolve_reference_path(host.home, path, &host.workspaces)?;
-        references.push(upload_reference_image(&base, &key, &resolved, &policy_config).await?);
+    for resolved in paths {
+        references.push(upload_reference_image(&base, key, &resolved, &policy_config).await?);
     }
 
     let mut body = json!({"model": model, "prompt": prompt, "size": size});
@@ -980,7 +1003,7 @@ pub(crate) async fn generate_image(
         .map_err(|error| PluginWebError::Internal(error.to_string()))?;
     let response = willdeep_core::provider::policy::send_bound_request(
         &policy_config,
-        client.post(endpoint).bearer_auth(&key).json(&body),
+        client.post(endpoint).bearer_auth(key).json(&body),
         &model,
     )
     .await
@@ -993,6 +1016,9 @@ pub(crate) async fn generate_image(
         .json()
         .await
         .map_err(|error| PluginWebError::BadRequest(format!("invalidResponse: {error}")))?;
+    if configured_key.is_none() {
+        crate::credential_api::reject_echo(&payload, key)?;
+    }
     let first = payload
         .get("data")
         .and_then(Value::as_array)
@@ -1016,7 +1042,7 @@ pub(crate) async fn generate_image(
             &model,
         )
         .await
-        .map_err(|error| PluginWebError::BadRequest(format!("downloadFailed: {error}")))?;
+        .map_err(|_| PluginWebError::BadRequest("downloadFailed".to_owned()))?;
         if !response.status().is_success() {
             return Err(PluginWebError::BadRequest(format!(
                 "downloadFailed: {}",
@@ -1026,22 +1052,22 @@ pub(crate) async fn generate_image(
         response
             .bytes()
             .await
-            .map_err(|error| PluginWebError::BadRequest(format!("downloadFailed: {error}")))?
+            .map_err(|_| PluginWebError::BadRequest("downloadFailed".to_owned()))?
             .to_vec()
     } else {
         return Err(PluginWebError::BadRequest("emptyResponse".to_owned()));
     };
 
     let directory = plugin_media_directory(host.home, plugin)?;
-    let filename = format!(
-        "image-{}.png",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_millis())
-            .unwrap_or_default()
-    );
+    if configured_key.is_none() && bytes.windows(key.len()).any(|w| w == key.as_bytes()) {
+        return Err(PluginWebError::BadRequest("invalidResponse".into()));
+    }
+    let image_id = uuid::Uuid::new_v4();
+    let filename = format!("image-{image_id}.png");
     let file = directory.join(&filename);
     std::fs::write(&file, &bytes).map_err(|error| PluginWebError::Internal(error.to_string()))?;
+    // A failed gallery update cannot turn a successful paid generation into a retry.
+    crate::web::artifacts::record_image(host, plugin, image_id, &bytes);
     Ok(json!({
         "mediaURL": format!("/plugin-media/{plugin}/{filename}"),
         "filePath": file.display().to_string(),
@@ -1085,21 +1111,20 @@ pub(crate) fn plugin_media_directory(home: &Path, plugin: &str) -> Result<PathBu
     Ok(directory)
 }
 
-fn someim_credentials(file: &crate::config::ConfigFile) -> Option<(String, String)> {
-    let profile = file.providers.get("some-im")?;
+fn someim_credentials(file: &crate::config::ConfigFile) -> Option<(String, Option<String>)> {
+    let profile = file.providers.get("some-im");
     let base = crate::provider_settings::ProviderEnvironment::read()
-        .base(None, Some(profile), Some(crate::ProviderArg::SomeIm), false)
+        .base(None, profile, Some(crate::ProviderArg::SomeIm), false)
         .ok()?;
     let key = profile
-        .api_key
-        .clone()
-        .or_else(|| {
-            profile
-                .api_key_env
-                .as_ref()
-                .and_then(|name| std::env::var(name).ok())
+        .and_then(|p| {
+            p.api_key.clone().or_else(|| {
+                p.api_key_env
+                    .as_ref()
+                    .and_then(|name| std::env::var(name).ok())
+            })
         })
-        .filter(|value| !value.trim().is_empty())?;
+        .filter(|value| !value.trim().is_empty());
     Some((base, key))
 }
 
@@ -1131,14 +1156,17 @@ async fn upload_reference_image(
     upload_config.base_url = endpoint.clone();
     let response = willdeep_core::provider::policy::send_bound_request(
         &upload_config,
-        reqwest::Client::new()
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| PluginWebError::BadRequest("uploadFailed".into()))?
             .post(endpoint)
             .bearer_auth(key)
             .multipart(form),
         &policy_config.model,
     )
     .await
-    .map_err(|error| PluginWebError::BadRequest(format!("uploadFailed: {error}")))?;
+    .map_err(|_| PluginWebError::BadRequest("uploadFailed".to_owned()))?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
         return Err(PluginWebError::BadRequest(format!(
@@ -1148,7 +1176,8 @@ async fn upload_reference_image(
     let payload: Value = response
         .json()
         .await
-        .map_err(|error| PluginWebError::BadRequest(format!("uploadFailed: {error}")))?;
+        .map_err(|_| PluginWebError::BadRequest("uploadFailed".to_owned()))?;
+    crate::credential_api::reject_echo(&payload, key)?;
     for key in ["url", "publicURL", "public_url"] {
         if let Some(url) = payload.get(key).and_then(Value::as_str) {
             return Ok(url.to_owned());

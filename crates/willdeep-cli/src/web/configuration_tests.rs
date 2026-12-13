@@ -47,8 +47,8 @@ fn without_reasoning(contents: &str) -> toml::Value {
     value
 }
 
-#[test]
-fn reasoning_only_preserves_hidden_connection_fields_and_default_provider() {
+#[tokio::test]
+async fn reasoning_only_preserves_hidden_connection_fields_and_default_provider() {
     for connection in [
         "api_base_env = 'TEST_PROVIDER_BASE'\napi_key_env = 'TEST_PROVIDER_KEY'\n",
         "api_base = 'https://api.anthropic.com'\napi_key_env = 'TEST_PROVIDER_KEY'\n",
@@ -62,10 +62,18 @@ fn reasoning_only_preserves_hidden_connection_fields_and_default_provider() {
             "default_level": "balanced", "parameter": "reasoning_effort",
             "levels": {"balanced": "medium", "deep": "high"}
         });
-        save_provider(&fixture.path, update(&source, profile.clone())).unwrap();
+        save_provider(
+            &fixture.path,
+            &fixture.root,
+            update(&source, profile.clone()),
+        )
+        .await
+        .unwrap();
         let saved = std::fs::read_to_string(&fixture.path).unwrap();
         assert_eq!(without_reasoning(&saved), without_reasoning(&source));
-        let settings = read_settings(&fixture.path).unwrap();
+        let settings = read_settings(&fixture.path, Some(&fixture.root))
+            .await
+            .unwrap();
         let reasoning = settings
             .providers
             .iter()
@@ -78,25 +86,41 @@ fn reasoning_only_preserves_hidden_connection_fields_and_default_provider() {
     }
 }
 
-#[test]
-fn reasoning_only_replaces_scalar_mappings_and_clears_the_profile() {
+#[tokio::test]
+async fn reasoning_only_replaces_scalar_mappings_and_clears_the_profile() {
     let source = "version = 1\n[providers.preview]\napi_base_env = 'TEST_PROVIDER_BASE'\napi_key_env = 'TEST_PROVIDER_KEY'\nmodel = 'existing-model'\n[providers.preview.reasoning]\ndefault_level = 'old'\nparameter = 'reasoning_effort'\n[providers.preview.reasoning.levels]\nold = 'low'\n";
     let fixture = Fixture::new(source);
     let profile = serde_json::json!({
         "default_level": "__proto__", "parameter": "reasoning.effort",
         "levels": {"__proto__": "high", "budget": 4096, "disabled": false}
     });
-    save_provider(&fixture.path, update(source, profile.clone())).unwrap();
+    save_provider(
+        &fixture.path,
+        &fixture.root,
+        update(source, profile.clone()),
+    )
+    .await
+    .unwrap();
     let saved = std::fs::read_to_string(&fixture.path).unwrap();
-    let settings = read_settings(&fixture.path).unwrap();
+    let settings = read_settings(&fixture.path, Some(&fixture.root))
+        .await
+        .unwrap();
     assert_eq!(
         serde_json::to_value(settings.providers[0].reasoning.as_ref().unwrap()).unwrap(),
         profile
     );
     assert_eq!(without_reasoning(&saved), without_reasoning(source));
 
-    save_provider(&fixture.path, update(&saved, serde_json::Value::Null)).unwrap();
-    let cleared = read_settings(&fixture.path).unwrap();
+    save_provider(
+        &fixture.path,
+        &fixture.root,
+        update(&saved, serde_json::Value::Null),
+    )
+    .await
+    .unwrap();
+    let cleared = read_settings(&fixture.path, Some(&fixture.root))
+        .await
+        .unwrap();
     let reasoning = cleared.providers[0].reasoning.as_ref().unwrap();
     assert!(reasoning.levels.is_empty());
     assert_eq!(reasoning.default_level, None);
@@ -107,8 +131,8 @@ fn reasoning_only_replaces_scalar_mappings_and_clears_the_profile() {
     );
 }
 
-#[test]
-fn reasoning_only_rejects_stale_missing_or_invalid_updates_without_writing() {
+#[tokio::test]
+async fn reasoning_only_rejects_stale_missing_or_invalid_updates_without_writing() {
     let source = "version = 1\n[providers.preview]\nmodel = 'existing-model'\n";
     let fixture = Fixture::new(source);
     let profile = serde_json::json!({"default_level": "deep", "levels": {"deep": "high"}});
@@ -134,7 +158,12 @@ fn reasoning_only_rejects_stale_missing_or_invalid_updates_without_writing() {
             }
             _ => unreachable!(),
         }
-        assert!(save_provider(&fixture.path, request).is_err(), "{case}");
+        assert!(
+            save_provider(&fixture.path, &fixture.root, request)
+                .await
+                .is_err(),
+            "{case}"
+        );
         assert_eq!(
             std::fs::read_to_string(&fixture.path).unwrap(),
             source,
@@ -143,8 +172,8 @@ fn reasoning_only_rejects_stale_missing_or_invalid_updates_without_writing() {
     }
 }
 
-#[test]
-fn inline_reasoning_tables_can_be_updated_and_cleared_without_touching_connections() {
+#[tokio::test]
+async fn inline_reasoning_tables_can_be_updated_and_cleared_without_touching_connections() {
     for mapping in [
         "[providers.preview.reasoning]\ndefault_level = 'balanced'\nparameter = 'reasoning_effort'\nlevels = { balanced = 'medium', deep = 'high' } # keep this comment\n",
         "reasoning = { default_level = 'balanced', parameter = 'reasoning_effort', levels = { balanced = 'medium', deep = 'high' } } # keep this comment\n",
@@ -157,19 +186,35 @@ fn inline_reasoning_tables_can_be_updated_and_cleared_without_touching_connectio
             "default_level": "budget", "parameter": "thinking.budget_tokens",
             "levels": {"budget": 8192, "disabled": false, "__proto__": "high"}
         });
-        save_provider(&fixture.path, update(&source, profile.clone())).unwrap();
+        save_provider(
+            &fixture.path,
+            &fixture.root,
+            update(&source, profile.clone()),
+        )
+        .await
+        .unwrap();
         let saved = std::fs::read_to_string(&fixture.path).unwrap();
         assert!(saved.contains("# keep this comment"));
         assert_eq!(without_reasoning(&saved), without_reasoning(&source));
-        let settings = read_settings(&fixture.path).unwrap();
+        let settings = read_settings(&fixture.path, Some(&fixture.root))
+            .await
+            .unwrap();
         assert_eq!(
             serde_json::to_value(settings.providers[0].reasoning.as_ref().unwrap()).unwrap(),
             profile
         );
 
-        save_provider(&fixture.path, update(&saved, serde_json::Value::Null)).unwrap();
+        save_provider(
+            &fixture.path,
+            &fixture.root,
+            update(&saved, serde_json::Value::Null),
+        )
+        .await
+        .unwrap();
         let cleared = std::fs::read_to_string(&fixture.path).unwrap();
-        let settings = read_settings(&fixture.path).unwrap();
+        let settings = read_settings(&fixture.path, Some(&fixture.root))
+            .await
+            .unwrap();
         let reasoning = settings.providers[0].reasoning.as_ref().unwrap();
         assert!(reasoning.levels.is_empty());
         assert_eq!(reasoning.default_level, None);
@@ -187,5 +232,68 @@ fn omitted_reasoning_preserves_the_existing_mapping() {
     assert_eq!(
         patch_reasoning(source, "providers.preview", existing, &None).unwrap(),
         source
+    );
+}
+
+#[tokio::test]
+async fn managed_provider_reports_presence_and_keeps_secrets_out_of_the_legacy_form() {
+    let source = "version = 1\n[providers.preview]\nprovider = 'openai-compatible'\napi_base = 'https://example.invalid/v1'\nmodel = 'existing-model'\n";
+    let fixture = Fixture::new(source);
+    crate::credentials::save(
+        &fixture.root,
+        "preview",
+        "https://example.invalid",
+        "mock-saved-key".into(),
+    )
+    .await
+    .unwrap();
+    let snapshot = read_settings(&fixture.path, Some(&fixture.root))
+        .await
+        .unwrap();
+    assert!(snapshot.providers[0].api_key_configured);
+    assert!(
+        !serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("mock-saved-key")
+    );
+    assert!(!read_settings(&fixture.path, None).await.unwrap().providers[0].api_key_configured);
+
+    let request = || {
+        let mut request = update(source, serde_json::Value::Null);
+        request.reasoning_only = false;
+        request.reasoning = None;
+        request.api_base = "https://example.invalid/v1".into();
+        request
+    };
+    let mut replacement = request();
+    replacement.api_key = "plaintext-key".into();
+    assert!(
+        save_provider(&fixture.path, &fixture.root, replacement)
+            .await
+            .is_err()
+    );
+    let mut moved = request();
+    moved.api_base = "https://other.invalid/v1".into();
+    assert!(
+        save_provider(&fixture.path, &fixture.root, moved)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&fixture.path).unwrap(), source);
+    save_provider(&fixture.path, &fixture.root, request())
+        .await
+        .unwrap();
+    let saved = std::fs::read_to_string(&fixture.path).unwrap();
+    assert!(saved.contains("summary-model"));
+    assert!(!saved.contains("api_key"));
+    assert!(!saved.contains("mock-saved-key"));
+    let changed = saved.replace("example.invalid", "other.invalid");
+    std::fs::write(&fixture.path, changed).unwrap();
+    assert!(
+        !read_settings(&fixture.path, Some(&fixture.root))
+            .await
+            .unwrap()
+            .providers[0]
+            .api_key_configured
     );
 }

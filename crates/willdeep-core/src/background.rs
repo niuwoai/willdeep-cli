@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, watch};
 use crate::agent::AgentInstructionInbox;
 use crate::subagent::runs::{AgentRunStore, RunRequest};
 use crate::subagent::scheduler::{AgentTeamSettings, Scheduler};
-use willdeep_runtime_protocol::{AgentRunReason, AgentStatus};
+use willdeep_runtime_protocol::{AgentRunReason, AgentStatus, agent_team::WorkerCheck};
 
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -79,6 +79,7 @@ pub struct BackgroundTaskEvent {
 
 struct TaskRecord {
     run_request: Option<RunRequest>,
+    worker_check: Option<WorkerCheck>,
     snapshot: BackgroundTaskSnapshot,
     started: Instant,
     finished: Option<Instant>,
@@ -853,6 +854,7 @@ impl BackgroundTaskRegistry {
         }
         state.tasks.push(TaskRecord {
             run_request,
+            worker_check: None,
             snapshot: snapshot.clone(),
             started: Instant::now(),
             finished: None,
@@ -974,21 +976,38 @@ impl BackgroundTaskRegistry {
         Ok(id)
     }
 
-    fn finish(&self, id: &str, result: TaskResult) -> Option<BackgroundTaskEvent> {
-        if let Some(store) = &self.run_store {
-            let run_id = self
-                .inner
-                .lock()
-                .expect("background registry")
-                .tasks
-                .iter()
-                .find(|task| task.snapshot.id == id)
-                .and_then(|task| task.snapshot.run_id);
-            if let Some(run_id) = run_id
-                && let Err(error) = store.finish(run_id, run_status(&result.status), &result.output)
-            {
-                eprintln!("cannot persist Agent run completion: {error}");
-            }
+    /// A check is scoped to this attempt's run ID. Retries start with an empty
+    /// slot, and a cancellation before settlement cannot become a verified pass.
+    pub(crate) fn stage_worker_check(&self, run_id: uuid::Uuid, check: WorkerCheck) {
+        let mut state = self.inner.lock().expect("background registry");
+        if let Some(task) = state.tasks.iter_mut().find(|task| {
+            task.snapshot.run_id == Some(run_id)
+                && task.snapshot.status == BackgroundTaskStatus::Running
+        }) {
+            task.worker_check = Some(check);
+        }
+    }
+
+    fn finish(&self, id: &str, mut result: TaskResult) -> Option<BackgroundTaskEvent> {
+        let settlement = {
+            let mut state = self.inner.lock().expect("background registry");
+            let task = state.tasks.iter_mut().find(|task| task.snapshot.id == id)?;
+            task.run_request.as_ref().map(|request| {
+                (
+                    request.request_id,
+                    request.settle_worker(&mut result, task.worker_check.take()),
+                )
+            })
+        };
+        if let (Some(store), Some((run_id, verification))) = (&self.run_store, settlement)
+            && let Err(error) = store.finish_with_verification(
+                run_id,
+                run_status(&result.status),
+                &result.output,
+                verification,
+            )
+        {
+            eprintln!("cannot persist Agent run completion: {error}");
         }
         let event = {
             let mut state = self.inner.lock().expect("background registry");

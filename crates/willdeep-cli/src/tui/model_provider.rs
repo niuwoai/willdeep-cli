@@ -232,21 +232,53 @@ pub(super) fn initialize(app: &mut App, runtime: &TuiRuntime) -> Result<()> {
         .collect();
     picker.profiles.sort();
     app.refresh_provider_matches();
-    load_models(
-        app,
-        runtime.provider_config.clone(),
-        runtime.runtime_submit.config.clone(),
-        &runtime.tx,
-    );
+    load_models(app, runtime.provider_config.clone(), runtime);
     Ok(())
+}
+
+// Browsing is synchronous; resolve a missing key only after the keyboard
+// debounce, inside the cancellable lookup, never on the rendering thread.
+fn named_route(
+    file: &crate::config::ConfigFile,
+    name: &str,
+) -> Result<willdeep_core::provider::ProviderConfig> {
+    if name == crate::magpie_integration::PROFILE_ID {
+        return crate::provider_config_from_profile(file, name);
+    }
+    let profile = file
+        .providers
+        .get(name)
+        .context("Provider is not configured")?;
+    crate::provider_settings::ProviderEnvironment::read().for_host_adapter(profile)
+}
+
+pub(super) async fn named_provider(
+    home: &std::path::Path,
+    file: &crate::config::ConfigFile,
+    name: &str,
+) -> Result<willdeep_core::provider::ProviderConfig> {
+    let mut config = named_route(file, name)?;
+    if config.api_key.is_empty() {
+        let profile = file
+            .providers
+            .get(name)
+            .context("Provider is not configured")?;
+        config.api_key = crate::credential_api::profile_key(home, name, profile, &config.base_url)
+            .await?
+            .expose()
+            .to_owned();
+    }
+    Ok(config)
 }
 
 fn load_models(
     app: &mut App,
     mut config: willdeep_core::provider::ProviderConfig,
-    config_path: Option<std::path::PathBuf>,
-    tx: &TuiSender,
+    runtime: &TuiRuntime,
 ) {
+    let config_path = runtime.runtime_submit.config.clone();
+    let home = runtime.home.clone();
+    let tx = &runtime.tx;
     let picker = app.model_picker.as_mut().unwrap();
     drop(picker.load_task.take());
     picker.request_id = uuid::Uuid::new_v4();
@@ -266,6 +298,27 @@ fn load_models(
     picker.load_task = Some(model_commands::ModelLookupTask(tokio::spawn(async move {
         // Rapid keyboard navigation only requests the last highlighted Provider.
         tokio::time::sleep(MODEL_LOOKUP_DEBOUNCE).await;
+        if config.api_key.is_empty() && !config.allow_unauthenticated {
+            let result = async {
+                let loaded = crate::config::LoadedConfig::load(config_path.as_deref())?;
+                let service = profile.as_deref().context("Provider is not selected")?;
+                let selected = loaded
+                    .file
+                    .providers
+                    .get(service)
+                    .context("Provider is not configured")?;
+                crate::credential_api::profile_key(&home, service, selected, &config.base_url).await
+            }
+            .await;
+            let Ok(key) = result else {
+                let _ = tx.send(UiMessage::ModelsLoaded {
+                    request_id,
+                    result: Err("API key unavailable · /credentials".into()),
+                });
+                return;
+            };
+            config.api_key = key.expose().to_owned();
+        }
         let result = match willdeep_core::provider::list_models(&config).await {
             Ok(models) => Ok(models),
             Err(error) => {
@@ -294,18 +347,13 @@ fn refresh_models(app: &mut App, runtime: &TuiRuntime) -> Result<()> {
         runtime.provider_config.clone()
     } else {
         let loaded = crate::config::LoadedConfig::load(runtime.runtime_submit.config.as_deref())?;
-        crate::provider_config_from_profile(
+        named_route(
             &loaded.file,
             profile.as_deref().context("Provider is not selected")?,
         )?
     };
     config.policy_context = runtime.provider_config.policy_context.clone();
-    load_models(
-        app,
-        config,
-        runtime.runtime_submit.config.clone(),
-        &runtime.tx,
-    );
+    load_models(app, config, runtime);
     Ok(())
 }
 
@@ -331,7 +379,7 @@ pub(super) fn browse(app: &mut App, runtime: &TuiRuntime, profile: Option<String
         let mut config = if current_profile(runtime)?.as_deref() == Some(profile.as_str()) {
             runtime.provider_config.clone()
         } else {
-            crate::provider_config_from_profile(&loaded.file, &profile)?
+            named_route(&loaded.file, &profile)?
         };
         config.policy_context = runtime.provider_config.policy_context.clone();
         let picker = app
@@ -340,12 +388,7 @@ pub(super) fn browse(app: &mut App, runtime: &TuiRuntime, profile: Option<String
             .context("model picker is closed")?;
         picker.profile = Some(profile);
         app.refresh_provider_matches();
-        load_models(
-            app,
-            config,
-            runtime.runtime_submit.config.clone(),
-            &runtime.tx,
-        );
+        load_models(app, config, runtime);
     } else {
         let picker = app
             .model_picker
@@ -385,7 +428,7 @@ pub(super) async fn switch(
     agent: &Arc<Agent>,
 ) -> Result<String> {
     let loaded = crate::config::LoadedConfig::load(runtime.runtime_submit.config.as_deref())?;
-    let mut config = crate::provider_config_from_profile(&loaded.file, profile)?;
+    let mut config = named_provider(&runtime.home, &loaded.file, profile).await?;
     config.policy_context = runtime.provider_config.policy_context.clone();
     let model = if config.magpie_integration {
         model
@@ -653,7 +696,7 @@ mod tests {
             tx,
             rx,
         };
-        runtime.refresh_provider_config().unwrap();
+        runtime.refresh_provider_config().await.unwrap();
         assert_eq!(
             runtime
                 .provider_config

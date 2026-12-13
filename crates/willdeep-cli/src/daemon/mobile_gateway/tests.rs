@@ -603,6 +603,7 @@ async fn approvals_are_allowed_once_even_when_always_allow_is_offered() {
             InteractionKind::Approval {
                 description: "Run `cargo test`?".to_owned(),
                 always_allow_available: true,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -740,6 +741,7 @@ async fn snapshots_carry_every_pending_gate_and_default_to_the_waiting_session()
             InteractionKind::Approval {
                 description: "Write file\nsrc/main.rs".to_owned(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -818,6 +820,7 @@ async fn runtime_events_become_phone_envelopes() {
             InteractionKind::Approval {
                 description: "Run `rm -rf build`?".to_owned(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -1165,6 +1168,7 @@ async fn phone_workflow<S>(
             InteractionKind::Approval {
                 description: "Run `cargo test`?".to_owned(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -1582,6 +1586,7 @@ async fn reconnect_restores_pending_card_without_duplicate_alert_and_buffering_c
             InteractionKind::Approval {
                 description: "test".into(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )

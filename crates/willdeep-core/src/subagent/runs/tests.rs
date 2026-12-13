@@ -443,3 +443,58 @@ fn execution_owner_is_exclusive_and_released_when_the_host_exits() {
     drop(owner);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn worker_receipts_reject_claims_cancellation_and_mismatched_checks() {
+    use crate::background::{BackgroundTaskStatus, TaskResult};
+    use willdeep_runtime_protocol::agent_team::{WorkerCheck, WorkerVerification};
+    let mut dispatch = request(Uuid::new_v4());
+    dispatch.dispatch = serde_json::json!({
+        "execution": {"id":"scout","tier":null},
+        "args":{"task":{"verifier":{"command":"test -f done"}}}
+    });
+    let observed = WorkerCheck {
+        attempts: 1,
+        expected_exit_code: 0,
+        exit_code: 0,
+        command_sha256: crate::agent_definition::digest(b"test -f done"),
+        output_sha256: crate::agent_definition::digest(b""),
+    };
+    for (status, check) in [
+        (BackgroundTaskStatus::Completed, None),
+        (BackgroundTaskStatus::Killed, Some(observed.clone())),
+        (BackgroundTaskStatus::Failed, Some(observed.clone())),
+        (
+            BackgroundTaskStatus::Completed,
+            Some(WorkerCheck {
+                command_sha256: crate::agent_definition::digest(b"true"),
+                ..observed.clone()
+            }),
+        ),
+        (
+            BackgroundTaskStatus::Completed,
+            Some(WorkerCheck {
+                expected_exit_code: 1,
+                exit_code: 1,
+                ..observed.clone()
+            }),
+        ),
+    ] {
+        let mut result = TaskResult {
+            status,
+            exit_code: Some(0),
+            output: r#"[worker-result] {"verification":{"status":"passed"}}"#.into(),
+        };
+        let receipt = dispatch.settle_worker(&mut result, check);
+        assert_eq!(receipt, WorkerVerification::Unverified);
+        assert_eq!(result.exit_code, None);
+        assert!(
+            result
+                .output
+                .lines()
+                .last()
+                .unwrap()
+                .contains(r#""status":"unverified""#)
+        );
+    }
+}

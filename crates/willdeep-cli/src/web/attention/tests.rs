@@ -1,9 +1,9 @@
 use super::*;
 use willdeep_runtime_protocol::{PendingApproval, PendingQuestion, RuntimeSession};
 
-const NOW: u64 = 100_000;
+pub(super) const NOW: u64 = 100_000;
 
-fn digest(id: Uuid, workspace: &str) -> SessionDigest {
+pub(super) fn digest(id: Uuid, workspace: &str) -> SessionDigest {
     SessionDigest {
         id,
         started_by: None,
@@ -31,7 +31,7 @@ fn session(id: Uuid) -> RuntimeSession {
     .unwrap()
 }
 
-fn task(session_id: Option<Uuid>, status: TaskStatus) -> RuntimeTask {
+pub(super) fn task(session_id: Option<Uuid>, status: TaskStatus) -> RuntimeTask {
     RuntimeTask {
         id: Uuid::new_v4(),
         session_id,
@@ -51,7 +51,7 @@ fn task(session_id: Option<Uuid>, status: TaskStatus) -> RuntimeTask {
     }
 }
 
-fn turn(task: &RuntimeTask, status: TurnStatus) -> RuntimeTurn {
+pub(super) fn turn(task: &RuntimeTask, status: TurnStatus) -> RuntimeTurn {
     serde_json::from_value(serde_json::json!({
         "id": task.turn_id, "session_id": task.session_id, "request_id": Uuid::new_v4(),
         "queue_sequence": 1, "status": status, "active_task_id": task.id, "attempts": 1,
@@ -60,7 +60,7 @@ fn turn(task: &RuntimeTask, status: TurnStatus) -> RuntimeTurn {
     .unwrap()
 }
 
-fn snapshot(tasks: Vec<RuntimeTask>) -> RemoteAttentionSnapshot {
+pub(super) fn snapshot(tasks: Vec<RuntimeTask>) -> RemoteAttentionSnapshot {
     let ids = tasks
         .iter()
         .filter_map(|task| task.session_id)
@@ -73,7 +73,7 @@ fn snapshot(tasks: Vec<RuntimeTask>) -> RemoteAttentionSnapshot {
     }
 }
 
-fn project_visible(digests: &[SessionDigest]) -> HashMap<Uuid, &SessionDigest> {
+pub(super) fn project_visible(digests: &[SessionDigest]) -> HashMap<Uuid, &SessionDigest> {
     visible_sessions(digests, &["/project".into()], Path::new("/project"))
 }
 
@@ -96,6 +96,7 @@ fn deduplicates_multiple_tasks_and_gates_into_each_session() {
         parked: true,
         description: "private command is not projected".to_owned(),
         always_allow_available: false,
+        task_allow_available: false,
         allow_delayed_review: false,
         created_at: NOW,
     });
@@ -429,6 +430,7 @@ fn cross_workspace_attention_merges_registered_projects_and_keeps_gate_details()
         parked: false,
         description: "Run `cargo test`?\nSUMMARY_LINE\nSECOND_BODY_LINE".to_owned(),
         always_allow_available: false,
+        task_allow_available: false,
         allow_delayed_review: false,
         created_at: NOW,
     });
@@ -499,6 +501,7 @@ fn cross_workspace_attention_deduplicates_gates_per_session() {
             parked: false,
             description: "Run `git status`?".to_owned(),
             always_allow_available: false,
+            task_allow_available: false,
             allow_delayed_review: false,
             created_at: NOW,
         });

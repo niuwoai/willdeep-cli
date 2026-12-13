@@ -9,6 +9,10 @@ pub(super) enum PasteAction {
 /// Match the visible human gate before routing to any editor underneath it.
 /// The event loop only handles the asynchronous session-picker refresh.
 pub(super) fn route(app: &mut App, value: String) -> PasteAction {
+    if let Some(dialog) = app.credentials.as_mut() {
+        dialog.paste(value);
+        return PasteAction::Done;
+    }
     if app.native_selection_mode {
         app.exit_selection_mode();
         app.focus = FocusPane::Prompt;

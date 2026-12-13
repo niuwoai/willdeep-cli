@@ -66,7 +66,7 @@ export type RuntimeTask = {
 };
 
 export type RuntimeGate =
-  | { kind: "approval"; id: string; task_id: string; description: string; always_allow_available: boolean; parked?: boolean }
+  | { kind: "approval"; id: string; task_id: string; description: string; always_allow_available: boolean; task_allow_available?: boolean; parked?: boolean }
   | { kind: "question"; id: string; task_id: string; question: string; options: string[]; multi_select: boolean; parked?: boolean };
 
 /// 一条运行时事件。正文不在这里：服务端只给打码截断过的标题摘要。

@@ -1119,6 +1119,7 @@ mod tests {
                 task_id: task,
                 description: "Run `cargo test`?".to_owned(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
                 created_at: 1,
             }],
@@ -1214,6 +1215,7 @@ mod tests {
             task_id: Uuid::new_v4(),
             description: "Run `curl --api-key PRIVATEVALUE`?\nSECOND_LINE_BODY".to_owned(),
             always_allow_available: false,
+            task_allow_available: false,
             allow_delayed_review: false,
             created_at: 1,
         });
@@ -1460,6 +1462,7 @@ mod tests {
             status: AgentStatus::Completed,
             label: "inspect --api-key TEST_PRIVATE_VALUE".to_owned(),
             model: Some("private-model".to_owned()),
+            worker: None,
             queued_at_ms: 10,
             started_at_ms: Some(20),
             finished_at_ms: Some(30),

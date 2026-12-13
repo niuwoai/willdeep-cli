@@ -14,8 +14,9 @@
 //! 档位在会话中途可以换：[`SharedApprovalMode`] 是一个原子量，TUI、Runtime
 //! 与注册表持有同一份，切换后下一次工具调用就按新档位判。
 
+use super::task_approval::TaskGrant;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
     ApprovalDecision, ToolError, ToolRegistry, WEB_POST_SIGNATURE_PREFIX, command_signature,
@@ -40,6 +41,7 @@ pub enum ApprovalSource {
     User,
     Approver(ApprovalDecision),
     ParentOnce,
+    TaskGrant,
     WorkspaceWrite,
     /// No approval is required by design; the trace is the audit record.
     NotRequired,
@@ -63,6 +65,7 @@ impl ApprovalSource {
             Self::User => "review_requested",
             Self::Approver(ApprovalDecision::Deny) => "deny",
             Self::Approver(ApprovalDecision::AlwaysAllow) => "always_allow",
+            Self::Approver(ApprovalDecision::AllowTask) => "allow_task",
             Self::Approver(ApprovalDecision::AllowOnce) | Self::ParentOnce => "allow_once",
             Self::ModeChange => "mode_changed",
             Self::NotRequired => "not_required",
@@ -81,6 +84,7 @@ impl ApprovalSource {
             Self::User => "user",
             Self::Approver(_) => "approver",
             Self::ParentOnce => "parent-once",
+            Self::TaskGrant => "task-grant",
             Self::WorkspaceWrite => "workspace-write",
             Self::NotRequired => "not-required",
             Self::WorkspaceAccess => "workspace-access",
@@ -191,20 +195,35 @@ impl ApprovalMode {
 
 /// 可以在会话中途切换的审批档位。克隆出来的句柄共享同一个值。
 #[derive(Clone, Debug)]
-pub struct SharedApprovalMode(Arc<AtomicU8>);
+pub struct SharedApprovalMode(Arc<AtomicU64>);
 
 impl SharedApprovalMode {
     pub fn new(mode: ApprovalMode) -> Self {
-        Self(Arc::new(AtomicU8::new(mode.to_bits())))
+        Self(Arc::new(AtomicU64::new(u64::from(mode.to_bits()))))
     }
 
     pub fn get(&self) -> ApprovalMode {
-        ApprovalMode::from_bits(self.0.load(Ordering::SeqCst))
+        ApprovalMode::from_bits(self.revision() as u8)
+    }
+
+    /// Low byte is the mode. A stricter mode and back also revokes task grants.
+    pub(super) fn revision(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
     }
 
     /// 返回切换前的档位。
     pub fn set(&self, mode: ApprovalMode) -> ApprovalMode {
-        ApprovalMode::from_bits(self.0.swap(mode.to_bits(), Ordering::SeqCst))
+        let old = self
+            .0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+                if old as u8 == mode.to_bits() {
+                    Some(old)
+                } else {
+                    Some((old & !0xff).wrapping_add(0x100) | u64::from(mode.to_bits()))
+                }
+            })
+            .expect("infallible mode update");
+        ApprovalMode::from_bits(old as u8)
     }
 }
 
@@ -366,7 +385,7 @@ impl ToolRegistry {
 
     #[cfg(test)]
     async fn gate_main_command(&self, command: &str, description: &str) -> Result<(), ToolError> {
-        self.gate_main_command_at(command, description, &self.workspace)
+        self.gate_main_command_at(command, description, &self.workspace, None)
             .await
     }
 
@@ -376,6 +395,7 @@ impl ToolRegistry {
         command: &str,
         description: &str,
         cwd: &std::path::Path,
+        task: Option<&mut TaskGrant>,
     ) -> Result<(), ToolError> {
         let escalate = |registry: &Self, detail: String| {
             registry.report_approval(command, ApprovalSource::User, detail);
@@ -386,7 +406,7 @@ impl ToolRegistry {
         }
         if mode == ApprovalMode::Strict {
             escalate(self, "strict approval mode".to_owned());
-            return self.ask_for_command(command, description, cwd).await;
+            return self.ask_for_command(command, description, cwd, None).await;
         }
         match crate::safety::classify_with_workspace_write(command, true) {
             CommandSafety::AlwaysSafe => {
@@ -453,24 +473,42 @@ impl ToolRegistry {
                             "workspace write: no OS write fence, cannot prove the command stays in the workspace"
                                 .to_owned(),
                         );
-                    return self.ask_for_command(command, description, cwd).await;
+                    return self.ask_for_command(command, description, cwd, None).await;
                 }
             },
             _ => {}
         }
 
+        // Provider redaction is a last line of defense. A custom or local
+        // judge must never receive an inline credential either.
+        if super::child_command_is_sensitive(command) || super::contains_sensitive_command(command)
+        {
+            escalate(
+                self,
+                "credential-sensitive action, AI review skipped".into(),
+            );
+            return self.ask_for_command(command, description, cwd, None).await;
+        }
+        if task.as_ref().is_some_and(|grant| grant.allowed()) {
+            self.report_approval(
+                command,
+                ApprovalSource::TaskGrant,
+                "same local check approved for this task, network disabled".into(),
+            );
+            return Ok(());
+        }
         let Some(judge) = &self.safety_judge else {
             escalate(self, "no AI judge configured".to_owned());
-            return self.ask_for_command(command, description, cwd).await;
+            return self.ask_for_command(command, description, cwd, task).await;
         };
         let mut task_context = self.task_context.lock().expect("task context").clone();
         if let Ok(relative) = cwd.strip_prefix(&self.workspace)
             && !relative.as_os_str().is_empty()
         {
-            task_context.push_str(&format!(
-                "\nWorking directory relative to workspace: {:?}",
-                relative
-            ));
+            // The provider sends only a bounded task excerpt. Keep cwd visible
+            // even when the operator supplied a long task.
+            task_context =
+                format!("Working directory relative to workspace: {relative:?}\n{task_context}");
         }
         let verdict = judge
             .judge(JudgeRequest {
@@ -498,11 +536,11 @@ impl ToolRegistry {
             }
             JudgeVerdict::Deny => {
                 escalate(self, format!("AI review ({model}) declined"));
-                self.ask_for_command(command, description, cwd).await
+                self.ask_for_command(command, description, cwd, task).await
             }
             JudgeVerdict::Unavailable(reason) => {
                 escalate(self, format!("AI review ({model}) unavailable: {reason}"));
-                self.ask_for_command(command, description, cwd).await
+                self.ask_for_command(command, description, cwd, task).await
             }
         }
     }
@@ -567,13 +605,14 @@ impl ToolRegistry {
         command: &str,
         description: &str,
         cwd: &std::path::Path,
+        task: Option<&mut TaskGrant>,
     ) -> Result<(), ToolError> {
         let review = crate::safety::classify_with_workspace_write(command, false)
             == CommandSafety::AlwaysSafe;
         let action = format!("run command: {description}");
         match scoped_command_signature(command, cwd) {
             Some(signature) => {
-                self.require_rememberable_with_review(&action, signature, review)
+                self.require_rememberable_with_review(&action, signature, review, task)
                     .await
             }
             None => {
@@ -713,7 +752,7 @@ impl ToolRegistry {
         description: &str,
         always_allow_available: bool,
     ) -> Result<ApprovalDecision, ToolError> {
-        self.resolve_approval_with_review(description, always_allow_available, false)
+        self.resolve_approval_with_review(description, always_allow_available, false, false)
             .await
     }
 
@@ -722,12 +761,22 @@ impl ToolRegistry {
         description: &str,
         always_allow_available: bool,
         allow_delayed_review: bool,
+        task_allow_available: bool,
     ) -> Result<ApprovalDecision, ToolError> {
         let mode = self.approval_mode();
         let decision = self
             .approver
-            .approve_with_review(description, always_allow_available, allow_delayed_review)
+            .approve_with_scope(
+                description,
+                always_allow_available,
+                allow_delayed_review,
+                task_allow_available,
+            )
             .await;
+        let decision = match decision {
+            ApprovalDecision::AllowTask if !task_allow_available => ApprovalDecision::Deny,
+            other => other,
+        };
         if let Err(error) = self.ensure_review_mode(mode) {
             self.report_approval(
                 description,
@@ -738,6 +787,7 @@ impl ToolRegistry {
         }
         let outcome = match decision {
             ApprovalDecision::AllowOnce => "allow_once",
+            ApprovalDecision::AllowTask => "allow_task",
             ApprovalDecision::AlwaysAllow => "always_allow",
             ApprovalDecision::Deny => "deny",
         };
@@ -813,11 +863,13 @@ impl ToolRegistry {
             return Ok(());
         }
         match self
-            .resolve_approval_with_review(description, false, allow_delayed_review)
+            .resolve_approval_with_review(description, false, allow_delayed_review, false)
             .await?
         {
             ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllow => Ok(()),
-            ApprovalDecision::Deny => Err(ToolError::ApprovalDenied(description.to_owned())),
+            ApprovalDecision::Deny | ApprovalDecision::AllowTask => {
+                Err(ToolError::ApprovalDenied(description.to_owned()))
+            }
         }
     }
 
@@ -847,7 +899,7 @@ impl ToolRegistry {
         description: &str,
         signature: String,
     ) -> Result<(), ToolError> {
-        self.require_rememberable_with_review(description, signature, false)
+        self.require_rememberable_with_review(description, signature, false, None)
             .await
     }
 
@@ -856,6 +908,7 @@ impl ToolRegistry {
         description: &str,
         signature: String,
         allow_delayed_review: bool,
+        task: Option<&mut TaskGrant>,
     ) -> Result<(), ToolError> {
         // Strict always asks, even if a previous mode or another client saved a rule.
         if self.approval_mode() == ApprovalMode::Strict {
@@ -877,10 +930,15 @@ impl ToolRegistry {
             return Ok(());
         }
         match self
-            .resolve_approval_with_review(description, true, allow_delayed_review)
+            .resolve_approval_with_review(description, true, allow_delayed_review, task.is_some())
             .await?
         {
             ApprovalDecision::AllowOnce => Ok(()),
+            ApprovalDecision::AllowTask => {
+                let grant =
+                    task.ok_or_else(|| ToolError::ApprovalDenied(description.to_owned()))?;
+                grant.allow(self)
+            }
             ApprovalDecision::AlwaysAllow => {
                 // Only pre-commit failures deny this attempt. A committed rule
                 // remains active when directory durability is unconfirmed.

@@ -60,6 +60,7 @@ mod command_catalog;
 mod composer_attention;
 mod confirmation_example;
 mod context_commands;
+mod credential_ui;
 mod daemon_commands;
 mod delivery_echo;
 mod diff_review_ui;
@@ -171,7 +172,7 @@ pub enum UiMessage {
         operation: String,
         result: std::result::Result<serde_json::Value, String>,
     },
-    Approval(String, bool, oneshot::Sender<ApprovalDecision>, bool),
+    Approval(String, bool, oneshot::Sender<ApprovalDecision>, bool, bool),
     ApprovalIntent(approval_intent::IntentReply),
     Question(UserQuestion, oneshot::Sender<Option<String>>),
     Finished(
@@ -258,42 +259,6 @@ impl EventSink for TuiSink {
     }
 }
 pub struct TuiApprover(pub mpsc::UnboundedSender<UiMessage>);
-#[async_trait]
-impl Approver for TuiApprover {
-    async fn approve(&self, description: &str, always_allow_available: bool) -> ApprovalDecision {
-        self.approve_with_review(description, always_allow_available, false)
-            .await
-    }
-
-    async fn approve_with_review(
-        &self,
-        description: &str,
-        always_allow_available: bool,
-        allow_delayed_review: bool,
-    ) -> ApprovalDecision {
-        let (tx, rx) = oneshot::channel();
-        if self
-            .0
-            .send(UiMessage::Approval(
-                description.to_owned(),
-                always_allow_available,
-                tx,
-                allow_delayed_review,
-            ))
-            .is_err()
-        {
-            return ApprovalDecision::Deny;
-        }
-        rx.await.unwrap_or(ApprovalDecision::Deny)
-    }
-    async fn ask_user(&self, question: UserQuestion) -> Option<String> {
-        let (tx, rx) = oneshot::channel();
-        if self.0.send(UiMessage::Question(question, tx)).is_err() {
-            return None;
-        }
-        rx.await.unwrap_or(None)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ChatSelectionPoint {
@@ -336,6 +301,7 @@ struct TrackedSuggestion {
 }
 
 struct App {
+    credentials: Option<credential_ui::Dialog>,
     peer_request: Option<(String, uuid::Uuid)>,
     peer_observed: Option<(uuid::Uuid, Option<(std::time::SystemTime, u64)>)>,
     peer_unread: usize,
@@ -366,7 +332,7 @@ struct App {
     /// Approvals that arrived while another one was on screen. Without this
     /// queue the newer request overwrote the older one, dropping its oneshot
     /// sender — which the harness reads as a silent Deny the user never saw.
-    approval_queue: VecDeque<(ApprovalRequest, bool)>,
+    approval_queue: VecDeque<(ApprovalRequest, approval_state::ApprovalHints)>,
     approval_intent: approval_intent::IntentState,
     question: Option<AskDialog>,
     /// Questions waiting behind the one on screen. Same reasoning as
@@ -814,7 +780,9 @@ fn busy_input(prompt: &str) -> BusyInput {
         // 切档正是为了处理「这一轮在跑、又不停地弹审批」，必须当场生效。
         "/help" | "/version" | "/clear" | "/sidebar" | "/uistyle" | "/spacing" | "/skills"
         | "/tools" | "/history" | "/permissions" | "/permission-mode" | "/queue" | "/short"
-        | "/verbose" | "/name" | "/fed" | "/map" | "/mcp" | "/context" => BusyInput::RunNow,
+        | "/verbose" | "/name" | "/fed" | "/credentials" | "/map" | "/mcp" | "/context" => {
+            BusyInput::RunNow
+        }
         // 换模型本来就只作用于下一轮，没有理由让用户等到本轮结束再敲一遍：当场收下，
         // 记成待切换，本轮结束时再真正切（见 `switch_or_defer_model`）。
         "/model" | "/reasoning" => BusyInput::RunNow,
@@ -982,7 +950,7 @@ struct TuiRuntime {
 }
 
 impl TuiRuntime {
-    fn refresh_provider_config(&mut self) -> Result<()> {
+    async fn refresh_provider_config(&mut self) -> Result<()> {
         let loaded = crate::config::LoadedConfig::load(self.runtime_submit.config.as_deref())?;
         let profile_name = self
             .runtime_submit
@@ -997,7 +965,8 @@ impl TuiRuntime {
         let Some(profile_name) = profile_name else {
             return Ok(());
         };
-        let mut config = crate::provider_config_from_profile(&loaded.file, &profile_name)?;
+        let mut config =
+            model_provider::named_provider(&self.home, &loaded.file, &profile_name).await?;
         config.policy_context = self.provider_config.policy_context.clone();
         if let Some(model) = &self.runtime_submit.model {
             config.model = model.clone();
@@ -1588,6 +1557,10 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
 ) -> Result<()> {
     term.draw(|f| {
         app.overlay_close_hits.clear();
+        if let Some(dialog) = &app.credentials {
+            dialog.render(f, app.language);
+            return;
+        }
         app.sidebar_wide = f.area().width >= 110;
         app.quiet_drawn = app.ui.mode == crate::config::UiMode::Compact;
         let wide_sidebar = app.sidebar_visible && app.sidebar_wide && !app.composer_expanded;
@@ -2766,6 +2739,10 @@ fn approval_action_text(decision: ApprovalDecision, language: Language, selected
         ApprovalDecision::AllowOnce => {
             ("Y", language.text("允许一次", "Allow once", "一度だけ許可"))
         }
+        ApprovalDecision::AllowTask => (
+            "T",
+            language.text("本任务断网", "Task offline", "タスク内・オフライン"),
+        ),
         ApprovalDecision::AlwaysAllow => {
             ("A", language.text("始终允许", "Always allow", "常に許可"))
         }

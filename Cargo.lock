@@ -3159,6 +3159,7 @@ dependencies = [
  "willdeep-core",
  "willdeep-runtime-client",
  "willdeep-runtime-protocol",
+ "zeroize",
 ]
 
 [[package]]

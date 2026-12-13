@@ -1337,6 +1337,7 @@ fn public_approval(
     let InteractionKind::Approval {
         description,
         always_allow_available,
+        task_allow_available,
         allow_delayed_review,
     } = interaction.kind
     else {
@@ -1348,6 +1349,7 @@ fn public_approval(
         task_id: interaction.task_id,
         description,
         always_allow_available,
+        task_allow_available,
         allow_delayed_review,
         created_at: interaction.created_at,
     })
@@ -2329,6 +2331,7 @@ async fn resolve_approval(state: &ServerState, request: &ApiRequest) -> ApiResul
     let params = params::<ResolveApprovalParams>(request)?;
     let resolution = match params.decision {
         ApprovalDecision::AllowOnce => InteractionResolution::AllowOnce,
+        ApprovalDecision::AllowTask => InteractionResolution::AllowTask,
         ApprovalDecision::Deny => InteractionResolution::Deny,
         ApprovalDecision::AlwaysAllow => InteractionResolution::AlwaysAllow,
     };

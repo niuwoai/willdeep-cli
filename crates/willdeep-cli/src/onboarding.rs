@@ -73,7 +73,7 @@ pub async fn run(explicit_path: Option<&Path>) -> Result<bool> {
     Ok(false)
 }
 
-pub(crate) fn needs_web_setup(cli: &crate::Cli) -> bool {
+pub(crate) async fn needs_web_setup(cli: &crate::Cli) -> bool {
     if crate::magpie_integration::claims_configuration(cli) {
         return false;
     }
@@ -81,8 +81,11 @@ pub(crate) fn needs_web_setup(cli: &crate::Cli) -> bool {
         .config
         .clone()
         .or_else(|| config::default_config_path().ok());
+    let Some(path) = path else {
+        return false;
+    };
     !crate::zero_config_ready(cli)
-        && path.is_some_and(|path| !crate::web::setup_ready(&path, cli.profile.as_deref()))
+        && !crate::web::setup_ready(&path, cli, crate::willdeep_home().ok().as_deref()).await
 }
 
 /// Keep the local configuration WebApp alive only for this CLI process.
@@ -114,13 +117,14 @@ pub(crate) async fn configure_in_browser(cli: &crate::Cli) -> Result<SetupServer
     // A dedicated ephemeral port avoids taking over an existing user's WebApp.
     listen.set_port(0);
     let (started, ready) = tokio::sync::oneshot::channel();
+    let home = crate::willdeep_home()?;
     let server = SetupServer(tokio::spawn(crate::web::serve(crate::web::WebConfig {
         listen,
         config_path: config_path.clone(),
         integration_default: cli.config.is_none(),
         profile: cli.profile.clone(),
         workspaces: vec![workspace],
-        home: crate::willdeep_home()?,
+        home: home.clone(),
         language: crate::i18n::Language::parse(cli.language.as_deref())?,
         open_setup: true,
         setup_started: Some(started),
@@ -138,7 +142,7 @@ pub(crate) async fn configure_in_browser(cli: &crate::Cli) -> Result<SetupServer
         "完整配置工作台的校验、备份和模型列表服务需要 Ruby；快速模型设置不依赖 Ruby。缺少 Ruby 或无法使用浏览器时，可取消后运行 willdeep --onboarding，选择 3 在终端配置。"
     );
     loop {
-        if crate::web::setup_ready(&config_path, cli.profile.as_deref()) {
+        if crate::web::setup_ready(&config_path, cli, Some(&home)).await {
             println!("Provider 配置已就绪，继续启动命令行。");
             return Ok(server);
         }
@@ -368,8 +372,8 @@ mod tests {
         assert!(check_browser_status(reqwest::StatusCode::SERVICE_UNAVAILABLE).is_ok());
     }
 
-    #[test]
-    fn incomplete_existing_configuration_still_requires_setup() {
+    #[tokio::test]
+    async fn incomplete_existing_configuration_still_requires_setup() {
         use clap::Parser;
         let root = std::env::temp_dir().join(format!("onboarding-detection-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -377,9 +381,9 @@ mod tests {
         let mut cli = crate::Cli::parse_from(["willdeep"]);
         cli.config = Some(path.clone());
         if !crate::zero_config_ready(&cli) {
-            assert!(needs_web_setup(&cli));
+            assert!(needs_web_setup(&cli).await);
             std::fs::write(&path, "version = 1\n").unwrap();
-            assert!(needs_web_setup(&cli));
+            assert!(needs_web_setup(&cli).await);
             write_config(
                 &path,
                 "openai-compatible",
@@ -388,7 +392,7 @@ mod tests {
                 "model",
             )
             .unwrap();
-            assert!(!needs_web_setup(&cli));
+            assert!(!needs_web_setup(&cli).await);
         }
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -350,6 +350,7 @@ fn runtime_attention_selects_remote_gate_and_task_actions() {
         task_id,
         description: "run tests".to_owned(),
         always_allow_available: true,
+        task_allow_available: false,
         allow_delayed_review: false,
     });
     assert_eq!(app.selected_remote_gate().unwrap().id(), interaction_id);

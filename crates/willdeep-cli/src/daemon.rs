@@ -49,6 +49,7 @@ pub(crate) use agent_store::{RuntimeAgent as StoredAgent, load_agents};
 mod approval_modes;
 mod child_sessions;
 mod control_api;
+pub(crate) mod credential_bridge;
 pub(crate) mod desktop_presence;
 mod detached_spawn;
 pub(crate) mod diff_review;
@@ -482,6 +483,8 @@ impl RuntimeConnection {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum ApprovalArg {
     AllowOnce,
+    /// If offered, repeat only this command offline in this directory until the task ends.
+    AllowTask,
     Deny,
     AlwaysAllow,
 }
@@ -492,6 +495,8 @@ pub(crate) enum InteractionKind {
     Approval {
         description: String,
         always_allow_available: bool,
+        #[serde(default)]
+        task_allow_available: bool,
         #[serde(default)]
         allow_delayed_review: bool,
     },
@@ -506,6 +511,7 @@ pub(crate) enum InteractionKind {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub(crate) enum InteractionResolution {
     AllowOnce,
+    AllowTask,
     Deny,
     AlwaysAllow,
     Answer(Option<String>),
@@ -1223,6 +1229,7 @@ async fn list_pending(home: &Path) -> Result<()> {
 async fn resolve_pending(home: &Path, id: uuid::Uuid, decision: ApprovalArg) -> Result<()> {
     let decision = match decision {
         ApprovalArg::AllowOnce => willdeep_runtime_protocol::ApprovalDecision::AllowOnce,
+        ApprovalArg::AllowTask => willdeep_runtime_protocol::ApprovalDecision::AllowTask,
         ApprovalArg::Deny => willdeep_runtime_protocol::ApprovalDecision::Deny,
         ApprovalArg::AlwaysAllow => willdeep_runtime_protocol::ApprovalDecision::AlwaysAllow,
     };
@@ -2138,7 +2145,17 @@ async fn run_daemon_services(
             server_state.connections.clone(),
             idle_exit::attach_connection_counter,
         ))
-        .with_state(server_state);
+        .with_state(server_state.clone());
+    // The secret-handling routes are not exposed on the Unix TCP listener.
+    #[cfg(unix)]
+    let local_app = app
+        .clone()
+        .merge(credential_bridge::routes().with_state(server_state));
+    #[cfg(not(unix))]
+    let (app, local_app) = {
+        let app = app.merge(credential_bridge::routes().with_state(server_state));
+        (app.clone(), app)
+    };
     events.append(
         "daemon.started",
         format!("pid={} address={address}", std::process::id()),
@@ -2153,9 +2170,9 @@ async fn run_daemon_services(
     let local_shutdown = shutdown_receiver.clone();
     let shutdown_deadline = shutdown_receiver;
     let tcp_server =
-        axum::serve(listener, app.clone()).with_graceful_shutdown(wait_for_shutdown(tcp_shutdown));
-    let local_server =
-        axum::serve(local_listener, app).with_graceful_shutdown(wait_for_shutdown(local_shutdown));
+        axum::serve(listener, app).with_graceful_shutdown(wait_for_shutdown(tcp_shutdown));
+    let local_server = axum::serve(local_listener, local_app)
+        .with_graceful_shutdown(wait_for_shutdown(local_shutdown));
     let control_result = tokio::select! {
         result = async { tokio::try_join!(tcp_server, local_server) } => {
             result.map(|_| ()).context("run Runtime Daemon control servers")
@@ -2699,6 +2716,14 @@ fn validate_resolution(kind: &InteractionKind, resolution: &InteractionResolutio
                 ..
             },
             InteractionResolution::AlwaysAllow,
+        )
+        | (
+            InteractionKind::Approval {
+                task_allow_available: true,
+                always_allow_available: true,
+                ..
+            },
+            InteractionResolution::AllowTask,
         ) => Ok(()),
         _ => bail!("resolution does not match the pending interaction"),
     }

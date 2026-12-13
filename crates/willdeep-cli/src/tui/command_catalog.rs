@@ -55,6 +55,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<等级>|set <等级>|default|auto|reset]",
             "/compress",
             "/model [模型名]",
+            "/credentials",
             "/map <符号、报错或文件:行号>",
             "/mcp [oauth <名字>]",
             "/permissions [档位]",
@@ -99,6 +100,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<level>|set <level>|default|auto|reset]",
             "/compress",
             "/model [model]",
+            "/credentials",
             "/map <symbol, message or path:line>",
             "/mcp [oauth <name>]",
             "/permissions [mode]",
@@ -143,6 +145,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<レベル>|set <レベル>|default|auto|reset]",
             "/compress",
             "/model [モデル名]",
+            "/credentials",
             "/map <シンボル、メッセージ、ファイル:行>",
             "/mcp [oauth <名前>]",
             "/permissions [モード]",
@@ -354,6 +357,14 @@ pub(super) fn command_candidates(language: Language) -> Vec<(&'static str, &'sta
                 "列出、筛选或切换当前模型",
                 "List, filter, or switch the current model",
                 "現在のモデルを一覧・絞り込み・切替",
+            ),
+        ),
+        (
+            "/credentials",
+            language.text(
+                "管理服务密钥",
+                "Manage service credentials",
+                "サービスの認証情報を管理",
             ),
         ),
         (
