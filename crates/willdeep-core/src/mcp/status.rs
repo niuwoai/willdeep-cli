@@ -86,6 +86,7 @@ impl McpRegistry {
     /// catalog, probes a connection, or reads a credential file. A successful
     /// request does not establish which authentication a remote tool requires.
     pub fn configuration_status(&self) -> Value {
+        let connecting = self.connecting();
         let servers: Vec<Value> = self
             .status
             .iter()
@@ -96,7 +97,9 @@ impl McpRegistry {
                     "disabled"
                 } else if !status.valid {
                     "invalid_configuration"
-                } else if let Some(server) = self.servers.get(name) {
+                } else if connecting {
+                    "connecting"
+                } else if let Some(server) = self.catalog().servers.get(name) {
                     match &server.transport {
                         Transport::Stdio(connection) if !connection.is_alive() => "exited",
                         _ => "initialized_unverified",
@@ -133,6 +136,7 @@ impl McpRegistry {
                         "credentials_checked":false,
                     },
                     "recovery":match connection {
+                        "connecting" => "MCP discovery is pending. Check again after startup.",
                         "disabled" => "Enable the configured MCP server if needed, then restart the session.",
                         "invalid_configuration" => "Run willdeep config check and repair the MCP server declaration.",
                         _ if observed == AUTHORIZATION_REQUIRED && status.authentication == "oauth" =>

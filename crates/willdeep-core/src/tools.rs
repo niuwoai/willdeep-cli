@@ -1164,6 +1164,11 @@ impl ToolRegistry {
         if call.name == "tool_status" {
             return self.integration_status(call).await.map(ToolOutput::from);
         }
+        // Resolve a direct MCP name before policy checks. A newly published
+        // configured tool must never replace a lazy tool between approval and use.
+        if call.name.starts_with("mcp__") {
+            self.mcp.ensure_connected().await;
+        }
         if !self.browser_cleanup_call(call) {
             self.check_tool_policy(&call.name)?;
         }
@@ -1240,6 +1245,7 @@ impl ToolRegistry {
             }
             "call_mcp_tool" => {
                 let args: CallMcpToolArgs = parse(call)?;
+                self.mcp.ensure_connected().await;
                 if !self.mcp.handles(&args.name)
                     || !self
                         .mcp

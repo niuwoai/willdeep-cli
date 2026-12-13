@@ -48,10 +48,22 @@ impl StartupSplash {
     pub async fn while_preparing<F: std::future::Future>(&mut self, preparation: F) -> F::Output {
         tokio::pin!(preparation);
         let skills = SkillCatalog::default();
+        // Show the welcome screen immediately, without flashing a notice for a
+        // fast local startup. Never overwrite the Enter/draft hint.
+        let notice_delay = tokio::time::sleep(std::time::Duration::from_millis(200));
+        tokio::pin!(notice_delay);
         if let Some(events) = self.events.as_mut() {
             loop {
                 tokio::select! {
                     result = &mut preparation => return result,
+                    _ = &mut notice_delay, if self.app.notice.is_none() => {
+                        self.app.notice = Some(self.app.language
+                            .text("正在准备会话…", "Preparing Session…", "セッションを準備中…")
+                            .to_owned());
+                        if let Some(term) = self.term.as_mut() {
+                            redraw_preparing(term, &mut self.app, &skills, &self.session);
+                        }
+                    }
                     event = events.next() => {
                         let Some(Ok(event)) = event else { break; };
                         if edit_startup_draft(&mut self.app, event)
@@ -155,11 +167,6 @@ fn prepare_splash_state(
         app.approval_mode = mode;
     }
     app.ensure_welcome(workspace, language);
-    app.notice = Some(
-        language
-            .text("正在准备会话…", "Preparing Session…", "セッションを準備中…")
-            .to_owned(),
-    );
     let session = Session::new(workspace.to_path_buf(), None, "");
     (app, session)
 }
@@ -195,7 +202,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splash_state_preloads_welcome_banner_and_preparing_notice() {
+    fn splash_preloads_welcome_without_flashing_a_preparing_notice() {
         let workspace = std::path::Path::new("/tmp/willdeep-workspace");
         let (app, session) = prepare_splash_state(
             workspace,
@@ -205,7 +212,7 @@ mod tests {
         );
         assert_eq!(app.workspace.as_deref(), Some(workspace));
         assert_eq!(app.approval_mode, willdeep_core::ApprovalMode::Smart);
-        assert_eq!(app.notice.as_deref(), Some("正在准备会话…"));
+        assert!(app.notice.is_none());
         assert_eq!(app.transcript.len(), 1);
         assert!(app.transcript[0].contains(super::super::banner::NAME));
         assert!(session.messages.is_empty());

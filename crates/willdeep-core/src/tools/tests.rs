@@ -143,6 +143,129 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_mcp_shares_one_handshake_and_does_not_block_local_tools() {
+    let root = std::env::temp_dir().join(format!("willdeep-deferred-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    // Hold the server at tools/list until the test has used the local tool.
+    let script = r#"
+read init
+echo started >> "$1/starts"
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"mock","version":"1"}}}'
+read initialized
+read list
+touch "$1/waiting"
+while [ ! -f "$1/release" ]; do sleep 0.02; done
+echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo"}]}}'
+read call
+echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong"}]}}'
+"#;
+    let configs = BTreeMap::from([
+        (
+            "broken".into(),
+            crate::McpServerConfig {
+                command: Some(root.join("missing").display().to_string()),
+                ..Default::default()
+            },
+        ),
+        (
+            "mock".into(),
+            crate::McpServerConfig {
+                command: Some("/bin/sh".into()),
+                args: vec![
+                    "-c".into(),
+                    script.into(),
+                    "mock".into(),
+                    root.display().to_string(),
+                ],
+                startup_timeout_seconds: 5,
+                ..Default::default()
+            },
+        ),
+    ]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mcp = Arc::new(McpRegistry::deferred_in(
+        root.clone(),
+        configs,
+        move |kind, name, _| {
+            tx.send((kind, name.to_owned())).unwrap();
+        },
+    ));
+    let tools = ToolRegistry::new(&root, ApprovalMode::Strict)
+        .unwrap()
+        .with_mcp(mcp.clone())
+        .with_approver(Arc::new(AllowApprover));
+    let names = tools
+        .definitions()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>();
+    assert!(names.iter().any(|name| name == "list_mcp_tools"));
+    assert!(names.iter().any(|name| name == "call_mcp_tool"));
+    assert_eq!(
+        mcp.configuration_status()["servers"][1]["connection"],
+        "connecting"
+    );
+    assert_eq!(mcp.schema_tokens_by_server()["mock"], None);
+    assert!(rx.try_recv().is_err());
+    assert!(!root.join("starts").exists());
+
+    let background = mcp.clone();
+    let task = tokio::spawn(async move { background.ensure_connected().await });
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while !root.join("waiting").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let local = tools
+            .execute(&ToolCall {
+                id: "local".into(),
+                name: "list_directory".into(),
+                arguments: "{}".into(),
+            })
+            .await
+            .unwrap();
+        assert!(local.contains("waiting"));
+        let call = ToolCall {
+            id: "early".into(),
+            name: "call_mcp_tool".into(),
+            arguments: json!({"name":"mcp__mock__echo", "arguments":{}}).to_string(),
+        };
+        let early = tools.execute(&call);
+        tokio::pin!(early);
+        assert!(futures_util::poll!(&mut early).is_pending());
+        let denied = BTreeSet::from(["broken".to_owned()]);
+        let search = mcp.search_refreshing_scoped(None, 10, Some(&denied));
+        tokio::pin!(search);
+        assert!(futures_util::poll!(&mut search).is_pending());
+        std::fs::write(root.join("release"), "").unwrap();
+        assert!(early.await.unwrap().contains("pong"));
+        assert_eq!(search.await, "No matching MCP tools.");
+        task.await.unwrap();
+    })
+    .await
+    .expect("local operations must finish before MCP is released");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        (
+            crate::mcp::McpStartupWarningKind::Unavailable,
+            "broken".into()
+        )
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        mcp.configuration_status()["servers"][0]["connection"],
+        "failed"
+    );
+    assert!(mcp.search(None, 10).contains("mcp__mock__echo"));
+    assert!(mcp.schema_tokens_by_server()["mock"].is_some());
+    assert_eq!(
+        std::fs::read_to_string(root.join("starts")).unwrap(),
+        "started\n"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 struct AlwaysApprover(AtomicUsize);
 #[async_trait]
 impl Approver for AlwaysApprover {

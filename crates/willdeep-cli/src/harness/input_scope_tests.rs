@@ -265,3 +265,21 @@ async fn operator_input_answers_once_but_replay_host_and_goal_retain_verificatio
         );
     }
 }
+
+#[tokio::test]
+async fn tui_build_returns_before_mcp_startup_and_defers_failures() {
+    let fixture = InputFixture::new();
+    let dir = fixture.root.join(".mcp");
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = fixture.root.join("missing-program");
+    std::fs::write(
+        dir.join("broken.toml"),
+        format!("command = '{}'\n", missing.display()),
+    )
+    .unwrap();
+    let built = fixture.harness().await;
+    let status = || built.mcp.configuration_status()["servers"][0]["connection"].clone();
+    assert_eq!(status(), "connecting");
+    built.mcp.ensure_connected().await;
+    assert_eq!(status(), "failed");
+}
