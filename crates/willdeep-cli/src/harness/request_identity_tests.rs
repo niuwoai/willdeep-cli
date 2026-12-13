@@ -40,6 +40,20 @@ impl Provider for VisionProbe {
     }
 }
 
+fn assert_described_input(input: &Message) {
+    // Vision fallback preserves the user request and skips routing, even when
+    // the original text alone would have selected the reader profile.
+    assert_eq!(input.role, Role::User);
+    assert_eq!(
+        input.content,
+        format!(
+            "read the parser{}fixture vision for 1 attached image(s)]\na square",
+            willdeep_core::types::IMAGE_DESCRIPTION_MARKER
+        )
+    );
+    assert!(input.attachments.is_empty());
+}
+
 struct StopAfterCheckpoint {
     store: SessionStore,
     session: uuid::Uuid,
@@ -63,12 +77,16 @@ impl Provider for StopAfterCheckpoint {
             .iter()
             .find(|message| message.runtime_turn_id == Some(self.turn))
             .unwrap();
-        assert!(input.content.contains("<runtime-route"));
-        assert!(input.attachments.is_empty());
+        assert_described_input(input);
+        let sent = messages
+            .iter()
+            .find(|message| message.runtime_turn_id == Some(self.turn))
+            .unwrap();
+        assert_described_input(sent);
         assert!(
-            messages
+            !messages
                 .iter()
-                .any(|message| message.runtime_turn_id == Some(self.turn))
+                .any(|message| message.content.contains("<runtime-route"))
         );
         Err(ProviderError::InvalidResponse(
             "offline fixture stops after the first durable checkpoint".into(),
@@ -148,13 +166,7 @@ async fn runtime_request_identity_is_saved_before_vision_and_survives_real_agent
         .iter()
         .find(|message| message.runtime_turn_id == Some(turn))
         .unwrap();
-    assert!(
-        input
-            .content
-            .contains(willdeep_core::types::IMAGE_DESCRIPTION_MARKER)
-    );
-    assert!(input.content.contains("<runtime-route"));
-    assert!(input.attachments.is_empty());
+    assert_described_input(input);
 }
 
 #[tokio::test]
