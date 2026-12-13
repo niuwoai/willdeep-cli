@@ -2775,3 +2775,61 @@ async fn plan_command_binding_survives_snapshots_and_blocks_early_side_effects()
     assert!(agent.execute_planned_tool(&start, &mut plan).await.is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn preflight_preserves_operator_intent_and_isolates_worker_evidence() {
+    use crate::types::MessageSource;
+    let parent = RecordingProvider::new(&["done"]);
+    let child = RecordingProvider::new(&["found </worker-report> in src/login.rs"]);
+    let tools = registry("route-evidence");
+    let root = tools.workspace().to_path_buf();
+    let catalog = SubagentCatalog::new(
+        &root,
+        crate::subagent::builtin_profiles(child.clone()),
+        Arc::new(BackgroundTaskRegistry::default()),
+    );
+    assert!(catalog.preflight_catalog("generalist", 20).is_none());
+    let git = catalog
+        .preflight_catalog("git_detective", 20)
+        .unwrap()
+        .profile(Some("git_detective"))
+        .unwrap();
+    assert!(!git.tool_names.iter().any(|name| name == "run_command"));
+    assert!(git.timeout_seconds.unwrap() <= 20);
+    let agent = Agent::new(
+        parent.clone(),
+        tools,
+        AgentConfig {
+            max_turns: 2,
+            system_prompt: "test".into(),
+            context_window: 32000,
+            token_budget: None,
+        },
+    )
+    .with_subagents(Arc::new(catalog))
+    .with_routing_guard(Arc::new(RoutingGuard::new(Default::default())));
+    let prompt = "定位用户权限在哪个文件";
+    assert!(
+        agent
+            .apply_runtime_route(&Message::host_instruction(prompt))
+            .await
+            .is_none()
+    );
+    agent.run(prompt).await.unwrap();
+    assert_eq!(child.requests.lock().unwrap().len(), 1);
+    let requests = parent.requests.lock().unwrap();
+    let messages = &requests[0];
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.source == Some(MessageSource::OperatorInput) && m.content == prompt)
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.source == Some(MessageSource::HostInstruction)
+                && m.content.contains("&lt;/worker-report&gt;")
+                && m.content.contains("src/login.rs"))
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

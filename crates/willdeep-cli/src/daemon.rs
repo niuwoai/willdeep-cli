@@ -523,6 +523,8 @@ pub(crate) enum InteractionStatus {
 /// 直接读 `runtime/interactions.json`，不经过 Runtime。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct RuntimeInteraction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) action_id: Option<uuid::Uuid>,
     #[serde(default)]
     pub(crate) parked: bool,
     #[serde(default)]
@@ -538,6 +540,8 @@ pub(crate) struct RuntimeInteraction {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CreateInteraction {
+    #[serde(default)]
+    action_id: Option<uuid::Uuid>,
     kind: InteractionKind,
 }
 
@@ -1287,7 +1291,10 @@ impl RuntimeApprover {
             .client
             .post(
                 &format!("/v1/internal/tasks/{}/interactions", self.task_id),
-                &CreateInteraction { kind },
+                &CreateInteraction {
+                    kind,
+                    action_id: willdeep_core::tools::current_action_id(),
+                },
             )
             .await?)
     }
@@ -2538,7 +2545,7 @@ async fn create_interaction_handler(
     authorize_internal(&state, &headers)?;
     let receiver = state
         .tasks
-        .create_interaction(task_id, request.kind)
+        .create_linked_interaction(task_id, request.kind, request.action_id)
         .await
         .map_err(|error| {
             eprintln!("create Runtime interaction: {error:#}");

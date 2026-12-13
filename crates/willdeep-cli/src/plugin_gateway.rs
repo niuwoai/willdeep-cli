@@ -97,6 +97,7 @@ impl PluginGateway {
             data_dirs,
             client: reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(FORWARD_TIMEOUT)
                 .build()
                 .map_err(std::io::Error::other)?,
@@ -424,7 +425,11 @@ async fn dispatch(
 ) -> Response {
     // 1. 确保插件在跑：经宿主平时那条连接发一次 tools/list（没在跑就拉起），
     //    结果顺手刷新聊天工具目录。
-    if let Err(error) = state.host.refresh_tools(plugin, server).await {
+    if !matches!(
+        method,
+        willdeep_core::plugin::operations::CANCEL | willdeep_core::plugin::operations::STATUS
+    ) && let Err(error) = state.host.refresh_tools(plugin, server).await
+    {
         eprintln!(
             "warning: plugin_gateway_start_failed plugin={plugin} server={server} error={error}"
         );
@@ -513,10 +518,10 @@ async fn forward_once(
         .filter(|value| !value.is_empty())
         .unwrap_or("application/json")
         .to_owned();
-    let bytes = match response.bytes().await {
+    let bytes = match willdeep_core::plugin::gateway::read_bounded_response(response).await {
         Ok(bytes) => bytes,
         Err(error) => {
-            let message = McpError::from(error).to_string();
+            let message = error.to_string();
             eprintln!("warning: plugin_gateway_forward_failed error={message}");
             return failed(format!("Plugin HTTP endpoint failed: {message}"));
         }

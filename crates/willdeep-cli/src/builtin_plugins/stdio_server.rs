@@ -7,7 +7,7 @@
 //!   `tools/call`。每条起一个任务处理——`tools/call` 可能要几分钟（圆桌讨论），
 //!   而且中途要发反向请求，不能堵住读循环。
 //! - 宿主对反向请求的响应（有 `id`、没有 `method`）：按 id 交给等它的调用。
-//! - 通知（没有 `id`）：忽略。
+//! - 取消通知按原请求 ID 送达，其他通知忽略。
 //!
 //! 写 stdout 的只有一把锁，行不会交错。stdout 只放协议，诊断写 stderr。
 
@@ -19,6 +19,82 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, oneshot};
+use uuid::Uuid;
+use willdeep_core::plugin::operations::{CANCEL, META, STATUS, State};
+
+struct LiveOperation {
+    request: Value,
+    state: State,
+    stop: Option<oneshot::Sender<()>>,
+}
+#[derive(Default)]
+struct Operations {
+    entries: HashMap<Uuid, LiveOperation>,
+    recent: std::collections::VecDeque<Uuid>,
+}
+impl Operations {
+    fn cancel(&mut self, id: Uuid) -> State {
+        let Some(item) = self.entries.get_mut(&id) else {
+            return State::Unknown;
+        };
+        if let Some(stop) = item.stop.take() {
+            item.state = State::CancelRequested;
+            let _ = stop.send(());
+        }
+        item.state
+    }
+    fn finish(&mut self, id: Uuid, state: State) {
+        if let Some(item) = self.entries.get_mut(&id) {
+            item.stop = None;
+            item.state = state;
+        }
+        self.recent.push_back(id);
+        if self.recent.len() > 512
+            && let Some(old) = self.recent.pop_front()
+        {
+            self.entries.remove(&old);
+        }
+    }
+}
+
+async fn execute_operation(
+    plugin: &dyn BuiltinPlugin,
+    method: &str,
+    params: Value,
+    host: &HostClient,
+    booking: Option<(Uuid, oneshot::Receiver<()>)>,
+    operations: Arc<std::sync::Mutex<Operations>>,
+) -> Result<Value, (i64, String)> {
+    if matches!(method, STATUS | CANCEL) {
+        let id = serde_json::from_value::<Uuid>(params["operationId"].clone())
+            .map_err(|_| (-32602, "expected operation ID".into()))?;
+        let mut book = operations.lock().expect("plugin operations");
+        let state = if method == CANCEL {
+            book.cancel(id)
+        } else {
+            book.entries
+                .get(&id)
+                .map_or(State::Unknown, |entry| entry.state)
+        };
+        return Ok(json!({"operationId":id,"state":state}));
+    }
+    let Some((id, mut stop)) = booking else {
+        return handle(plugin, method, params, host).await;
+    };
+    let (state, response) = tokio::select! {
+        biased;
+        _=&mut stop=>(State::Cancelled,Ok(json!({"isError":true,"content":[{"type":"text","text":"Operation cancelled. Check any prior effects."}],"_meta":{(META):id,"im.willdeep/state":"cancelled"}}))),
+        reply=handle(plugin,method,params,host)=>{
+            let failed=!reply.as_ref().is_ok_and(|v|v["isError"]!=true);
+            (if failed {State::Failed}else{State::Completed},reply)
+        }
+    };
+    operations
+        .lock()
+        .expect("plugin operations")
+        .finish(id, state);
+    response
+}
 
 /// 一个内置插件：声明工具，处理调用。
 #[async_trait]
@@ -52,6 +128,15 @@ impl HostClient {
             .lock()
             .map_err(|_| "host client is unavailable".to_owned())?
             .insert(id, sender);
+        struct Release<'a>(&'a HostClient, u64);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut pending) = self.0.pending.lock() {
+                    pending.remove(&self.1);
+                }
+            }
+        }
+        let _release = Release(self, id);
         write_line(
             &self.writer,
             &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
@@ -119,7 +204,8 @@ pub(crate) async fn serve(
         next_id: Arc::new(AtomicU64::new(1)),
     };
     let mut lines = BufReader::new(input).lines();
-    let mut tasks = Vec::new();
+    let operations = Arc::new(std::sync::Mutex::new(Operations::default()));
+    let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -132,8 +218,47 @@ pub(crate) async fn serve(
                 let writer = writer.clone();
                 let method = method.to_owned();
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
+                let operations = operations.clone();
+                // Register synchronously in wire order so an immediate cancellation
+                // cannot run before the original request has acquired its key.
+                let booking = if method == "tools/call"
+                    && let Some(key) = params["_meta"].get(META)
+                {
+                    let Ok(op) = serde_json::from_value::<Uuid>(key.clone()) else {
+                        let _=write_line(&writer,&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid operation ID"}})).await;
+                        continue;
+                    };
+                    let (tx, rx) = oneshot::channel();
+                    let booked = {
+                        let mut book = operations.lock().expect("plugin operations");
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            book.entries.entry(op)
+                        {
+                            entry.insert(LiveOperation {
+                                request: id.clone(),
+                                state: State::Running,
+                                stop: Some(tx),
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !booked {
+                        let _=write_line(&writer,&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32009,"message":"operation already registered; query receipt"}})).await;
+                        continue;
+                    }
+                    Some((op, rx))
+                } else {
+                    None
+                };
+                tasks.retain(|task| !task.is_finished());
                 tasks.push(tokio::spawn(async move {
-                    let response = match handle(&*plugin, &method, params, &host).await {
+                    let response = match execute_operation(
+                        &*plugin, &method, params, &host, booking, operations,
+                    )
+                    .await
+                    {
                         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                         Err((code, message)) => json!({
                             "jsonrpc": "2.0", "id": id,
@@ -144,6 +269,15 @@ pub(crate) async fn serve(
                         eprintln!("willdeep builtin plugin: cannot answer {method}: {error}");
                     }
                 }));
+            }
+            (Some("notifications/cancelled"), None) => {
+                let mut book = operations.lock().expect("plugin operations");
+                if let Some(op) = book.entries.iter().find_map(|(op, item)| {
+                    (item.stop.is_some() && item.request == message["params"]["requestId"])
+                        .then_some(*op)
+                }) {
+                    book.cancel(op);
+                }
             }
             (None, Some(id)) => {
                 let waiter = id
@@ -157,6 +291,7 @@ pub(crate) async fn serve(
         }
     }
     // 输入关了（宿主退出）：等在飞的调用写完最后一行再走。
+    host.pending.lock().expect("pending host requests").clear();
     for task in tasks {
         let _ = task.await;
     }
@@ -245,6 +380,66 @@ mod tests {
                 _ => Err(format!("unknown tool {name}")),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn duplicate_operation_is_not_dispatched_and_cancel_is_confirmed_by_the_original_call() {
+        let (client, server) = tokio::io::duplex(16384);
+        let (read, write) = tokio::io::split(server);
+        let serving = tokio::spawn(serve(Arc::new(Echo), read, write));
+        let (read, mut out) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let id = Uuid::new_v4();
+        let send = |rpc_id, method, params| {
+            format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","id":rpc_id,"method":method,"params":params})
+            )
+        };
+        macro_rules! receive {
+            () => {{
+                let line =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), lines.next_line())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                serde_json::from_str::<Value>(&line).unwrap()
+            }};
+        }
+        let params = json!({"name":"shout","arguments":{"text":"hold"},"_meta":{(META):id}});
+        out.write_all(send(1, "tools/call", params.clone()).as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(receive!()["method"], "willdeep/ai/complete");
+        out.write_all(send(2, "tools/call", params).as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(receive!()["error"]["code"], -32009);
+        out.write_all(send(3, STATUS, json!({"operationId":id})).as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(receive!()["result"]["state"], "running");
+        out.write_all(send(4, CANCEL, json!({"operationId":id})).as_bytes())
+            .await
+            .unwrap();
+        let replies = [receive!(), receive!()];
+        assert!(
+            replies
+                .iter()
+                .any(|v| v["id"] == 1 && v["result"]["_meta"]["im.willdeep/state"] == "cancelled")
+        );
+        assert!(
+            replies
+                .iter()
+                .any(|v| v["id"] == 4 && v["result"]["state"] == "cancel_requested")
+        );
+        out.write_all(send(5, STATUS, json!({"operationId":id})).as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(receive!()["result"]["state"], "cancelled");
+        out.shutdown().await.unwrap();
+        serving.await.unwrap();
     }
 
     /// 宿主那一头：发请求、答反向请求，全走真实的逐行 JSON-RPC。

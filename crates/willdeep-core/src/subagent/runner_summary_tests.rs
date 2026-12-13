@@ -153,6 +153,7 @@ async fn verifier_failure_retries_the_same_worker_with_its_persisted_summary() {
             skills: None,
             global_rules: None,
             safety_judge: None,
+            worker_approval_reporter: None,
             approved_command: None,
             mcp: None,
             mcp_allowlist: None,

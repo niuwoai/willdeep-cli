@@ -554,3 +554,40 @@ async fn new_execution_host_restores_queue_ids_in_order_and_does_not_replay_runn
     drop(histories);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn one_time_dispatch_cannot_relaunch_or_continue_under_old_authority() {
+    let (catalog, background, provider, root) = fixture();
+    let mut events = background.subscribe();
+    let cmd = "opaque_command argument";
+    catalog
+        .run_authorized(
+            SpawnAgentArgs {
+                profile: Some("ops_runner".into()),
+                prompt: "perform one approved operation".into(),
+                target_command: Some(cmd.into()),
+                run_in_background: Some(true),
+                ..Default::default()
+            },
+            None,
+            Some(cmd.into()),
+        )
+        .await
+        .unwrap();
+    completion(&mut events).await;
+    let agent_id = background.snapshots()[0].agent_id.unwrap();
+    assert!(
+        catalog
+            .continue_background_agent(agent_id, "repeat", uuid::Uuid::new_v4())
+            .await
+            .is_err()
+    );
+    background.retry_agent(agent_id).unwrap();
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.snapshot.status, BackgroundTaskStatus::Blocked);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}

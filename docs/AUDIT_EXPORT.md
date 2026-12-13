@@ -27,7 +27,7 @@ willdeep --language en audit export                     # 报告语言跟全局 
 |---|---|---|
 | 汇总 | 下面各段的合计 | |
 | 会话 | `sessions/<id>.json` | 标题、工作区、模型、创建 / 更新时间、消息数、检查点状态 / 轮次 / token |
-| 审批放行 | `approvals.jsonl` | rc22 起每行带 `session_id`；更早的记录按会话时间窗归入，`matched_by` 标 `time_window` |
+| 审批记录 | `approvals.jsonl` | rc22 起每行带 `session_id`；更早的记录按会话时间窗归入，`matched_by` 标 `time_window` |
 | 人工裁决 | `runtime/interactions.json` | 经 `runtime/tasks.json` 的 task → session；审批描述按命令审批同一套规则打码 |
 | hook 拦截 | 会话记录里的工具结果 | `<hook-denied hook="…">` 标记，点名 hook 与被拦的工具，理由截到 200 字 |
 | 验证证据 | 会话检查点 + `runtime/diff-verifications.json` | 检查点里的要求、基线与证据直接带；快照级记录按本会话改过的快照 id 关联 |
@@ -38,6 +38,12 @@ willdeep --language en audit export                     # 报告语言跟全局 
 | 反馈信号 | `feedback/YYYY-MM.jsonl`（[本机反馈账本](FEEDBACK_LEDGER.md)） | 记录自带 `session_id`。只出计数：各信号次数、建议采用率与原样发送率、按 `工具/错误类别` 的失败次数、没结果就停下的运行数、后续输入的粗分类分布、纠正率与「已完成却被纠正」的轮次数（口径见反馈账本文档）；坏行与别的 schema 计入 `summary.feedback_unparsable` |
 
 JSON 的 `schema_version` 为 1，顶层 `summary` 与每个 `sessions[]` 项的字段名和 Markdown 各段一一对应。
+
+## 阅读审批记录
+
+`approvals[].source` 说明规则或决定来自哪里。`outcome` 区分 `review_requested`、`allow`、`allow_once`、`always_allow`、`deny`、`mode_changed` 和 `not_required`。历史记录缺少这一字段时显示 `unknown`。一次操作可能先请求人审，再有一条审批器决定，统计人审频率时应按交互 ID 去重。
+
+子任务的记录归入父会话，`worker_id` 与 `worker_attempt` 标出执行者与尝试次数。`parent-once` 表示已消费一次父授权。`approver` 记录审批器响应，拒绝也可能来自取消或非交互模式。核对人工操作请看 `interactions`，核对实际执行效果请看工具回执与验证证据。日志写入失败每进程提示一次。本地日志可被有写权限的进程修改。
 
 ## 口径
 
@@ -58,3 +64,16 @@ JSON 的 `schema_version` 为 1，顶层 `summary` 与每个 `sessions[]` 项的
 - 只回滚已跟踪文件的撤销不留回收记录：`git restore` 不进 `runtime/recovery/`，报告的「回滚」段里看不到。从 0.148.0-rc4 起「还在工作区」一列能看出结果（已不在），但看不出是谁还原的、什么时候还原的。未跟踪文件挪进回收区的撤销仍能从目录名反推。
 - `runtime/events.ndjson` 还没并进来：它的会话关联靠消息文本，且 `diff-attributions.json`
   只保留最近 1000 条，久远会话的改动归属可能已被裁掉。
+
+## 核验审批日志
+
+```sh
+willdeep audit verify
+willdeep audit verify --anchor <此前独立保存的-head-值>
+```
+
+`signed` 与 `legacy` 分别统计签名记录与历史未签名行。首次签名把已有内容纳入摘要，无法证明旧记录在升级前的真实性。`archives` 是已归档段数。`head` 是最近的 HMAC-SHA256 摘要，可独立保存，后续用 `--anchor` 确认可信前缀仍存在。校验失败时导出停止。保留故障现场和检查点，用可信备份恢复，避免手工删除单个分段。
+
+`missing_receipts` 是已记录开始、尚未见返回记录的操作数。运行中的工具也会计入。`recorded_write_errors` 是本机尽力保存的写入失败累计值，磁盘不可写时这个计数也可能无法更新。运行时每进程首次写入失败会提醒。一个 `action_id` 关联工具尝试、审批来源、人工交互和工具返回，`interaction_id` 区分具体请求。`returned` 说明工具已返回，异步任务仍须查最终状态。
+
+日志采用跨进程文件锁，未发生争用时直接写入。锁被持有时最多重试约 2 秒，超过等待预算会报告写入故障。活跃文件达到 8 MiB 后，下次追加时移到同目录的 `approvals.archive`，保留完整历史。迁移或备份时同步保留活跃文件、归档、`approvals.head` 与私密的 `approvals.key`。仅在可信环境保存密钥，不随导出报告分享。签名启用后，旧版客户端继续追加无签名记录会造成校验失败，应统一升级写入端。

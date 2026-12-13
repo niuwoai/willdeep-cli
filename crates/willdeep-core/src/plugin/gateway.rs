@@ -230,6 +230,7 @@ pub async fn call_via_gateway(
     let client = reqwest::Client::builder()
         .timeout(FORWARD_TIMEOUT)
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| GatewayCallError::Unavailable(error.without_url().to_string()))?;
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
@@ -256,28 +257,78 @@ pub async fn call_via_gateway(
             status.as_u16()
         )));
     }
-    let text = response
-        .text()
-        .await
-        .map_err(|error| GatewayCallError::Failed(McpError::from(error)))?;
-    let value: Value = serde_json::from_str(&text).map_err(|_| {
-        GatewayCallError::Failed(McpError::Http {
+    if !status.is_success() {
+        return Err(GatewayCallError::Failed(McpError::Http {
             server: server.to_owned(),
             status: status.as_u16(),
-            body: text.chars().take(300).collect(),
-        })
-    })?;
-    if let Some(error) = value.get("error") {
-        return Err(GatewayCallError::Failed(McpError::Remote(
-            error.to_string(),
-        )));
+            body: "plugin gateway request failed; verify effects before retrying".into(),
+        }));
     }
-    Ok(value.get("result").cloned().unwrap_or(Value::Null))
+    let body = read_bounded_response(response)
+        .await
+        .map_err(GatewayCallError::Failed)?;
+    decode_gateway_reply(&body).map_err(GatewayCallError::Failed)
+}
+
+/// Match the MCP JSON size budget on both HTTP hops, including chunked replies.
+pub async fn read_bounded_response(mut response: reqwest::Response) -> Result<Vec<u8>, McpError> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let oversized = || {
+        McpError::Transport("plugin response exceeds 16 MiB; verify effects before retrying".into())
+    };
+    if response
+        .content_length()
+        .is_some_and(|size| size > LIMIT as u64)
+    {
+        return Err(oversized());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > LIMIT - bytes.len() {
+            return Err(oversized());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn decode_gateway_reply(body: &[u8]) -> Result<Value, McpError> {
+    let invalid = || {
+        McpError::Transport("invalid plugin gateway reply; verify effects before retrying".into())
+    };
+    let mut value: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+    if value["jsonrpc"] != "2.0"
+        || value["id"] != 1
+        || value.get("result").is_some() == value.get("error").is_some()
+    {
+        return Err(invalid());
+    }
+    if let Some(error) = value.get("error") {
+        return Err(McpError::Remote(error.to_string()));
+    }
+    Ok(value["result"].take())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_matched_complete_gateway_results_are_successes() {
+        for reply in [
+            json!({}),
+            json!({"jsonrpc":"2.0","id":1}),
+            json!({"jsonrpc":"2.0","id":2,"result":{}}),
+            json!({"jsonrpc":"2.0","id":1,"result":{},"error":{}}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-1}}),
+        ] {
+            assert!(decode_gateway_reply(reply.to_string().as_bytes()).is_err());
+        }
+        assert_eq!(
+            decode_gateway_reply(br#"{"jsonrpc":"2.0","id":1,"result":null}"#).unwrap(),
+            Value::Null
+        );
+    }
 
     fn scratch() -> PathBuf {
         let root = std::env::temp_dir().join(format!(

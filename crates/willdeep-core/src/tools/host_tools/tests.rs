@@ -272,8 +272,11 @@ async fn configuration_apply_uses_host_preview_and_correct_approval_in_every_mod
                 assert_eq!(traces[0].source, ApprovalSource::FullAccess);
             } else {
                 assert_eq!(*approvals, [(CONFIGURATION_PREVIEW.into(), false)]);
-                assert_eq!(traces[0].source, ApprovalSource::User);
-                assert!(traces[0].detail.contains("authorized"));
+                assert_eq!(
+                    traces[0].source,
+                    ApprovalSource::Approver(ApprovalDecision::AllowOnce)
+                );
+                assert!(traces[0].detail.contains("allow_once"));
             }
         }
     }
@@ -306,9 +309,12 @@ async fn denied_configuration_apply_is_audited_and_never_reaches_execute() {
         );
         let traces = traces.lock().unwrap();
         assert_eq!(traces.len(), 1);
-        assert_eq!(traces[0].source, ApprovalSource::User);
+        assert_eq!(
+            traces[0].source,
+            ApprovalSource::Approver(ApprovalDecision::Deny)
+        );
         assert_eq!(traces[0].command, CONFIGURATION_PREVIEW);
-        assert!(traces[0].detail.contains("denied"));
+        assert!(traces[0].detail.contains("deny"));
     }
 }
 

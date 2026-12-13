@@ -633,6 +633,34 @@ mod tests {
         assert_eq!(panel.editor.as_ref().unwrap().text(), "original");
     }
 
+    #[tokio::test]
+    async fn repeated_snapshots_show_once_and_remote_resolution_withdraws_without_deciding() {
+        let mut app = App::new(Vec::new(), Language::En);
+        let id = uuid::Uuid::new_v4();
+        let home = std::env::temp_dir().join(format!("gate-{id}"));
+        let (ui, mut events) = mpsc::unbounded_channel();
+        app.runtime_gates.push(crate::daemon::RemoteGate::Approval {
+            id,
+            task_id: uuid::Uuid::new_v4(),
+            description: "only once".into(),
+            always_allow_available: false,
+            allow_delayed_review: false,
+            parked: false,
+        });
+        assert!(runtime_ui::surface_pending_gates(&mut app, &home, &ui));
+        assert!(!runtime_ui::surface_pending_gates(&mut app, &home, &ui));
+        assert_eq!(app.remote_gate_waiters.len(), 1);
+        assert!(app.approval_queue.is_empty());
+        app.runtime_gates.clear();
+        assert!(!runtime_ui::surface_pending_gates(&mut app, &home, &ui));
+        tokio::task::yield_now().await;
+        assert!(!runtime_ui::surface_pending_gates(&mut app, &home, &ui));
+        assert!(app.approval.is_none() && app.remote_gate_waiters.is_empty());
+        assert!(app.surfaced_gates.is_empty());
+        assert!(events.try_recv().is_err());
+        assert!(!home.exists());
+    }
+
     #[test]
     fn parking_an_approval_keeps_its_original_sender_alive() {
         let mut app = App::new(Vec::new(), Language::En);

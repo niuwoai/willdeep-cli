@@ -5,6 +5,14 @@
 > 上游设计：Xedit `docs/WILLDEEP_PLUGIN_SYSTEM_DESIGN.md`；宿主能力：`docs/PLUGIN_HOST_CAPABILITIES_DESIGN.md`。
 > 两端联动全景见 [XEDIT_INTEROP_STATUS.md](XEDIT_INTEROP_STATUS.md)。
 
+## Agent 工具的授权与回执
+
+声明式 `plugin__` 和动态 `mcp__` 工具按各自命名空间检查规范化后的名称。不同来源归一化为同名时，不展示也不调用该名称。解决冲突后即可重新发现。长期授权绑定到具体插件、服务、工具及已审批的包和激活信息。用户等待审批期间如果归属变化，调用会被拒绝。调度和视频制作工具的工作目录与会话归属按宿主规则注入。
+
+Agent 调用在审批完成后最多等待 600 秒，已有任务截止时间更早时从其限制。排队、写入和反向请求计入总时间。这个限制独立于下文的传输层空闲超时和插件 UI 请求。超时表示客户端停止等待，远端操作可能已生效。
+
+本机网关的两个 HTTP 转发方向禁止跟随重定向，响应上限 16 MiB。客户端核对 JSON-RPC 版本、请求 ID 与唯一的结果或错误字段。已发出但未取得可靠结果时应先核对外部状态，避免重复执行。
+
 ## 一句话
 
 同一个插件包，在 macOS 原生宿主和这里的 Web 宿主都能跑，**插件不用为 Web 改一行**。
@@ -466,3 +474,17 @@ claude mcp add --transport http video-studio \
 
 一级入口写进 URL hash：`#plugin/<plugin-id>:<destination-id>`、`#plugins`。
 刷新和分享链接都会回到同一个目的地。
+
+## 操作编号、查询和取消
+
+宿主为聊天工具生成 UUID，先保存本地回执，再通过 `tools/call` 的 `params._meta["im.willdeep/operationId"]` 发送。业务参数保持原样。回执位于 `plugin-operations/<UUID>.json`，记录路由、授权绑定和状态，不写工具参数或返回正文。可从审计记录的 `action_id` 查找对应操作。
+
+```sh
+willdeep plugin operation <UUID>
+willdeep plugin operation <UUID> --refresh
+willdeep plugin operation <UUID> --cancel
+```
+
+默认仅查本地。主动查询和取消可能启动已批准的服务，授权绑定变化时拒绝控制旧操作。宿主仍在运行时优先由它转发取消，避免新进程找不到原操作。服务端可实现 `willdeep/operations/get` 与 `willdeep/operations/cancel`，参数为 `{"operationId":"<UUID>"}`，返回 `{"operationId":"<UUID>","state":"running"}`。控制请求有 5 秒上限，编号不匹配的回复不会被接受。
+
+内置 stdio 服务保存运行中操作和最近 512 条终态。`cancel_requested` 表示请求已提交，`cancelled` 表示插件调用已停止，已产生的副作用仍要核对。`dispatched` 表示已预留投递，`running` 表示插件报告正在执行，`completed` 和 `failed` 记录工具返回的结果。连接中断、服务重启或协议不支持时可能只能得到 `unknown` 或查询错误。核对业务结果前不要重发。每次新调用有新编号，需要跨重启去重的服务应在业务端持久保存操作编号和最终结果。

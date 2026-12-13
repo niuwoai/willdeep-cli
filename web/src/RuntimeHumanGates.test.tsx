@@ -69,3 +69,30 @@ it("parking never submits an approval and each card keeps its own target", () =>
   expect(actions.querySelector(".gate-action.primary")?.textContent).toBe(t.allowOnce);
   expect(actions.querySelector(".gate-action.secondary")?.textContent).toBe(t.deny);
 });
+
+it("explains persistent scope only on demand and never promotes a double click", async () => {
+  const approval = vi.fn(async () => {});
+  const gate = { id: "tool", task_id: "task", kind: "approval" as const, description: "call plugin tool: plugin__demo__edit", always_allow_available: true };
+  const t = messages["zh-CN"];
+  render(<RuntimeHumanGates gates={[gate]} messages={t} language="zh-CN" onApproval={approval} onAnswer={vi.fn()} />);
+  const toggle = screen.getByRole("button", { name: t.alwaysAllow });
+  fireEvent.click(toggle);
+  expect(screen.getByText(t.rememberToolScope, { exact: false })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: t.cancel }));
+  expect(approval).not.toHaveBeenCalled();
+  fireEvent.click(toggle);
+  const confirm = screen.getByRole("button", { name: t.confirmAlwaysAllow });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await screen.findByRole("status");
+  expect(approval).toHaveBeenCalledExactlyOnceWith("tool", "always_allow");
+});
+
+it("keeps the exact multiline action visible and warns only on interrupted retries", () => {
+  const gate = { id: "retry", task_id: "task", kind: "approval" as const, description: "Retry run_command whose effects are unknown?\n  echo  two", always_allow_available: false };
+  const t = messages.en;
+  const { container } = render(<RuntimeHumanGates gates={[gate]} messages={t} language="en" onApproval={vi.fn()} onAnswer={vi.fn()} />);
+  expect(container.querySelector("pre")?.textContent).toBe(gate.description);
+  expect(screen.getByText(t.unknownEffectWarning)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: t.alwaysAllow })).toBeNull();
+});

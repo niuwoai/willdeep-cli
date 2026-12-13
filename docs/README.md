@@ -97,6 +97,7 @@
 | [Provider 协议契约](PROVIDER_PROTOCOLS.md) | 三种线格式的请求/响应契约 |
 | [Runtime 控制 API](RUNTIME_CONTROL_API.md) | 统一控制协议的完整契约 |
 | [Runtime 会话协议](RUNTIME_SESSION_PROTOCOL.md) | Session / Turn 状态机与持久化 |
+| [Harness 审查与改进计划](HARNESS_REVIEW.md) | 审批、插件、子任务派工、预算、恢复策略与回归结果 |
 | [进程内 Runtime Harness](IN_PROCESS_RUNTIME_HARNESS.md) | Daemon 进程内执行模型 |
 
 ## 路线与调研

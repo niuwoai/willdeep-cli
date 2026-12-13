@@ -19,3 +19,7 @@
 .human-gate-answer input { width: 100%; min-width: 0; min-height: 42px; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-raised); color: var(--text); font: inherit; }
 .human-gate-answer input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (min-width: 600px) { .human-gate-answer > div { grid-template-columns: minmax(0, 1fr) auto; } }
+.human-gate-detail { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; margin: 10px 0 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--bg-surface); font: 13px/1.6 ui-monospace, Menlo, monospace; }
+.human-gate-confirm { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: var(--bg-raised); border: 1px solid var(--border-strong); }
+.human-gate-confirm p { margin: 0; color: var(--text); font-size: 13px; }
+.human-gate-warning { padding-inline-start: 10px; border-inline-start: 3px solid var(--accent); color: var(--text); font-weight: 600; }

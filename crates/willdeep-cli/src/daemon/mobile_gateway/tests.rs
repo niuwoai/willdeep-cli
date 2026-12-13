@@ -1017,10 +1017,11 @@ fn write_credentials(home: &Path, relay_base_url: &str) {
     }
 }
 
-type PhoneSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
-
 /// 从假中继上读，直到读到某种类型的信封（其余的跳过）。
-async fn next_of_type(socket: &mut PhoneSocket, kind: &str) -> Value {
+async fn next_of_type<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>, kind: &str) -> Value
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match socket.next().await {
@@ -1037,6 +1038,163 @@ async fn next_of_type(socket: &mut PhoneSocket, kind: &str) -> Value {
     })
     .await
     .unwrap_or_else(|_| panic!("timed out waiting for {kind}"))
+}
+
+/// Use the very same queue, configuration and approval assertions as the
+/// network test. No local listener, credentials or outbound connection.
+#[tokio::test]
+async fn the_gateway_serves_a_phone_through_in_memory_websocket() {
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+    let harness = Harness::new();
+    harness.register_workspace().await;
+    let session_id = harness.session().await;
+    let mut gateway = harness.gateway();
+    let (host, phone) = tokio::io::duplex(256 * 1024);
+    let host = WebSocketStream::from_raw_socket(host, Role::Client, None).await;
+    let mut phone = WebSocketStream::from_raw_socket(phone, Role::Server, None).await;
+    let mut shutdown = harness.state.shutdown.subscribe();
+    let serve = gateway.serve(host, &harness.state.events, &mut shutdown);
+    let exercise = async {
+        phone_workflow(&harness, session_id, &mut phone).await;
+        phone.close(None).await.unwrap();
+    };
+    let (end, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(serve, exercise)
+    })
+    .await
+    .unwrap();
+    assert!(end == ConnectionEnd::Disconnected);
+}
+
+async fn phone_workflow<S>(
+    harness: &Harness,
+    session_id: uuid::Uuid,
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    socket
+        .send(WebSocketMessage::Text(
+            json!({ "id": "hb", "type": "session.list", "payload": {} })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let snapshot = next_of_type(socket, "state.snapshot").await;
+    assert_eq!(snapshot["id"], "hb");
+    assert_eq!(
+        snapshot["payload"]["active_session_id"],
+        session_id.to_string()
+    );
+
+    socket.send(WebSocketMessage::Text(json!({"id": uuid::Uuid::new_v4(), "type": "session.configure", "session_id": session_id, "payload": {"approval_mode": "workspace-write", "model": "relay-model"}}).to_string().into())).await.unwrap();
+    let configured_ack = next_of_type(socket, "ack").await;
+    assert_eq!(configured_ack["payload"]["type"], "session.configure");
+    let configured = next_of_type(socket, "capabilities.updated").await;
+    assert_eq!(configured["payload"]["active_model_id"], "relay-model");
+    assert_eq!(
+        configured["payload"]["active_approval_mode"],
+        "workspace-write"
+    );
+    assert_eq!(
+        harness
+            .state
+            .sessions
+            .get(session_id)
+            .unwrap()
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("relay-model")
+    );
+    // 手机在场时，Runtime 里新冒出来的审批直接推过去。
+    // Queue management crosses the actual WebSocket relay, not just dispatch.
+    for text in ["relay-first", "relay-second"] {
+        socket
+            .send(WebSocketMessage::Text(
+                json!({"id": uuid::Uuid::new_v4(), "type":"queue.update",
+            "session_id":session_id,"payload":{"action":"add","text":text}})
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_of_type(socket, "ack").await["payload"]["type"],
+            "queue.update"
+        );
+        let _ = next_of_type(socket, "state.snapshot").await;
+    }
+    let pending = harness.state.sessions.queued_messages(session_id).unwrap();
+    let first = pending[0].id;
+    let second = pending[1].id;
+    for payload in [
+        json!({"action":"edit","message_id":second,"expected_text":"relay-second","text":"edited via relay"}),
+        json!({"action":"send_now","message_id":second}),
+        json!({"action":"remove","message_id":first}),
+        json!({"action":"clear"}),
+    ] {
+        socket
+            .send(WebSocketMessage::Text(
+                json!({"id":uuid::Uuid::new_v4(),"type":"queue.update",
+            "session_id":session_id,"payload":payload})
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let ack = next_of_type(socket, "ack").await;
+        assert_eq!(ack["payload"]["type"], "queue.update");
+        let _ = next_of_type(socket, "state.snapshot").await;
+    }
+    assert!(
+        harness
+            .state
+            .sessions
+            .queued_messages(session_id)
+            .unwrap()
+            .is_empty()
+    );
+    let task_id = harness.running_task(session_id).await;
+    let receiver = harness
+        .state
+        .tasks
+        .create_interaction(
+            task_id,
+            InteractionKind::Approval {
+                description: "Run `cargo test`?".to_owned(),
+                always_allow_available: false,
+                allow_delayed_review: false,
+            },
+        )
+        .await
+        .unwrap();
+    let card = next_of_type(socket, "tool.pending").await;
+    assert_eq!(card["session_id"], session_id.to_string());
+    let approval_id = card["payload"]["id"].as_str().unwrap().to_owned();
+
+    let decide_id = uuid::Uuid::new_v4().to_string();
+    socket
+        .send(WebSocketMessage::Text(
+            json!({
+                "id": decide_id,
+                "type": "tool.decide",
+                "payload": { "id": approval_id, "decision": "approve" },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ack = next_of_type(socket, "ack").await;
+    assert_eq!(ack["id"], decide_id);
+    let updated = next_of_type(socket, "tool.updated").await;
+    assert_eq!(updated["payload"]["id"], approval_id);
+    assert!(matches!(
+        receiver.await.unwrap(),
+        InteractionResolution::AllowOnce
+    ));
 }
 
 /// 端到端：网关连上中继（这里是本机的假中继，扮演手机），带着 token 鉴权；手机拿到
@@ -1088,130 +1246,8 @@ async fn the_gateway_serves_a_phone_through_the_relay() {
     .await
     .expect("status reports the connection");
 
-    socket
-        .send(WebSocketMessage::Text(
-            json!({ "id": "hb", "type": "session.list", "payload": {} })
-                .to_string()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let snapshot = next_of_type(&mut socket, "state.snapshot").await;
-    assert_eq!(snapshot["id"], "hb");
-    assert_eq!(
-        snapshot["payload"]["active_session_id"],
-        session_id.to_string()
-    );
+    phone_workflow(&harness, session_id, &mut socket).await;
     assert!(harness.state.mobile.status().phone_active);
-
-    socket.send(WebSocketMessage::Text(json!({"id": uuid::Uuid::new_v4(), "type": "session.configure", "session_id": session_id, "payload": {"approval_mode": "workspace-write", "model": "relay-model"}}).to_string().into())).await.unwrap();
-    let configured_ack = next_of_type(&mut socket, "ack").await;
-    assert_eq!(configured_ack["payload"]["type"], "session.configure");
-    let configured = next_of_type(&mut socket, "capabilities.updated").await;
-    assert_eq!(configured["payload"]["active_model_id"], "relay-model");
-    assert_eq!(
-        configured["payload"]["active_approval_mode"],
-        "workspace-write"
-    );
-    assert_eq!(
-        harness
-            .state
-            .sessions
-            .get(session_id)
-            .unwrap()
-            .unwrap()
-            .model
-            .as_deref(),
-        Some("relay-model")
-    );
-    // 手机在场时，Runtime 里新冒出来的审批直接推过去。
-    // Queue management crosses the actual WebSocket relay, not just dispatch.
-    for text in ["relay-first", "relay-second"] {
-        socket
-            .send(WebSocketMessage::Text(
-                json!({"id": uuid::Uuid::new_v4(), "type":"queue.update",
-            "session_id":session_id,"payload":{"action":"add","text":text}})
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(
-            next_of_type(&mut socket, "ack").await["payload"]["type"],
-            "queue.update"
-        );
-        let _ = next_of_type(&mut socket, "state.snapshot").await;
-    }
-    let pending = harness.state.sessions.queued_messages(session_id).unwrap();
-    let first = pending[0].id;
-    let second = pending[1].id;
-    for payload in [
-        json!({"action":"edit","message_id":second,"expected_text":"relay-second","text":"edited via relay"}),
-        json!({"action":"send_now","message_id":second}),
-        json!({"action":"remove","message_id":first}),
-        json!({"action":"clear"}),
-    ] {
-        socket
-            .send(WebSocketMessage::Text(
-                json!({"id":uuid::Uuid::new_v4(),"type":"queue.update",
-            "session_id":session_id,"payload":payload})
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        let ack = next_of_type(&mut socket, "ack").await;
-        assert_eq!(ack["payload"]["type"], "queue.update");
-        let _ = next_of_type(&mut socket, "state.snapshot").await;
-    }
-    assert!(
-        harness
-            .state
-            .sessions
-            .queued_messages(session_id)
-            .unwrap()
-            .is_empty()
-    );
-    let task_id = harness.running_task(session_id).await;
-    let receiver = harness
-        .state
-        .tasks
-        .create_interaction(
-            task_id,
-            InteractionKind::Approval {
-                description: "Run `cargo test`?".to_owned(),
-                always_allow_available: false,
-                allow_delayed_review: false,
-            },
-        )
-        .await
-        .unwrap();
-    let card = next_of_type(&mut socket, "tool.pending").await;
-    assert_eq!(card["session_id"], session_id.to_string());
-    let approval_id = card["payload"]["id"].as_str().unwrap().to_owned();
-
-    let decide_id = uuid::Uuid::new_v4().to_string();
-    socket
-        .send(WebSocketMessage::Text(
-            json!({
-                "id": decide_id,
-                "type": "tool.decide",
-                "payload": { "id": approval_id, "decision": "approve" },
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let ack = next_of_type(&mut socket, "ack").await;
-    assert_eq!(ack["id"], decide_id);
-    let updated = next_of_type(&mut socket, "tool.updated").await;
-    assert_eq!(updated["payload"]["id"], approval_id);
-    assert!(matches!(
-        receiver.await.unwrap(),
-        InteractionResolution::AllowOnce
-    ));
-
     harness.state.mobile.disable().unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1530,4 +1566,86 @@ async fn read_only_workspace_remains_read_only_after_mobile_full_access() {
     let payload = &one(&outgoing, "capabilities.updated")["payload"];
     assert_eq!(payload["active_approval_mode"], "read-only");
     assert!(payload["approval_modes"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reconnect_restores_pending_card_without_duplicate_alert_and_buffering_closes_it() {
+    let h = Harness::new();
+    h.register_workspace().await;
+    let session = h.session().await;
+    let task = h.running_task(session).await;
+    let rx = h
+        .state
+        .tasks
+        .create_interaction(
+            task,
+            InteractionKind::Approval {
+                description: "test".into(),
+                always_allow_available: false,
+                allow_delayed_review: false,
+            },
+        )
+        .await
+        .unwrap();
+    let gate = h.state.tasks.pending_interactions().await[0].id;
+    let event = |kind: &str| RuntimeEvent {
+        sequence: 1,
+        timestamp: 100,
+        kind: kind.into(),
+        message: format!("task_id={task} interaction_id={gate}"),
+    };
+    let mut gateway = h.gateway();
+    gateway.record_phone_command();
+    let first = gateway
+        .translate(&h.state, event("task.waiting_approval"))
+        .await;
+    assert_eq!(
+        one(&first, "tool.pending")["payload"]["id"],
+        gate.to_string()
+    );
+    assert!(
+        gateway
+            .translate(&h.state, event("task.waiting_approval"))
+            .await
+            .is_empty()
+    );
+    gateway.phone_seen = None;
+    let restored = phone(
+        &mut gateway,
+        json!({"type":"session.list","id":"resume","payload":{}}),
+    )
+    .await;
+    assert_eq!(
+        one(&restored, "state.snapshot")["payload"]["pending_tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    h.state
+        .tasks
+        .resolve_interaction(gate, InteractionResolution::Deny)
+        .await
+        .unwrap();
+    assert_eq!(rx.await.unwrap(), InteractionResolution::Deny);
+    let close = gateway
+        .translate(&h.state, event("task.decision_buffered"))
+        .await;
+    assert_eq!(one(&close, "tool.updated")["payload"]["status"], "resolved");
+    assert!(
+        gateway
+            .translate(&h.state, event("task.interaction_resolved"))
+            .await
+            .is_empty()
+    );
+    assert!(
+        gateway
+            .translate(&h.state, event("task.waiting_approval"))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        gateway.snapshot(&h.state, None).await["payload"]["pending_tools"],
+        json!([])
+    );
 }

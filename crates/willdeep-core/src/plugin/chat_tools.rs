@@ -36,7 +36,7 @@ pub(crate) struct Snapshot {
 }
 
 pub struct PluginChatTools {
-    home: PathBuf,
+    pub(super) home: PathBuf,
     catalog: PluginToolCatalog,
     host_requests: Option<Arc<dyn PluginHostRequests>>,
     /// 为 false 时不经网关（测试、以及明确只要本进程宿主的场合）。
@@ -74,7 +74,7 @@ impl PluginChatTools {
         self
     }
 
-    fn scoped_arguments(&self, plugin: &str, mut arguments: Value) -> Value {
+    fn scoped_arguments(&self, plugin: &str, tool: &str, mut arguments: Value) -> Value {
         if plugin == "willdeep-scheduler"
             && let Some(object) = arguments.as_object_mut()
         {
@@ -85,7 +85,30 @@ impl PluginChatTools {
                 object.insert("_workspace".into(), json!(workspace));
             }
         }
+        if plugin == "willdeep-video-studio"
+            && matches!(tool, "screenplay.start" | "production.start")
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.remove("_workspace");
+            object.remove("_session_id");
+            if let Some((_, workspace)) = &self.session_context {
+                object.insert("_workspace".into(), json!(workspace));
+            }
+        }
         arguments
+    }
+
+    /// No plugin settings, arguments or credentials are persisted in grant keys.
+    pub(super) fn route_scope(&self, route: &(String, String, String)) -> Result<String, McpError> {
+        use sha2::{Digest, Sha256};
+        let registry = PluginRegistry::load(&PluginRegistry::default_path(&self.home))
+            .map_err(|_| McpError::Transport("plugin registry unavailable".into()))?;
+        let state = registry
+            .state(&route.0)
+            .filter(|state| state.enabled && state.approval.is_some())
+            .ok_or_else(|| McpError::UnknownTool(route.0.clone()))?;
+        let bytes = serde_json::to_vec(&(route, state.activation, &state.approval))?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     fn registry_modified(&self) -> Option<SystemTime> {
@@ -143,27 +166,33 @@ impl PluginChatTools {
     /// 暴露名 → (插件, 服务, 原始工具名)。只在已启用、能运行的服务里找。
     fn route(&self, name: &str) -> Option<(String, String, String)> {
         let snapshot = self.snapshot()?;
-        self.catalog
-            .load()
-            .into_iter()
-            .filter(|(key, _)| snapshot.allowed.contains(key))
-            .find_map(|(_, server)| {
-                server
-                    .tools
-                    .iter()
-                    .find(|tool| tool.exposed_name == name)
-                    .map(|tool| {
-                        (
-                            server.plugin_id.clone(),
-                            server.server_name.clone(),
-                            tool.raw_name.clone(),
-                        )
-                    })
-            })
+        let mut found = None;
+        for (key, server) in self.catalog.load() {
+            if !snapshot.allowed.contains(&key)
+                || key != server_key(&server.plugin_id, &server.server_name)
+            {
+                continue;
+            }
+            for tool in server
+                .tools
+                .into_iter()
+                .filter(|tool| tool.exposed_name == name)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((
+                    server.plugin_id.clone(),
+                    server.server_name.clone(),
+                    tool.raw_name,
+                ));
+            }
+        }
+        found
     }
 
     /// 先经网关，网关不在再用本进程宿主。
-    async fn request(
+    pub(super) async fn request(
         &self,
         plugin_id: &str,
         server: &str,
@@ -208,14 +237,11 @@ impl PluginChatTools {
         raw_tool: &str,
         arguments: Value,
     ) -> Result<String, McpError> {
-        let arguments = self.scoped_arguments(plugin_id, arguments);
+        let arguments = self.scoped_arguments(plugin_id, raw_tool, arguments);
+        let params = json!({"name":raw_tool,"arguments":arguments});
+        let id = crate::tools::current_action_id().unwrap_or_else(uuid::Uuid::new_v4);
         let result = self
-            .request(
-                plugin_id,
-                server,
-                "tools/call",
-                json!({"name": raw_tool, "arguments": arguments}),
-            )
+            .call_operation(id, plugin_id, server, raw_tool, params)
             .await?;
         Ok(serde_json::to_string_pretty(&result)?)
     }
@@ -234,21 +260,29 @@ impl LazyToolSource for PluginChatTools {
         let Some(snapshot) = self.snapshot() else {
             return Vec::new();
         };
-        let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for (key, server) in self.catalog.load() {
-            if !snapshot.allowed.contains(&key) {
+            if !snapshot.allowed.contains(&key)
+                || key != server_key(&server.plugin_id, &server.server_name)
+            {
                 continue;
             }
             for tool in &server.tools {
-                // 两个插件各带一个同名服务、同名工具时只留第一个：名字相同的两个
-                // 工具，调用必然会打到其中一个错的上。
-                if seen.insert(tool.exposed_name.clone()) {
-                    out.push(tool.definition(&server));
-                }
+                out.push(tool.definition(&server));
             }
         }
-        out
+        super::unique_definitions(out)
+    }
+
+    fn approval_scope(&self, name: &str) -> Result<Option<String>, McpError> {
+        let route = self
+            .route(name)
+            .ok_or_else(|| McpError::UnknownTool(name.into()))?;
+        self.route_scope(&route).map(Some)
+    }
+
+    fn server_name(&self, name: &str) -> Option<String> {
+        self.route(name).map(|(_, server, _)| server)
     }
 
     fn available(&self) -> bool {
@@ -290,25 +324,7 @@ impl LazyToolSource for PluginChatTools {
         let (plugin_id, server, tool) = self
             .route(name)
             .ok_or_else(|| McpError::UnknownTool(name.to_owned()))?;
-        let mut arguments = self.scoped_arguments(&plugin_id, arguments);
-        if plugin_id == "willdeep-video-studio"
-            && matches!(tool.as_str(), "screenplay.start" | "production.start")
-            && let Some(object) = arguments.as_object_mut()
-        {
-            object.remove("_workspace");
-            if let Some((_, workspace)) = &self.session_context {
-                object.insert("_workspace".into(), json!(workspace));
-            }
-        }
-        let result = self
-            .request(
-                &plugin_id,
-                &server,
-                "tools/call",
-                json!({"name": tool, "arguments": arguments}),
-            )
-            .await?;
-        Ok(serde_json::to_string_pretty(&result)?)
+        self.call_raw(&plugin_id, &server, &tool, arguments).await
     }
 }
 
@@ -326,16 +342,23 @@ mod tests {
             PluginChatTools::new(Path::new("/tmp")).with_session(id, PathBuf::from("/workspace"));
         let arguments =
             json!({"_session_id":"another", "_workspace":"/another", "prompt":"Check results"});
-        let scoped = tools.scoped_arguments("willdeep-scheduler", arguments.clone());
+        let video = tools.scoped_arguments(
+            "willdeep-video-studio",
+            "production.start",
+            arguments.clone(),
+        );
+        assert_eq!(video["_workspace"], "/workspace");
+        assert!(video.get("_session_id").is_none());
+        let scoped = tools.scoped_arguments("willdeep-scheduler", "schedule", arguments.clone());
         assert_eq!(scoped["_session_id"], json!(id));
         assert_eq!(scoped["_workspace"], "/workspace");
         assert_eq!(
-            tools.scoped_arguments("other-plugin", arguments.clone()),
+            tools.scoped_arguments("other-plugin", "schedule", arguments.clone()),
             arguments
         );
         assert!(
             PluginChatTools::new(Path::new("/tmp"))
-                .scoped_arguments("willdeep-scheduler", arguments)
+                .scoped_arguments("willdeep-scheduler", "schedule", arguments)
                 .get("_session_id")
                 .is_none()
         );

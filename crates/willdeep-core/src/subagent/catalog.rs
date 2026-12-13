@@ -63,6 +63,7 @@ pub struct SubagentCatalog {
     /// decide. A subagent has no approval UI, so an undecidable command with
     /// no judge is refused rather than silently run.
     safety_judge: Option<Arc<dyn SafetyJudge>>,
+    worker_approval_reporter: Option<super::runner::WorkerApprovalReporter>,
     mcp: Option<Arc<crate::mcp::McpRegistry>>,
     /// 父会话的 always-allow 存储。Worker 与父会话共享**已经明确批准过的精确
     /// 动作**，仅此而已：没批准过的照旧被拒，Worker 把精确动作写进报告，由父
@@ -151,6 +152,7 @@ impl SubagentCatalog {
             worktrees: None,
             claimed_files: Arc::new(Mutex::new(BTreeSet::new())),
             safety_judge: None,
+            worker_approval_reporter: None,
             skills: None,
             global_rules: None,
             mcp: None,
@@ -343,6 +345,14 @@ impl SubagentCatalog {
 
     /// Attach the judge that reviews verifier commands the static classifier
     /// cannot decide. Without one, those commands are refused.
+    pub fn with_worker_approval_reporter(
+        mut self,
+        report: impl Fn(uuid::Uuid, usize, crate::tools::ApprovalTrace) + Send + Sync + 'static,
+    ) -> Self {
+        self.worker_approval_reporter = Some(Arc::new(report));
+        self
+    }
+
     pub fn with_safety_judge(mut self, judge: Arc<dyn SafetyJudge>) -> Self {
         self.safety_judge = Some(judge);
         self
@@ -577,6 +587,39 @@ impl SubagentCatalog {
         Ok(retried)
     }
 
+    pub(crate) fn background_busy(&self) -> bool {
+        self.background.running_subagents() > 0
+            || !matches!(self.available_dispatch_capacity(), Ok(1..))
+    }
+
+    /// Freeze one exact read-only trade. Alias resolution must not substitute
+    /// a generalist with shell or MCP access for an automatic preflight.
+    pub(crate) fn preflight_catalog(&self, name: &str, seconds: u64) -> Option<Self> {
+        let mut profile = self.profile_snapshot().get(name)?.clone();
+        if profile.definition.is_some()
+            || profile.write_scope.writes()
+            || profile.worktree != SubagentWorktreePolicy::Shared
+        {
+            return None;
+        }
+        // History inspection normally has a reviewed shell. Automatic preflight
+        // gets only native git reads. Explicit delegation keeps the full trade.
+        if profile.id == "git_detective" {
+            profile.tool_names.retain(|name| name != "run_command");
+            profile.shell = super::SubagentShell::None;
+        }
+        enqueue::validate_external_profile(&profile).ok()?;
+        profile.timeout_seconds = Some(profile.timeout_seconds.unwrap_or(seconds).min(seconds));
+        let mut catalog = self.clone();
+        catalog.profiles = Arc::new(std::sync::RwLock::new(Arc::new(BTreeMap::from([(
+            name.to_owned(),
+            profile,
+        )]))));
+        catalog.mcp = None;
+        catalog.board = None;
+        Some(catalog)
+    }
+
     pub(crate) fn write_scope(&self, id: Option<&str>) -> SubagentWriteScope {
         self.profile(id)
             .map_or(SubagentWriteScope::None, |profile| profile.write_scope)
@@ -714,6 +757,13 @@ impl SubagentCatalog {
         restored_dispatch: Option<super::dispatch_store::DispatchRecord>,
         requested_run: Option<(uuid::Uuid, AgentRunReason)>,
     ) -> Result<String, AgentError> {
+        // Dispatch records are evidence of past approval, never a reusable grant.
+        // A completed foreground report was already recovered before this point.
+        if restored_dispatch.is_some() && approved_command.is_some() {
+            return Err(AgentError::SubagentBlocked(
+                "One-time target_command authorization expired. Check the previous effect and request a fresh parent approval before redispatch.".into(),
+            ));
+        }
         if let Some(record) = &restored_dispatch {
             args.workflow_owner = record.workflow_owner.clone();
         }
@@ -1074,6 +1124,7 @@ impl SubagentCatalog {
             skills: self.skills.clone(),
             global_rules: self.global_rules.clone(),
             safety_judge: self.safety_judge.clone(),
+            worker_approval_reporter: self.worker_approval_reporter.clone(),
             approved_command,
             // 兜底工种默认拿到完整网关；窄工种只有在父会话显式给了
             // `mcp_servers` 时才开一条按白名单收窄的通道。空白名单等于明确
@@ -1126,6 +1177,9 @@ impl SubagentCatalog {
                         .map_err(|error| AgentError::Checkpoint(error.to_string()))?,
                 },
             };
+            // Retries invoke this launcher again. Only its first invocation may
+            // pass the one-time command to a worker.
+            let first_launch = std::sync::atomic::AtomicBool::new(true);
             let runner_sink = self.sink.clone();
             let failures = self.failures.clone();
             let lifecycle_sink = self.sink.clone();
@@ -1167,6 +1221,8 @@ impl SubagentCatalog {
                     },
                     move || {
                         let mut run = run.clone();
+                        let expired_grant = run.approved_command.is_some()
+                            && !first_launch.swap(false, std::sync::atomic::Ordering::AcqRel);
                         let profile_id = run.profile.id.clone();
                         let sink = runner_sink.clone();
                         let failures = failures.clone();
@@ -1178,6 +1234,11 @@ impl SubagentCatalog {
                         let model_overrides = runner_model_overrides.clone();
                         let observations = runner_observations.clone();
                         async move {
+                            if expired_grant {
+                                return subagent_task_result(Err(AgentError::SubagentBlocked(
+                                    "One-time target_command authorization expired. Check prior effects and request new parent approval.".into(),
+                                )));
+                            }
                             let Some(background) = background.upgrade() else {
                                 return subagent_task_result(Err(AgentError::Subagent(
                                     "parent execution host is unavailable".into(),

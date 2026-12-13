@@ -36,8 +36,11 @@ pub enum ApprovalSource {
     Judge,
     /// A rule the operator previously chose to always allow.
     AlwaysAllowList,
-    /// The user was asked.
+    /// Escalation only. The actual approver result is recorded separately.
     User,
+    Approver(ApprovalDecision),
+    ParentOnce,
+    WorkspaceWrite,
     /// No approval is required by design; the trace is the audit record.
     NotRequired,
     /// Workspace-write mode: the OS write fence contains the command and it
@@ -47,16 +50,38 @@ pub enum ApprovalSource {
     FullAccess,
     /// The operator switched the approval mode. `command` holds the new mode.
     ModeChange,
+    ToolStart,
+    ToolReceipt(&'static str),
 }
 
 impl ApprovalSource {
+    /// An approval is not proof that the subsequent tool succeeded.
+    pub fn outcome(self) -> &'static str {
+        match self {
+            Self::ToolStart => "requested",
+            Self::ToolReceipt(status) => status,
+            Self::User => "review_requested",
+            Self::Approver(ApprovalDecision::Deny) => "deny",
+            Self::Approver(ApprovalDecision::AlwaysAllow) => "always_allow",
+            Self::Approver(ApprovalDecision::AllowOnce) | Self::ParentOnce => "allow_once",
+            Self::ModeChange => "mode_changed",
+            Self::NotRequired => "not_required",
+            _ => "allow",
+        }
+    }
+
     /// `approvals.jsonl` 里的来源名。与 Xedit 审计里的来源名保持同一套拼写。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StaticAllowlist => "static",
             Self::Judge => "judge",
             Self::AlwaysAllowList => "always-allow",
+            Self::ToolStart => "tool-start",
+            Self::ToolReceipt(_) => "tool-receipt",
             Self::User => "user",
+            Self::Approver(_) => "approver",
+            Self::ParentOnce => "parent-once",
+            Self::WorkspaceWrite => "workspace-write",
             Self::NotRequired => "not-required",
             Self::WorkspaceAccess => "workspace-access",
             Self::FullAccess => "full-access",
@@ -72,6 +97,16 @@ pub struct ApprovalTrace {
     /// Short, user-facing explanation ("static allowlist: read-only",
     /// "judge unavailable: connection refused").
     pub detail: String,
+}
+
+tokio::task_local! {
+    static CURRENT_ACTION: uuid::Uuid;
+}
+
+/// Unique to one tool attempt, independent of provider-supplied call IDs.
+/// Task-local scopes also isolate nested foreground workers.
+pub fn current_action_id() -> Option<uuid::Uuid> {
+    CURRENT_ACTION.try_with(|id| *id).ok()
 }
 
 pub(super) type ApprovalReporter = Arc<dyn Fn(ApprovalTrace) + Send + Sync>;
@@ -173,6 +208,41 @@ impl SharedApprovalMode {
     }
 }
 
+// A replay decision needs a concrete target, not an entire request body.
+// Show only known fields. Never serialize POST bodies, patches or plugin payloads.
+fn replay_target(call: &ToolCall) -> Option<String> {
+    let args = call.parsed_arguments().ok()?;
+    let field = |key: &str| args.get(key).and_then(|item| item.as_str());
+    let label = match call.name.as_str() {
+        "run_command" | "monitor" => {
+            let command = crate::judge::redact_credentials_preserving_layout(field("command")?);
+            format!("cwd={:?}, command={command:?}", field("cwd").unwrap_or("."))
+        }
+        "create_file" | "edit_file" => format!("path={:?}", field("path")?),
+        "web_fetch" => {
+            let url = reqwest::Url::parse(field("url")?).ok()?;
+            format!("POST to {}", url.origin().ascii_serialization())
+        }
+        "call_mcp_tool" => format!("tool={:?}", field("name")?),
+        "spawn_agent" => format!("profile={:?}", field("profile")?),
+        "send_session_message" | "continue_session" => {
+            format!("session={:?}", field("session_id")?)
+        }
+        "send_agent_message" | "stop_agent" => format!("agent={:?}", field("agent_id")?),
+        _ => return None,
+    };
+    Some(label)
+}
+
+// The approval file is shared across projects. A script with the same relative
+// name in a different working directory must be approved independently.
+fn scoped_command_signature(command: &str, cwd: &std::path::Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let signature = command_signature(command)?;
+    let directory = Sha256::digest(cwd.as_os_str().as_encoded_bytes());
+    Some(format!("cwd:{directory:x}:{signature}"))
+}
+
 impl ToolRegistry {
     pub fn approval_mode(&self) -> ApprovalMode {
         if self.delegation_read_only {
@@ -245,54 +315,79 @@ impl ToolRegistry {
     }
 
     pub(super) async fn require_mcp_approval(&self, name: &str) -> Result<(), ToolError> {
-        let action = format!("call MCP tool: {name}");
-        if self.allowed_by_full_access(&action) {
-            return Ok(());
-        }
-        self.require_rememberable_approval(&action, format!("mcp:{name}"))
+        self.require_external_tool_approval(name, "MCP", "mcp", || self.mcp.approval_scope(name))
             .await
     }
 
-    /// 插件声明工具（`contributes.tools`）的调用审批。与 MCP 工具同一条可记忆审批链，
-    /// 但用独立前缀 `plugin-tool:` 存 Always-Allow，跟 `mcp:` 的键空间分开。
     pub(super) async fn require_plugin_tool_approval(&self, name: &str) -> Result<(), ToolError> {
-        let action = format!("call plugin tool: {name}");
-        if self.allowed_by_full_access(&action) {
-            return Ok(());
+        self.require_external_tool_approval(name, "plugin", "plugin-tool", || {
+            match &self.declared_tools {
+                Some(source) => source.approval_scope(name),
+                None => Err(crate::mcp::McpError::UnknownTool(name.into())),
+            }
+        })
+        .await
+    }
+
+    async fn require_external_tool_approval(
+        &self,
+        name: &str,
+        kind: &str,
+        prefix: &str,
+        scope: impl Fn() -> Result<Option<String>, crate::mcp::McpError>,
+    ) -> Result<(), ToolError> {
+        let identity = scope()?;
+        let action = format!("call {kind} tool: {name}");
+        if !self.allowed_by_full_access(&action) {
+            let key = match &identity {
+                Some(binding) => format!("{prefix}:{name}@{binding}"),
+                None => format!("{prefix}:{name}"),
+            };
+            self.require_rememberable_approval(&action, key).await?;
         }
-        self.require_rememberable_approval(&action, format!("plugin-tool:{name}"))
+        if self.approval_mode() == ApprovalMode::ReadOnly || scope()? != identity {
+            return Err(ToolError::ApprovalDenied("Tool owner or permissions changed during review. Refresh the tool list before trying again.".into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_review_mode(&self, mode: ApprovalMode) -> Result<(), ToolError> {
+        let current = self.approval_mode();
+        if current != mode && current == ApprovalMode::ReadOnly {
+            return Err(ToolError::ReadOnlyPolicy(
+                "approval mode changed during review".into(),
+            ));
+        }
+        if current != mode {
+            return Err(ToolError::ApprovalDenied("Approval mode changed during review. Recheck this action under the current policy.".into()));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    async fn gate_main_command(&self, command: &str, description: &str) -> Result<(), ToolError> {
+        self.gate_main_command_at(command, description, &self.workspace)
             .await
     }
 
     /// 主 Agent 的 Shell 审批。子 Agent 的几种收窄策略在调用方已经处理完。
-    pub(super) async fn gate_main_command(
+    pub(super) async fn gate_main_command_at(
         &self,
         command: &str,
         description: &str,
+        cwd: &std::path::Path,
     ) -> Result<(), ToolError> {
         let escalate = |registry: &Self, detail: String| {
             registry.report_approval(command, ApprovalSource::User, detail);
         };
         let mode = self.approval_mode();
-        if matches!(mode, ApprovalMode::Strict | ApprovalMode::ReadOnly) {
+        if mode == ApprovalMode::ReadOnly {
+            return Err(ToolError::ReadOnlyPolicy("run_command".into()));
+        }
+        if mode == ApprovalMode::Strict {
             escalate(self, "strict approval mode".to_owned());
-            return self.ask_for_command(command, description).await;
+            return self.ask_for_command(command, description, cwd).await;
         }
-        if let Some(signature) = command_signature(command)
-            && self
-                .always_allowed
-                .lock()
-                .expect("always allow rules")
-                .contains(&signature)
-        {
-            self.report_approval(
-                command,
-                ApprovalSource::AlwaysAllowList,
-                "operator marked this exact command always-allowed".to_owned(),
-            );
-            return Ok(());
-        }
-
         match crate::safety::classify_with_workspace_write(command, true) {
             CommandSafety::AlwaysSafe => {
                 self.report_approval(
@@ -304,7 +399,7 @@ impl ToolRegistry {
             }
             CommandSafety::AlwaysDangerous => {
                 if mode == ApprovalMode::FullAccess
-                    && crate::safety::allows_full_access_removal(command, &self.workspace)
+                    && crate::safety::allows_full_access_removal(command, cwd)
                 {
                     self.report_approval(
                         command,
@@ -318,9 +413,26 @@ impl ToolRegistry {
                     self,
                     "static rule: destructive shape, judge bypassed".to_owned(),
                 );
-                return self.ask_for_command(command, description).await;
+                return self
+                    .require_approval(&format!("run command: {description}"), false)
+                    .await;
             }
             CommandSafety::NeedsJudgment => {}
+        }
+
+        if let Some(signature) = scoped_command_signature(command, cwd)
+            && self
+                .always_allowed
+                .lock()
+                .expect("always allow rules")
+                .contains(&signature)
+        {
+            self.report_approval(
+                command,
+                ApprovalSource::AlwaysAllowList,
+                "operator marked this exact command always-allowed".to_owned(),
+            );
+            return Ok(());
         }
 
         match mode {
@@ -341,7 +453,7 @@ impl ToolRegistry {
                             "workspace write: no OS write fence, cannot prove the command stays in the workspace"
                                 .to_owned(),
                         );
-                    return self.ask_for_command(command, description).await;
+                    return self.ask_for_command(command, description, cwd).await;
                 }
             },
             _ => {}
@@ -349,9 +461,17 @@ impl ToolRegistry {
 
         let Some(judge) = &self.safety_judge else {
             escalate(self, "no AI judge configured".to_owned());
-            return self.ask_for_command(command, description).await;
+            return self.ask_for_command(command, description, cwd).await;
         };
-        let task_context = self.task_context.lock().expect("task context").clone();
+        let mut task_context = self.task_context.lock().expect("task context").clone();
+        if let Ok(relative) = cwd.strip_prefix(&self.workspace)
+            && !relative.as_os_str().is_empty()
+        {
+            task_context.push_str(&format!(
+                "\nWorking directory relative to workspace: {:?}",
+                relative
+            ));
+        }
         let verdict = judge
             .judge(JudgeRequest {
                 tool: "run_command".to_owned(),
@@ -363,6 +483,7 @@ impl ToolRegistry {
         // operator comparing "why does the CLI ask more than the app" needs to
         // see which model answered, and a silent model swap is otherwise
         // invisible in the audit trail.
+        self.ensure_review_mode(mode)?;
         let model = judge.model();
         match verdict {
             JudgeVerdict::Allow => {
@@ -377,11 +498,11 @@ impl ToolRegistry {
             }
             JudgeVerdict::Deny => {
                 escalate(self, format!("AI review ({model}) declined"));
-                self.ask_for_command(command, description).await
+                self.ask_for_command(command, description, cwd).await
             }
             JudgeVerdict::Unavailable(reason) => {
                 escalate(self, format!("AI review ({model}) unavailable: {reason}"));
-                self.ask_for_command(command, description).await
+                self.ask_for_command(command, description, cwd).await
             }
         }
     }
@@ -411,17 +532,28 @@ impl ToolRegistry {
         &self,
         command: &str,
         description: &str,
+        cwd: &std::path::Path,
     ) -> Result<(), ToolError> {
         let action = format!("allow network access for command: {description}");
         if self.allowed_by_full_access(&action) {
             return Ok(());
         }
-        self.report_approval(
-            command,
-            ApprovalSource::User,
-            "network fence: the command declared it must reach the network".to_owned(),
-        );
-        match command_signature(command) {
+        let signature = scoped_command_signature(command, cwd);
+        if self.approval_mode() == ApprovalMode::Strict
+            || !signature.as_ref().is_some_and(|key| {
+                self.always_allowed
+                    .lock()
+                    .expect("always allow rules")
+                    .contains(&format!("network:{key}"))
+            })
+        {
+            self.report_approval(
+                command,
+                ApprovalSource::User,
+                "network fence: the command declared it must reach the network".to_owned(),
+            );
+        }
+        match signature {
             Some(signature) => {
                 self.require_rememberable_approval(&action, format!("network:{signature}"))
                     .await
@@ -430,11 +562,16 @@ impl ToolRegistry {
         }
     }
 
-    async fn ask_for_command(&self, command: &str, description: &str) -> Result<(), ToolError> {
+    async fn ask_for_command(
+        &self,
+        command: &str,
+        description: &str,
+        cwd: &std::path::Path,
+    ) -> Result<(), ToolError> {
         let review = crate::safety::classify_with_workspace_write(command, false)
             == CommandSafety::AlwaysSafe;
         let action = format!("run command: {description}");
-        match command_signature(command) {
+        match scoped_command_signature(command, cwd) {
             Some(signature) => {
                 self.require_rememberable_with_review(&action, signature, review)
                     .await
@@ -444,6 +581,77 @@ impl ToolRegistry {
                     .await
             }
         }
+    }
+
+    pub(crate) async fn trace_action(
+        &self,
+        call: &ToolCall,
+        action: impl Future<Output = Result<super::ToolOutput, ToolError>>,
+    ) -> Result<super::ToolOutput, ToolError> {
+        if self.approval_reporter.is_none() {
+            return action.await;
+        }
+        CURRENT_ACTION
+            .scope(uuid::Uuid::new_v4(), async {
+                let tracked = matches!(
+                    call.name.as_str(),
+                    "run_command"
+                        | "monitor"
+                        | "spawn_agent"
+                        | "start_session"
+                        | "ask_user"
+                        | "web_fetch"
+                        | "configuration_write"
+                        | "call_mcp_tool"
+                        | "create_file"
+                        | "edit_file"
+                        | "file_changes"
+                        | "workflow_control"
+                        | "send_session_message"
+                        | "continue_session"
+                        | "create_worktree"
+                        | "agent_library_manage"
+                        | "browser"
+                        | "lsp"
+                        | "ast_grep"
+                ) || call.name.starts_with("plugin__")
+                    || call.name.starts_with("mcp__");
+                let started = std::time::Instant::now();
+                if tracked {
+                    self.report_approval(
+                        &call.name,
+                        ApprovalSource::ToolStart,
+                        "tool attempt before policy checks".into(),
+                    );
+                }
+                let result = action.await;
+                if tracked {
+                    let status = match &result {
+                        Ok(_) => "returned",
+                        Err(
+                            ToolError::ApprovalDenied(_)
+                            | ToolError::ReadOnlyPolicy(_)
+                            | ToolError::HookDenied(_),
+                        ) => "blocked",
+                        Err(
+                            ToolError::PostOutcomeUnknown(_)
+                            | ToolError::Mcp(crate::mcp::McpError::Timeout(_)),
+                        ) => "unknown",
+                        Err(_) => "error",
+                    };
+                    let category = result
+                        .as_ref()
+                        .err()
+                        .map_or("tool_return", ToolError::class);
+                    self.report_approval(
+                        &call.name,
+                        ApprovalSource::ToolReceipt(status),
+                        format!("{category} elapsed_ms={}", started.elapsed().as_millis()),
+                    );
+                }
+                result
+            })
+            .await
     }
 
     pub(super) fn report_approval(&self, command: &str, source: ApprovalSource, detail: String) {
@@ -504,7 +712,7 @@ impl ToolRegistry {
         &self,
         description: &str,
         always_allow_available: bool,
-    ) -> ApprovalDecision {
+    ) -> Result<ApprovalDecision, ToolError> {
         self.resolve_approval_with_review(description, always_allow_available, false)
             .await
     }
@@ -514,19 +722,37 @@ impl ToolRegistry {
         description: &str,
         always_allow_available: bool,
         allow_delayed_review: bool,
-    ) -> ApprovalDecision {
+    ) -> Result<ApprovalDecision, ToolError> {
+        let mode = self.approval_mode();
         let decision = self
             .approver
             .approve_with_review(description, always_allow_available, allow_delayed_review)
             .await;
+        if let Err(error) = self.ensure_review_mode(mode) {
+            self.report_approval(
+                description,
+                ApprovalSource::Approver(ApprovalDecision::Deny),
+                "approval mode changed while waiting for a decision".into(),
+            );
+            return Err(error);
+        }
         let outcome = match decision {
             ApprovalDecision::AllowOnce => "allow_once",
             ApprovalDecision::AlwaysAllow => "always_allow",
             ApprovalDecision::Deny => "deny",
         };
+        self.report_approval(
+            description,
+            ApprovalSource::Approver(decision),
+            format!(
+                "{} approval response: {outcome}",
+                self.approval_mode().as_str()
+            ),
+        );
         self.fire_approval_resolved(description, description, outcome, "approver")
             .await;
-        decision
+        self.ensure_review_mode(mode)?;
+        Ok(decision)
     }
 
     async fn fire_approval_resolved(
@@ -576,11 +802,19 @@ impl ToolRegistry {
                 ApprovalMode::Smart | ApprovalMode::WorkspaceAccess | ApprovalMode::FullAccess
             );
         if workspace_write_allowed {
+            self.report_approval(
+                description,
+                ApprovalSource::WorkspaceWrite,
+                format!(
+                    "{}: bounded workspace operation",
+                    self.approval_mode().as_str()
+                ),
+            );
             return Ok(());
         }
         match self
             .resolve_approval_with_review(description, false, allow_delayed_review)
-            .await
+            .await?
         {
             ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllow => Ok(()),
             ApprovalDecision::Deny => Err(ToolError::ApprovalDenied(description.to_owned())),
@@ -593,11 +827,14 @@ impl ToolRegistry {
             // not ask for a retry that the target/policy already forbids.
             self.configuration_write_description(call)?;
         }
+        let target = replay_target(call)
+            .map(|label| format!(" ({label})"))
+            .unwrap_or_default();
         let description = format!(
-            "Retry {} with the same arguments as an interrupted call whose effects are unknown? This may repeat an external or file side effect. Approval applies only to this attempt.",
+            "Retry {}{target} with the same arguments as an interrupted call whose effects are unknown? This may repeat an external or file side effect. Approval applies only to this attempt.",
             call.name
         );
-        match self.resolve_approval(&description, false).await {
+        match self.resolve_approval(&description, false).await? {
             ApprovalDecision::AllowOnce => Ok(()),
             _ => Err(ToolError::ApprovalDenied(
                 "uncertain replay requires one-time approval".into(),
@@ -620,17 +857,28 @@ impl ToolRegistry {
         signature: String,
         allow_delayed_review: bool,
     ) -> Result<(), ToolError> {
+        // Strict always asks, even if a previous mode or another client saved a rule.
+        if self.approval_mode() == ApprovalMode::Strict {
+            return self
+                .require_approval_with_review(description, false, allow_delayed_review)
+                .await;
+        }
         if self
             .always_allowed
             .lock()
             .expect("always allow rules")
             .contains(&signature)
         {
+            self.report_approval(
+                description,
+                ApprovalSource::AlwaysAllowList,
+                "operator previously allowed this scope".into(),
+            );
             return Ok(());
         }
         match self
             .resolve_approval_with_review(description, true, allow_delayed_review)
-            .await
+            .await?
         {
             ApprovalDecision::AllowOnce => Ok(()),
             ApprovalDecision::AlwaysAllow => {

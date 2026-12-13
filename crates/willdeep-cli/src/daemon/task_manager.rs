@@ -215,16 +215,27 @@ impl TaskManager {
         interactions
     }
 
+    #[cfg(test)]
     pub(super) async fn create_interaction(
         &self,
         task_id: uuid::Uuid,
         kind: InteractionKind,
+    ) -> Result<tokio::sync::oneshot::Receiver<InteractionResolution>> {
+        self.create_linked_interaction(task_id, kind, None).await
+    }
+
+    pub(super) async fn create_linked_interaction(
+        &self,
+        task_id: uuid::Uuid,
+        kind: InteractionKind,
+        action_id: Option<uuid::Uuid>,
     ) -> Result<tokio::sync::oneshot::Receiver<InteractionResolution>> {
         let status = match &kind {
             InteractionKind::Approval { .. } => RuntimeTaskStatus::WaitingApproval,
             InteractionKind::Question { .. } => RuntimeTaskStatus::WaitingAnswer,
         };
         let interaction = RuntimeInteraction {
+            action_id,
             parked: false,
             foreground_since: Some(now()),
             id: uuid::Uuid::new_v4(),
@@ -307,6 +318,21 @@ impl TaskManager {
             let Some(interaction) = interactions.get_mut(&id) else {
                 return Ok(None);
             };
+            // The response can be lost after persistence and wake-up. Return
+            // the same receipt without sending or recording a second decision.
+            // Leave buffered or partially committed decisions to the scheduler.
+            if !automatic
+                && !replaying
+                && interaction.status == InteractionStatus::Resolved
+                && interaction.resolution.as_ref() == Some(&resolution)
+                && !self
+                    .interaction_waiters
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Runtime interaction waiter lock poisoned"))?
+                    .contains_key(&id)
+            {
+                return Ok(Some(interaction.clone()));
+            }
             if interaction.status != InteractionStatus::Pending
                 && !(interaction.status == InteractionStatus::Resolved && (replaying || automatic))
             {
@@ -336,7 +362,10 @@ impl TaskManager {
             persist_interactions(&self.interactions_path, &interaction_snapshot)?;
             self.events.append(
                 "task.decision_buffered",
-                format!("session_id={session_id} interaction_id={id}"),
+                format!(
+                    "session_id={session_id} interaction_id={id} task_id={}",
+                    interaction.task_id
+                ),
             )?;
             return Ok(Some(interaction));
         }
