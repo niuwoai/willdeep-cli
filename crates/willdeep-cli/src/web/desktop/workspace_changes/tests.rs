@@ -165,6 +165,26 @@ async fn changes_preserve_tracked_attribution_and_literal_pathspecs() {
 }
 
 #[tokio::test]
+async fn changes_bind_binary_and_unstaged_edits_to_the_same_review() {
+    let repo = Repo::new();
+    repo.write("asset", "bin\0a");
+    repo.git(&["add", "asset"]);
+    repo.write("notes", "updated\n");
+    let snapshot = repo.snapshot().await;
+    let original = crate::daemon::diff_review::snapshot(&repo.0).unwrap();
+    assert_eq!(snapshot.attribution_id, Some(original.id));
+    assert!(snapshot.files.iter().any(|file| file.staged_binary));
+    assert!(
+        !serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("GIT binary patch")
+    );
+    repo.write("asset", "bin\0b");
+    repo.git(&["add", "asset"]);
+    assert_ne!(repo.snapshot().await.id, snapshot.id);
+}
+
+#[tokio::test]
 async fn changes_do_not_run_local_clean_filters_or_follow_gitdir_redirects() {
     let repo = Repo::new();
     repo.write(".gitattributes", "notes filter=fixture\n");

@@ -273,7 +273,10 @@ async fn snapshot(
             continue;
         }
         let mut args = DIFF.to_vec();
-        args.extend(["--numstat", "-z", "--patch", "--full-index"]);
+        // Use the daemon's exact patch mode. On some Git versions
+        // --binary leaves text object IDs abbreviated, unlike --full-index.
+        // The patch is hashed locally and never sent as the file preview.
+        args.extend(["--numstat", "-z", "--patch", "--binary"]);
         if staged {
             args.push("--cached");
         }
