@@ -105,6 +105,14 @@ pub trait LazyToolSource: Send + Sync {
     /// 有没有可能提供工具：有已启用、能运行的服务就算，哪怕目录还空着——
     /// 否则 `list_mcp_tools` 不出现，目录就永远没有机会被填上。
     fn available(&self) -> bool;
+    fn approval_scope(&self, _name: &str) -> Result<Option<String>, McpError> {
+        Ok(None)
+    }
+    /// Sources with names containing double underscores must supply the exact owner.
+    fn server_name(&self, name: &str) -> Option<String> {
+        let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+        (!tool.contains("__")).then(|| server.to_owned())
+    }
     /// 给目录里还没有条目的服务补一次 `tools/list`（会拉起进程）。
     async fn refresh_missing(&self);
     async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError>;
@@ -711,10 +719,14 @@ impl McpRegistry {
             .collect()
     }
 
-    /// Whether a tool may be used under an allowlist. `None` means no filter.
-    /// Connected tools know their server exactly; lazy definitions use the
-    /// `mcp__<server>__` prefix, matched against each allowed name so a server
-    /// whose own name contains `__` is not split incorrectly.
+    pub(crate) fn approval_scope(&self, name: &str) -> Result<Option<String>, McpError> {
+        match &self.lazy {
+            Some(lazy) if !self.tools.contains_key(name) => lazy.approval_scope(name),
+            _ => Ok(None),
+        }
+    }
+
+    /// Scoped workers require an exact server match, including for lazy tools.
     pub fn tool_allowed(&self, name: &str, allowed: Option<&BTreeSet<String>>) -> bool {
         let Some(allowed) = allowed else {
             return true;
@@ -722,12 +734,10 @@ impl McpRegistry {
         if let Some(tool) = self.tools.get(name) {
             return allowed.contains(&tool.server);
         }
-        let Some(rest) = name.strip_prefix("mcp__") else {
-            return false;
-        };
-        allowed
-            .iter()
-            .any(|server| rest.starts_with(&format!("{server}__")))
+        self.lazy
+            .as_ref()
+            .and_then(|lazy| lazy.server_name(name))
+            .is_some_and(|server| allowed.contains(&server))
     }
     pub fn handles(&self, name: &str) -> bool {
         self.tools.contains_key(name)

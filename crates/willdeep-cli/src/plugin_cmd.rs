@@ -20,6 +20,15 @@ use willdeep_core::plugin::{
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum PluginAction {
+    /// Inspect a tool receipt by action ID. No plugin starts without --refresh or --cancel.
+    Operation {
+        id: uuid::Uuid,
+        #[arg(long, conflicts_with = "cancel")]
+        refresh: bool,
+        /// Ask the original plugin to stop. Does not roll back side effects.
+        #[arg(long)]
+        cancel: bool,
+    },
     /// List installed plugins with their approval and enablement state.
     List {
         /// Emit one stable JSON report.
@@ -101,6 +110,17 @@ pub enum BuiltinAction {
 
 pub async fn run(action: PluginAction, home: &Path) -> Result<()> {
     match action {
+        PluginAction::Operation {
+            id,
+            refresh,
+            cancel,
+        } => {
+            let receipt = willdeep_core::plugin::PluginChatTools::new(home)
+                .operation(id, refresh, cancel)
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            Ok(())
+        }
         PluginAction::List { json } => list(home, json).await,
         PluginAction::Info { id } => info(home, &id).await,
         PluginAction::Install { path, enable } => install(home, &path, enable).await,

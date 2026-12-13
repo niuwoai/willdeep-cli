@@ -747,3 +747,71 @@ fn constant_time_comparison_matches_equality() {
     assert!(!constant_time_eq(b"abc", b"abd"));
     assert!(!constant_time_eq(b"abc", b"abcd"));
 }
+
+/// The same HTTP handler can be exercised in environments without a TCP
+/// listener. The plugin process and its MCP connection are real.
+#[tokio::test]
+async fn in_process_gateway_authorizes_and_dispatches_only_once() {
+    if !python_available() {
+        return;
+    }
+    let home = scratch_home("in-process-gateway");
+    let log = install_fake_plugin(&home, "demo", r#"["process.execute"]"#, r#"["srv"]"#);
+    let host = Arc::new(PluginHost::discover(&home).unwrap());
+    host.approve("demo", 1).await.unwrap();
+    host.set_enabled("demo", true).await.unwrap().unwrap();
+    let state = Arc::new(GatewayState {
+        host,
+        token: "fixture-token".into(),
+        data_dirs: Box::new(|_| Vec::new()),
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+    });
+    let post = |headers: HeaderMap, message: Value| {
+        endpoint(
+            State(state.clone()),
+            AxumPath(("demo".to_owned(), "srv".to_owned())),
+            Method::POST,
+            headers,
+            Bytes::from(message.to_string()),
+        )
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:1234"));
+    let body = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"value":"ok"}}});
+    assert_eq!(
+        post(headers.clone(), body.clone()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer fixture-token"),
+    );
+    headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://example.org"),
+    );
+    assert_eq!(
+        post(headers.clone(), body.clone()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(events(&log, "spawned").is_empty());
+    headers.remove(header::ORIGIN);
+    let result = post(headers, body).await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let reply: Value = serde_json::from_slice(
+        &axum::body::to_bytes(result.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["id"], 7);
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ok")
+    );
+    assert_eq!(events(&log, "tools_call").len(), 1);
+    drop(state);
+    let _ = std::fs::remove_dir_all(home);
+}

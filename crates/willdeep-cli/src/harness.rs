@@ -158,10 +158,27 @@ pub(crate) fn record_approval_trace(
     session_id: Option<uuid::Uuid>,
     trace: &ApprovalTrace,
 ) {
-    use std::io::Write;
+    record_scoped_approval(path, session_id, None, trace);
+}
+
+fn record_scoped_approval(
+    path: &Path,
+    session_id: Option<uuid::Uuid>,
+    worker: Option<(uuid::Uuid, usize)>,
+    trace: &ApprovalTrace,
+) {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let source = trace.source.as_str();
+    // Approval cards can contain entire patches or configuration previews.
+    // Only persist their operation label. The command gate has a separate trace.
+    let command = match trace.source {
+        willdeep_core::tools::ApprovalSource::Approver(_)
+        | willdeep_core::tools::ApprovalSource::WorkspaceWrite => {
+            trace.command.lines().next().unwrap_or_default()
+        }
+        _ => &trace.command,
+    };
     let entry = serde_json::json!({
         "at": SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -170,23 +187,20 @@ pub(crate) fn record_approval_trace(
         // rc22 起带会话 id：`willdeep audit export` 按它把放行记录归到会话名下。
         // 更早的记录没有这个字段，只能按会话时间窗归入，报告里会标明。
         "session_id": session_id,
+        "action_id": willdeep_core::tools::current_action_id(),
+        "worker_id": worker.map(|(id, _)| id),
+        "worker_attempt": worker.map(|(_, attempt)| attempt),
         "source": source,
-        "detail": trace.detail,
+        "outcome": trace.source.outcome(),
+        "detail": willdeep_core::judge::redact_credentials(&trace.detail),
         // The command is stored redacted: this file outlives the session.
-        "command": willdeep_core::judge::redact_credentials(&trace.command),
+        "command": willdeep_core::judge::redact_credentials_preserving_layout(command),
     });
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Err(error) = crate::approval_journal::append(path, entry)
+        && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    if let Ok(mut file) = options.open(path) {
-        let _ = writeln!(file, "{entry}");
+        eprintln!("warning: approval_audit_write_failed {error}. Run willdeep audit verify.");
     }
 }
 
@@ -1652,6 +1666,17 @@ pub(crate) async fn build(
                 .with_sandbox(sandbox)
                 // 父会话在 full-access 时 Worker 跟着免审（rocky 2026-09-21 决定）。
                 .with_parent_approval_mode(parent_approval_handle)
+                .with_worker_approval_reporter({
+                    let log = home.join("approvals.jsonl");
+                    move |worker_id, attempt, trace| {
+                        record_scoped_approval(
+                            &log,
+                            Some(session_id),
+                            Some((worker_id, attempt)),
+                            &trace,
+                        );
+                    }
+                })
                 .with_worktree_root(worktree_root)
                 // Task packets may name a skill; the runtime inlines its body so the
                 // worker never spends turns fetching its own instructions.

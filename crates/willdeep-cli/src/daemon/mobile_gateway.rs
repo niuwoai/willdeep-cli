@@ -399,6 +399,9 @@ pub(super) struct Gateway {
     pub(super) tails: HashMap<uuid::Uuid, Vec<TailMessage>>,
     pub(super) task_sessions: HashMap<uuid::Uuid, Option<uuid::Uuid>>,
     pub(super) history: HashMap<uuid::Uuid, HistoryCache>,
+    // One notification per gate transition. Authoritative snapshots still
+    // contain every pending gate, including after a relay reconnect.
+    gate_notices: std::collections::VecDeque<(uuid::Uuid, bool)>,
 }
 
 impl Gateway {
@@ -414,7 +417,23 @@ impl Gateway {
             tails: HashMap::new(),
             task_sessions: HashMap::new(),
             history: HashMap::new(),
+            gate_notices: Default::default(),
         }
+    }
+
+    fn first_gate_notice(&mut self, id: uuid::Uuid, closed: bool) -> bool {
+        if self
+            .gate_notices
+            .iter()
+            .any(|(seen, done)| *seen == id && (*done || !closed))
+        {
+            return false;
+        }
+        self.gate_notices.push_back((id, closed));
+        if self.gate_notices.len() > 1024 {
+            self.gate_notices.pop_front();
+        }
+        true
     }
 
     fn phone_active(&self) -> bool {
@@ -498,6 +517,15 @@ impl Gateway {
         };
         let returning = self.record_phone_command();
         let mut outgoing = self.handle_command(&server, envelope).await;
+        for response in &outgoing {
+            if response["type"] == "tool.updated"
+                && let Some(id) = response["payload"]["id"]
+                    .as_str()
+                    .and_then(|id| id.parse().ok())
+            {
+                self.first_gate_notice(id, true);
+            }
+        }
         // 刚回来的手机欠一份完整快照；命令本身已经回了快照的就不再补。
         if returning
             && !outgoing

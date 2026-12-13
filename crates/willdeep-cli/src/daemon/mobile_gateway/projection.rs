@@ -265,6 +265,13 @@ impl Gateway {
         let questions: Vec<PendingQuestion> =
             call(server, "question.list", json!({}), None).await?;
         self.remember_tasks(&tasks);
+        for id in approvals
+            .iter()
+            .map(|item| item.id)
+            .chain(questions.iter().map(|item| item.id))
+        {
+            self.first_gate_notice(id, false);
+        }
         let digests = session_digests(&server.home).await;
 
         let mut sessions = sessions
@@ -540,7 +547,11 @@ impl Gateway {
             "task.waiting_approval" | "task.waiting_answer" if phone_active => {
                 self.translate_waiting(server, &event).await
             }
-            "task.interaction_resolved" | "task.interaction_cancelled" if phone_active => {
+            "task.interaction_resolved"
+            | "task.interaction_cancelled"
+            | "task.decision_buffered"
+                if phone_active =>
+            {
                 let Some(interaction) = event_field(&event.message, "interaction_id") else {
                     return Vec::new();
                 };
@@ -548,7 +559,11 @@ impl Gateway {
                     Some(task_id) => self.task_session(server, task_id).await,
                     None => None,
                 };
-                let status = if event.kind == "task.interaction_resolved" {
+                if !self.first_gate_notice(interaction, true) {
+                    return Vec::new();
+                }
+                self.snapshot_dirty = true;
+                let status = if event.kind != "task.interaction_cancelled" {
                     "resolved"
                 } else {
                     "cancelled"
@@ -671,6 +686,7 @@ impl Gateway {
                 })
         };
         pending
+            .filter(|_| self.first_gate_notice(interaction, false))
             .map(|payload| vec![reply(None, "tool.pending", session, payload)])
             .unwrap_or_default()
     }

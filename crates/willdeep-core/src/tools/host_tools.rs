@@ -334,11 +334,6 @@ impl ToolRegistry {
             if !self.allowed_by_full_access(&action) {
                 let local_execution = call.name == "workflow_control" && args.operation != "save";
                 self.require_approval(&action, local_execution).await?;
-                self.report_approval(
-                    &action,
-                    ApprovalSource::User,
-                    "host operation authorized".into(),
-                );
             }
         }
         let result = match call.name.as_str() {
@@ -408,18 +403,7 @@ impl ToolRegistry {
             // Validate plan identity and current policy before any approval path.
             let description = self.configuration_write_description(call)?;
             if !self.allowed_by_full_access(&description) {
-                let approval = self.require_approval(&description, false).await;
-                self.report_approval(
-                    &description,
-                    ApprovalSource::User,
-                    if approval.is_ok() {
-                        "configuration plan authorized"
-                    } else {
-                        "configuration plan denied"
-                    }
-                    .into(),
-                );
-                approval?;
+                self.require_approval(&description, false).await?;
             }
             // A shared mode may change while the approval card is open.
             if self.approval_mode() == ApprovalMode::ReadOnly {

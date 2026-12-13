@@ -279,6 +279,7 @@ pub(super) async fn run_isolated_configured(
         skills: None,
         global_rules: None,
         safety_judge: None,
+        worker_approval_reporter: None,
         approved_command: None,
         mcp: None,
         mcp_allowlist: None,

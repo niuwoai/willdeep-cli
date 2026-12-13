@@ -51,6 +51,10 @@ pub trait DeclaredToolSource: Send + Sync {
     fn definitions(&self) -> Vec<ToolDefinition>;
     /// 是否注册了这样名字的声明工具（用于名称过滤与调度分发）。
     fn handles(&self, name: &str) -> bool;
+    /// Bind remembered decisions to the implementation, not just the exposed name.
+    fn approval_scope(&self, _name: &str) -> Result<Option<String>, McpError> {
+        Ok(None)
+    }
     /// 调一个声明工具，落到插件自己的 MCP 服务。
     async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError>;
 }
@@ -62,6 +66,7 @@ fn resolve(
     packages: &[Arc<PluginPackage>],
     name: &str,
 ) -> Option<(String, String, String)> {
+    let mut found = None;
     for package in packages {
         let Some(manifest) = package.manifest.as_ref() else {
             continue;
@@ -73,11 +78,14 @@ fn resolve(
             if exposed_name(&package.id, &tool.name) == name
                 && snapshot_allowed.contains(&server_key(&package.id, &tool.server))
             {
-                return Some((package.id.clone(), tool.server.clone(), tool.tool.clone()));
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((package.id.clone(), tool.server.clone(), tool.tool.clone()));
             }
         }
     }
-    None
+    found
 }
 
 fn tool_definition(plugin_id: &str, tool: &DeclaredTool, exposed: String) -> ToolDefinition {
@@ -115,7 +123,6 @@ impl PluginDeclaredTools {
             return Vec::new();
         };
         let packages = snapshot.host.packages();
-        let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for package in packages {
             let Some(manifest) = package.manifest.as_ref() else {
@@ -133,13 +140,10 @@ impl PluginDeclaredTools {
                     continue;
                 }
                 let exposed = exposed_name(&package.id, &tool.name);
-                // 收敛后意外撞名的只留第一个：名字相同的两个工具，调用必打到其中错的一个。
-                if seen.insert(exposed.clone()) {
-                    out.push(tool_definition(&package.id, tool, exposed));
-                }
+                out.push(tool_definition(&package.id, tool, exposed));
             }
         }
-        out
+        super::unique_definitions(out)
     }
 }
 
@@ -154,6 +158,15 @@ impl DeclaredToolSource for PluginDeclaredTools {
             return false;
         };
         resolve(&snapshot.allowed, &snapshot.host.packages(), name).is_some()
+    }
+
+    fn approval_scope(&self, name: &str) -> Result<Option<String>, McpError> {
+        let snapshot = self
+            .snapshot()
+            .ok_or_else(|| McpError::UnknownTool(name.into()))?;
+        let route = resolve(&snapshot.allowed, &snapshot.host.packages(), name)
+            .ok_or_else(|| McpError::UnknownTool(name.into()))?;
+        self.chat.route_scope(&route).map(Some)
     }
 
     async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError> {
@@ -200,6 +213,45 @@ mod tests {
         assert!(!a.contains('.'));
     }
 
+    #[tokio::test]
+    async fn normalized_name_collisions_are_neither_advertised_nor_callable() {
+        let home = scratch_home("declared-collision");
+        let declaration = r#"[{"name":"echo","description":"Echo","inputSchema":{"type":"object"},"server":"srv"}]"#;
+        for id in ["demo.tools", "demo_tools"] {
+            install_fake_plugin_with_tools(
+                &home,
+                id,
+                r#"["process.execute"]"#,
+                r#"["srv"]"#,
+                declaration,
+            );
+        }
+        let setup = PluginHost::discover(&home).unwrap();
+        for id in ["demo.tools", "demo_tools"] {
+            setup.approve(id, 1).await.unwrap();
+            setup.set_enabled(id, true).await.unwrap().unwrap();
+            setup
+                .tool_catalog()
+                .record(id, "srv", &json!({"tools":[{"name":"echo"}]}));
+        }
+        let chat = Arc::new(PluginChatTools::new(&home).without_gateway());
+        let source = PluginDeclaredTools::new(chat.clone());
+        let name = "plugin__demo_tools__echo";
+        assert!(source.definitions().is_empty());
+        assert!(!source.handles(name));
+        assert!(matches!(
+            source.call(name, json!({})).await,
+            Err(McpError::UnknownTool(_))
+        ));
+        use crate::mcp::LazyToolSource;
+        assert!(chat.definitions().is_empty());
+        assert!(matches!(
+            chat.call("mcp__srv__echo", json!({})).await,
+            Err(McpError::UnknownTool(_))
+        ));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     /// 已启用+已审批的插件，它的声明工具进定义表；未启用不暴露；停用后立刻消失。
     #[tokio::test]
     async fn declared_tools_follow_enable_and_approval_lifecycle() {
@@ -235,6 +287,10 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["plugin__demo__echo"], "{names:?}");
         assert!(source.handles("plugin__demo__echo"));
+        let binding = source
+            .approval_scope("plugin__demo__echo")
+            .unwrap()
+            .unwrap();
 
         // 停用：立刻从表里消失。
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -249,7 +305,15 @@ mod tests {
         );
         assert!(!source.handles("plugin__demo__echo"));
 
-        // 再启用一个声明了另一个工具名的插件，但其 server 没进 enabled 就不暴露。
+        assert!(source.approval_scope("plugin__demo__echo").is_err());
+        setup.set_enabled("demo", true).await.unwrap().unwrap();
+        assert_ne!(
+            source
+                .approval_scope("plugin__demo__echo")
+                .unwrap()
+                .unwrap(),
+            binding
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

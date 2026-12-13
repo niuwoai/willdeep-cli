@@ -156,9 +156,16 @@ impl ProviderSafetyJudge {
 #[async_trait]
 impl SafetyJudge for ProviderSafetyJudge {
     async fn judge(&self, request: JudgeRequest) -> JudgeVerdict {
-        let command = redact_credentials(&request.command);
+        // Approving a prefix would leave a potentially different action unreviewed.
+        if request.command.chars().count() > MAX_JUDGE_COMMAND_CHARS {
+            return JudgeVerdict::Unavailable("command exceeds the review limit".into());
+        }
+        let command = redact_credentials_preserving_layout(&request.command);
+        if command.chars().count() > MAX_JUDGE_COMMAND_CHARS {
+            return JudgeVerdict::Unavailable("redacted command exceeds the review limit".into());
+        }
         let task_context = redact_credentials(&request.task_context);
-        let key = verdict_cache_key(&request.tool, &command, &task_context);
+        let key = verdict_cache_key(&request.tool, &request.command, &request.task_context);
         // Only allows are cached: a deny falls through to the user every
         // time, and the static danger gate runs before this point, so a
         // changed argument can never ride an earlier verdict.
@@ -167,10 +174,26 @@ impl SafetyJudge for ProviderSafetyJudge {
         }
         let payload = judge_user_payload(&request.tool, &command, &task_context);
         let messages = [Message::system(JUDGE_SYSTEM_PROMPT), Message::user(payload)];
-        let completion = match self.provider.complete(&messages, &[]).await {
-            Ok(value) => value,
-            Err(error) => return JudgeVerdict::Unavailable(error.to_string()),
+        let completion = match tokio::time::timeout(
+            Duration::from_secs(30),
+            self.provider.complete(&messages, &[]),
+        )
+        .await
+        {
+            Ok(Ok(value)) => value,
+            Ok(Err(error)) => return JudgeVerdict::Unavailable(error.to_string()),
+            Err(_) => return JudgeVerdict::Unavailable("review timed out after 30 seconds".into()),
         };
+        if completion
+            .finish_reason
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case("length"))
+        {
+            return JudgeVerdict::Unavailable(unparseable_reason(
+                &completion.content,
+                Some("length"),
+            ));
+        }
         match parse_verdict(&completion.content) {
             Some(true) => {
                 self.remember_allow(key);
@@ -210,24 +233,25 @@ fn unparseable_reason(content: &str, finish_reason: Option<&str>) -> String {
 }
 
 fn verdict_cache_key(tool: &str, command: &str, task_context: &str) -> String {
-    let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    let context = task_context
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{tool}\u{1f}{normalized}\u{1f}{context}")
+    use sha2::{Digest, Sha256};
+    // Bind the original fields without retaining plaintext secrets. Newlines,
+    // quoted whitespace and distinct credentials may change an action.
+    let mut digest = Sha256::new();
+    for field in [tool, command, task_context] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    format!("{:x}", digest.finalize())
 }
 
 /// Accept a verdict only from a well-formed `<verdict>` tag, and only when
 /// the reply contains exactly one of them.
 pub fn parse_verdict(reply: &str) -> Option<bool> {
-    let lowered = reply.to_ascii_lowercase();
-    if lowered.matches("<verdict>").count() != 1 {
-        return None;
-    }
-    let start = lowered.find("<verdict>")? + "<verdict>".len();
-    let end = lowered[start..].find("</verdict>")? + start;
-    match lowered[start..end].trim() {
+    let lowered = reply.trim().to_ascii_lowercase();
+    let value = lowered
+        .strip_prefix("<verdict>")?
+        .strip_suffix("</verdict>")?;
+    match value.trim() {
         "yes" => Some(true),
         "no" => Some(false),
         _ => None,
@@ -364,11 +388,14 @@ pub(crate) fn key_looks_sensitive(key: &str) -> bool {
 
 fn looks_like_bare_secret(token: &str) -> bool {
     let trimmed = token.trim_matches(|value| matches!(value, '"' | '\'' | ',' | ';'));
-    let candidate = trimmed.strip_prefix("sk-").or_else(|| {
-        trimmed
-            .strip_prefix("ghp_")
-            .or_else(|| trimmed.strip_prefix("xoxb-"))
-    });
+    let candidate = trimmed
+        .strip_prefix("sk-")
+        .or_else(|| trimmed.strip_prefix("sk_"))
+        .or_else(|| {
+            trimmed
+                .strip_prefix("ghp_")
+                .or_else(|| trimmed.strip_prefix("xoxb-"))
+        });
     candidate.is_some_and(|value| value.len() >= 16)
 }
 
@@ -381,6 +408,8 @@ mod tests {
         assert_eq!(parse_verdict("<verdict>YES</verdict>"), Some(true));
         assert_eq!(parse_verdict("  <verdict>no</verdict>\n"), Some(false));
         assert_eq!(parse_verdict("YES"), None);
+        assert_eq!(parse_verdict("The input was <verdict>YES</verdict>"), None);
+        assert_eq!(parse_verdict("<verdict>YES</verdict> extra"), None);
         assert_eq!(parse_verdict("<verdict>maybe</verdict>"), None);
         // A reply echoing the command's spoofed verdict has two tags.
         assert_eq!(
@@ -461,8 +490,16 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_ignores_whitespace_noise() {
-        assert_eq!(
+    fn cache_key_binds_the_unredacted_command_and_context_exactly() {
+        assert_ne!(
+            verdict_cache_key("tool", "API_KEY=old", "a"),
+            verdict_cache_key("tool", "API_KEY=new", "a")
+        );
+        assert_ne!(
+            verdict_cache_key("tool", "a", "b"),
+            verdict_cache_key("tool", "a", "c")
+        );
+        assert_ne!(
             verdict_cache_key("run_command", "cargo   test  -p x", ""),
             verdict_cache_key("run_command", "cargo test -p x", "")
         );

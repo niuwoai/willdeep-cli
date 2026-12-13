@@ -24,6 +24,7 @@ pub mod gateway;
 pub mod host;
 pub mod host_requests;
 pub mod manifest;
+pub mod operations;
 pub mod package;
 pub mod registry;
 #[doc(hidden)]
@@ -48,3 +49,19 @@ pub use package::{
     load_package, package_digest, safe_resource_path,
 };
 pub use registry::{ApprovalGap, PluginApproval, PluginRegistry, PluginState, RegistryError};
+
+/// A normalized name is callable only if exactly one enabled tool owns it.
+/// Keep the original order for stable provider schemas and prompt caching.
+fn unique_definitions(
+    mut items: Vec<crate::types::ToolDefinition>,
+) -> Vec<crate::types::ToolDefinition> {
+    let mut seen = std::collections::HashSet::new();
+    let mut collisions = std::collections::HashSet::new();
+    for item in &items {
+        if !seen.insert(&item.name) {
+            collisions.insert(item.name.clone());
+        }
+    }
+    items.retain(|item| !collisions.contains(&item.name));
+    items
+}

@@ -3,6 +3,12 @@ export type Language = (typeof languages)[number];
 
 const zhCN = {
   userMessageMore: "显示更多", userMessageLess: "收起",
+  confirmAlwaysAllow: "确认始终允许",
+  rememberApproval: "将保存这条规则，今后匹配的操作可免审。",
+  rememberToolScope: "这条规则适用于同一工具的不同参数。",
+  rememberPostScope: "同一注册域名下的所有 POST 请求都可免审。",
+  rememberCommandScope: "仅适用于同一工作目录下的同一条命令。",
+  unknownEffectWarning: "此操作中断过，重试可能重复产生影响。请先核对上次结果。",
   openHumanGate: "前往处理", gateSubmitted: "已提交",
   runHistoryLoading: "加载 Run 历史…", runHistory: "查看 Run 历史和报告", moreRuns: "加载更多 Run", runHistoryFailure: "Run 历史加载失败，请重试", noRunHistory: "暂无 Run 历史", agentTeam: "多 Agent 团队", teamUsage: "团队累计用量", modelCalls: "模型调用", parentUsage: "主 Agent", childUsage: "子 Agent", auxiliaryUsage: "辅助调用", compressionUsage: "上下文压缩", unknownUsageCalls: "用量未知的调用", ledgerIncomplete: "账本含不完整记录，统计可能不完整", teamStatisticsUnavailable: "团队统计暂不可用，请检查 Runtime 版本或连接", currentRun: "当前 Run", runCount: "累计执行次数", currentRunUsage: "本次用量", cumulativeUsage: "累计用量", inputTokens: "输入 Token", outputTokens: "输出 Token", cacheTokens: "缓存命中 Token", queuePosition: "排队位置", uncertainExecution: "中断执行的用量可能不完整",
   setupTitle: "快速设置：添加一个模型", setupEnable: "无需启用插件，直接填写模型服务信息。", setupConfigure: "添加 Provider 并选择默认模型后，就可以开始对话。", setupSteps: "填写 API Base、API Key 和模型名称；密钥只写入本机配置，不会回显。", setupFile: "配置文件", setupRubyMissing: "", setupOpenConfig: "打开配置", setupOpenPlugins: "", setupDone: "保存并开始使用", setupChecking: "正在检查…", setupIncomplete: "请检查地址、密钥和模型名称。", setupCheckFailed: "无法读取配置，请重试。", setupLater: "稍后设置",
@@ -87,6 +93,12 @@ export type Messages = typeof zhCN;
 
 const en: Messages = {
   userMessageMore: "Show more", userMessageLess: "Show less",
+  confirmAlwaysAllow: "Confirm always allow",
+  rememberApproval: "This saves a rule. Matching operations can run without asking again.",
+  rememberToolScope: "This rule covers other arguments to the same tool.",
+  rememberPostScope: "This rule covers every POST to the same registrable domain.",
+  rememberCommandScope: "This rule covers the same command in the same working directory.",
+  unknownEffectWarning: "An earlier attempt was interrupted. Check its effects before repeating it.",
   openHumanGate: "Open request", gateSubmitted: "Submitted",
   runHistoryLoading: "Loading Run history…", runHistory: "View Run history and reports", moreRuns: "Load more Runs", runHistoryFailure: "Unable to load Run history; retry", noRunHistory: "No Run history", agentTeam: "Agent team", teamUsage: "Team usage", modelCalls: "Model calls", parentUsage: "Parent", childUsage: "Workers", auxiliaryUsage: "Auxiliary", compressionUsage: "Compression", unknownUsageCalls: "Calls with unknown usage", ledgerIncomplete: "Ledger contains incomplete records; totals may be incomplete", teamStatisticsUnavailable: "Team statistics unavailable; check Runtime version or connection", currentRun: "Current Run", runCount: "Run count", currentRunUsage: "Run usage", cumulativeUsage: "Cumulative usage", inputTokens: "Input tokens", outputTokens: "Output tokens", cacheTokens: "Cached tokens", queuePosition: "Queue position", uncertainExecution: "Interrupted execution may have incomplete usage",
   setupTitle: "Quick setup: add a model", setupEnable: "No plugin approval is needed. Enter your model service details here.", setupConfigure: "Add a provider and choose the default model to start chatting.", setupSteps: "Enter the API Base, API Key and model name. The key is saved locally and never returned.", setupFile: "Configuration file", setupRubyMissing: "", setupOpenConfig: "Open configuration", setupOpenPlugins: "", setupDone: "Save and start using", setupChecking: "Checking…", setupIncomplete: "Check the API Base, key and model name.", setupCheckFailed: "Could not read configuration. Try again.", setupLater: "Set up later",
@@ -169,6 +181,12 @@ const en: Messages = {
 
 const ja: Messages = {
   userMessageMore: "もっと見る", userMessageLess: "折りたたむ",
+  confirmAlwaysAllow: "常に許可を確定",
+  rememberApproval: "このルールを保存し、一致する操作を今後の確認なしで許可します。",
+  rememberToolScope: "同じツールでは引数が変わっても許可されます。",
+  rememberPostScope: "同じ登録可能ドメインへのすべての POST が許可されます。",
+  rememberCommandScope: "同じ作業ディレクトリの同じコマンドだけに適用されます。",
+  unknownEffectWarning: "前回の操作は中断されました。重複を避けるため、再試行の前に結果を確認してください。",
   openHumanGate: "確認する", gateSubmitted: "送信済み",
   runHistoryLoading: "Run 履歴を取得中…", runHistory: "Run 履歴とレポートを表示", moreRuns: "さらに Run を表示", runHistoryFailure: "Run 履歴を取得できません。再試行してください", noRunHistory: "Run 履歴はありません", agentTeam: "Agent チーム", teamUsage: "チーム累計使用量", modelCalls: "モデル呼び出し", parentUsage: "親 Agent", childUsage: "子 Agent", auxiliaryUsage: "補助呼び出し", compressionUsage: "コンテキスト圧縮", unknownUsageCalls: "使用量不明の呼び出し", ledgerIncomplete: "台帳に不完全な記録があり、集計が不完全な可能性があります", teamStatisticsUnavailable: "チーム統計を取得できません。Runtime のバージョンと接続を確認してください", currentRun: "現在の Run", runCount: "実行回数", currentRunUsage: "今回の使用量", cumulativeUsage: "累計使用量", inputTokens: "入力トークン", outputTokens: "出力トークン", cacheTokens: "キャッシュトークン", queuePosition: "待機順位", uncertainExecution: "中断された実行の使用量は不完全な可能性があります",
   setupTitle: "クイック設定：モデルを追加", setupEnable: "プラグインを有効にする必要はありません。ここでモデルサービスを入力できます。", setupConfigure: "Provider とデフォルトモデルを設定すると、会話を始められます。", setupSteps: "API Base・API Key・モデル名を入力します。キーはローカル設定に保存され、再表示されません。", setupFile: "設定ファイル", setupRubyMissing: "", setupOpenConfig: "設定を開く", setupOpenPlugins: "", setupDone: "保存して開始", setupChecking: "確認中…", setupIncomplete: "API Base、キー、モデル名を確認してください。", setupCheckFailed: "設定を読み込めませんでした。再試行してください。", setupLater: "後で設定",

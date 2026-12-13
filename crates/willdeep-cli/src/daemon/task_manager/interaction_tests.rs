@@ -686,3 +686,23 @@ async fn resolving_a_gate_while_cancelling_does_not_resume_execution() {
         RuntimeTurnStatus::Cancelled
     );
 }
+
+#[tokio::test]
+async fn concurrent_clients_share_one_receipt_and_cannot_change_the_winning_decision() {
+    let fixture = Fixture::new().await;
+    let tasks = &fixture.state.tasks;
+    let (gate, receiver) = fixture.gate(false).await;
+    let (left, right) = tokio::join!(
+        tasks.resolve_interaction(gate.id, InteractionResolution::AllowOnce),
+        tasks.resolve_interaction(gate.id, InteractionResolution::Deny)
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    let result = left.or(right).unwrap().unwrap();
+    let winner = receiver.await.unwrap();
+    assert_eq!(result.resolution.as_ref(), Some(&winner));
+    assert_eq!(
+        tasks.resolve_interaction(gate.id, winner).await.unwrap(),
+        Some(result)
+    );
+    assert!(tasks.pending_interactions().await.is_empty());
+}

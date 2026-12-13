@@ -4,7 +4,7 @@
 //!
 //! | 来源 | 文件 | 怎么归到会话 |
 //! |---|---|---|
-//! | 审批放行 | `approvals.jsonl` | rc22 起带 `session_id`；更早的记录按会话时间窗归入并标明 |
+//! | 审批记录 | `approvals.jsonl` | rc22 起带 `session_id`；更早的记录按会话时间窗归入并标明 |
 //! | 人工裁决 | `runtime/interactions.json` | 经 `runtime/tasks.json` 的 task → session |
 //! | hook 拦截 | 会话记录里的工具结果 | `<hook-denied hook="…">` 标记 |
 //! | 验证证据 | 会话检查点 + `runtime/diff-verifications.json` | 检查点直接带；快照级的按本会话改过的快照 id 关联 |
@@ -47,6 +47,11 @@ const MATCHED_BY_WINDOW: &str = "time_window";
 
 #[derive(Clone, Debug, Subcommand)]
 pub(crate) enum AuditAction {
+    /// Verify signed segments and optionally require a previously trusted digest.
+    Verify {
+        #[arg(long)]
+        anchor: Option<String>,
+    },
     /// Export one report for a session, or for a workspace over a time range.
     Export {
         /// Session UUID, or `latest`. The default when no other scope is given.
@@ -79,6 +84,15 @@ pub(crate) struct Scope {
 }
 
 pub(crate) fn run(action: AuditAction, home: &Path, language: Language) -> Result<()> {
+    if let AuditAction::Verify { anchor } = &action {
+        let health = crate::approval_journal::verify(
+            &home.join("approvals.jsonl"),
+            anchor.as_deref(),
+            |_| {},
+        )?;
+        println!("{}", serde_json::to_string_pretty(&health)?);
+        return Ok(());
+    }
     let AuditAction::Export {
         session,
         workspace,
@@ -86,7 +100,10 @@ pub(crate) fn run(action: AuditAction, home: &Path, language: Language) -> Resul
         until,
         json,
         output,
-    } = action;
+    } = action
+    else {
+        unreachable!()
+    };
     let scope = Scope {
         session,
         workspace,
@@ -382,6 +399,10 @@ pub(crate) struct SessionAudit {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ApprovalEntry {
+    pub action_id: Option<Uuid>,
+    pub outcome: String,
+    pub worker_id: Option<Uuid>,
+    pub worker_attempt: Option<u64>,
     pub at: String,
     pub source: String,
     pub detail: String,
@@ -391,6 +412,8 @@ pub(crate) struct ApprovalEntry {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct InteractionEntry {
+    pub interaction_id: Uuid,
+    pub action_id: Option<Uuid>,
     pub task_id: Uuid,
     pub kind: &'static str,
     pub description: String,
@@ -497,6 +520,10 @@ pub(crate) struct RevertEntry {
 }
 
 struct ApprovalRecord {
+    action_id: Option<Uuid>,
+    outcome: String,
+    worker_id: Option<Uuid>,
+    worker_attempt: Option<u64>,
     at: u64,
     session_id: Option<Uuid>,
     source: String,
@@ -656,16 +683,15 @@ pub(crate) fn load_feedback(dir: &Path) -> Result<(Vec<FeedbackRow>, usize)> {
 
 /// 一行一条 JSON；坏行跳过并计数，不让一次写坏让整份审计出不来。
 fn load_approvals(path: &Path) -> Result<(Vec<ApprovalRecord>, usize)> {
-    if !path.exists() {
-        return Ok((Vec::new(), 0));
-    }
-    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let mut records = Vec::new();
     let mut unparsable = 0;
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+    crate::approval_journal::verify(path, None, |line| {
+        if line.trim().is_empty() {
+            return;
+        }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             unparsable += 1;
-            continue;
+            return;
         };
         let field = |key: &str| {
             value
@@ -675,6 +701,7 @@ fn load_approvals(path: &Path) -> Result<(Vec<ApprovalRecord>, usize)> {
                 .to_owned()
         };
         records.push(ApprovalRecord {
+            action_id: Uuid::parse_str(&field("action_id")).ok(),
             at: value
                 .get("at")
                 .and_then(|value| value.as_u64())
@@ -683,11 +710,18 @@ fn load_approvals(path: &Path) -> Result<(Vec<ApprovalRecord>, usize)> {
                 .get("session_id")
                 .and_then(|value| value.as_str())
                 .and_then(|value| Uuid::parse_str(value).ok()),
+            worker_id: Uuid::parse_str(&field("worker_id")).ok(),
+            worker_attempt: value.get("worker_attempt").and_then(|v| v.as_u64()),
             source: field("source"),
-            detail: field("detail"),
-            command: field("command"),
+            outcome: value
+                .get("outcome")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_owned(),
+            detail: willdeep_core::judge::redact_credentials(&field("detail")),
+            command: willdeep_core::judge::redact_credentials(&field("command")),
         });
-    }
+    })?;
     Ok((records, unparsable))
 }
 
@@ -810,6 +844,10 @@ fn audit_session(session: &Session, sources: &Sources) -> SessionAudit {
                 None => return None,
             };
             Some(ApprovalEntry {
+                action_id: record.action_id,
+                outcome: record.outcome.clone(),
+                worker_id: record.worker_id,
+                worker_attempt: record.worker_attempt,
                 at: format_iso8601(record.at),
                 source: record.source.clone(),
                 detail: record.detail.clone(),
@@ -836,6 +874,8 @@ fn audit_session(session: &Session, sources: &Sources) -> SessionAudit {
                 InteractionKind::Question { question, .. } => ("question", question.clone()),
             };
             InteractionEntry {
+                interaction_id: interaction.id,
+                action_id: interaction.action_id,
                 task_id: interaction.task_id,
                 kind,
                 description,
@@ -1372,8 +1412,8 @@ pub(crate) fn render_markdown(report: &AuditReport, language: Language) -> Strin
     row(
         &mut out,
         t(
-            "审批放行（按来源）",
-            "Approvals (by source)",
+            "审批记录（按来源）",
+            "Approval events (by source)",
             "承認（ソース別）",
         ),
         format!("{}（{by_source}）", summary.approvals),
@@ -1533,12 +1573,15 @@ fn render_session(out: &mut String, audit: &SessionAudit, language: Language, no
         out,
         &format!(
             "{}（{}）",
-            t("审批放行", "Approvals", "承認"),
+            t("审批记录", "Approval events", "承認記録"),
             audit.approvals.len()
         ),
         &[
             t("时间", "Time", "時刻"),
             t("来源", "Source", "ソース"),
+            t("操作 ID", "Action ID", "操作 ID"),
+            t("裁决", "Outcome", "判定"),
+            t("子任务 / 尝试", "Worker / attempt", "子タスク / 試行"),
             t("命令", "Command", "コマンド"),
             t("原因", "Reason", "理由"),
             t("归入方式", "Matched by", "紐付け"),
@@ -1549,7 +1592,19 @@ fn render_session(out: &mut String, audit: &SessionAudit, language: Language, no
             .map(|entry| {
                 vec![
                     entry.at.clone(),
-                    entry.source.clone(),
+                    cell(&entry.source),
+                    entry
+                        .action_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "—".into()),
+                    cell(&entry.outcome),
+                    entry
+                        .worker_id
+                        .map(|id| match entry.worker_attempt {
+                            Some(n) => format!("{id} / {n}"),
+                            None => id.to_string(),
+                        })
+                        .unwrap_or_else(|| "—".to_owned()),
                     format!("`{}`", cell(&entry.command)),
                     cell(&entry.detail),
                     entry.matched_by.to_owned(),
@@ -1649,7 +1704,14 @@ fn render_session(out: &mut String, audit: &SessionAudit, language: Language, no
                 vec![
                     entry.created_at.clone(),
                     entry.kind.to_owned(),
-                    cell(&entry.description),
+                    format!(
+                        "{} · {}",
+                        entry
+                            .action_id
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| entry.interaction_id.to_string()),
+                        cell(&entry.description)
+                    ),
                     entry.resolution.unwrap_or(dash).to_owned(),
                     entry.status.clone(),
                 ]
@@ -2048,7 +2110,7 @@ mod tests {
             "approvals.jsonl",
             &format!(
                 "{}\n{}\n{}\n{}\nnot json\n",
-                serde_json::json!({"at": session.created_at, "session_id": session.id, "source": "static", "detail": "static rule", "command": "ls"}),
+                serde_json::json!({"at": session.created_at, "session_id": session.id, "source": "static", "outcome":"allow", "worker_id":child, "worker_attempt":2, "detail": "static rule", "command": "ls"}),
                 serde_json::json!({"at": session.created_at, "source": "judge", "detail": "AI review (m): ok", "command": "cargo test"}),
                 serde_json::json!({"at": 1, "source": "user", "detail": "old", "command": "rm -rf x"}),
                 serde_json::json!({"at": session.created_at, "session_id": other_session, "source": "user", "detail": "other", "command": "git push"}),
@@ -2064,6 +2126,7 @@ mod tests {
         }]);
         home.write("runtime/tasks.json", &tasks.to_string());
         let interactions = vec![RuntimeInteraction {
+            action_id: None,
             parked: false,
             foreground_since: None,
             id: Uuid::new_v4(),
@@ -2183,6 +2246,10 @@ mod tests {
             approvals,
             vec![("static", MATCHED_BY_SESSION), ("judge", MATCHED_BY_WINDOW)]
         );
+        assert_eq!(audit.approvals[0].worker_id, Some(audit.subagents[0].id));
+        assert_eq!(audit.approvals[0].worker_attempt, Some(2));
+        assert_eq!(audit.approvals[0].outcome, "allow");
+        assert_eq!(audit.approvals[1].outcome, "unknown");
         assert_eq!(report.summary.approvals_matched_by_time_window, 1);
         assert_eq!(report.summary.approvals_unparsable, 1);
 
@@ -2458,7 +2525,7 @@ mod tests {
         }
         let zh = render_markdown(&report, Language::ZhCn);
         assert!(zh.contains("# WillDeep 审计报告"));
-        assert!(zh.contains("| 审批放行（按来源） | 2（judge 1 · static 1） |"));
+        assert!(zh.contains("| 审批记录（按来源） | 2（judge 1 · static 1） |"));
         // 多行的 hook 理由折成一行，表格不被撕开。
         assert!(zh.contains("| no-rm | run_command | 不许删东西 第二行 |"));
     }

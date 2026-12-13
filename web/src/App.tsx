@@ -6,6 +6,7 @@ import { useComposerReferences, type Reference } from "./useComposerReferences";
 import { Box, Button, Container, Dialog, Flex, Heading, Input, Portal, Text, Textarea, VStack } from "@chakra-ui/react";
 import { detectLanguage, messages, type Language, type Messages } from "./i18n";
 import { loadIdentity, renameIdentity, type IdentityView } from "./identityApi";
+import { GateSync, notifyGates, observeGates } from "./gateSync";
 import type { RuntimeActivity } from "./RuntimeSidebar";
 import { attentionMessages } from "./attentionMessages";
 import { Markdown } from "./Markdown";
@@ -507,6 +508,7 @@ export function App() {
   function removeReference(id: string) {
     setComposerDraft((draft) => ({ ...draft, references: draft.references.filter((item) => item.id !== id) }));
   }
+  const [gateSync] = useState(() => new GateSync());
   const [runtimeActivity, setRuntimeActivity] = useState<RuntimeActivity>({ tools: [], artifacts: [], agents: [], tasks: [], gates: [], attention_count: 0 });
   const visibleHumanGates = runtimeActivity.gates.filter((gate) => runtimeActivity.tasks.some((task) =>
     task.id === gate.task_id && (task.session_id === null || task.session_id === sessionId)));
@@ -895,10 +897,13 @@ export function App() {
       if (inFlight) return Promise.resolve();
       inFlight = true;
       const requestedSession = sessionIdRef.current;
+      const ticket = gateSync.request();
       return Promise.all([json<RuntimeActivity>(`/api/runtime/activity?workspace=${encodeURIComponent(workspace)}${sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : ""}`), json<Session[]>("/api/sessions")])
         .then(async ([runtime, currentSessions]) => {
           if (!active || requestedSession !== sessionIdRef.current) return;
-          setRuntimeActivity(runtime); setSessions(currentSessions);
+          const current = gateSync.snapshot(ticket, runtime);
+          if (!current) return;
+          setRuntimeActivity(current); setSessions(currentSessions);
           const visible = currentSessions.find((item) => item.id === sessionIdRef.current);
           const revision = visible ? `${visible.id}:${visible.updated_at}:${t.attachmentCount}` : "";
           if (!visible || activeRunRef.current || displayRevisionRef.current === revision) return;
@@ -917,9 +922,10 @@ export function App() {
         .catch(() => undefined)
         .finally(() => { inFlight = false; });
     };
+    const stop = observeGates(() => void refresh());
     void refresh(); const timer = window.setInterval(refresh, 2000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [workspace, t]);
+    return () => { active = false; stop(); window.clearInterval(timer); };
+  }, [workspace, t, gateSync]);
   useLayoutEffect(() => {
     const viewport = chatViewportRef.current;
     if (!viewport) return;
@@ -1648,22 +1654,39 @@ export function App() {
   }
 
   async function refreshRuntimeActivity() {
-    if (!workspace) return;
-    setRuntimeActivity(await json<RuntimeActivity>(`/api/runtime/activity?workspace=${encodeURIComponent(workspace)}${sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : ""}`));
+    if (!workspace || workspace !== workspaceRef.current) return;
+    const requested = sessionIdRef.current;
+    const ticket = gateSync.request();
+    const runtime = await json<RuntimeActivity>("/api/runtime/activity?workspace=" + encodeURIComponent(workspace) + (requested ? "&session=" + encodeURIComponent(requested) : ""));
+    if (requested !== sessionIdRef.current || workspace !== workspaceRef.current) return;
+    const current = gateSync.snapshot(ticket, runtime);
+    if (current) setRuntimeActivity(current);
+    return current;
+  }
+
+  async function submitRuntimeGate(id: string, endpoint: string, value: object) {
+    try {
+      await mutate("/api/runtime/" + endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace, session: sessionId || null, ...value }) });
+    } catch (reason) {
+      // The acknowledgement may have been lost, or a different device won.
+      // Reconcile against the server before offering another submission.
+      const current = await refreshRuntimeActivity().catch(() => undefined);
+      if (current && !current.gates.some(gate => gate.id === id)) return;
+      if (sessionId === sessionIdRef.current && workspace === workspaceRef.current) setError(t.runtimeActionFailed + " " + (reason instanceof Error ? reason.message : String(reason)));
+      throw reason;
+    }
+    gateSync.close(id);
+    setRuntimeActivity(current => gateSync.visible(current));
+    notifyGates();
+    void refreshRuntimeActivity().catch(() => undefined);
   }
 
   async function resolveRuntimeApproval(id: string, decision: "allow_once" | "deny" | "always_allow") {
-    try {
-      await mutate(`/api/runtime/approvals/${encodeURIComponent(id)}/resolve`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace, session: sessionId || null, decision }) });
-      await refreshRuntimeActivity();
-    } catch (reason) { setError(`${t.runtimeActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); throw reason; }
+    return submitRuntimeGate(id, "approvals/" + encodeURIComponent(id) + "/resolve", { decision });
   }
 
   async function answerRuntimeQuestion(id: string, answer: string | null) {
-    try {
-      await mutate(`/api/runtime/questions/${encodeURIComponent(id)}/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace, session: sessionId || null, answer }) });
-      await refreshRuntimeActivity();
-    } catch (reason) { setError(`${t.runtimeActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); throw reason; }
+    return submitRuntimeGate(id, "questions/" + encodeURIComponent(id) + "/answer", { answer });
   }
 
   function openRuntimeGate(id: string) {

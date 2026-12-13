@@ -77,7 +77,7 @@ impl RouteDecision {
         }
         Some(format!(
             "<runtime-route tier={:?} profile={profile:?} confidence=\"{}\">\n\
-The runtime classified this as bounded `{profile}` work. Compile a task packet, keep read_files separate from write_files, and delegate it before doing the implementation in the parent. Give a verifier whenever completion is command-decidable.\n\
+Consider `{profile}` only for an independent task where parallel work or isolated context outweighs setup. Keep small or tightly coupled work in the parent. Respect instructions against delegation. Reuse an active worker for follow-ups. If delegating, separate read_files and write_files, use disjoint write sets, and supply a verifier when possible.\n\
 </runtime-route>",
             self.tier.as_str(),
             self.confidence,
@@ -158,32 +158,36 @@ impl RoutingGuard {
         // 失败不再静默吞掉：哪个候选、为什么没答上来，都随决定带回去，由
         // Agent 作为 `ModelFallback` 事件报出来。
         let mut failures = Vec::new();
+        // A slow optional classifier must not spend a fresh timeout on every fallback.
+        let deadline = tokio::time::Instant::now() + CLASSIFIER_TIMEOUT;
         for (index, classifier) in self.classifiers.iter().enumerate() {
             let model = crate::provider::provider_model(classifier.as_ref())
                 .unwrap_or_else(|| format!("candidate #{}", index + 1));
-            let completion =
-                match tokio::time::timeout(CLASSIFIER_TIMEOUT, classifier.complete(&messages, &[]))
-                    .await
-                {
-                    Ok(Ok(completion)) => completion,
-                    Ok(Err(error)) => {
-                        failures.push(ClassifierFailure {
-                            model,
-                            reason: format!("request failed: {error}"),
-                        });
-                        continue;
-                    }
-                    Err(_) => {
-                        failures.push(ClassifierFailure {
-                            model,
-                            reason: format!(
-                                "no answer within {} seconds",
-                                CLASSIFIER_TIMEOUT.as_secs()
-                            ),
-                        });
-                        continue;
-                    }
-                };
+            let completion = match tokio::time::timeout_at(
+                deadline,
+                classifier.complete(&messages, &[]),
+            )
+            .await
+            {
+                Ok(Ok(completion)) => completion,
+                Ok(Err(error)) => {
+                    failures.push(ClassifierFailure {
+                        model,
+                        reason: format!("request failed: {error}"),
+                    });
+                    continue;
+                }
+                Err(_) => {
+                    failures.push(ClassifierFailure {
+                        model,
+                        reason: format!(
+                            "no answer within {} seconds",
+                            CLASSIFIER_TIMEOUT.as_secs()
+                        ),
+                    });
+                    break;
+                }
+            };
             let Some(verdict) = parse_model_verdict(&completion.content) else {
                 failures.push(ClassifierFailure {
                     model,
@@ -364,6 +368,40 @@ fn classify(prompt: &str, auto_dispatch_read_only: bool) -> RouteDecision {
         .take(8_192)
         .collect::<String>()
         .to_lowercase();
+    // Never infer read-only intent from a truncated request or route against
+    // an explicit instruction to keep the work in the parent session.
+    if prompt.chars().nth(8_192).is_some()
+        || contains_any(
+            &sample,
+            &[
+                "不要委派",
+                "不委派",
+                "不要派工",
+                "不要用子",
+                "不要创建子",
+                "不要调用子",
+                "不用子",
+                "不要使用子",
+                "不要开子",
+                "不要分派",
+                "不要使用 sub",
+                "不要用 sub",
+                "不要用sub",
+                "no subagent",
+                "no sub-agent",
+                "do not delegate",
+                "don't delegate",
+                "do not spawn",
+                "don't spawn",
+                "without subagent",
+                "without sub-agent",
+                "do not use sub",
+                "don't use sub",
+            ],
+        )
+    {
+        return parent_only("keep unsplit or explicitly non-delegated work in the parent");
+    }
     let mutating = contains_any(
         &sample,
         &[
@@ -373,6 +411,32 @@ fn classify(prompt: &str, auto_dispatch_read_only: bool) -> RouteDecision {
             "新增",
             "删除",
             "重构",
+            "改进",
+            "改一下",
+            "改掉",
+            "改成",
+            "更新",
+            "部署",
+            "发布",
+            "提交代码",
+            "写入",
+            "优化",
+            "调整",
+            "执行",
+            "运行命令",
+            "重启",
+            "安装",
+            "创建",
+            "修好",
+            "deploy",
+            "publish",
+            "update ",
+            "delete ",
+            "remove ",
+            "install ",
+            "restart ",
+            "push ",
+            "run ",
             "fix",
             "implement",
             "add ",
@@ -497,6 +561,36 @@ fn classify(prompt: &str, auto_dispatch_read_only: bool) -> RouteDecision {
         && contains_any(
             &sample,
             &[
+                "仓库",
+                "架构",
+                "代码",
+                "文档",
+                "模块",
+                "项目",
+                "文件",
+                "目录",
+                "实现细节",
+                "repo",
+                "codebase",
+                "source",
+                "module",
+                "docs",
+                "file",
+                "project",
+                "architecture",
+                "readme",
+                ".rs",
+                ".ts",
+                ".md",
+                ".py",
+                ".go",
+                ".js",
+                "/",
+            ],
+        )
+        && contains_any(
+            &sample,
+            &[
                 "总结",
                 "解释",
                 "阅读",
@@ -520,6 +614,9 @@ fn classify(prompt: &str, auto_dispatch_read_only: bool) -> RouteDecision {
             "reading can be isolated from the parent context",
         );
     }
+    if !mutating && contains_any(&sample, &["解释", "总结", "explain", "summarize"]) {
+        return parent_only("a general explanation needs no workspace preflight");
+    }
     if mutating {
         return RouteDecision {
             tier: RoutingTier::Standard,
@@ -538,6 +635,18 @@ fn classify(prompt: &str, auto_dispatch_read_only: bool) -> RouteDecision {
         confidence: 70,
         auto_dispatch_read_only: false,
         reason: "keep ambiguous work on the standard tier and decompose before escalating",
+        classifier_model: None,
+        classifier_failures: Vec::new(),
+    }
+}
+
+fn parent_only(reason: &'static str) -> RouteDecision {
+    RouteDecision {
+        tier: RoutingTier::Standard,
+        profile: None,
+        confidence: 100,
+        auto_dispatch_read_only: false,
+        reason,
         classifier_model: None,
         classifier_failures: Vec::new(),
     }
@@ -606,6 +715,28 @@ mod tests {
         let fix = classify("定位并修复用户权限检查", true);
         assert_eq!(fix.profile, Some("implementer"));
         assert!(!fix.auto_dispatch_read_only);
+    }
+
+    #[test]
+    fn general_questions_mixed_changes_and_opt_out_stay_with_the_parent() {
+        for prompt in [
+            "解释下什么叫哈希表",
+            "explain recursion",
+            "不要用子 Agent，定位登录代码",
+            "do not delegate, review the repo",
+            "定位并改进代码",
+            "review the project and deploy it",
+        ] {
+            let route = classify(prompt, true);
+            assert!(!route.auto_dispatch_read_only, "{prompt}");
+            assert_eq!(route.tier, RoutingTier::Standard);
+        }
+        assert!(classify("解释这份架构文档", true).auto_dispatch_read_only);
+        assert!(classify("不要派工，分析日志", true).steering().is_none());
+        assert!(
+            !classify(&format!("分析日志{}然后改掉它", "x".repeat(8300)), true)
+                .auto_dispatch_read_only
+        );
     }
 
     #[test]

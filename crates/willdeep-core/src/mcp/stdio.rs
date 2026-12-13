@@ -70,11 +70,22 @@ struct Shared {
 struct PendingRequest<'a> {
     connection: &'a StdioConnection,
     id: u64,
+    sent: bool,
 }
 
 impl Drop for PendingRequest<'_> {
     fn drop(&mut self) {
-        self.connection.pending().remove(&self.id);
+        if self.connection.pending().remove(&self.id).is_some()
+            && self.sent
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let shared = self.connection.shared.clone();
+            let id = self.id;
+            handle.spawn(async move {
+                let note=json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":"operation abandoned by caller"}});
+                let _=tokio::time::timeout(Duration::from_secs(2),write_line(&shared,&note)).await;
+            });
+        }
     }
 }
 
@@ -190,7 +201,16 @@ impl StdioConnection {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, McpError> {
-        let _turn = self.turn.lock().await;
+        // A control request must reach a running operation before it returns.
+        // The reader already matches concurrent results by JSON-RPC id.
+        let _turn = if matches!(
+            method,
+            crate::plugin::operations::CANCEL | crate::plugin::operations::STATUS
+        ) {
+            None
+        } else {
+            Some(self.turn.lock().await)
+        };
         // A reaped process is dead even if stdout EOF has not reached the
         // reader task yet. Do not write into its closed stdin in that gap.
         if !self.is_alive() {
@@ -199,7 +219,8 @@ impl StdioConnection {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (sender, mut receiver) = oneshot::channel();
         self.pending().insert(id, sender);
-        let _pending = PendingRequest {
+        let mut pending = PendingRequest {
+            sent: false,
             connection: self,
             id,
         };
@@ -209,6 +230,7 @@ impl StdioConnection {
         }
         let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         self.write(&message).await?;
+        pending.sent = method == "tools/call";
         let mut activity = self.shared.activity.subscribe();
         let mut deadline = tokio::time::Instant::now() + timeout;
         loop {

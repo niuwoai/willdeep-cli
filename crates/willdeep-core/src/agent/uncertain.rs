@@ -11,15 +11,40 @@ pub(super) fn has_unknown_effect(messages: &[Message]) -> bool {
 }
 
 fn key(call: &ToolCall) -> String {
+    // Both MCP entry points can dispatch the same operation. Flatten the
+    // wrapper before comparing receipts, without interpreting plugin arguments.
+    if call.name == "call_mcp_tool"
+        && let Ok(wrapped) = call.parsed_arguments()
+        && let Some(name) = wrapped.get("name").and_then(|n| n.as_str())
+        && name.starts_with("mcp__")
+        && let Some(args) = wrapped.get("arguments")
+    {
+        return serde_json::json!([name, args.to_string()]).to_string();
+    }
     let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
         .map(|mut value| {
             // The same worker can repeat file writes or commands regardless
             // of whether the parent waits. Include old implicit foreground
             // calls when protecting an unknown dispatch against replay.
-            if call.name == "spawn_agent"
-                && let Some(arguments) = value.as_object_mut()
-            {
-                arguments.remove("run_in_background");
+            if let Some(arguments) = value.as_object_mut() {
+                match call.name.as_str() {
+                    "spawn_agent" | "run_command" | "monitor" => {
+                        arguments.remove("run_in_background");
+                        arguments.remove("label");
+                        if call.name != "spawn_agent" {
+                            arguments.remove("timeout_seconds");
+                        }
+                    }
+                    "web_fetch" => {
+                        if let Some(method) = arguments.get_mut("method")
+                            && let Some(text) = method.as_str()
+                        {
+                            *method = text.trim().to_ascii_uppercase().into();
+                        }
+                        arguments.remove("max_chars");
+                    }
+                    _ => {}
+                }
             }
             value.to_string()
         })
@@ -63,22 +88,71 @@ impl UncertainCalls {
         Self(uncertain)
     }
 
+    // A transport error may arrive after a write was accepted. Keep it in
+    // the current turn's guard as well as the durable tool-result history.
+    pub(super) fn error_output(&mut self, call: &ToolCall, error: &ToolError) -> String {
+        use crate::mcp::McpError;
+        let uncertain = match error {
+            ToolError::PostOutcomeUnknown(_) => true,
+            ToolError::Mcp(error) => matches!(
+                error,
+                McpError::Timeout(_)
+                    | McpError::Exited(_)
+                    | McpError::Transport(_)
+                    | McpError::Io(_)
+                    | McpError::Json(_)
+                    | McpError::Http {
+                        status: 408 | 500..=599,
+                        ..
+                    }
+            ),
+            _ => false,
+        };
+        if uncertain {
+            self.0.insert(key(call));
+            format!(
+                "{UNKNOWN_RESULT} tool error: {error}. Check remote state before retrying. The action may already have succeeded."
+            )
+        } else {
+            format!("tool error: {error}")
+        }
+    }
+
     pub(super) fn needs_approval(&self, call: &ToolCall) -> bool {
-        matches!(
-            call.name.as_str(),
-            "run_command"
-                | "monitor"
-                | "create_file"
-                | "edit_file"
-                | "file_changes"
-                | "lsp"
-                | "ast_grep"
-                | "browser"
-                | "create_worktree"
-                | "call_mcp_tool"
-                | "configuration_write"
-                | "spawn_agent"
-        ) && self.0.contains(&key(call))
+        let post = call.name == "web_fetch"
+            && call.parsed_arguments().ok().is_some_and(|args| {
+                args.get("method")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("POST"))
+            });
+        (post
+            || call.name.starts_with("plugin__")
+            || call.name.starts_with("mcp__")
+            || matches!(
+                call.name.as_str(),
+                "run_command"
+                    | "monitor"
+                    | "create_file"
+                    | "edit_file"
+                    | "file_changes"
+                    | "lsp"
+                    | "ast_grep"
+                    | "browser"
+                    | "create_worktree"
+                    | "call_mcp_tool"
+                    | "configuration_write"
+                    | "spawn_agent"
+                    | "send_session_message"
+                    | "start_session"
+                    | "continue_session"
+                    | "retry_session_task"
+                    | "workflow_control"
+                    | "agent_library_manage"
+                    | "send_agent_message"
+                    | "stop_agent"
+                    | "kill_job"
+            ))
+            && self.0.contains(&key(call))
     }
 }
 
@@ -135,6 +209,102 @@ mod tests {
             arguments: json!({"profile":"scout","prompt":"unrelated"}).to_string(),
             ..original
         }));
+    }
+
+    #[test]
+    fn interrupted_external_effects_require_review_even_after_display_changes() {
+        for (name, before, after, expected) in [
+            (
+                "run_command",
+                json!({"command":"publish"}),
+                json!({"command":"publish","timeout_seconds":5,"label":"retry","run_in_background":true}),
+                true,
+            ),
+            ("plugin__demo__post", json!({"a":1}), json!({"a":1}), true),
+            ("mcp__demo__post", json!({}), json!({}), true),
+            (
+                "web_fetch",
+                json!({"url":"https://example.com","method":"post"}),
+                json!({"url":"https://example.com","method":"POST"}),
+                true,
+            ),
+            (
+                "web_fetch",
+                json!({"method":"GET"}),
+                json!({"method":"GET"}),
+                false,
+            ),
+            (
+                "send_session_message",
+                json!({"session_id":"one"}),
+                json!({"session_id":"two"}),
+                false,
+            ),
+        ] {
+            let original = ToolCall {
+                id: "old".into(),
+                name: name.into(),
+                arguments: before.to_string(),
+            };
+            let mut history = vec![Message::assistant("working", vec![original.clone()])];
+            let calls = UncertainCalls::recover(&mut history);
+            assert_eq!(
+                calls.needs_approval(&ToolCall {
+                    arguments: after.to_string(),
+                    ..original
+                }),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_mcp_cannot_change_entry_points_to_escape_review() {
+        let direct = ToolCall {
+            id: "a".into(),
+            name: "mcp__demo__send".into(),
+            arguments: r#"{"to":"Ada"}"#.into(),
+        };
+        let wrapped = ToolCall {
+            id: "b".into(),
+            name: "call_mcp_tool".into(),
+            arguments: json!({"name": direct.name, "arguments":{"to":"Ada"}}).to_string(),
+        };
+        for (old, new) in [(&direct, &wrapped), (&wrapped, &direct)] {
+            let mut history = vec![Message::assistant("working", vec![old.clone()])];
+            assert!(UncertainCalls::recover(&mut history).needs_approval(new));
+        }
+    }
+
+    #[test]
+    fn transport_loss_requires_review_immediately_and_after_checkpoint_recovery() {
+        for (name, arguments, error) in [
+            (
+                "plugin__demo__send",
+                json!({}),
+                ToolError::Mcp(crate::mcp::McpError::Timeout("demo".into())),
+            ),
+            (
+                "web_fetch",
+                json!({"url":"https://example.com","method":"POST"}),
+                ToolError::PostOutcomeUnknown("lost response".into()),
+            ),
+        ] {
+            let call = ToolCall {
+                id: "a".into(),
+                name: name.into(),
+                arguments: arguments.to_string(),
+            };
+            let mut guard = UncertainCalls::recover(&mut vec![]);
+            let output = guard.error_output(&call, &error);
+            assert!(guard.needs_approval(&call));
+            let mut history = vec![
+                Message::assistant("working", vec![call.clone()]),
+                Message::tool(&call, output),
+            ];
+            assert!(UncertainCalls::recover(&mut history).needs_approval(&call));
+        }
     }
 
     #[test]

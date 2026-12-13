@@ -30,7 +30,7 @@ impl Fixture {
     }
 
     fn registry(&self) -> ToolRegistry {
-        ToolRegistry::new(&self.root, ApprovalMode::Strict)
+        ToolRegistry::new(&self.root, ApprovalMode::Smart)
             .unwrap()
             .with_always_allow_store(self.store.clone())
             .unwrap()
@@ -377,7 +377,7 @@ async fn approval_await_holds_no_memory_lock_or_uncommitted_permission() {
             entered,
             resume: tokio::sync::Semaphore::new(0),
         });
-        let registry = ToolRegistry::new(&fixture.root, ApprovalMode::Strict)
+        let registry = ToolRegistry::new(&fixture.root, ApprovalMode::Smart)
             .unwrap()
             .with_approver(approver.clone());
         let registry = Arc::new(if persistent {
@@ -746,7 +746,7 @@ fn sensitive_explicit_additions_never_publish_in_memory_or_on_disk() {
     assert!(rule_carries_credentials(sensitive));
     for persistent in [false, true] {
         let fixture = Fixture::new();
-        let registry = ToolRegistry::new(&fixture.root, ApprovalMode::Strict).unwrap();
+        let registry = ToolRegistry::new(&fixture.root, ApprovalMode::Smart).unwrap();
         let registry = if persistent {
             registry
                 .with_always_allow_store(fixture.store.clone())

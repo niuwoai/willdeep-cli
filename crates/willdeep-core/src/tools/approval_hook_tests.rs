@@ -131,6 +131,9 @@ async fn three_approval_entries_report_each_returned_decision() {
         ] {
             let fixture = Fixture::new();
             let (registry, requests) = fixture.registry(decision);
+            if matches!(entry, Entry::Rememberable) {
+                registry.approval_mode_handle().set(ApprovalMode::Smart);
+            }
             let result = match entry {
                 Entry::Direct => registry.require_approval("write fixture", false).await,
                 Entry::UncertainReplay => {
@@ -163,7 +166,7 @@ async fn three_approval_entries_report_each_returned_decision() {
             assert_eq!(event.event, "approval_resolved");
             assert_eq!(event.outcome.as_deref(), Some(outcome(decision)));
             assert_eq!(event.extra["source"], "approver");
-            assert_eq!(event.extra["mode"], "strict");
+            assert_eq!(event.extra["mode"], registry.approval_mode().as_str());
             let requests = requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             assert_eq!(event.tool.as_deref(), Some(requests[0].0.as_str()));
@@ -231,6 +234,7 @@ async fn execute_create_file_writes_only_when_approved_and_reports_once() {
 async fn remembered_allowlist_hits_do_not_report_another_approval() {
     let fixture = Fixture::new();
     let (registry, requests) = fixture.registry(ApprovalDecision::AlwaysAllow);
+    registry.approval_mode_handle().set(ApprovalMode::Smart);
     let store = fixture.root.join("always-allow.json");
     let registry = registry.with_always_allow_store(store.clone()).unwrap();
     for _ in 0..2 {
@@ -249,6 +253,7 @@ async fn remembered_allowlist_hits_do_not_report_another_approval() {
 async fn approval_is_reported_even_when_remembering_it_fails() {
     let fixture = Fixture::new();
     let (registry, requests) = fixture.registry(ApprovalDecision::AlwaysAllow);
+    registry.approval_mode_handle().set(ApprovalMode::Smart);
     let parent = fixture.root.join("store-directory");
     let registry = registry
         .with_always_allow_store(parent.join("always-allow.json"))
@@ -518,4 +523,177 @@ async fn read_only_delegation_never_runs_the_host_approval_hook() {
     assert!(registry.hooks.is_empty());
     registry.require_approval("fixture", false).await.unwrap();
     assert!(fixture.events().is_empty());
+}
+
+#[tokio::test]
+async fn strict_never_reuses_or_offers_a_saved_grant_and_danger_is_one_shot() {
+    let fixture = Fixture::new();
+    let (registry, requests) = fixture.registry(ApprovalDecision::Deny);
+    let registry = registry.with_approval_reporter(|_| {});
+    registry.always_allowed.lock().unwrap().extend([
+        "command-exact:git status".to_owned(),
+        "command-exact:rm -rf build".to_owned(),
+        "mcp:fixture".to_owned(),
+        "plugin-tool:fixture".to_owned(),
+    ]);
+    assert!(
+        registry
+            .gate_main_command("git status", "status")
+            .await
+            .is_err()
+    );
+    assert!(registry.require_mcp_approval("fixture").await.is_err());
+    assert!(
+        registry
+            .require_rememberable_approval("plugin fixture", "plugin-tool:fixture".into())
+            .await
+            .is_err()
+    );
+    registry.approval_mode_handle().set(ApprovalMode::Smart);
+    assert!(
+        registry
+            .gate_main_command("rm -rf build", "delete")
+            .await
+            .is_err()
+    );
+    registry.require_mcp_approval("fixture").await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|(_, remember)| !remember));
+}
+
+#[tokio::test]
+async fn one_time_parent_grant_has_a_single_consumer_and_respects_worker_scope() {
+    let fixture = Fixture::new();
+    let cmd = "opaque_command argument";
+    let registry = ToolRegistry::new(&fixture.root, ApprovalMode::Smart)
+        .unwrap()
+        .with_reviewed_subagent_shell(true)
+        .with_preapproved_commands([cmd.into()])
+        .with_safety_judge(Arc::new(FixedJudge {
+            verdict: JudgeVerdict::Allow,
+            requests: Default::default(),
+        }));
+    let (left, right) = tokio::join!(
+        registry.gate_command(cmd, cmd),
+        registry.gate_command(cmd, cmd)
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    let restricted = ToolRegistry::new(&fixture.root, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_preapproved_commands([cmd.into()])
+        .with_read_only_git_shell(true);
+    assert!(restricted.gate_command(cmd, cmd).await.is_err());
+}
+
+#[tokio::test]
+async fn remembered_calls_and_noninteractive_denials_leave_distinct_outcomes() {
+    let fixture = Fixture::new();
+    let traces = Arc::new(Mutex::new(Vec::new()));
+    let sink = traces.clone();
+    let registry = ToolRegistry::new(&fixture.root, ApprovalMode::Smart)
+        .unwrap()
+        .with_approval_reporter(move |trace| sink.lock().unwrap().push(trace));
+    registry
+        .always_allowed
+        .lock()
+        .unwrap()
+        .insert("mcp:known".into());
+    registry.require_mcp_approval("known").await.unwrap();
+    assert!(registry.require_mcp_approval("unknown").await.is_err());
+    let traces = traces.lock().unwrap();
+    assert_eq!(traces[0].source, ApprovalSource::AlwaysAllowList);
+    assert_eq!(traces[0].source.outcome(), "allow");
+    assert_eq!(traces[1].source.outcome(), "deny");
+}
+
+#[tokio::test]
+async fn command_and_network_grants_never_follow_relative_scripts_across_directories() {
+    let fixture = Fixture::new();
+    let (registry, requests) = fixture.registry(ApprovalDecision::AlwaysAllow);
+    registry.approval_mode_handle().set(ApprovalMode::Smart);
+    let command = "./review_this_script";
+    let root = registry.workspace();
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    registry
+        .always_allowed
+        .lock()
+        .unwrap()
+        .insert(command_signature(command).unwrap());
+    for dir in [root, root, &other] {
+        registry
+            .gate_command_at(command, command, dir)
+            .await
+            .unwrap();
+        registry
+            .gate_network_escalation(command, command, dir)
+            .await
+            .unwrap();
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn replay_prompt_shows_known_targets_without_payloads_or_url_secrets() {
+    let target = |name: &str, arguments: serde_json::Value| {
+        replay_target(&ToolCall {
+            id: "retry".into(),
+            name: name.into(),
+            arguments: arguments.to_string(),
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        target(
+            "web_fetch",
+            serde_json::json!({"url":"https://example.com/send?token=private","body":"hidden"})
+        ),
+        "POST to https://example.com"
+    );
+    assert_eq!(
+        target(
+            "edit_file",
+            serde_json::json!({"path":"file.txt","new_string":"hidden"})
+        ),
+        r#"path="file.txt""#
+    );
+    let command = target(
+        "run_command",
+        serde_json::json!({"cwd":"tools","command":"API_KEY=private ./check"}),
+    );
+    assert!(
+        command.contains("tools") && command.contains("./check") && !command.contains("private")
+    );
+}
+
+#[tokio::test]
+async fn one_action_id_links_approval_and_tool_receipt_and_does_not_escape() {
+    let fixture = Fixture::new();
+    let (registry, _) = fixture.registry(ApprovalDecision::AllowOnce);
+    let traces = Arc::new(Mutex::new(Vec::new()));
+    let sink = traces.clone();
+    let registry = registry.with_approval_reporter(move |t| {
+        sink.lock()
+            .unwrap()
+            .push((current_action_id().unwrap(), t.source))
+    });
+    let call = ToolCall {
+        id: "test".into(),
+        name: "create_file".into(),
+        arguments: r#"{"path":"trace.txt","content":"ok"}"#.into(),
+    };
+    registry
+        .trace_action(&call, registry.execute(&call))
+        .await
+        .unwrap();
+    assert!(current_action_id().is_none());
+    let records = traces.lock().unwrap();
+    assert!(records.iter().all(|r| r.0 == records[0].0));
+    assert_eq!(records[0].1, ApprovalSource::ToolStart);
+    assert_eq!(
+        records[1].1,
+        ApprovalSource::Approver(ApprovalDecision::AllowOnce)
+    );
+    assert_eq!(records[2].1, ApprovalSource::ToolReceipt("returned"));
 }

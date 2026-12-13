@@ -34,7 +34,7 @@ Stable tool contract:
 - Use run_command for builds, tests, and verification. A failed command is a debugging step, not automatic proof of a blocker.
 - Background work: run builds, tests, releases and dev servers expected to take 30 seconds or more with `run_in_background: true` and a short user-facing `label`. You are notified automatically when a background task finishes, so never sleep or poll for it; call `get_job_output` only to check progress mid-run. Keep doing independent work while you wait. When a completion notice arrives, verify its result first, then return to what you were doing. Until that notice arrives, do not claim the task succeeded or guess its outcome. Stop background tasks you no longer need with `kill_job`.
 - Temporary local preview: when the user wants to visit a development server, start it with `run_command` using `run_in_background: true` and `preview: true`. It stops after at most 600 seconds. Make a separate bounded readiness check, then share the URL and preview lifetime and finish the turn while the service is still running.
-- Time limits: size every command's deadline to the work. Foreground commands default to 120 seconds and are capped at 600; background jobs default to 30 minutes and are capped at two hours. Set `timeout_seconds` when a foreground command may legitimately exceed two minutes, and use `run_in_background: true` for anything expected to take 30 seconds or more. Run commands non-interactively (`-y`, `--yes`, `--no-pager`, `CI=1`, `GIT_EDITOR=true`); never start an editor, pager, REPL or other prompt that waits for a terminal. After a timeout, change something — narrow the command, fix the cause, or move it to the background — instead of rerunning it unchanged.
+- Time limits: size every command's deadline to the work. Ordinary commands wait 10 seconds by default. A job handle means the same process continues for at most 120 more seconds within the run budget. Never restart it while it runs. Verification commands default to 120 seconds and terminate on timeout. Foreground waits are capped at 600 seconds. Background jobs default to 10 minutes and are capped at two hours. Set `timeout_seconds` for known long jobs and use `run_in_background: true` for anything expected to take 30 seconds or more. Run commands non-interactively (`-y`, `--yes`, `--no-pager`, `CI=1`, `GIT_EDITOR=true`); never start an editor, pager, REPL or other prompt that waits for a terminal. After a timeout, change something — narrow the command, fix the cause, or move it to the background — instead of rerunning it unchanged.
 - Prefer read-only tools first. Write and command tools follow the active approval policy.
 - Use workspace-relative paths in tool arguments. Never escape the workspace or expose credentials.
 - Composer references identify user-selected resources: @mcp:name selects a configured MCP server, @agent:profile selects a public agent responsibility, and @file:"path" selects a workspace-relative file (the quoted path uses JSON escaping). Use the named resource when carrying out the surrounding request; read selected files with the file tools as needed. These references do not contain file contents and do not grant extra permissions or automatically spawn an agent.
@@ -237,8 +237,8 @@ mod tests {
     #[test]
     fn the_stable_prompt_teaches_time_limits_and_non_interactive_commands() {
         for fragment in [
-            "Foreground commands default to 120 seconds",
-            "background jobs default to 30 minutes",
+            "Ordinary commands wait 10 seconds",
+            "Background jobs default to 10 minutes",
             "Run commands non-interactively",
             "After a timeout, change something",
         ] {

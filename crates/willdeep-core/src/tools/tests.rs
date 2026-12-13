@@ -1331,18 +1331,9 @@ async fn approved_background_command_returns_handle_and_publishes_completion() {
             .expect("output")
             .contains("background-ok")
     );
-    let retried = background.retry(&event.snapshot.id).expect("retry command");
-    let retried_event = events.recv().await.expect("retry completion");
-    assert_eq!(retried_event.snapshot.id, retried);
-    assert_eq!(
-        retried_event.snapshot.status,
-        BackgroundTaskStatus::Completed
-    );
     assert!(
-        background
-            .output(&retried, 20)
-            .unwrap()
-            .contains("background-ok")
+        background.retry(&event.snapshot.id).is_none(),
+        "strict one-shot approval must not create a reusable launcher"
     );
     std::fs::remove_dir_all(root).expect("cleanup");
 }
@@ -1352,7 +1343,7 @@ async fn always_allow_is_persisted_and_reused_for_exact_signature() {
     let root = workspace("always-allow");
     let store = root.join("rules.json");
     let approver = Arc::new(AlwaysApprover(AtomicUsize::new(0)));
-    let registry = ToolRegistry::new(&root, ApprovalMode::Strict)
+    let registry = ToolRegistry::new(&root, ApprovalMode::Smart)
         .expect("registry")
         .with_approver(approver.clone())
         .with_always_allow_store(store.clone())
@@ -1366,7 +1357,7 @@ async fn always_allow_is_persisted_and_reused_for_exact_signature() {
         .await
         .expect("remembered");
     assert_eq!(approver.0.load(Ordering::SeqCst), 1);
-    let reloaded = ToolRegistry::new(&root, ApprovalMode::Strict)
+    let reloaded = ToolRegistry::new(&root, ApprovalMode::Smart)
         .expect("registry")
         .with_always_allow_store(store)
         .expect("reload");
@@ -1454,7 +1445,7 @@ async fn a_store_written_by_the_macos_app_loads_and_matches_here() {
     }
 
     let approver = Arc::new(AlwaysApprover(AtomicUsize::new(0)));
-    let registry = ToolRegistry::new(&root, ApprovalMode::Strict)
+    let registry = ToolRegistry::new(&root, ApprovalMode::Smart)
         .expect("registry")
         .with_approver(approver.clone())
         .with_always_allow_store(store)

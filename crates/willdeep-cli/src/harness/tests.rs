@@ -949,3 +949,32 @@ fn every_other_provider_reuses_the_session_model() {
         "claude-opus-5"
     );
 }
+
+#[test]
+fn approval_audit_separates_worker_and_decision_and_redacts_both_fields() {
+    let root = std::env::temp_dir().join(format!("approval-trace-{}", uuid::Uuid::new_v4()));
+    let path = root.join("approvals.jsonl");
+    let worker = uuid::Uuid::new_v4();
+    let parent = uuid::Uuid::new_v4();
+    record_scoped_approval(
+        &path,
+        Some(parent),
+        Some((worker, 2)),
+        &ApprovalTrace {
+            source: willdeep_core::tools::ApprovalSource::Approver(
+                willdeep_core::ApprovalDecision::Deny,
+            ),
+            detail: "guard --password private-value".into(),
+            command: "curl API_KEY=private-value sk_0123456789abcdef\n+ private-patch".into(),
+        },
+    );
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains("private-value"));
+    assert!(!raw.contains("private-patch") && !raw.contains("0123456789abcdef"));
+    let entry: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(entry["outcome"], "deny");
+    assert_eq!(entry["session_id"], parent.to_string());
+    assert_eq!(entry["worker_id"], worker.to_string());
+    assert_eq!(entry["worker_attempt"], 2);
+    std::fs::remove_dir_all(root).unwrap();
+}

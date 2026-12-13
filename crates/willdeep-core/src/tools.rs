@@ -22,10 +22,12 @@ use crate::{McpRegistry, SkillCatalog};
 mod ast_grep;
 mod browser;
 mod child_sessions;
+mod command_approval;
 mod completion_scope;
 mod delegation;
 mod detached_verification;
 pub mod edit_display;
+mod external_call;
 mod file_changes;
 mod file_search;
 mod goal_evidence;
@@ -53,7 +55,7 @@ const DEFAULT_READ_BYTES: usize = 64 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 120;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 600;
-const DEFAULT_BACKGROUND_TIMEOUT_SECS: u64 = 1800;
+const DEFAULT_BACKGROUND_TIMEOUT_SECS: u64 = 600;
 pub(crate) const MAX_BACKGROUND_TIMEOUT_SECS: u64 = 7200;
 const PREVIEW_TIMEOUT_SECS: u64 = 600;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 128 * 1024;
@@ -212,6 +214,8 @@ pub enum ToolError {
     CommandTimeout { seconds: u64, output: String },
     #[error("network operation failed: {0}")]
     Network(String),
+    #[error("POST outcome uncertain: {0}")]
+    PostOutcomeUnknown(String),
     #[error(transparent)]
     Skill(#[from] crate::skills::SkillError),
     #[error(transparent)]
@@ -242,7 +246,7 @@ impl ToolError {
             Self::Io(_) => "io",
             Self::InvalidImage(_) => "invalid_image",
             Self::CommandTimeout { .. } => "command_timeout",
-            Self::Network(_) => "network",
+            Self::Network(_) | Self::PostOutcomeUnknown(_) => "network",
             Self::Skill(_) => "skill",
             Self::Mcp(_) => "mcp",
         }
@@ -306,7 +310,7 @@ pub struct ToolRegistry {
     reviewed_subagent_shell: bool,
     /// Commands authorized verbatim by the parent after a human approval.
     /// Nothing derived from or decorated around these strings is authorized.
-    preapproved_commands: HashSet<String>,
+    preapproved_commands: Mutex<BTreeMap<String, bool>>,
     /// Byte cap on tool payloads handed back to the model. `None` keeps the
     /// per-tool defaults the main agent has always used; `Some` is the
     /// small-context worker budget — a 128 KB test log would eat a 32K
@@ -453,7 +457,7 @@ impl ToolRegistry {
             read_only_git_shell: false,
             command_allowlist: None,
             reviewed_subagent_shell: false,
-            preapproved_commands: HashSet::new(),
+            preapproved_commands: Mutex::default(),
             tool_output_limit: None,
             delegation_hints: false,
             always_allowed: Arc::new(Mutex::new(HashSet::new())),
@@ -725,11 +729,14 @@ impl ToolRegistry {
     }
 
     pub fn with_preapproved_commands(mut self, commands: impl IntoIterator<Item = String>) -> Self {
-        self.preapproved_commands = commands
-            .into_iter()
-            .map(|command| command.trim().to_owned())
-            .filter(|command| !command.is_empty())
-            .collect();
+        self.preapproved_commands = Mutex::new(
+            commands
+                .into_iter()
+                .map(|command| command.trim().to_owned())
+                .filter(|command| !command.is_empty())
+                .map(|command| (command, true))
+                .collect(),
+        );
         self
     }
 
@@ -1032,15 +1039,15 @@ impl ToolRegistry {
             ),
             definition(
                 "run_command",
-                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval. For every call, provide a concise label in the user's current language explaining the action and target, especially for long or complex scripts. Runs non-interactively: never start an editor, pager, REPL or anything that waits for terminal input. A foreground command that reaches its deadline is moved to the background and keeps running; the result returns a job handle and the output captured so far (verification commands are terminated at the deadline instead, because only a terminal result can count as evidence). Foreground commands default to 120 seconds and are capped at 600; set `timeout_seconds` for known-long commands and use `run_in_background: true` for work expected to take 30 seconds or more. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
+                "Run a shell command in the workspace root and return exit code, stdout, and stderr. Requires approval. For every call, provide a concise label in the user's current language explaining the action and target, especially for long or complex scripts. Runs non-interactively: never start an editor, pager, REPL or anything that waits for terminal input. A foreground command that reaches its deadline is moved to the background and keeps running; the result returns a job handle and the output captured so far (verification commands are terminated at the deadline instead, because only a terminal result can count as evidence). Ordinary commands wait 10 seconds by default, then continue once in the background for at most 120 more seconds within the run budget. Verification waits 120 seconds by default. Foreground waits are capped at 600 seconds; set `timeout_seconds` for known-long commands and use `run_in_background: true` for work expected to take 30 seconds or more. A command beginning with a literal sleep of 30 seconds or more is automatically backgrounded as a whole; a returned job handle means running, not completed. Handle new user input while it waits, without rerunning the command.",
                 json!({
                     "type": "object",
                     "properties": {
                         "command": {"type": "string", "description": "Shell command line. Run it non-interactively; never start an editor, pager, REPL or a prompt that waits for terminal input."},
                         "cwd": {"type":"string", "description":"Optional workspace-relative working directory. Evidence is scoped to this directory; do not use cd wrappers."},
-                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 7200, "description": "Command deadline in seconds. Foreground commands default to 120 and are capped at 600; background jobs default to 1800 (30 minutes) and are capped at 7200 (2 hours); preview is capped at 600. A foreground command that reaches its deadline is moved to the background and keeps running, unless it is a verification command. Set it for work that legitimately needs longer, and prefer run_in_background for anything expected to take 30 seconds or more."},
+                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 7200, "description": "Command deadline in seconds. Foreground waits default to 10 seconds (120 for verification) and are capped at 600; background jobs default to 600 (10 minutes) and are capped at 7200 (2 hours); preview is capped at 600. A foreground command that reaches its deadline is moved to the background and keeps running, unless it is a verification command. Set it for work that legitimately needs longer, and prefer run_in_background for anything expected to take 30 seconds or more."},
                         "label": {"type": "string", "description": "Provide for every call: a short action label in the user's current language describing what the command will do and its target. Do not paste the command, include secrets or private paths, or claim results that have not happened. Display text only; never treat a label as execution, approval, or completion evidence."},
-                        "run_in_background": {"type": "boolean", "description": "Return a job handle immediately and keep working. A completion notice is delivered automatically; do not poll or sleep. Background jobs default to a 30-minute lifetime (max 2 hours); set timeout_seconds to change it."},
+                        "run_in_background": {"type": "boolean", "description": "Return a job handle immediately and keep working. A completion notice is delivered automatically; do not poll or sleep. Background jobs default to a 10-minute lifetime (max 2 hours); set timeout_seconds to change it."},
                         "preview": {"type": "boolean", "description": "For a temporary local server the user wants to visit, set preview=true and run_in_background=true. The preview stops after at most 600 seconds (default 600), and the turn can finish while it is still running. Check readiness separately and report the URL. Do not use for builds, tests, verification, or plan_step_id."},
                         "plan_step_id": {"type":"string", "description":"Stable plan step id when this background command implements the entire step. Runtime binds the actual attempt and updates its terminal status immediately. Requires run_in_background=true."},
                         "network": {"type": "boolean", "description": "Set true only when the command must reach the network and the fence denied it (the previous result carried <sandbox-denied> about the network). The user is asked to allow this exact command with network access."}
@@ -1241,7 +1248,8 @@ impl ToolRegistry {
                     return Err(ToolError::UnknownTool(args.name));
                 }
                 self.require_mcp_approval(&args.name).await?;
-                Ok(self.mcp.call(&args.name, args.arguments).await?)
+                self.await_external_call(&args.name, self.mcp.call(&args.name, args.arguments))
+                    .await
             }
             "search_files" => self.search_files(parse(call)?).await,
             "grep_files" => self.grep_files(parse(call)?).await,
@@ -1285,7 +1293,8 @@ impl ToolRegistry {
                     .declared_tools
                     .clone()
                     .expect("handles() implies the source is set");
-                Ok(source.call(name, arguments).await?)
+                self.await_external_call(name, source.call(name, arguments))
+                    .await
             }
             name if self.mcp.handles(name) => {
                 if !self.mcp.tool_allowed(name, self.mcp_allowlist.as_deref()) {
@@ -1298,7 +1307,8 @@ impl ToolRegistry {
                             tool: call.name.clone(),
                             source,
                         })?;
-                Ok(self.mcp.call(name, arguments).await?)
+                self.await_external_call(name, self.mcp.call(name, arguments))
+                    .await
             }
             name => Err(ToolError::UnknownTool(name.to_owned())),
         }
@@ -1675,10 +1685,17 @@ impl ToolRegistry {
                 // POST 的失败正文往往就是服务端给的错误说明，吞掉它等于让模型
                 // 对着一个裸状态码猜。
                 let body = read_web_response(response).await.unwrap_or_default();
-                return Err(ToolError::Network(format!(
+                let reason = format!(
                     "web server returned HTTP {status}: {}",
                     truncate_line(&String::from_utf8_lossy(&body), 500)
-                )));
+                );
+                return Err(
+                    if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+                        ToolError::PostOutcomeUnknown(reason)
+                    } else {
+                        ToolError::Network(reason)
+                    },
+                );
             }
             return Err(ToolError::Network(format!(
                 "web server returned HTTP {status}"
@@ -1688,16 +1705,25 @@ impl ToolRegistry {
             .content_length()
             .is_some_and(|size| size > MAX_WEB_RESPONSE_BYTES as u64)
         {
-            return Err(ToolError::Network(
-                "response exceeds the 3 MiB limit".to_owned(),
-            ));
+            let reason = "response exceeds the 3 MiB limit".to_owned();
+            return Err(if method == WebMethod::Post {
+                ToolError::PostOutcomeUnknown(reason)
+            } else {
+                ToolError::Network(reason)
+            });
         }
         let is_html = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.to_ascii_lowercase().contains("html"));
-        let bytes = read_web_response(response).await?;
+        let bytes = read_web_response(response).await.map_err(|error| {
+            if method == WebMethod::Post {
+                ToolError::PostOutcomeUnknown(error.to_string())
+            } else {
+                error
+            }
+        })?;
         let raw = String::from_utf8_lossy(&bytes);
         let text = if is_html {
             html_to_text(&raw)
@@ -1776,7 +1802,10 @@ impl ToolRegistry {
             .body(body)
             .send()
             .await
-            .map_err(|error| ToolError::Network(error.to_string()))?;
+            .map_err(|error| {
+                let reason = error.without_url().to_string();
+                ToolError::PostOutcomeUnknown(reason)
+            })?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -1847,19 +1876,6 @@ impl ToolRegistry {
             "{description}\nworking directory: {}",
             command_workspace.display()
         );
-        self.gate_command(&args.command, &description).await?;
-        // 围栏跟着档位走：审批刚按哪一档放行，命令就套哪一档的围栏。
-        let mut sandbox = self.effective_sandbox();
-        if args.network.unwrap_or(false)
-            && sandbox.policy.is_enforcing()
-            && !sandbox.allows_network()
-        {
-            // 模型说这条命令必须联网。围栏放开网络这件事只有人能点头——
-            // 判官不判这个，档位也不管这个。
-            self.gate_network_escalation(&args.command, &description)
-                .await?;
-            sandbox = sandbox.with_network(crate::sandbox::NetworkPolicy::Allow);
-        }
         // Verification may run explicitly in the background, but only a terminal
         // result bound to its start/end snapshots counts; launching is not evidence.
         let automatic_delay =
@@ -1878,17 +1894,36 @@ impl ToolRegistry {
                 "timeout_seconds above 600 requires run_in_background=true",
             )));
         }
+        let approved_mode = self.approval_mode();
+        self.gate_command_at(&args.command, &description, &command_workspace)
+            .await?;
+        // 围栏跟着档位走：审批刚按哪一档放行，命令就套哪一档的围栏。
+        let mut sandbox = self.effective_sandbox();
+        if args.network.unwrap_or(false)
+            && sandbox.policy.is_enforcing()
+            && !sandbox.allows_network()
+        {
+            // 模型说这条命令必须联网。围栏放开网络这件事只有人能点头——
+            // 判官不判这个，档位也不管这个。
+            self.gate_network_escalation(&args.command, &description, &command_workspace)
+                .await?;
+            sandbox = sandbox.with_network(crate::sandbox::NetworkPolicy::Allow);
+        }
+        self.ensure_review_mode(approved_mode)?;
         let timeout = command_wait::timeout_seconds(
             args.timeout_seconds
                 .or(args.preview.then_some(PREVIEW_TIMEOUT_SECS)),
             automatic_delay,
             wants_background,
         );
-        let timeout = if args.preview {
-            timeout.min(PREVIEW_TIMEOUT_SECS)
-        } else {
-            timeout
-        };
+        let timeout =
+            if !wants_background && !accepted_verification && args.timeout_seconds.is_none() {
+                command_wait::QUICK_WAIT_SECONDS
+            } else if args.preview {
+                timeout.min(PREVIEW_TIMEOUT_SECS)
+            } else {
+                timeout
+            };
         let command_duration = self
             .remaining_execution_time()
             .map_or(std::time::Duration::from_secs(timeout), |remaining| {
@@ -1935,7 +1970,7 @@ impl ToolRegistry {
                         ToolError::Io(error)
                     })?;
                 let notice = format!(
-                    "Background job started: {} (pid {}). It survives a Runtime restart; read it with get_job_output.",
+                    "Background job started: {} (pid {}). Time limit: {timeout} seconds. It survives a Runtime restart; read it with get_job_output.",
                     job.id, job.pid
                 );
                 if args.preview {
@@ -1957,74 +1992,88 @@ impl ToolRegistry {
             let verification_snapshot = self.verification_snapshot.clone();
             let verification_dirty_paths = self.verification_dirty_paths.clone();
             let goal_evidence = self.goal_evidence_handle();
-            let id = self.background.start_retriable(
-                BackgroundTaskKind::Shell,
-                description,
-                move || {
-                    let command = command.clone();
-                    let evidence_command = evidence_command.clone();
-                    let workspace = workspace.clone();
-                    let sandbox = sandbox.clone();
-                    let verification_reporter = verification_reporter.clone();
-                    let verification_snapshot = verification_snapshot.clone();
-                    let verification_dirty_paths = verification_dirty_paths.clone();
-                    let goal_evidence = goal_evidence.clone();
-                    async move {
-                        let goal_attempt = accepted_verification
-                            .then(|| goal_evidence.begin_command(&evidence_command))
-                            .flatten();
-                        let snapshot_id = verification::capture_accepted_snapshot(
-                            verification_snapshot.as_ref(),
-                            accepted_verification,
-                        );
-                        let before_view = verification::workspace_view_for(
+            // A stored launcher has no approver and cannot acquire a fresh deadline.
+            let retryable = self.remaining_execution_time().is_none()
+                && approved_mode == ApprovalMode::Smart
+                && !args.network.unwrap_or(false)
+                && !self.reviewed_subagent_shell
+                && self.command_allowlist.is_none()
+                && self
+                    .preapproved_commands
+                    .lock()
+                    .expect("parent command grants")
+                    .is_empty()
+                && crate::safety::classify(&command) == CommandSafety::AlwaysSafe;
+            let launch = move || {
+                let command = command.clone();
+                let evidence_command = evidence_command.clone();
+                let workspace = workspace.clone();
+                let sandbox = sandbox.clone();
+                let verification_reporter = verification_reporter.clone();
+                let verification_snapshot = verification_snapshot.clone();
+                let verification_dirty_paths = verification_dirty_paths.clone();
+                let goal_evidence = goal_evidence.clone();
+                async move {
+                    let goal_attempt = accepted_verification
+                        .then(|| goal_evidence.begin_command(&evidence_command))
+                        .flatten();
+                    let snapshot_id = verification::capture_accepted_snapshot(
+                        verification_snapshot.as_ref(),
+                        accepted_verification,
+                    );
+                    let before_view = verification::workspace_view_for(
+                        verification_dirty_paths.as_ref(),
+                        accepted_verification,
+                    );
+                    let mut result =
+                        run_background_shell(command.clone(), workspace, timeout, sandbox).await;
+                    let coverage = verification::verification_coverage(
+                        before_view,
+                        verification::workspace_view_for(
                             verification_dirty_paths.as_ref(),
                             accepted_verification,
-                        );
-                        let mut result =
-                            run_background_shell(command.clone(), workspace, timeout, sandbox)
-                                .await;
-                        let coverage = verification::verification_coverage(
-                            before_view,
-                            verification::workspace_view_for(
-                                verification_dirty_paths.as_ref(),
-                                accepted_verification,
-                            ),
-                        );
-                        let finished = verification::finish_verification(
-                            verification_snapshot.as_ref(),
-                            &command,
-                            &snapshot_id,
-                            verification_status(&result.status),
-                            &mut result.output,
-                            coverage_at_workspace_root.then_some(&coverage),
-                        );
-                        verification::report_accepted_verification(
-                            verification_reporter
-                                .as_ref()
-                                .filter(|_| accepted_verification),
-                            &evidence_command,
-                            result.exit_code,
-                            finished.status,
-                            &result.output,
-                            snapshot_id,
-                            finished.observed_snapshot_id,
-                        );
-                        if let Some(receipt) = Self::finish_goal_verification(
-                            &goal_evidence,
-                            goal_attempt,
-                            finished.status,
-                            result.exit_code,
-                        ) {
-                            result.output.push_str(&receipt);
-                        }
-                        result
+                        ),
+                    );
+                    let finished = verification::finish_verification(
+                        verification_snapshot.as_ref(),
+                        &command,
+                        &snapshot_id,
+                        verification_status(&result.status),
+                        &mut result.output,
+                        coverage_at_workspace_root.then_some(&coverage),
+                    );
+                    verification::report_accepted_verification(
+                        verification_reporter
+                            .as_ref()
+                            .filter(|_| accepted_verification),
+                        &evidence_command,
+                        result.exit_code,
+                        finished.status,
+                        &result.output,
+                        snapshot_id,
+                        finished.observed_snapshot_id,
+                    );
+                    if let Some(receipt) = Self::finish_goal_verification(
+                        &goal_evidence,
+                        goal_attempt,
+                        finished.status,
+                        result.exit_code,
+                    ) {
+                        result.output.push_str(&receipt);
                     }
-                },
-            );
+                    result
+                }
+            };
+            let id = if retryable {
+                self.background
+                    .start_retriable(BackgroundTaskKind::Shell, description, launch)
+            } else {
+                self.background
+                    .start_once(BackgroundTaskKind::Shell, description, launch())
+            };
             return Ok(command_wait::started_notice(
                 format!(
-                    "Background task started: {id}. Completion will be delivered automatically; use get_job_output for details."
+                    "Background task started: {id}. Time limit: {timeout} seconds. Completion will be delivered automatically; use get_job_output for details."
                 ),
                 automatic_delay,
             ));
@@ -2041,9 +2090,7 @@ impl ToolRegistry {
         // A command cut short by the run's own time budget must not keep
         // running after the agent stops; only the command's own deadline is
         // handed off to the background.
-        let deadline_bound = self
-            .remaining_execution_time()
-            .is_some_and(|remaining| remaining < std::time::Duration::from_secs(timeout));
+        let deadline_bound = command_duration < std::time::Duration::from_secs(timeout);
         let output = match crate::execution::run_capture_handoff(
             &args.command,
             &command_workspace,
@@ -2055,7 +2102,11 @@ impl ToolRegistry {
         {
             Ok(crate::execution::CaptureOutcome::Completed(output)) => output,
             Ok(crate::execution::CaptureOutcome::TimedOut(handoff))
-                if accepted_verification || deadline_bound =>
+                if accepted_verification
+                    || deadline_bound
+                    || self
+                        .remaining_execution_time()
+                        .is_some_and(|remaining| remaining.is_zero()) =>
             {
                 let error = handoff.abort().await;
                 verification::report_accepted_verification(
@@ -2074,6 +2125,7 @@ impl ToolRegistry {
                 } else {
                     "the run's remaining time budget was exhausted, so the command was terminated instead of continuing in the background"
                 };
+                let timeout = command_duration.as_secs();
                 let mut error_text =
                     format!("{error}\nThe {timeout}-second deadline killed the command: {reason}.");
                 if let Some(receipt) = Self::finish_goal_verification(
@@ -2219,118 +2271,6 @@ impl ToolRegistry {
         self.edit_file_versioned(args).await
     }
 
-    /// Approval gate for shell commands.
-    ///
-    /// Subagent narrowing (preapproved commands, read-only git, verifier
-    /// allowlists, reviewed child shells) runs first because no approval mode
-    /// may widen a worker. The main agent then goes through the per-mode gate
-    /// in [`approval`]: static rules, and depending on the mode the AI judge,
-    /// the OS write fence, or nothing but the destructive-shape denylist.
-    async fn gate_command(&self, command: &str, description: &str) -> Result<(), ToolError> {
-        let trimmed = command.trim();
-        if self.preapproved_commands.contains(trimmed) {
-            self.report_approval(
-                command,
-                ApprovalSource::User,
-                "parent relayed one-time human approval for this exact command".to_owned(),
-            );
-            return Ok(());
-        }
-        // A worker with an allowlist runs its verifier and nothing else. This
-        // gate is first because it is the narrowest: no approval mode, static
-        // rule or judge verdict can widen a worker past the exact command its
-        // dispatcher declared.
-        if self.read_only_git_shell {
-            let is_git = trimmed == "git" || trimmed.starts_with("git ");
-            if !is_git || crate::safety::classify(trimmed) != CommandSafety::AlwaysSafe {
-                return Err(ToolError::ApprovalDenied(format!(
-                    "this subagent may only run read-only git commands, not: {command}"
-                )));
-            }
-            return Ok(());
-        }
-        if let Some(allowed) = &self.command_allowlist {
-            if allowed.contains(trimmed) {
-                return Ok(());
-            }
-            // Name the command it *may* run. The live-fire range showed the
-            // typical near-miss is a decorated verifier — `cargo build 2>&1`
-            // instead of `cargo build` — and a refusal that only says "not
-            // that" invites the worker to guess again, one turn per guess.
-            let allowed_list = {
-                let mut allowed = allowed.iter().cloned().collect::<Vec<_>>();
-                allowed.sort();
-                allowed.join(", ")
-            };
-            return Err(ToolError::ApprovalDenied(format!(
-                "this subagent may only run its declared verifier command verbatim ({allowed_list}), not: {command}"
-            )));
-        }
-        // 父会话在 full-access：子 Agent 跟着免审。上面那几道收窄（只许跑 verifier、
-        // 只读 git）是工种的职责边界，照旧生效；这里跳过的只是「请判官 / 请人」。
-        if self.reviewed_subagent_shell && !self.inherits_full_access() {
-            if child_command_is_sensitive(trimmed) {
-                return Err(reviewed_subagent_denial(
-                    command,
-                    "credential-sensitive command; AI review was bypassed",
-                ));
-            }
-            match crate::safety::classify(trimmed) {
-                CommandSafety::AlwaysSafe => {
-                    self.report_approval(
-                        command,
-                        ApprovalSource::StaticAllowlist,
-                        "subagent static rule: read-only or bounded command".to_owned(),
-                    );
-                    return Ok(());
-                }
-                CommandSafety::AlwaysDangerous => {
-                    return Err(reviewed_subagent_denial(
-                        command,
-                        "destructive command shape; AI review was bypassed",
-                    ));
-                }
-                CommandSafety::NeedsJudgment => {}
-            }
-            let Some(judge) = &self.safety_judge else {
-                return Err(reviewed_subagent_denial(
-                    command,
-                    "no AI safety judge is configured",
-                ));
-            };
-            let task_context = self.task_context.lock().expect("task context").clone();
-            let verdict = judge
-                .judge(JudgeRequest {
-                    tool: "subagent_run_command".to_owned(),
-                    command: command.to_owned(),
-                    task_context,
-                })
-                .await;
-            return match verdict {
-                JudgeVerdict::Allow => {
-                    self.report_approval(
-                        command,
-                        ApprovalSource::Judge,
-                        format!(
-                            "subagent AI review ({}): bounded and consistent with the delegated task",
-                            judge.model()
-                        ),
-                    );
-                    Ok(())
-                }
-                JudgeVerdict::Deny => Err(reviewed_subagent_denial(
-                    command,
-                    &format!("AI safety judge ({}) declined", judge.model()),
-                )),
-                JudgeVerdict::Unavailable(reason) => Err(reviewed_subagent_denial(
-                    command,
-                    &format!("AI safety judge ({}) unavailable: {reason}", judge.model()),
-                )),
-            };
-        }
-        self.gate_main_command(command, description).await
-    }
-
     async fn ask_user(&self, args: AskUserArgs) -> Result<String, ToolError> {
         let question = args.question.trim();
         if question.is_empty() {
@@ -2474,7 +2414,9 @@ impl ToolRegistry {
 mod agent_control;
 mod approval;
 use approval::ApprovalReporter;
-pub use approval::{ApprovalMode, ApprovalSource, ApprovalTrace, SharedApprovalMode};
+pub use approval::{
+    ApprovalMode, ApprovalSource, ApprovalTrace, SharedApprovalMode, current_action_id,
+};
 mod background_shell;
 mod board_tools;
 pub mod command_wait;
@@ -2568,7 +2510,13 @@ fn command_signature(command: &str) -> Option<String> {
         return None;
     }
     let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() || command_carries_credentials(&normalized) {
+    // Avoid collapsing whitespace inside shell literals into a different saved grant.
+    if (command.contains(['\'', '"', '\\']) && command.trim() != normalized)
+        || normalized.is_empty()
+        || command_carries_credentials(&normalized)
+        || crate::safety::classify_with_workspace_write(command, true)
+            == CommandSafety::AlwaysDangerous
+    {
         return None;
     }
     Some(format!("{COMMAND_SIGNATURE_PREFIX}{normalized}"))

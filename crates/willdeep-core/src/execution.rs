@@ -297,7 +297,7 @@ impl CaptureHandoff {
     }
 
     /// Drain the adopted process until it exits on its own.
-    pub(crate) async fn finish(mut self) -> io::Result<std::process::Output> {
+    pub(crate) async fn finish(&mut self) -> io::Result<std::process::Output> {
         let CaptureHandoff {
             child,
             group,
@@ -305,10 +305,13 @@ impl CaptureHandoff {
             stderr,
             stdout_state,
             stderr_state,
-        } = &mut self;
+        } = self;
         #[cfg(unix)]
         let wait = async {
-            observe_exit(child.id().expect("handoff child")).await?;
+            // The leader may already have been reaped while its pipes drained.
+            if let Some(pid) = child.id() {
+                observe_exit(pid).await?;
+            }
             group.terminate();
             child.wait().await
         };
@@ -622,7 +625,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let CaptureOutcome::TimedOut(handoff) = outcome else {
+        let CaptureOutcome::TimedOut(mut handoff) = outcome else {
             panic!("expected a handoff");
         };
         let output = tokio::time::timeout(Duration::from_secs(10), handoff.finish())

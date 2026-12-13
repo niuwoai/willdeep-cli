@@ -15,10 +15,20 @@ export function RuntimeHumanGates(props: Props) {
   return <section>{props.gates.map((gate) => <HumanGate key={gate.id} {...props} gate={gate} />)}</section>;
 }
 
+function approvalScope(description: string, t: Messages) {
+  if (description.startsWith("call MCP tool: ") || description.startsWith("call plugin tool: ")) return t.rememberToolScope;
+  if (description.startsWith("POST to ")) return t.rememberPostScope;
+  if (description.startsWith("run command: ") || description.startsWith("allow network access for command: ")) return t.rememberCommandScope;
+  return "";
+}
+
 function HumanGate({ gate, messages: t, language, onApproval, onAnswer }: Props & { gate: RuntimeGate }) {
   const [answer, setAnswer] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const confirming = gate.kind === "approval" && gate.always_allow_available && reviewing === gate.description;
+  const interrupted = gate.kind === "approval" && gate.description.startsWith("Retry ") && gate.description.includes("effects are unknown");
   const [failed, setFailed] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const submitting = useRef(false);
@@ -33,13 +43,23 @@ function HumanGate({ gate, messages: t, language, onApproval, onAnswer }: Props 
   }
   return <article id={`runtime-gate-${gate.id}`} tabIndex={-1} className="queued-messages human-gate" aria-label={gate.kind === "approval" ? gate.description : gate.question} aria-busy={busy}>
     <strong>{gate.kind === "approval" ? t.waitingApproval : t.waitingAnswer}</strong>
-    <p>{gate.kind === "approval" ? gate.description : gate.question}</p>
+    {interrupted && <p className="human-gate-warning">{t.unknownEffectWarning}</p>}
+    {gate.kind === "approval" ? <pre className="human-gate-detail" dir="auto">{gate.description}</pre> : <p>{gate.question}</p>}
     {gate.parked && <p className="human-gate-note">{queueText("originalRetained", language)}</p>}
-      {gate.kind === "approval" ? <div className="gate-actions">
+      {gate.kind === "approval" ? <>
+      <div className="gate-actions">
         <button type="button" className="gate-action primary" disabled={disabled} onClick={() => void act(() => onApproval(gate.id, "allow_once"))}>{t.allowOnce}</button>
         <button type="button" className="gate-action secondary" disabled={disabled} onClick={() => void act(() => onApproval(gate.id, "deny"))}>{t.deny}</button>
-        {gate.always_allow_available && <button type="button" className="gate-action tertiary" disabled={disabled} onClick={() => void act(() => onApproval(gate.id, "always_allow"))}>{t.alwaysAllow}</button>}
-      </div> : <fieldset className="human-gate-fields" disabled={disabled}>
+        {gate.always_allow_available && <button type="button" className="gate-action tertiary" disabled={disabled} aria-expanded={confirming} onClick={() => setReviewing(confirming ? null : gate.description)}>{t.alwaysAllow}</button>}
+      </div>
+      {confirming && !submitted && <div className="human-gate-confirm">
+        <p id={`remember-${gate.id}`}>{t.rememberApproval} {approvalScope(gate.description, t)}</p>
+        <div className="gate-actions">
+          <button type="button" className="gate-action secondary" disabled={disabled} onClick={() => setReviewing(null)}>{t.cancel}</button>
+          <button type="button" className="gate-action secondary" disabled={disabled} aria-describedby={`remember-${gate.id}`} onClick={() => void act(() => onApproval(gate.id, "always_allow"))}>{t.confirmAlwaysAllow}</button>
+        </div>
+      </div>}
+      </> : <fieldset className="human-gate-fields" disabled={disabled}>
         <div className="human-gate-options" role="group" aria-label={gate.question}>
         {gate.options.map((option) => gate.multi_select
           ? <label className="human-gate-option multiple" key={option}><input type="checkbox" checked={selected.includes(option)} onChange={(event) => setSelected((values) => event.target.checked ? [...values, option] : values.filter((value) => value !== option))} /><span>{option}</span></label>

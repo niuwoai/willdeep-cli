@@ -351,6 +351,7 @@ impl Drop for FileClaim {
 /// nothing it has to ask the catalog for again.
 #[derive(Clone)]
 pub(super) struct SubagentRun {
+    pub(super) worker_approval_reporter: Option<WorkerApprovalReporter>,
     /// Only the offline evaluation adapter sets this; avoids reading live user rules.
     pub(super) isolated_evaluation: bool,
     /// Only the sealed deterministic free-review adapter selects this format.
@@ -394,6 +395,9 @@ pub(super) struct SubagentRun {
     pub(super) goal: Option<Arc<crate::goal::GoalContinuation>>,
     pub(super) execution_metrics: Option<Arc<super::execution_stats::ExecutionMetrics>>,
 }
+
+pub(super) type WorkerApprovalReporter =
+    Arc<dyn Fn(uuid::Uuid, usize, crate::tools::ApprovalTrace) + Send + Sync>;
 
 /// Run a worker to a verdict.
 ///
@@ -452,7 +456,8 @@ async fn run_subagent_inner(
         skills,
         global_rules,
         safety_judge,
-        approved_command,
+        worker_approval_reporter,
+        mut approved_command,
         mcp,
         mcp_allowlist,
         always_allow_store,
@@ -557,7 +562,8 @@ async fn run_subagent_inner(
             agent_id,
             instruction_inbox.clone(),
             safety_judge.clone(),
-            approved_command.clone(),
+            worker_approval_reporter.clone(),
+            approved_command.take(),
             command_review_context.clone(),
             mcp.clone(),
             mcp_allowlist.clone(),
@@ -693,6 +699,7 @@ async fn run_once(
     agent_id: uuid::Uuid,
     instruction_inbox: Option<Arc<AgentInstructionInbox>>,
     safety_judge: Option<Arc<dyn SafetyJudge>>,
+    worker_approval_reporter: Option<WorkerApprovalReporter>,
     approved_command: Option<String>,
     command_review_context: String,
     mcp: Option<Arc<crate::mcp::McpRegistry>>,
@@ -751,6 +758,9 @@ async fn run_once(
         .with_sandbox(sandbox.clone())
         .with_allowed_tools(allowed.clone())
         .with_write_targets(approved_targets.clone());
+    if let Some(report) = worker_approval_reporter {
+        tools = tools.with_approval_reporter(move |trace| report(agent_id, attempt, trace));
+    }
     if let Some((board, author)) = board {
         tools = tools.with_board(board, author);
     }
@@ -1219,6 +1229,7 @@ mod tests {
             skills: None,
             global_rules: None,
             safety_judge: None,
+            worker_approval_reporter: None,
             approved_command: None,
             mcp: None,
             mcp_allowlist: None,

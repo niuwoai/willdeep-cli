@@ -53,6 +53,8 @@ TUI 输入框标题常驻当前档位（完全访问为红色）。
 - 本轮正在跑时也能切：进程内 Agent 立即换档；Runtime 会话经 `session.update_approval_mode` 同步，**这一轮已经在跑的任务**下一次工具调用就按新档位判；
 - 每次切换在 `approvals.jsonl` 记一行来源 `mode-change`。
 
+严格模式跳过已有的持久授权，不提供新的持久授权选项。等待审批时若切换模式，原审批结果失效，调用方需按新模式重新发起。Web 对“允许一次”和“拒绝”保留单击操作，选择“始终允许”后会展开适用范围，再由用户确认。
+
 ## 两级审批：本地静态规则 + AI 判官
 
 `smart` 下的每条 Shell 命令先过**本地静态分类器**（`willdeep-core::safety`），得到三种结论之一（`workspace-write`、`full-access` 也先过这一步，之后的处理见上文）：
@@ -79,7 +81,7 @@ TUI 输入框标题常驻当前档位（完全访问为红色）。
 2. **注入隔离**：命令、工具名、任务意图分别封进 XML 标签，其中的闭合标签和 `<verdict>` 用零宽空格打断，命令无法自己结束区块或伪造裁决；
 3. **裁决解析**：只接受**唯一一个**格式完整的 `<verdict>` 标签，回声里的 "YES" 不算数。
 
-同一「工具 + 命令 + 任务意图」的 YES 缓存 30 分钟，避免一轮工作里重复问同一个 `git commit`；**NO 从不缓存**。
+判官单次等待最多 30 秒。命令在脱敏前或脱敏后超过 4000 个字符、输出因长度截断或含额外裁决文本时，主会话交回人工审核。缓存以工具、完整原始命令和任务意图的分段摘要区分请求，保留引号内的空白差异。同一请求的 YES 缓存 30 分钟，避免一轮工作里重复问同一个 `git commit`；**NO 从不缓存**。
 
 ### 判官用哪个模型
 
@@ -101,7 +103,7 @@ safety_judge = true                      # 默认开启；关掉后拿不准的�
 # judge_model = "someim-security-guard"  # some.im 默认值；其它 provider 默认取会话模型
 ```
 
-每次自动放行/升级都追加一行到 `$WILLDEEP_HOME/approvals.jsonl`（`0600`，命令已脱敏），记录 `static` / `judge` / `always-allow` / `user` / `workspace-access` / `full-access` / `mode-change` / `not-required` 等来源和原因——这是「为什么这条命令没问我」的审计入口。判官来源的记录里带上实际使用的模型（如 `AI review (someim-security-guard): …`），模型被换掉或判官掉线都能在日志里直接看出来。rc22 起每行带 `session_id`；`willdeep audit export` 按它把放行记录归到会话名下，更早的记录只能按会话时间窗归入，报告里会标明（见 [审计导出](AUDIT_EXPORT.md)）。
+审批记录包含自动放行、转交审核和审批器返回的决定。可用 `outcome` 与可选的 `worker_id`、`worker_attempt` 区分，旧记录在导出时标为 `unknown`。记录追加到 `$WILLDEEP_HOME/approvals.jsonl`（`0600`，命令已脱敏），记录 `static` / `judge` / `always-allow` / `user` / `workspace-access` / `full-access` / `mode-change` / `not-required` 等来源和原因——这是「为什么这条命令没问我」的审计入口。判官来源的记录里带上实际使用的模型（如 `AI review (someim-security-guard): …`），模型被换掉或判官掉线都能在日志里直接看出来。rc22 起每行带 `session_id`；`willdeep audit export` 按它把放行记录归到会话名下，更早的记录只能按会话时间窗归入，报告里会标明（见 [审计导出](AUDIT_EXPORT.md)）。
 
 ## 交互式审批
 
@@ -128,8 +130,9 @@ Allow once? [y/N]
 
 持久放行的粒度被刻意收窄：
 
-- Shell 只记住**规范化后的完整命令**，不是命令前缀，也不是可执行文件名；
-- MCP 只记住精确的 `server/tool` 组合；
+- Shell 规则绑定实际工作目录和规范化后的完整命令。联网授权单独保存。没有目录绑定的旧命令规则仍可列出，但不再自动应用，首次需要时请重新确认。
+- 破坏性命令、含可识别凭据的命令和规范化可能改变引号或转义含义的命令只可单次授权。
+- MCP 对应具体工具。插件提供的工具还绑定插件、服务、工具名、启用状态和已审批的包信息。变更后需重新确认。
 - `web_fetch` 的 POST 记住**注册域名**，不是完整 URL——URL 带一次性 id、body 每次都不同，逐字规则下一次就对不上，等于没有；作为交换，规则一次覆盖该域名下的全部 POST。
 
 以下情况一律不提供持久放行：
@@ -236,3 +239,7 @@ Web 会话工具栏的「授权模式」面板列出四档并显示当前生效�
 - [Runtime Daemon 与工作区](RUNTIME_DAEMON.md)
 - [子 Agent 与后台任务](SUBAGENTS.md)
 - [配置指南](CONFIGURATION.md)
+
+## 在多个端处理同一个请求
+
+同一审批可以出现在终端、网页和移动端。Runtime 按请求编号接受第一个有效决定，重发相同决定可取回已记录结果，冲突决定不能覆盖原决定。任务暂时无法继续时，决定会先暂存，此时其他端应收起该请求。Web 在重新联网或切回窗口时刷新，标签页之间只传递刷新提示。收到刷新提示本身不代表批准。手机重连后按当前快照恢复待办。

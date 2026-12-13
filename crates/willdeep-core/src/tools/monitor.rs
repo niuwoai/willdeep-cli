@@ -109,6 +109,15 @@ impl ToolRegistry {
                 .unwrap_or(DEFAULT_TIMEOUT_SECS)
                 .clamp(1, MAX_TIMEOUT_SECS),
         );
+        let timeout = self
+            .remaining_execution_time()
+            .map_or(timeout, |budget| budget.min(timeout));
+        if timeout.is_zero() {
+            return Err(ToolError::CommandTimeout {
+                seconds: 0,
+                output: "Run budget exhausted before monitor launch.".into(),
+            });
+        }
         let run = MonitorRun {
             command,
             label: label.clone(),

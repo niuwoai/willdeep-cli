@@ -209,6 +209,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn abort_after_handoff_keeps_output_and_reaps_the_entire_job() {
+        use super::super::{CaptureOutcome, run_capture_handoff};
+        let root = fixture();
+        let marker = root.with_extension("late");
+        std::fs::write(
+            root.join("child.ps1"),
+            format!(
+                "Set-Content started yes; Start-Sleep -Seconds 8; Set-Content '{}' escaped",
+                marker.display().to_string().replace('\'', "''")
+            ),
+        )
+        .unwrap();
+        let CaptureOutcome::TimedOut(mut run) = run_capture_handoff(
+            &format!("Write-Output before; {}", command(true)),
+            &root,
+            &SandboxSpec::new(SandboxPolicy::Off, []),
+            Duration::from_millis(250),
+            4096,
+        )
+        .await
+        .unwrap() else {
+            panic!("leader should be alive")
+        };
+        tokio::select! {
+            result = run.finish() => panic!("unexpected exit: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(15),async {
+                while !root.join("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }) => result.unwrap(),
+        }
+        let err = run.abort().await;
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("before"));
+        std::fs::remove_dir_all(root).unwrap();
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
     async fn cancellation_cleans_a_started_descendant() {
         let root = fixture();
         let command = command(true);

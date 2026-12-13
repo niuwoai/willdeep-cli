@@ -2,6 +2,7 @@
 //! rewritten, split, restarted, or treated as proof of a completed verification.
 use std::sync::LazyLock;
 
+pub(super) const QUICK_WAIT_SECONDS: u64 = 10;
 const MIN_BACKGROUND_WAIT_SECONDS: u64 = 30;
 const NOTICE_PREFIX: &str = "[background-delay seconds=";
 
