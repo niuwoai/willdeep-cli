@@ -14,6 +14,7 @@ use crate::daemon::diff_review::{DiffArea, DiffFileKind, status_kind};
 use super::WebError;
 
 mod git;
+mod page_cache;
 use git::Git;
 #[cfg(test)]
 mod tests;
@@ -75,27 +76,55 @@ fn timed_out(_: tokio::time::error::Elapsed) -> WebError {
     WebError::internal("Git changes took too long to read")
 }
 
-pub(super) async fn list(
+#[cfg(test)]
+async fn list(
     root: &Path,
     offset: usize,
     filter: &str,
 ) -> Result<Option<(Option<String>, Snapshot)>, WebError> {
-    if filter.len() > 512 {
+    list_page(root, offset, filter, false, None).await
+}
+
+pub(super) async fn list_page(
+    root: &Path,
+    offset: usize,
+    filter: &str,
+    tracked_only: bool,
+    snapshot_id: Option<&str>,
+) -> Result<Option<(Option<String>, Snapshot)>, WebError> {
+    if filter.len() > 512 || snapshot_id.is_some_and(|s| s.len() > 96) {
         return Err(WebError::bad_request("Git path filter is too long"));
     }
-    timeout(Duration::from_secs(15), async {
-        let _permit = READS
-            .acquire()
-            .await
-            .expect("static semaphore is never closed");
-        let Some(git) = Git::open(root).await? else {
-            return Ok(None);
-        };
-        let branch = git.read(&["branch", "--show-current"], 4096).await?;
-        let branch = String::from_utf8_lossy(&branch.bytes).trim().to_owned();
-        let snapshot = snapshot(&git, root, offset, filter, true).await?;
-        Ok(Some(((!branch.is_empty()).then_some(branch), snapshot)))
-    })
+    // A large untracked directory must never hold the lock for the fast
+    // tracked-only view. Keep a separate bounded lane for background walks.
+    static WALKS: Semaphore = Semaphore::const_new(1);
+    let full_walk = !tracked_only && snapshot_id.is_none();
+    timeout(
+        Duration::from_secs(if tracked_only { 20 } else { 60 }),
+        async {
+            let _permit = (if full_walk { &WALKS } else { &READS })
+                .acquire()
+                .await
+                .expect("static semaphore is never closed");
+            let Some(git) = Git::open(root).await? else {
+                return Ok(None);
+            };
+            let branch = git.read(&["branch", "--show-current"], 4096).await?;
+            let branch = String::from_utf8_lossy(&branch.bytes).trim().to_owned();
+            let mut snapshot =
+                snapshot(&git, root, offset, filter, !tracked_only, snapshot_id).await?;
+            if tracked_only {
+                // Detail requests bind to the tracked prefix. Do not claim
+                // attribution without having observed the complete file set.
+                snapshot.id.push_str(".0000000000000000");
+                snapshot.attribution_id = None;
+            }
+            if snapshot_id.is_some_and(|id| id != snapshot.id) {
+                return Err(WebError::conflict("refresh the workspace snapshot"));
+            }
+            Ok(Some(((!branch.is_empty()).then_some(branch), snapshot)))
+        },
+    )
     .await
     .map_err(timed_out)?
 }
@@ -124,7 +153,7 @@ pub(super) async fn content(
         if page_id.len() != 16 || !page_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(stale());
         }
-        let before = snapshot(&git, root, 0, "", false).await?;
+        let before = snapshot(&git, root, 0, "", false, None).await?;
         if before.id != tracked_id {
             return Err(stale());
         }
@@ -170,7 +199,7 @@ pub(super) async fn content(
         {
             return Err(WebError::not_found("file is not in the requested Git area"));
         }
-        if snapshot(&git, root, 0, "", false).await?.id != tracked_id {
+        if snapshot(&git, root, 0, "", false, None).await?.id != tracked_id {
             return Err(stale());
         }
         let mut text = String::from_utf8_lossy(&bytes).into_owned();
@@ -189,26 +218,36 @@ async fn snapshot(
     offset: usize,
     filter: &str,
     include_untracked: bool,
+    previous: Option<&str>,
 ) -> Result<Snapshot, WebError> {
     let head = git.head().await?;
-    let status = git
-        .read(
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                if include_untracked {
-                    "--untracked-files=all"
-                } else {
-                    "--untracked-files=no"
-                },
-                "--ignore-submodules=all",
-                "--find-renames",
-                "--no-ahead-behind",
-            ],
-            MAX_STATUS,
-        )
-        .await?;
+    let status = if let Some(id) = previous {
+        page_cache::get(root, id)
+            .ok_or_else(|| WebError::conflict("refresh the workspace snapshot"))?
+    } else {
+        let data = git
+            .read(
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    if include_untracked {
+                        "--untracked-files=all"
+                    } else {
+                        "--untracked-files=no"
+                    },
+                    "--ignore-submodules=all",
+                    "--find-renames",
+                    "--no-ahead-behind",
+                ],
+                MAX_STATUS,
+            )
+            .await?;
+        page_cache::Status {
+            bytes: std::sync::Arc::new(data.bytes),
+            truncated: data.truncated,
+        }
+    };
     let mut rows = Rows {
         truncated: status.truncated,
         ..Rows::default()
@@ -258,6 +297,9 @@ async fn snapshot(
     if include_untracked {
         status.bytes[rows.tracked_bytes..].hash(&mut hash);
         id.push_str(&format!(".{:016x}", hash.finish()));
+    }
+    if include_untracked && previous.is_none() && rows.total > PAGE {
+        page_cache::put(root, &id, status);
     }
     let mut files = rows.tracked.into_values().collect::<Vec<_>>();
     let total_files = files.len() + rows.total - rows.duplicates;

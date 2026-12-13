@@ -129,10 +129,13 @@ it("pages and searches untracked paths on the host without requesting file conte
   expect(screen.getByRole("button", { name: /≥87923 个文件 已跟踪文件行数 \+4 −2/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   expect(await screen.findByText("tmp/1")).toBeTruthy();
+  expect(params(responses.mock.calls.at(-1)![0]).get("snapshot_id")).toBe("large");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "NEEDLE" } });
   expect(await screen.findByText("deep/Needle")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
-  expect(params(responses.mock.calls.at(-1)![0]).get("untracked_offset")).toBe("0");
+  const search = params(responses.mock.calls.at(-1)![0]);
+  expect(search.get("untracked_offset")).toBe("0");
+  expect(search.get("snapshot_id")).toBe("large");
 });
 
 it("keeps a staged deletion distinct from its untracked replacement and skips binary patches", async () => {
@@ -170,4 +173,55 @@ it("does not mix a later untracked page with an older workspace summary", async 
   fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
   expect((await screen.findByRole("alert")).textContent).toBe("工作区已变化，请刷新改动。");
   expect(screen.queryByText("new-file")).toBeNull();
+});
+
+function slowWorkspace() {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { finish = resolve; });
+  const responses = vi.fn(async (request: string) => {
+    const query = params(request);
+    if (request.includes("/file?")) {
+      return Response.json({ content: "+" + query.get("snapshot_id") + "-" + query.get("area") + "\n" });
+    }
+    if (query.get("tracked_only") === "true") {
+      expect([query.get("workspace"), query.get("session")]).toEqual([workspace, session]);
+      return changes("preview", [tracked]);
+    }
+    return pending;
+  });
+  vi.stubGlobal("fetch", responses);
+  return { finish, responses };
+}
+
+it("opens tracked patches during a slow scan and keeps the selected Git area after the complete result", async () => {
+  const { finish, responses } = slowWorkspace();
+  const trigger = workbench();
+  fireEvent.click(trigger);
+  expect(responses).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("正在读取未跟踪文件…", {}, { timeout: 3000 })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /已跟踪 1 个文件 已跟踪文件行数 \+4 −2/ })).toBe(trigger);
+  const staged = screen.getByRole("region", { name: "已暂存" });
+  fireEvent.click(within(staged).getByRole("button", { name: /^run.txt/ }));
+  expect(await screen.findByText("+preview-staged")).toBeTruthy();
+  finish(changes("full"));
+  expect(await screen.findByText("+full-staged")).toBeTruthy();
+  expect(screen.getByText(other.path)).toBeTruthy();
+  expect(screen.queryByText("正在读取未跟踪文件…")).toBeNull();
+  expect(responses.mock.calls.filter(([url]) => params(url).has("tracked_only"))).toHaveLength(1);
+});
+
+it("keeps tracked changes if the full scan fails and refreshes to the complete view", async () => {
+  const { finish, responses } = slowWorkspace();
+  fireEvent.click(workbench());
+  expect(await screen.findByText("正在读取未跟踪文件…", {}, { timeout: 3000 })).toBeTruthy();
+  finish(new Response(null, { status: 500 }));
+  expect((await screen.findByRole("alert")).textContent).toContain("无法读取未跟踪文件，请刷新改动。");
+  const unstaged = screen.getByRole("region", { name: "已跟踪 · 未暂存" });
+  fireEvent.click(within(unstaged).getByRole("button", { name: /^run.txt/ }));
+  expect(await screen.findByText("+preview-unstaged")).toBeTruthy();
+  responses.mockResolvedValueOnce(changes("recovered"));
+  fireEvent.click(screen.getByRole("button", { name: "刷新改动" }));
+  expect(await screen.findByText("+recovered-unstaged")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText(other.path)).toBeTruthy();
 });

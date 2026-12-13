@@ -726,6 +726,9 @@ struct ChangesQuery {
     untracked_offset: usize,
     #[serde(default)]
     untracked_filter: String,
+    #[serde(default)]
+    tracked_only: bool,
+    snapshot_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -741,9 +744,14 @@ async fn changes(
     Query(query): Query<ChangesQuery>,
 ) -> Result<Json<WorkspaceChanges>, WebError> {
     let workspace = changes_workspace(&state, &query.workspace, query.session).await?;
-    let Some((branch, snapshot)) =
-        workspace_changes::list(&workspace, query.untracked_offset, &query.untracked_filter)
-            .await?
+    let Some((branch, snapshot)) = workspace_changes::list_page(
+        &workspace,
+        query.untracked_offset,
+        &query.untracked_filter,
+        query.tracked_only,
+        query.snapshot_id.as_deref(),
+    )
+    .await?
     else {
         return Ok(Json(WorkspaceChanges {
             git: false,

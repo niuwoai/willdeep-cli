@@ -279,3 +279,42 @@ async fn changes_existing_workspace_read_only() {
         started.elapsed().as_millis(),
     );
 }
+
+#[tokio::test]
+async fn tracked_only_view_previews_patches_and_pages_stay_bound_to_their_list() {
+    let repo = Repo::new();
+    repo.write("notes", "new content\n");
+    for index in 0..=PAGE {
+        repo.write(&format!("output-{index:04}"), "ignored body");
+    }
+    let (_, fast) = list_page(&repo.0, 0, "", true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((fast.total_files, fast.untracked_total), (1, 0));
+    assert!(fast.attribution_id.is_none());
+    let diff = content(&repo.0, &fast.id, "notes", DiffArea::Unstaged)
+        .await
+        .unwrap();
+    assert!(diff.contains("+new content"));
+    let full = repo.snapshot().await;
+    assert_eq!(full.files.len(), PAGE + 1);
+    let (_, second) = list_page(&repo.0, PAGE, "", false, Some(&full.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.id, full.id);
+    assert_eq!(second.files.len(), 2);
+    assert_eq!(second.files[1].path, "output-0200");
+    assert!(
+        list_page(&repo.0, PAGE, "", false, Some(&fast.id))
+            .await
+            .is_err()
+    );
+    repo.write("notes", "edits after snapshot\n");
+    assert!(
+        list_page(&repo.0, PAGE, "", false, Some(&full.id))
+            .await
+            .is_err()
+    );
+}

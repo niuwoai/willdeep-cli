@@ -25,7 +25,7 @@ type Labels = ReturnType<typeof desktopText>;
 type Selection = { path: string; area: DiffArea };
 
 function fileCount(t: Labels, summary: ChangeSummary) {
-  return t.changedFiles.replace("{count}", (summary.partial ? "≥" : "") + summary.count);
+  return (summary.trackedOnly ? t.trackedFiles : t.changedFiles).replace("{count}", (summary.partial ? "≥" : "") + summary.count);
 }
 
 function Lines({ additions, deletions }: { additions: number; deletions: number }) {
@@ -111,20 +111,23 @@ export function DesktopChangesPanel({ language, workspace, session, query, onClo
         <strong>{fileCount(t, summary)}</strong>
         <span>{t.trackedLines}</span><Lines {...summary} />
         {summary.partial && <p role="status"><strong>{t.partial}</strong> {t.partialHint}</p>}
+        {summary.trackedOnly && <p role={query.isError ? "alert" : "status"}>
+          {query.isError ? t.failedUntracked : t.loadingUntracked}
+        </p>}
         {summary.count > 0 && <input type="search" aria-label={t.filter} placeholder={t.filter} value={filter}
           onChange={(event) => { setFilter(event.target.value); setSelection(null); }} />}
       </div>}
-      <div className="desktop-changes-body" aria-busy={query.isFetching}>
+      <div className="desktop-changes-body" aria-busy={query.isFetching && !summary?.trackedOnly}>
         {!workspace && <p className="desktop-changes-message">{t.noWorkspace}</p>}
         {workspace && query.isPending && <p role="status" className="desktop-changes-message">{t.loading}</p>}
-        {query.isError && <p role="alert" className="desktop-changes-message">{t.failed}</p>}
+        {query.isError && !summary?.trackedOnly && <p role="alert" className="desktop-changes-message">{t.failed}</p>}
         {query.data && !query.data.git && <p className="desktop-changes-message">{t.noGit}</p>}
-        {summary?.count === 0 && !summary.partial && <p className="desktop-changes-message">{t.empty}</p>}
+        {summary?.count === 0 && !summary.partial && !summary.trackedOnly && <p className="desktop-changes-message">{t.empty}</p>}
         {groups && snapshot && snapshot.summary.count > 0 && <>
           {(["unstaged", "staged"] as const).map((group) => groups[group].length > 0 && <TrackedList key={group + search}
             t={t} rows={groups[group]} area={group} selection={selection} attributed={attributed} onSelect={setSelection} />)}
-          <UntrackedList key={search} snapshotId={snapshot.id} t={t} workspace={workspace} session={session} updatedAt={query.dataUpdatedAt}
-            search={search} rows={groups.untracked} remote={groups.remote} total={snapshot.untrackedTotal} showEmpty={!hasTracked} />
+          {!snapshot.summary.trackedOnly && <UntrackedList key={search} snapshotId={snapshot.id} t={t} workspace={workspace} session={session} updatedAt={query.dataUpdatedAt}
+            search={search} rows={groups.untracked} remote={groups.remote} total={snapshot.untrackedTotal} showEmpty={!hasTracked} />}
           {hasTracked && !file && <p className="desktop-changes-message">{t.pickFile}</p>}
         </>}
       </div>
