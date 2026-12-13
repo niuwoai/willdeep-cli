@@ -8,10 +8,12 @@ static VALUES: LazyLock<Mutex<HashMap<Scope, Secret>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) fn configured(scope: &Scope) -> Result<bool> {
+    ensure!(scope.service != "unavailable", "store unavailable");
     Ok(VALUES.lock().unwrap().contains_key(scope))
 }
 
 pub(super) fn lookup(scope: &Scope) -> Result<Option<Secret>> {
+    ensure!(scope.service != "unavailable", "store unavailable");
     VALUES
         .lock()
         .unwrap()

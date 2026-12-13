@@ -186,11 +186,19 @@ pub(crate) async fn pending(home: &Path) -> Vec<Pending> {
 
 pub(crate) async fn status(home: &Path, config_path: &Path) -> Result<Status> {
     let mut services = services(config_path)?;
+    let mut persistent = credentials::CAN_REMEMBER;
     for item in &mut services {
-        item.configured = credentials::configured(home, &item.service, &item.origin).await?;
+        let Ok(configured) = credentials::configured(home, &item.service, &item.origin).await
+        else {
+            // Still show the configured destinations, but do not offer to
+            // replace a value when the system cannot verify its existence.
+            persistent = false;
+            break;
+        };
+        item.configured = configured;
     }
     Ok(Status {
-        persistent: credentials::CAN_REMEMBER,
+        persistent,
         services,
         pending: pending(home).await,
     })

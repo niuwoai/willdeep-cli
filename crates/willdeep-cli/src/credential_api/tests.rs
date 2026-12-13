@@ -167,6 +167,49 @@ async fn pending_submission_is_one_time_and_only_the_waiting_adapter_receives_th
 }
 
 #[tokio::test]
+async fn unavailable_keychain_still_allows_one_private_request_without_overwriting() {
+    let f = Fixture::new();
+    let service = "unavailable";
+    fs::write(&f.config, "version = 1\n[providers.unavailable]\nprovider = 'openai-compatible'\napi_base = 'https://some.im/v1'\nmodel = 'test'\n").unwrap();
+    let view = status(&f.home, &f.config).await.unwrap();
+    assert!(!view.persistent);
+    assert!(
+        view.services
+            .iter()
+            .any(|s| s.service == service && s.origin == ORIGIN)
+    );
+    assert!(
+        credentials::request(&f.home, service, "http://invalid.test", "Fixture")
+            .await
+            .is_err()
+    );
+    let home = f.home.clone();
+    let task =
+        tokio::spawn(async move { credentials::request(&home, service, ORIGIN, "Fixture").await });
+    let item = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(item) = credentials::pending(&f.home).pop() {
+                return item;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!item.can_remember);
+    let action = |remember| Action::Provide {
+        id: item.id,
+        value: CANARY.into(),
+        remember,
+    };
+    assert!(submit(&f.home, &f.config, action(true)).await.is_err());
+    submit(&f.home, &f.config, action(false)).await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap().expose(), CANARY);
+    assert!(credentials::pending(&f.home).is_empty());
+    assert!(!fs::read_to_string(&f.config).unwrap().contains(CANARY));
+}
+
+#[tokio::test]
 async fn background_adapters_never_prompt_and_never_follow_a_changed_origin() {
     let f = Fixture::new();
     let host = PluginAiHost {

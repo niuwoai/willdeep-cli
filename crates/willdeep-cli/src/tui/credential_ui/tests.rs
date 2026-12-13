@@ -20,6 +20,7 @@ fn request() -> Pending {
         service: "fixture".into(),
         origin: ORIGIN.into(),
         purpose: "Private fixture operation".into(),
+        can_remember: true,
     }
 }
 
@@ -142,6 +143,42 @@ fn invalid_paste_discards_the_entire_buffer_and_never_submits_a_prefix() {
     assert!(
         matches!(dialog.handle(key(KeyCode::Enter)), Step::Submit(Action::Provide { value, remember, .. }) if remember == CAN_REMEMBER && value.len() == MAX_SECRET_BYTES)
     );
+}
+
+#[test]
+fn unavailable_store_keeps_service_and_origin_without_guessing_saved_state() {
+    for configured in [false, true] {
+        let mut dialog = manager(configured, false);
+        let text = rendered(&dialog, Language::En);
+        assert!(text.contains("fixture") && text.contains(ORIGIN));
+        assert!(text.contains("Credential storage unavailable") && text.contains("Use once"));
+        assert!(!text.contains("Saved") && !text.contains("Not saved"));
+        // The terminal buffer reserves a blank trailing cell for each wide glyph.
+        let text = rendered(&dialog, Language::ZhCn).replace(' ', "");
+        assert!(text.contains("密钥存储当前不可用") && text.contains("单次使用"));
+        assert!(!text.contains("已保存") && !text.contains("未保存"));
+        dialog.handle(key(KeyCode::Enter));
+        dialog.handle(key(KeyCode::Delete));
+        assert!(matches!(dialog, Dialog::Manager { .. }));
+    }
+}
+
+#[test]
+fn one_time_only_request_ignores_tab_and_cannot_submit_a_saved_choice() {
+    let mut pending = request();
+    pending.can_remember = false;
+    let mut dialog = Dialog::input(Target::Request(pending));
+    dialog.handle(key(KeyCode::Tab));
+    let text = rendered(&dialog, Language::En);
+    assert!(text.contains("Use once") && !text.contains("Tab"));
+    let Dialog::Input(input) = &mut dialog else {
+        panic!()
+    };
+    assert!(!input.remember);
+    input.remember = true;
+    dialog.handle(Event::Paste(FIXTURE.into()));
+    assert!(matches!(dialog.handle(key(KeyCode::Enter)),
+        Step::Submit(Action::Provide { remember: false, value, .. }) if value == FIXTURE));
 }
 
 #[test]

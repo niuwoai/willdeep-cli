@@ -61,6 +61,8 @@ pub(crate) struct Pending {
     pub service: String,
     pub origin: String,
     pub purpose: String,
+    #[serde(default)]
+    pub can_remember: bool,
 }
 
 /// The origin must come from the trusted adapter's resolved HTTPS endpoint,
@@ -205,9 +207,15 @@ async fn request_for(
     );
     let deadline = Instant::now() + lifetime;
     tokio::time::timeout_at(deadline, async {
-        if let Some(secret) = lookup(home, service, origin).await? {
-            return Ok(secret);
-        }
+        // Validate the destination even if the OS store is unavailable.
+        // A locked keychain must never authorize replacing an unreadable item.
+        // Only an interactive adapter can ask for a single-use credential.
+        let scope = Scope::new(home, service, origin)?;
+        let can_remember = match blocking(move || store::lookup(&scope)).await {
+            Ok(Some(secret)) => return Ok(secret),
+            Ok(None) => CAN_REMEMBER || cfg!(test),
+            Err(_) => false,
+        };
         let id = Uuid::new_v4();
         let (send, receive) = oneshot::channel();
         {
@@ -229,6 +237,7 @@ async fn request_for(
                     service: service.to_owned(),
                     origin: origin.to_owned(),
                     purpose: purpose.to_owned(),
+                    can_remember,
                 },
                 deadline,
                 submitting: false,
@@ -268,6 +277,10 @@ pub(crate) async fn provide(home: &Path, id: Uuid, value: String, remember: bool
             .iter_mut()
             .find(|r| r.home == home && r.metadata.id == id && !r.submitting)
             .ok_or_else(|| anyhow!("credential request unavailable"))?;
+        ensure!(
+            !remember || item.metadata.can_remember,
+            "only a single-use credential is available"
+        );
         let scope = Scope::new(home, &item.metadata.service, &item.metadata.origin)?;
         item.submitting = true;
         scope

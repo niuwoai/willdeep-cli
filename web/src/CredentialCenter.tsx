@@ -51,7 +51,7 @@ const copy = { "zh-CN": zh, en, ja };
 type Props = { language: Language };
 type Target = { service: string; origin: string };
 type Service = Target & { configured: boolean };
-type Pending = Target & { id: string; purpose: string };
+type Pending = Target & { id: string; purpose: string; canRemember: boolean };
 type Action =
   | { action: "provide"; id: string; value: string; remember: boolean }
   | { action: "cancel"; id: string }
@@ -92,7 +92,9 @@ async function readStatus(pendingOnly: boolean, signal: AbortSignal) {
     if (!target(item)) throw new Error();
     const { service, origin } = item;
     if (pendingOnly && "id" in item && typeof item.id === "string" && item.id && "purpose" in item && typeof item.purpose === "string") {
-      pending.push({ service, origin, id: item.id, purpose: item.purpose });
+      // Older servers only advertise the global storage capability.
+      const canRemember = persistent && (!("can_remember" in item) || item.can_remember === true);
+      pending.push({ service, origin, id: item.id, purpose: item.purpose, canRemember });
     } else if (!pendingOnly && "configured" in item && typeof item.configured === "boolean") {
       services.push({ service, origin, configured: item.configured });
     } else throw new Error();
@@ -265,13 +267,12 @@ export function CredentialCenter({ language }: Props) {
       <div className="credential-list">
         {failure ? <><p role="alert">{t[failure]}</p><button type="button" onClick={refresh}>{t.retry}</button></>
           : !data ? <p role="status">{t.loading}</p> : <>
-            <p>{t.intro}</p>
-            {!data.persistent && <p>{t.transient}</p>}
+            <p>{data.persistent ? t.intro : t.transient}</p>
             {data.services.length === 0 && <p>{t.empty}</p>}
             {data.services.map(item => <div key={JSON.stringify([item.service, item.origin])} className="credential-row" role="group" aria-label={item.service + " · " + item.origin}>
               <Destination item={item} />
-              <span>{item.configured ? t.saved : t.missing}</span>
               {data.persistent && <>
+                <span>{item.configured ? t.saved : t.missing}</span>
                 <button type="button" onClick={() => setEdit({ kind: "save", item })}>{item.configured ? t.update : t.add}</button>
                 {item.configured && <button type="button" className="credential-remove" aria-label={t.remove} title={t.remove}
                   onClick={() => setEdit({ kind: "delete", item })}><Trash2 size={15} aria-hidden="true" /></button>}
@@ -288,7 +289,7 @@ export function CredentialCenter({ language }: Props) {
 // Mount once in the host shell, including while viewing a sandboxed plugin.
 // Poll only the metadata route. It does not unlock the system keychain.
 export function CredentialRequests({ language }: Props) {
-  const [current, setCurrent] = useState<{ item: Pending; persistent: boolean } | null>(null);
+  const [current, setCurrent] = useState<Pending | null>(null);
   const answered = useRef(new Set<string>());
   useEffect(() => {
     if (!hostPage()) return;
@@ -304,17 +305,14 @@ export function CredentialRequests({ language }: Props) {
       fetching = true;
       let delay = 2000;
       try {
-        const { pending, persistent } = await readStatus(true, controller.signal);
+        const { pending } = await readStatus(true, controller.signal);
         if (controller.signal.aborted || document.hidden) return;
         for (const id of answered.current) {
           if (!pending.some(item => item.id === id)) answered.current.delete(id);
         }
         const blocked = document.querySelector("dialog[open], [role=dialog][aria-modal=true]");
-        setCurrent(previous => {
-          const item = pending.find(entry => entry.id === previous?.item.id)
-            ?? (!blocked && pending.find(entry => !answered.current.has(entry.id)));
-          return item ? { item, persistent } : null;
-        });
+        setCurrent(previous => pending.find(entry => entry.id === previous?.id)
+          ?? (blocked ? null : pending.find(entry => !answered.current.has(entry.id)) ?? null));
       } catch (error) {
         if (error === 403) {
           if (!controller.signal.aborted) setCurrent(null);
@@ -336,8 +334,8 @@ export function CredentialRequests({ language }: Props) {
     };
   }, []);
   if (!current || !hostPage()) return null;
-  const { item, persistent } = current;
-  return <CredentialDialog key={JSON.stringify([item.id, item.service, item.origin, item.purpose, persistent])}
-    language={language} edit={{ kind: "request", item }} persistent={persistent}
+  const item = current;
+  return <CredentialDialog key={JSON.stringify([item.id, item.service, item.origin, item.purpose, item.canRemember])}
+    language={language} edit={{ kind: "request", item }} persistent={item.canRemember}
     onDone={() => { answered.current.add(item.id); setCurrent(null); }} />;
 }

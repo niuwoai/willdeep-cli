@@ -14,7 +14,15 @@ fn request_details(lines: &mut Vec<Line<'static>>, request: &Pending) {
 }
 
 fn manager(status: &Status, selected: usize, lang: Language) -> Vec<Line<'static>> {
+    let unavailable = lang.text(
+        "密钥存储当前不可用，收到请求时仅可单次使用",
+        "Credential storage unavailable. Use once when requested.",
+        "認証情報の保存先を利用できません。要求ごとに一度だけ使用できます",
+    );
     let Some(current) = status.services.get(selected) else {
+        if !status.persistent {
+            return vec![unavailable.into()];
+        }
         return vec![
             lang.text(
                 "暂无可用服务",
@@ -34,10 +42,12 @@ fn manager(status: &Status, selected: usize, lang: Language) -> Vec<Line<'static
         .saturating_sub(2)
         .min(status.services.len().saturating_sub(5));
     for (index, service) in status.services.iter().enumerate().skip(start).take(5) {
-        let state = if service.configured {
-            lang.text("已保存", "Saved", "保存済み")
+        let state = if !status.persistent {
+            ""
+        } else if service.configured {
+            lang.text("    已保存", "    Saved", "    保存済み")
         } else {
-            lang.text("未保存", "Not saved", "未保存")
+            lang.text("    未保存", "    Not saved", "    未保存")
         };
         let marker = if index == selected { "›" } else { " " };
         let style = if index == selected {
@@ -46,16 +56,13 @@ fn manager(status: &Status, selected: usize, lang: Language) -> Vec<Line<'static
             MODAL_PANEL
         };
         lines.push(Line::styled(
-            format!("{marker} {}    {state}", service.service),
+            format!("{marker} {}{state}", service.service),
             style,
         ));
     }
     let actions = if !status.persistent {
-        lang.text(
-            "↑↓ 切换 · 此平台仅支持单次使用",
-            "↑↓ Select · One-time use only on this platform",
-            "↑↓ 選択 · この環境では今回のみ使用可能",
-        )
+        lines.push(unavailable.into());
+        lang.text("↑↓ 切换服务", "↑↓ Select service", "↑↓ サービスを選択")
     } else if current.configured {
         lang.text(
             "↑↓ 切换 · Enter 更新 · D 删除",
@@ -158,7 +165,7 @@ impl Dialog {
                         "Enter Save in system keychain",
                         "Enter キーチェーンに保存",
                     ),
-                    Target::Request(_) if !CAN_REMEMBER => {
+                    Target::Request(_) if !input.can_remember() => {
                         lang.text("Enter 仅使用一次", "Enter Use once", "Enter 今回のみ使用")
                     }
                     Target::Request(_) if input.remember => lang.text(

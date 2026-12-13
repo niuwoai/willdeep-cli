@@ -100,8 +100,9 @@ impl Controller {
             Response::Poll(Some(request)) if can_prompt(app) => self.invite(app, request),
             Response::Poll(_) => {}
             Response::Listed(status) => {
-                if let Some(request) = status.pending.first() {
-                    self.invite(app, request.clone());
+                if let Some(mut request) = status.pending.first().cloned() {
+                    request.can_remember &= status.persistent;
+                    self.invite(app, request);
                 } else {
                     app.credentials = Some(Dialog::Manager {
                         status,
@@ -360,6 +361,10 @@ impl Dialog {
 }
 
 impl Input {
+    fn can_remember(&self) -> bool {
+        CAN_REMEMBER && matches!(&self.target, Target::Request(request) if request.can_remember)
+    }
+
     fn append(&mut self, text: &str) {
         if text.is_empty()
             || text.len() > MAX_SECRET_BYTES - self.value.len()
@@ -376,7 +381,7 @@ impl Input {
 
     fn handle(&mut self, code: KeyCode) -> Step {
         match code {
-            KeyCode::Tab if CAN_REMEMBER && matches!(self.target, Target::Request(_)) => {
+            KeyCode::Tab if self.can_remember() => {
                 self.remember = !self.remember;
             }
             KeyCode::Backspace => {
@@ -390,7 +395,7 @@ impl Input {
                     Target::Request(request) => Action::Provide {
                         id: request.id,
                         value,
-                        remember: self.remember,
+                        remember: self.remember && self.can_remember(),
                     },
                     Target::Save(service) => Action::Save {
                         service: service.service.clone(),

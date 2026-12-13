@@ -79,6 +79,18 @@ describe("credential management", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each([false, true])("lists destinations without claiming a key status when storage is unavailable (configured=%s)", async configured => {
+    respond(async () => list(configured, false));
+    render(<CredentialCenter language="en" />);
+    click("Service credentials");
+    await screen.findByText(/Storage is unavailable/);
+    expect(screen.getByText(target.service)).toBeTruthy();
+    expect(screen.getByText(target.origin)).toBeTruthy();
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(screen.queryByText("Not configured")).toBeNull();
+    expect(within(screen.getByRole("group")).queryByRole("button")).toBeNull();
+  });
+
   it("shows only a localized local-device error for HTTP 403", async () => {
     respond(async () => new Response(secret, { status: 403 }));
     render(<CredentialCenter language="zh-CN" />);
@@ -180,6 +192,41 @@ describe("private credential requests", () => {
       { action: "provide", id: request.id, value: secret, remember: true },
       { action: "cancel", id: next.id },
     ]);
+  });
+
+  it.each([[true, false], [false, true]])("permits only one use when persistent=%s and can_remember=%s", async (persistent, canRemember) => {
+    const mock = respond(async (_url, init) => init.body ? success() : Response.json({
+      persistent, pending: [{ ...request, can_remember: canRemember }],
+    }));
+    render(<CredentialRequests language="en" />);
+    await advance();
+    expect(screen.getByText(/Storage is unavailable/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    enterKey();
+    click("Use once");
+    await advance();
+    expect(JSON.parse(String(mock.mock.calls[1][1].body))).toEqual({
+      action: "provide", id: request.id, value: secret, remember: false,
+    });
+  });
+
+  it("revokes prior consent if the pending request becomes single-use", async () => {
+    let canRemember = true;
+    const mock = respond(async (_url, init) => init.body ? success() : Response.json({
+      persistent: true, pending: [{ ...request, can_remember: canRemember }],
+    }));
+    render(<CredentialRequests language="en" />);
+    await advance();
+    fireEvent.click(screen.getByRole("checkbox"));
+    enterKey();
+    canRemember = false;
+    await advance(2000);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(keyField().value).toBe("");
+    enterKey();
+    click("Use once");
+    await advance();
+    expect(JSON.parse(String(mock.mock.calls[2][1].body)).remember).toBe(false);
   });
 
   it("does not submit an expired request, offers one-time use without persistent storage", async () => {
