@@ -109,13 +109,18 @@ impl StdioConnection {
         server: &str,
         config: &McpServerConfig,
         handler: Option<Arc<dyn HostRequestHandler>>,
+        inherit_stderr: bool,
     ) -> Result<Self, McpError> {
         let program = config.command.as_deref().unwrap_or_default();
         let mut command = Command::new(program);
         command
             .args(&config.args)
             .envs(&config.env)
-            .stderr(Stdio::inherit());
+            .stderr(if inherit_stderr {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            });
         Self::spawn_command(server, command, handler)
     }
 

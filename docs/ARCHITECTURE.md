@@ -308,7 +308,11 @@ Harness 在模型请求前采集基线，失败保留路径与错误链，先脱
 
 `WILLDEEP_TRACE_PREPARATION=1` 在 stderr 输出 `willdeep.preparation.v1` JSON：固定 component/stage 名、阶段耗时 `elapsed_ms` 和组件累计 `total_ms`，默认关闭，不携带任务正文、工作区、配置或凭据。Runtime 调度与文件回退内容快照、Harness、会话认领、首条用户消息落盘、Core 验证基线和首次模型轮次前的上下文准备分别计时；嵌套组件的累计耗时不可直接相加。诊断写入失败后停用本次 tracing，不让 stderr 故障在析构路径影响任务。
 
-TUI 首屏前的模型能力表和目录探测沿用按端点及凭据摘要隔离的现有缓存。每个探测最多等待 5 秒且不重试；失败时沿用既有缓存回退或默认值，不改变实际推理的超时和重试。TUI 中未配置 OAuth、指向不同端点的 HTTP MCP 服务在同一批次最多并发四个，并按配置顺序注册。重复端点、OAuth 和 stdio 保持串行，MCP 请求期限不变。`harness.workspace_and_mcp` 记录本机准备与 MCP 发现并行后的总等待，不能归因为单独的技能扫描。
+TUI 首屏前的模型能力表和目录探测沿用按端点及凭据摘要隔离的现有缓存。每个探测最多等待 5 秒且不重试；失败时沿用既有缓存回退或默认值，不改变实际推理的超时和重试。
+
+TUI 立即绘制欢迎画面，只有本地准备超过 200 毫秒才显示“正在准备会话…”。正式会话复用启动时读取的配置，首帧绘制后再后台连接已启用的 MCP 服务并读取工具列表。连接过程中仍提供 `list_mcp_tools` 和 `call_mcp_tool` 两个入口。实际搜索和调用等待同一次发现完成，工具目录一次发布，避免同名工具在权限检查与执行之间切换来源。普通输入和本地工具无需等待。只读委派仍只读取配置，非交互式执行保留原有连接策略。
+
+TUI 中未配置 OAuth、指向不同端点的 HTTP MCP 服务在同一批次最多并发四个，并按配置顺序注册。重复端点、OAuth 和 stdio 保持串行，MCP 请求期限不变。开启计时后，交互式 `harness.workspace_and_mcp_config` 记录本地工作区准备和注册表配置，`tui_first_frame` 记录进入事件循环至正式首帧绘制的耗时，`mcp_background` 单独记录随后连接和工具发现的耗时。非交互式 `harness.workspace_and_mcp` 继续记录本地准备与 MCP 发现的并行等待时间。
 
 子会话账本仍由独立控制锁串行保护。`persist` 在锁内比较当前持久字节与拟提交内容；内容相同且本实例已经为该内容成功完成文件/目录同步，才跳过后续同步，不递增 revision 或替换文件。新实例及同步失败后的重试须先重新建立持久性，避免将页缓存中的相同字节当作成功提交。内容变化仍原子写入并同步文件/父目录，显式结果、唤醒和调度屏障保持原位置。任务状态与错误未变时不修改 `updated_at`，避免轮询本身制造变化。TUI 首答在首个正文增量到达时记录，并用提交时事件头屏蔽旧输出；该值包含准备与传输，不能与服务端 prefill 混用。
 
@@ -405,7 +409,7 @@ Skill Catalog 只扫描配置根目录的直接子目录，读取入口固定为
 
 MCP server 由 TOML 声明：stdio 服务给 command、args、env，Streamable HTTP 服务给 url、静态 headers 与鉴权方式（`token` 明文、`bearer_token_env` 或 `oauth`，三者互斥），规则在 `willdeep-core::mcp::McpServerConfig::validate` 里只定一份，配置校验与连接共用。明文 token 只存在服务文件里，`Debug`、`mcp list` 与 doctor 只报告「已配置」，不回显。stdio 建长连接；HTTP 每条 JSON-RPC 一个 POST，JSON 与 SSE 响应都认，维护 `Mcp-Session-Id` 与协商到的协议版本头，会话过期重握手一次，退出时 DELETE。OAuth 由 `mcp::oauth` 实现（授权码 + PKCE、回环回调、RFC 9728 / 8414 / 7591 / 8707），token 存 `$WILLDEEP_HOME/mcp-oauth/`，连接时自动带上并刷新。两种传输都执行 initialize/initialized/tools/list，并以 `mcp__<server>__<tool>` 建立内部索引；远程服务连不上只警告跳过，本地 stdio 配置错误直接失败。Provider 侧只常驻 `list_mcp_tools` / `call_mcp_tool` 两个固定工具，匹配 Schema 按需加载，避免全量目录占满小上下文。MCP 调用在 `strict`、`smart`、`workspace-write` 三种模式下都进入审批链（后两种仅对符合工作区及写集约束的文件创建、版本化编辑与多文件应用免除人工审批）；`full-access` 下免审并记审计。stdio 服务进程的 stderr 继承到宿主终端，stdout 仅作为 JSON-RPC 通道。
 
-MCP 注册表通过调用方提供的回调报告可恢复的启动告警。交互式 CLI 在加载会话历史后将告警追加到界面的系统消息中，仅展示必要的本地配置线索。其他调用方默认将告警写到 stderr。
+MCP 注册表通过回调报告启动告警。交互式 CLI 在单个服务启动失败后继续连接其余服务，通过界面消息显示脱敏提示。后台启动的 stdio 子进程不向终端写入 stderr。其他调用方沿用原有错误处理和 stderr 行为。
 
 ### Prompt 与附件
 

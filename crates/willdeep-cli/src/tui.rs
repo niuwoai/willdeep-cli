@@ -857,6 +857,11 @@ fn approval_decisions(always: bool) -> &'static [ApprovalDecision] {
 mod mcp_startup;
 pub(crate) use mcp_startup::mcp_startup_notice;
 
+pub struct TuiStartup<'a> {
+    pub config: &'a crate::config::LoadedConfig,
+    pub mcp: Arc<willdeep_core::McpRegistry>,
+}
+
 pub type TuiRuntimeInputs = (
     mpsc::UnboundedSender<UiMessage>,
     mpsc::UnboundedReceiver<UiMessage>,
@@ -886,7 +891,7 @@ pub async fn run_with_splash(
     skills: Arc<SkillCatalog>,
     kernel: willdeep_core::EventKernel,
     kernel_store: willdeep_core::kernel_store::KernelStore,
-    startup_mcp_notices: Vec<String>,
+    startup: TuiStartup<'_>,
     ui: TuiRuntimeInputs,
 ) -> Result<()> {
     let (mut term, startup_input) = match splash.and_then(StartupSplash::into_parts) {
@@ -933,7 +938,7 @@ pub async fn run_with_splash(
         &store,
         &mut runtime,
         ui.6,
-        (startup_mcp_notices, startup_input),
+        (startup, startup_input),
     )
     .await;
     // 收尾的三行要打在真实终端上：先把它的模式还回去，换行才会被正常处理。

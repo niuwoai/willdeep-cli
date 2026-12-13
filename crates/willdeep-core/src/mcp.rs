@@ -1,7 +1,7 @@
 //! MCP 客户端：stdio 子进程与 Streamable HTTP 两种传输，同一个注册表。
 //!
 //! - stdio：TOML 给 `command`，宿主拉起子进程，stdout 走 JSON-RPC、stderr 继承到终端。
-//!   本地工具，配置错了直接失败——那是用户机器上的事，早报比晚报好。
+//!   TUI 后台连接时丢弃子进程 stderr，以免破坏终端画面，单个失败由界面提示。
 //! - Streamable HTTP：TOML 给 `url`，每条消息一个 POST（见 `http` 子模块）。凭据走
 //!   `token`（明文）、`bearer_token_env`（环境变量名）或 OAuth（`willdeep mcp login <name>`，
 //!   见 `oauth` 子模块），三者只能留一个。
@@ -28,7 +28,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::{StreamExt, stream};
+use futures_util::future::{BoxFuture, Shared};
+use futures_util::{FutureExt, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -380,13 +381,28 @@ pub(crate) fn initialize_params_with(handler: Option<&dyn HostRequestHandler>) -
 
 #[derive(Clone, Default)]
 pub struct McpRegistry {
+    catalog: McpCatalog,
+    // Only the TUI defers discovery. Every consumer sees the same completed
+    // catalog, including workers cloned before the first frame.
+    startup: Option<Shared<BoxFuture<'static, Arc<McpCatalog>>>>,
+    lazy: Option<Arc<dyn LazyToolSource>>,
+    /// Offline, sanitized configuration and observations from existing startup.
+    status: BTreeMap<String, status::ServerStatus>,
+}
+
+#[derive(Clone, Default)]
+struct McpCatalog {
     servers: BTreeMap<String, Arc<McpServer>>,
     tools: BTreeMap<String, McpTool>,
     /// 连接时各服务 `tools/list` 的原始结果，插件宿主拿它刷新工具目录。
     listed: BTreeMap<String, Value>,
-    lazy: Option<Arc<dyn LazyToolSource>>,
-    /// Offline, sanitized configuration and observations from existing startup.
-    status: BTreeMap<String, status::ServerStatus>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupMode {
+    Standard,
+    ParallelHttp,
+    Background,
 }
 
 #[derive(Clone)]
@@ -438,7 +454,14 @@ impl McpRegistry {
         configs: &BTreeMap<String, McpServerConfig>,
         handler: Arc<dyn HostRequestHandler>,
     ) -> Result<Self, McpError> {
-        Self::connect_inner(None, configs, Some(handler), false, print_startup_warning).await
+        Self::connect_inner(
+            None,
+            configs,
+            Some(handler),
+            StartupMode::Standard,
+            print_startup_warning,
+        )
+        .await
     }
 
     /// 带家目录的连接：OAuth token 从 `<home>/mcp-oauth/<name>.json` 取。
@@ -446,7 +469,14 @@ impl McpRegistry {
         home: Option<&Path>,
         configs: &BTreeMap<String, McpServerConfig>,
     ) -> Result<Self, McpError> {
-        Self::connect_inner(home, configs, None, false, print_startup_warning).await
+        Self::connect_inner(
+            home,
+            configs,
+            None,
+            StartupMode::Standard,
+            print_startup_warning,
+        )
+        .await
     }
 
     /// Interactive startup batches independent HTTP endpoints and collects
@@ -456,17 +486,88 @@ impl McpRegistry {
         configs: &BTreeMap<String, McpServerConfig>,
         warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
     ) -> Result<Self, McpError> {
-        Self::connect_inner(home, configs, None, true, warn).await
+        Self::connect_inner(home, configs, None, StartupMode::ParallelHttp, warn).await
+    }
+
+    /// Prepare the interactive registry without starting a process or opening a
+    /// connection. The UI drives the shared future after rendering its first frame.
+    pub fn deferred_in(
+        home: std::path::PathBuf,
+        configs: BTreeMap<String, McpServerConfig>,
+        warn: impl FnMut(McpStartupWarningKind, &str, &McpError) + Send + 'static,
+    ) -> Self {
+        let mut registry = Self::configuration_only(&configs);
+        if configs.values().any(|config| config.enabled) {
+            let status = registry.status.clone();
+            registry.startup = Some(
+                async move {
+                    let _trace = crate::preparation::PreparationTrace::new("mcp_background");
+                    let catalog = McpCatalog::discover(
+                        Some(&home),
+                        &configs,
+                        &status,
+                        None,
+                        StartupMode::Background,
+                        warn,
+                    )
+                    .await
+                    .expect("background discovery reports individual failures as warnings");
+                    Arc::new(catalog)
+                }
+                .boxed()
+                .shared(),
+            );
+        }
+        registry
+    }
+
+    /// Only the background task and operations that actually need MCP wait here.
+    pub async fn ensure_connected(&self) {
+        if let Some(startup) = &self.startup
+            && startup.peek().is_none()
+        {
+            startup.clone().await;
+        }
+    }
+
+    fn connecting(&self) -> bool {
+        self.startup
+            .as_ref()
+            .is_some_and(|startup| startup.peek().is_none())
+    }
+
+    fn catalog(&self) -> &McpCatalog {
+        self.startup
+            .as_ref()
+            .and_then(Shared::peek)
+            .map(Arc::as_ref)
+            .unwrap_or(&self.catalog)
     }
 
     async fn connect_inner(
         home: Option<&Path>,
         configs: &BTreeMap<String, McpServerConfig>,
         handler: Option<Arc<dyn HostRequestHandler>>,
-        parallel_http: bool,
-        mut warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
+        mode: StartupMode,
+        warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
     ) -> Result<Self, McpError> {
         let mut registry = Self::configuration_only(configs);
+        registry.catalog =
+            McpCatalog::discover(home, configs, &registry.status, handler, mode, warn).await?;
+        Ok(registry)
+    }
+}
+
+impl McpCatalog {
+    async fn discover(
+        home: Option<&Path>,
+        configs: &BTreeMap<String, McpServerConfig>,
+        status: &BTreeMap<String, status::ServerStatus>,
+        handler: Option<Arc<dyn HostRequestHandler>>,
+        mode: StartupMode,
+        mut warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
+    ) -> Result<Self, McpError> {
+        let mut catalog = Self::default();
         let enabled = configs
             .iter()
             .filter(|(_, config)| config.enabled)
@@ -474,7 +575,13 @@ impl McpRegistry {
             .collect::<Vec<_>>();
         let mut enabled = enabled.into_iter().peekable();
         while let Some((name, config, kind)) = enabled.next() {
-            let kind = kind?;
+            let kind = match kind {
+                Err(error) if mode == StartupMode::Background => {
+                    warn(McpStartupWarningKind::Unavailable, name, &error);
+                    continue;
+                }
+                kind => kind?,
+            };
             let mut group = vec![(name, config)];
             // Keep stdio, OAuth and repeated endpoints in serial order. Distinct
             // names may target a server that only permits one handshake at a time.
@@ -486,7 +593,7 @@ impl McpRegistry {
                 url.set_fragment(None);
                 Some(url)
             };
-            if parallel_http
+            if mode != StartupMode::Standard
                 && kind == McpTransportKind::StreamableHttp
                 && let Some(first) = endpoint(config)
             {
@@ -501,11 +608,18 @@ impl McpRegistry {
             let mut pending = Vec::with_capacity(group.len());
             for (name, config) in group {
                 let handler = handler.clone();
-                let observation = registry.status[name].observation.clone();
+                let observation = status[name].observation.clone();
                 pending.push(async move {
-                    let started =
-                        McpServer::start(home, name, config, kind, handler, observation.clone())
-                            .await;
+                    let started = McpServer::start(
+                        home,
+                        name,
+                        config,
+                        kind,
+                        handler,
+                        observation.clone(),
+                        mode,
+                    )
+                    .await;
                     let discovered = match started {
                         Ok(server) => {
                             let listed = server.request("tools/list", json!({})).await;
@@ -529,21 +643,24 @@ impl McpRegistry {
             for (name, discovered) in completed {
                 let (server, listed) = match discovered {
                     Ok(connected) => connected,
-                    Err(error) if kind == McpTransportKind::StreamableHttp => {
+                    Err(error)
+                        if mode == StartupMode::Background
+                            || kind == McpTransportKind::StreamableHttp =>
+                    {
                         warn(McpStartupWarningKind::Unavailable, name, &error);
                         continue;
                     }
                     Err(error) => return Err(error),
                 };
                 match listed {
-                    Ok(listed) => registry.register_tool_list(name, listed),
+                    Ok(listed) => catalog.register_tool_list(name, listed),
                     // Resource-only servers are useful even when tools/list fails.
                     Err(error) => warn(McpStartupWarningKind::ToolListUnavailable, name, &error),
                 }
-                registry.servers.insert(name.clone(), server);
+                catalog.servers.insert(name.clone(), server);
             }
         }
-        Ok(registry)
+        Ok(catalog)
     }
 
     fn register_tool_list(&mut self, name: &str, listed: Value) {
@@ -580,7 +697,8 @@ impl McpRegistry {
         }
         self.listed.insert(name.to_owned(), listed);
     }
-
+}
+impl McpRegistry {
     /// 挂上一批按需拉起的工具（已启用插件的 MCP 工具）。与配置里的工具重名时
     /// 配置优先：那是用户亲手写的。
     pub fn with_lazy_tools(mut self, source: Arc<dyn LazyToolSource>) -> Self {
@@ -594,15 +712,19 @@ impl McpRegistry {
             .map(|lazy| {
                 lazy.definitions()
                     .into_iter()
-                    .filter(|definition| !self.tools.contains_key(&definition.name))
+                    .filter(|definition| !self.catalog().tools.contains_key(&definition.name))
                     .collect()
             })
             .unwrap_or_default()
     }
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut definitions: Vec<ToolDefinition> =
-            self.tools.values().map(|v| v.definition.clone()).collect();
+        let mut definitions: Vec<ToolDefinition> = self
+            .catalog()
+            .tools
+            .values()
+            .map(|v| v.definition.clone())
+            .collect();
         definitions.extend(self.lazy_definitions());
         definitions
     }
@@ -616,6 +738,7 @@ impl McpRegistry {
     /// as zero would be wrong.
     pub fn schema_tokens_by_server(&self) -> BTreeMap<String, Option<u64>> {
         let mut result: BTreeMap<String, Option<u64>> = self
+            .catalog()
             .servers
             .keys()
             .map(|name| (name.clone(), Some(0)))
@@ -624,7 +747,7 @@ impl McpRegistry {
             result.entry(name.clone()).or_insert(None);
         }
         for definition in self.definitions() {
-            let server = if let Some(tool) = self.tools.get(&definition.name) {
+            let server = if let Some(tool) = self.catalog().tools.get(&definition.name) {
                 Some(tool.server.clone())
             } else {
                 definition
@@ -643,7 +766,9 @@ impl McpRegistry {
         result
     }
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && !self.lazy.as_ref().is_some_and(|lazy| lazy.available())
+        !self.connecting()
+            && self.catalog().tools.is_empty()
+            && !self.lazy.as_ref().is_some_and(|lazy| lazy.available())
     }
 
     /// 与 [`search`](Self::search) 相同，但先给目录里还空着的插件服务补一次
@@ -659,6 +784,7 @@ impl McpRegistry {
         max_results: usize,
         allowed: Option<&BTreeSet<String>>,
     ) -> String {
+        self.ensure_connected().await;
         if let Some(lazy) = &self.lazy {
             lazy.refresh_missing().await;
         }
@@ -710,7 +836,8 @@ impl McpRegistry {
 
     /// Connected and configured server names, for validating allowlists.
     pub fn known_server_names(&self) -> Vec<String> {
-        self.servers
+        self.catalog()
+            .servers
             .keys()
             .chain(self.status.keys())
             .cloned()
@@ -721,7 +848,7 @@ impl McpRegistry {
 
     pub(crate) fn approval_scope(&self, name: &str) -> Result<Option<String>, McpError> {
         match &self.lazy {
-            Some(lazy) if !self.tools.contains_key(name) => lazy.approval_scope(name),
+            Some(lazy) if !self.catalog().tools.contains_key(name) => lazy.approval_scope(name),
             _ => Ok(None),
         }
     }
@@ -731,7 +858,7 @@ impl McpRegistry {
         let Some(allowed) = allowed else {
             return true;
         };
-        if let Some(tool) = self.tools.get(name) {
+        if let Some(tool) = self.catalog().tools.get(name) {
             return allowed.contains(&tool.server);
         }
         self.lazy
@@ -740,20 +867,22 @@ impl McpRegistry {
             .is_some_and(|server| allowed.contains(&server))
     }
     pub fn handles(&self, name: &str) -> bool {
-        self.tools.contains_key(name)
+        self.catalog().tools.contains_key(name)
             || self
                 .lazy_definitions()
                 .iter()
                 .any(|definition| definition.name == name)
     }
     pub async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError> {
-        let Some(tool) = self.tools.get(name) else {
+        self.ensure_connected().await;
+        let Some(tool) = self.catalog().tools.get(name) else {
             return match &self.lazy {
                 Some(lazy) if self.handles(name) => lazy.call(name, arguments).await,
                 _ => Err(McpError::UnknownTool(name.to_owned())),
             };
         };
         let server = self
+            .catalog()
             .servers
             .get(&tool.server)
             .ok_or_else(|| McpError::MissingServer(tool.server.clone()))?;
@@ -767,25 +896,28 @@ impl McpRegistry {
     }
 
     pub fn server_names(&self) -> Vec<&str> {
-        self.servers.keys().map(String::as_str).collect()
+        self.catalog().servers.keys().map(String::as_str).collect()
     }
 
     pub fn has_server(&self, server: &str) -> bool {
-        self.servers.contains_key(server)
+        self.catalog().servers.contains_key(server)
     }
 
     /// 连接时这个服务 `tools/list` 的原始结果；没列出来（只提供资源）返回 None。
     pub fn listed_tools(&self, server: &str) -> Option<&Value> {
-        self.listed.get(server)
+        self.catalog().listed.get(server)
     }
 
     /// 全部 stdio 服务都还活着。插件进程被结束之后，宿主据此丢掉缓存的连接、
     /// 下一次用时重新拉起。
     pub fn is_alive(&self) -> bool {
-        self.servers.values().all(|server| match &server.transport {
-            Transport::Stdio(connection) => connection.is_alive(),
-            Transport::Http(_) => true,
-        })
+        self.catalog()
+            .servers
+            .values()
+            .all(|server| match &server.transport {
+                Transport::Stdio(connection) => connection.is_alive(),
+                Transport::Http(_) => true,
+            })
     }
 
     /// 对某个服务发一条任意方法的请求，返回原始结果。插件 MCP 网关的 stdio
@@ -796,11 +928,13 @@ impl McpRegistry {
         method: &str,
         params: Value,
     ) -> Result<Value, McpError> {
-        self.server(server)?.request(method, params).await
+        self.server(server).await?.request(method, params).await
     }
 
-    fn server(&self, server: &str) -> Result<&Arc<McpServer>, McpError> {
-        self.servers
+    async fn server(&self, server: &str) -> Result<&Arc<McpServer>, McpError> {
+        self.ensure_connected().await;
+        self.catalog()
+            .servers
             .get(server)
             .ok_or_else(|| McpError::MissingServer(server.to_owned()))
     }
@@ -817,19 +951,22 @@ impl McpRegistry {
         tool: &str,
         arguments: Value,
     ) -> Result<Value, McpError> {
-        self.server(server)?
+        self.server(server)
+            .await?
             .request("tools/call", json!({"name": tool, "arguments": arguments}))
             .await
     }
 
     pub async fn list_resources(&self, server: &str) -> Result<Value, McpError> {
-        self.server(server)?
+        self.server(server)
+            .await?
             .request("resources/list", json!({}))
             .await
     }
 
     pub async fn read_resource(&self, server: &str, uri: &str) -> Result<Value, McpError> {
-        self.server(server)?
+        self.server(server)
+            .await?
             .request("resources/read", json!({"uri": uri}))
             .await
     }
@@ -837,7 +974,8 @@ impl McpRegistry {
     /// 订阅一条资源。服务不支持订阅时返回错误，调用方按"不支持"处理即可——
     /// 宿主还有进入目的地与手动刷新两条读取时机，不做高频轮询。
     pub async fn subscribe_resource(&self, server: &str, uri: &str) -> Result<(), McpError> {
-        self.server(server)?
+        self.server(server)
+            .await?
             .request("resources/subscribe", json!({"uri": uri}))
             .await
             .map(|_| ())
@@ -869,6 +1007,7 @@ impl McpServer {
         kind: McpTransportKind,
         handler: Option<Arc<dyn HostRequestHandler>>,
         observation: Arc<status::RequestObservation>,
+        mode: StartupMode,
     ) -> Result<Self, McpError> {
         // 反向请求只开给 stdio：宿主要把响应写回这条连接的 stdin。
         let (transport, initialize) = match kind {
@@ -877,6 +1016,7 @@ impl McpServer {
                     name,
                     config,
                     handler.clone(),
+                    mode != StartupMode::Background,
                 )?)),
                 initialize_params_with(handler.as_deref()),
             ),

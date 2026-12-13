@@ -125,7 +125,7 @@ async fn recoverable_http_failure_is_delivered_to_startup_warning_sink() {
     assert_eq!(*kind, McpStartupWarningKind::Unavailable);
     assert_eq!(name, "remote");
     assert!(detail.contains(&format!("environment variable {variable} is not set")));
-    assert!(registry.servers.is_empty());
+    assert!(registry.server_names().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -235,4 +235,40 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"handsha
     assert!(text.contains("\"rejecting-server\" (stdio)"), "{text}");
     assert!(text.contains("initialize handshake"), "{text}");
     assert!(text.contains("handshake rejected"), "{text}");
+}
+
+#[tokio::test]
+async fn deferred_registry_skips_disabled_servers_and_finishes_after_failures() {
+    let configs = BTreeMap::from([(
+        "off".to_owned(),
+        McpServerConfig {
+            enabled: false,
+            command: Some("never-start".into()),
+            ..Default::default()
+        },
+    )]);
+    let registry = McpRegistry::deferred_in(std::env::temp_dir(), configs, |_, _, _| panic!());
+    assert!(registry.is_empty());
+    registry.ensure_connected().await;
+    assert_eq!(
+        registry.configuration_status()["servers"][0]["connection"],
+        "disabled"
+    );
+
+    let invalid = BTreeMap::from([("broken".into(), McpServerConfig::default())]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let registry = McpRegistry::deferred_in(std::env::temp_dir(), invalid, move |kind, name, _| {
+        tx.send((kind, name.to_owned())).unwrap();
+    });
+    assert!(rx.try_recv().is_err());
+    registry.ensure_connected().await;
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        (McpStartupWarningKind::Unavailable, "broken".into())
+    );
+    assert!(registry.is_empty());
+    assert_eq!(
+        registry.configuration_status()["servers"][0]["connection"],
+        "invalid_configuration"
+    );
 }

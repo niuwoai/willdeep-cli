@@ -355,7 +355,11 @@ fn persist_finished_outcome(
 mod local_summary_persistence;
 
 /// 开屏提示：没有配置文件时说明凭据来自哪里、怎么固化；配置里有旧写法时点名。
-fn startup_notices(runtime: &TuiRuntime, language: Language) -> Vec<String> {
+fn startup_notices(
+    runtime: &TuiRuntime,
+    language: Language,
+    loaded: &crate::config::LoadedConfig,
+) -> Vec<String> {
     let explicit = runtime.runtime_submit.config.as_deref();
     let mut notices = Vec::new();
     if explicit.is_none() && crate::config::default_config_path().is_ok_and(|path| !path.exists()) {
@@ -368,13 +372,8 @@ fn startup_notices(runtime: &TuiRuntime, language: Language) -> Vec<String> {
             )
         ));
     }
-    let loaded = crate::config::LoadedConfig::load(explicit).ok();
     // 围栏是默认开的；开不了得说一声，不然用户以为自己有围栏。
-    if loaded
-        .as_ref()
-        .is_none_or(|loaded| loaded.file.agent.sandbox.is_none())
-        && !willdeep_core::sandbox::available()
-    {
+    if loaded.file.agent.sandbox.is_none() && !willdeep_core::sandbox::available() {
         notices.push(format!(
             "System: {}",
             language.text(
@@ -384,9 +383,8 @@ fn startup_notices(runtime: &TuiRuntime, language: Language) -> Vec<String> {
             )
         ));
     }
-    if let Some(loaded) = loaded {
-        for note in crate::config::deprecations(&loaded.file) {
-            let text = match note {
+    for note in crate::config::deprecations(&loaded.file) {
+        let text = match note {
                 crate::config::Deprecation::LegacyApproval { spelled } => language
                     .text(
                         "配置里 agent.approval = \"{spelled}\" 是旧写法，等同 strict（写文件、跑命令、联网都先问）；推荐 workspace-write，输入 /permissions default workspace-write 可写回",
@@ -395,28 +393,27 @@ fn startup_notices(runtime: &TuiRuntime, language: Language) -> Vec<String> {
                     )
                     .replace("{spelled}", &spelled),
             };
-            notices.push(format!("System: {text}"));
+        notices.push(format!("System: {text}"));
+    }
+    if !loaded.unknown_fields.is_empty() {
+        let mut fields = loaded
+            .unknown_fields
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if loaded.unknown_fields.len() > 5 {
+            fields.push_str(&format!(" (+{} more)", loaded.unknown_fields.len() - 5));
         }
-        if !loaded.unknown_fields.is_empty() {
-            let mut fields = loaded
-                .unknown_fields
-                .iter()
-                .take(5)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            if loaded.unknown_fields.len() > 5 {
-                fields.push_str(&format!(" (+{} more)", loaded.unknown_fields.len() - 5));
-            }
-            let text = language
+        let text = language
                 .text(
                     "配置里有本版本不认识的字段：{fields}；已忽略。它们来自更新的客户端时，升级后才会生效；如果是拼写错误，请改正",
                     "Ignored config fields this build does not know: {fields}. Fields written by a newer client take effect after upgrading; fix them if they are typos",
                     "このビルドが知らない設定フィールドを無視しました: {fields}。新しいクライアントが書いた項目は、対応版へ更新すると有効になります。タイプミスなら修正してください",
                 )
                 .replace("{fields}", &fields);
-            notices.push(format!("System: {text}"));
-        }
+        notices.push(format!("System: {text}"));
     }
     notices
 }
@@ -591,9 +588,10 @@ pub(super) async fn event_loop(
     store: &SessionStore,
     runtime: &mut TuiRuntime,
     language: Language,
-    startup: (Vec<String>, splash::StartupInput),
+    startup: (TuiStartup<'_>, splash::StartupInput),
 ) -> Result<()> {
-    let (startup_mcp_notices, startup_input) = startup;
+    let (TuiStartup { config, mcp }, startup_input) = startup;
+    let first_frame = willdeep_core::preparation::PreparationTrace::new("tui_first_frame");
     // 先跟运行时对齐，再渲染。`runtime_event_head` 会在 CLI 版本变化时停掉旧
     // 守护进程、起一个新的，而新守护在恢复阶段会重写会话文件；把这一步放在
     // 组装 transcript 之后，屏幕上就是一份守护进程刚刚改过的过期记录。
@@ -628,9 +626,9 @@ pub(super) async fn event_loop(
 
     let mut app = App::new(Vec::new(), language);
     app.load_message_times(&runtime.home, session.id);
-    app.ui = crate::config::LoadedConfig::load(runtime.runtime_submit.config.as_deref())?
-        .file
-        .ui;
+    // Reuse the startup snapshot for UI settings and notices. Reloading it
+    // here would rescan the entire MCP directory twice before the first frame.
+    app.ui = config.file.ui;
     if let Some(show_thinking) = crate::config::load_thinking_visibility(&runtime.home)? {
         app.ui.show_thinking = show_thinking;
     }
@@ -648,8 +646,8 @@ pub(super) async fn event_loop(
     app.load_transcript(display.as_ref().unwrap_or(session));
     app.input = startup_input.draft;
     // 首次使用与旧写法都在开屏说清楚，不让配置静默改变行为。
-    app.transcript.extend(startup_notices(runtime, language));
-    app.transcript.extend(startup_mcp_notices);
+    app.transcript
+        .extend(startup_notices(runtime, language, config));
     app.transcript_attachments
         .resize_with(app.transcript.len(), Vec::new);
     app.transcript_models
@@ -677,6 +675,11 @@ pub(super) async fn event_loop(
     // 先把首帧（含蓝鲸欢迎面与可交互输入区）画上屏，再在后台补齐 Git 侧栏状态、
     // 升级检查、事件跟随器与已持久化会话的思考等级同步。
     redraw::redraw(term, &mut app, &runtime.skills, session)?;
+    drop(first_frame);
+    // Start only after the real input area is on screen. Dropping the set on
+    // exit cancels pending discovery instead of detaching a task with stdio children.
+    let mut startup_tasks = tokio::task::JoinSet::new();
+    startup_tasks.spawn(async move { mcp.ensure_connected().await });
     spawn_workspace_git_refresh(session.workspace.clone(), language, runtime.tx.clone());
     if reasoning_commands::should_sync_on_startup(session, store)
         && let Err(error) = reasoning_commands::sync_session(session, runtime, &agent).await

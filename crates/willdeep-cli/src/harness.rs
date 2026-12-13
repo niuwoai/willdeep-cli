@@ -379,7 +379,7 @@ pub(crate) struct BuiltHarness {
     pub context_window: u64,
     pub provider_config: ProviderConfig,
     pub provider_profile: Option<String>,
-    pub startup_mcp_notices: Vec<String>,
+    pub mcp: Arc<willdeep_core::McpRegistry>,
     /// Built here so every frontend — TUI, headless run, runtime — shares one
     /// dispatcher and one set of `[notifications]` switches.
     pub notifier: crate::notify::Notifier,
@@ -1272,23 +1272,24 @@ pub(crate) async fn build(
         mcp_servers.retain(|name, _| allowed_mcp_servers.contains(name));
     }
     let mcp_home = home.to_path_buf();
-    let mut startup_mcp_notices = Vec::new();
-    let mcp_future = async {
+    let tui_tx = match &frontend {
+        HarnessFrontend::Tui { tx } => Some(tx.clone()),
+        _ => None,
+    };
+    let mcp_future = async move {
         if delegation_read_only {
             // Preserve offline discovery without starting a stdio process or
             // connecting HTTP / loading OAuth credentials in a read-only child.
             Ok(willdeep_core::McpRegistry::configuration_only(&mcp_servers))
-        } else if interactive {
-            willdeep_core::McpRegistry::connect_in_with_warnings(
-                Some(&mcp_home),
-                &mcp_servers,
-                |kind, name, error| {
-                    startup_mcp_notices
-                        .push(crate::tui::mcp_startup_notice(language, kind, name, error));
+        } else if let Some(tx) = tui_tx {
+            Ok(willdeep_core::McpRegistry::deferred_in(
+                mcp_home,
+                mcp_servers,
+                move |kind, name, error| {
+                    let message = crate::tui::mcp_startup_notice(language, kind, name, error);
+                    let _ = tx.send(crate::tui::UiMessage::RuntimeResult(message));
                 },
-            )
-            .await
-            .context("initialize MCP servers")
+            ))
         } else {
             willdeep_core::McpRegistry::connect_in(Some(&mcp_home), &mcp_servers)
                 .await
@@ -1432,8 +1433,11 @@ pub(crate) async fn build(
         .context("prepare workspace skills and sandbox")
     };
     let (mcp_result, local_prep_result) = tokio::join!(mcp_future, local_prep_future);
-    // This is time spent waiting for both branches, not time spent discovering skills alone.
-    preparation.mark("workspace_and_mcp");
+    preparation.mark(if interactive {
+        "workspace_and_mcp_config"
+    } else {
+        "workspace_and_mcp"
+    });
     let (skills, sandbox, workspace_sandbox) = local_prep_result?;
     let mut mcp_registry = mcp_result?;
     let mut plugin_declared_tools_source: Option<
@@ -1684,7 +1688,7 @@ pub(crate) async fn build(
                 // Worker 没有自己的项目规则，继承用户配置的全局规则。
                 .with_global_rules(configured_rules.unwrap_or_default())
                 // 兜底工种能查已连接的 MCP 服务。窄工种拿不到：它们的价值就是范围窄。
-                .with_mcp(mcp)
+                .with_mcp(mcp.clone())
                 // Worker 与父会话共享已批准的精确动作。没有这条，后台 Worker 会在人
                 // 刚刚批过的同一条命令上再卡一次，而它自己没有审批 UI。
                 .with_state_home(home.join("workers"))
@@ -1924,7 +1928,7 @@ pub(crate) async fn build(
         context_window,
         provider_config: primary_provider_config,
         provider_profile,
-        startup_mcp_notices,
+        mcp,
         notifier,
         _command_watcher: command_watcher,
     })
