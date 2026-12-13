@@ -327,6 +327,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gallery_playback_and_download_produce_verified_bytes_without_a_listener() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("production-gallery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let expected: Vec<_> = (0..CHUNK_BYTES * 3 + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let proof = FileProof {
+            filename: "fixture.mp4".into(),
+            file_path: root.join("fixture.mp4"),
+            sha256: format!("{:x}", Sha256::digest(&expected)),
+            bytes: expected.len() as u64,
+            mime_type: "video/mp4".into(),
+        };
+        std::fs::write(&proof.file_path, &expected).unwrap();
+        for download in [true, false] {
+            let mut headers = HeaderMap::new();
+            if !download {
+                headers.insert(header::RANGE, "bytes=65530-65545".parse().unwrap());
+            }
+            let (file, verified) = verified_file(&root, proof.clone())
+                .unwrap_or_else(|_| panic!("valid gallery proof rejected"));
+            let response = stream_file(file, verified, download, &headers)
+                .unwrap_or_else(|_| panic!("gallery stream rejected"));
+            assert_eq!(
+                response.status(),
+                if download {
+                    StatusCode::OK
+                } else {
+                    StatusCode::PARTIAL_CONTENT
+                }
+            );
+            if download {
+                assert_eq!(
+                    response.headers()[header::CONTENT_DISPOSITION],
+                    "attachment; filename=\"fixture.mp4\""
+                );
+            }
+            let bytes = axum::body::to_bytes(response.into_body(), expected.len())
+                .await
+                .unwrap();
+            assert_eq!(
+                bytes.as_ref(),
+                if download {
+                    expected.as_slice()
+                } else {
+                    &expected[65530..=65545]
+                }
+            );
+        }
+        // Keep the length identical so the check has to catch a digest change.
+        std::fs::write(&proof.file_path, vec![0u8; expected.len()]).unwrap();
+        assert!(verified_file(&root, proof).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_real_http_download_and_playback_range_keep_the_accepted_bytes() {
         use futures_util::StreamExt;
         let root = std::env::temp_dir()
