@@ -95,7 +95,8 @@ pub enum VerificationStatus {
     Invalidated,
 }
 
-type VerificationReporter = Arc<dyn Fn(CommandVerification, Option<[u8; 32]>) + Send + Sync>;
+type VerificationReporter =
+    Arc<dyn Fn(CommandVerification, Option<[u8; 32]>, &str) -> Option<Diagnosis> + Send + Sync>;
 type VerificationSnapshot = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 /// 拍下与 HEAD 不一致的路径及其内容指纹，并解析 Cargo 目标覆盖的工作区目录。
 /// 任一材料缺失时，验证失效退回整库快照比较，不猜。
@@ -638,11 +639,15 @@ impl ToolRegistry {
         F: Fn(CommandVerification) + Send + Sync + 'static,
     {
         let records = self.verification_records.clone();
-        self.verification_reporter = Some(Arc::new(move |record, scope| {
+        let workspace = self.workspace.clone();
+        self.verification_reporter = Some(Arc::new(move |record, scope, output| {
+            let signal = verification::diagnosis::parse(&record, &workspace, output);
             let mut records = records.lock().unwrap_or_else(|error| error.into_inner());
+            let diagnosis = records.diagnoses.observe(&record, signal);
             records.record_with_scope(record.clone(), scope);
             drop(records);
             reporter(record);
+            diagnosis
         }));
         self
     }
@@ -2049,7 +2054,7 @@ impl ToolRegistry {
                         &mut result.output,
                         coverage_at_workspace_root.then_some(&coverage),
                     );
-                    verification::report_accepted_verification(
+                    let diagnosis = verification::report_accepted_verification(
                         verification_reporter
                             .as_ref()
                             .filter(|_| accepted_verification),
@@ -2060,6 +2065,9 @@ impl ToolRegistry {
                         (snapshot_id, finished.observed_snapshot_id),
                         coverage_at_workspace_root.then_some(&coverage),
                     );
+                    if let Some(note) = diagnosis {
+                        note.append_to(&mut result.output);
+                    }
                     if let Some(receipt) = Self::finish_goal_verification(
                         &goal_evidence,
                         goal_attempt,
@@ -2200,7 +2208,7 @@ impl ToolRegistry {
             &mut text,
             coverage_at_workspace_root.then_some(&coverage),
         );
-        verification::report_accepted_verification(
+        let diagnosis = verification::report_accepted_verification(
             self.verification_reporter
                 .as_ref()
                 .filter(|_| accepted_verification),
@@ -2233,6 +2241,11 @@ impl ToolRegistry {
             && let Some(profile) = delegable_failure_profile(&args.command)
         {
             text.push_str(&delegation_hint(profile, &args.command));
+        }
+        // Keep the compact location in the tail when long output is paged.
+        // Goal receipts must still be the final line for existing consumers.
+        if let Some(note) = diagnosis {
+            note.append_to(&mut text);
         }
         if let Some(receipt) = goal_receipt {
             text.push_str(&receipt);
@@ -2343,7 +2356,9 @@ impl ToolRegistry {
             && let Some(job) = jobs.get(&args.job_id)
         {
             self.collect_detached_verification(jobs, &job);
-            return Ok(jobs.render_output(&job, args.tail_lines));
+            let mut output = jobs.render_output(&job, args.tail_lines);
+            self.append_detached_diagnosis(&job, &mut output);
+            return Ok(output);
         }
         Err(ToolError::Network(format!(
             "background task not found: {}",
@@ -2453,7 +2468,7 @@ mod patch_contract;
 pub use patch_contract::CompletionContract;
 #[cfg(test)]
 use verification::report_verification;
-use verification::verification_status;
+use verification::{diagnosis::Diagnosis, verification_status};
 
 fn validate_workspace_relative(requested: &str) -> Result<(), ToolError> {
     let path = Path::new(requested);
@@ -2673,6 +2688,7 @@ fn delegable_failure_profile(command: &str) -> Option<&'static str> {
         "xcodebuild test",
         "swift test",
         "gradle test",
+        "./gradlew test",
         "mvn test",
     ];
     const BUILD_MARKERS: &[&str] = &[

@@ -6,6 +6,7 @@ use crate::provider::Provider;
 use crate::tools::ApprovalMode;
 use crate::types::{Completion, MessageAttachment, ToolDefinition};
 
+mod failure_recovery;
 mod stale_verification;
 
 struct RecordingProvider {

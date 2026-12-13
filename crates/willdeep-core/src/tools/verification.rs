@@ -1,5 +1,6 @@
 use super::*;
 
+pub(super) mod diagnosis;
 mod freshness;
 mod invocation;
 
@@ -18,6 +19,7 @@ const EVIDENCE_FORM_HINT: &str = "Only a single test command counts as evidence:
 /// for completion; large output summaries remain in the bounded recent list.
 #[derive(Default)]
 pub(super) struct EvidenceRecords {
+    pub(super) diagnoses: diagnosis::History,
     required: std::collections::BTreeSet<String>,
     /// Configured checks survive new inputs; recovered task checks do not leak.
     configured_required: std::collections::BTreeSet<String>,
@@ -277,6 +279,7 @@ impl ToolRegistry {
         records.latest.clear();
         records.scopes.clear();
         records.recent.clear();
+        records.diagnoses = diagnosis::History::default();
         // Keep total monotonic for per-run verification accounting.
     }
 
@@ -562,13 +565,19 @@ impl ToolRegistry {
                 } else {
                     "not_run"
                 };
-                serde_json::json!({
+                let mut check = serde_json::json!({
                     "command": truncate_utf8_bytes(command.to_string(), FEEDBACK_COMMAND_BYTES),
                     "command_truncated": command.len() > FEEDBACK_COMMAND_BYTES,
                     "status": status.map(|value| serde_json::json!(value)).unwrap_or(serde_json::json!(missing)),
                     "requires_current_snapshot_run": needs_current_run,
                     "failed_on_current_snapshot": failed_on_current_snapshot,
-                })
+                });
+                if failed_on_current_snapshot
+                    && let Some(diagnosis) = records.diagnoses.current(command, &current)
+                {
+                    check["diagnosis"] = serde_json::json!(diagnosis);
+                }
+                check
             })
             .collect::<Vec<_>>();
         let payload = serde_json::json!({
@@ -842,12 +851,10 @@ pub(super) fn report_accepted_verification(
     output: &str,
     (snapshot_id, observed_snapshot_id): (Option<String>, Option<String>),
     coverage: Option<&VerificationCoverage>,
-) {
-    let Some(reporter) = reporter else {
-        return;
-    };
+) -> Option<diagnosis::Diagnosis> {
+    let reporter = reporter?;
     if contains_sensitive_command(command) {
-        return;
+        return None;
     }
     let status = if status == VerificationStatus::Failed
         && ToolRegistry::is_verification_invocation_error(command, exit_code, output)
@@ -880,7 +887,8 @@ pub(super) fn report_accepted_verification(
             summary: truncate_utf8_bytes(summary, MAX_VERIFICATION_SUMMARY_BYTES),
         },
         scope,
-    );
+        output,
+    )
 }
 
 pub(super) fn capture_accepted_snapshot(
