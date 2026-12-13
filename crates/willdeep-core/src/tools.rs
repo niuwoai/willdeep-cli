@@ -95,7 +95,7 @@ pub enum VerificationStatus {
     Invalidated,
 }
 
-type VerificationReporter = Arc<dyn Fn(CommandVerification) + Send + Sync>;
+type VerificationReporter = Arc<dyn Fn(CommandVerification, Option<[u8; 32]>) + Send + Sync>;
 type VerificationSnapshot = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 /// 拍下与 HEAD 不一致的路径及其内容指纹，并解析 Cargo 目标覆盖的工作区目录。
 /// 任一材料缺失时，验证失效退回整库快照比较，不猜。
@@ -638,9 +638,9 @@ impl ToolRegistry {
         F: Fn(CommandVerification) + Send + Sync + 'static,
     {
         let records = self.verification_records.clone();
-        self.verification_reporter = Some(Arc::new(move |record| {
+        self.verification_reporter = Some(Arc::new(move |record, scope| {
             let mut records = records.lock().unwrap_or_else(|error| error.into_inner());
-            records.record(record.clone());
+            records.record_with_scope(record.clone(), scope);
             drop(records);
             reporter(record);
         }));
@@ -2057,8 +2057,8 @@ impl ToolRegistry {
                         result.exit_code,
                         finished.status,
                         &result.output,
-                        snapshot_id,
-                        finished.observed_snapshot_id,
+                        (snapshot_id, finished.observed_snapshot_id),
+                        coverage_at_workspace_root.then_some(&coverage),
                     );
                     if let Some(receipt) = Self::finish_goal_verification(
                         &goal_evidence,
@@ -2124,7 +2124,7 @@ impl ToolRegistry {
                     None,
                     VerificationStatus::TimedOut,
                     &error.to_string(),
-                    snapshot_id,
+                    (snapshot_id, None),
                     None,
                 );
                 let reason = if accepted_verification {
@@ -2160,7 +2160,7 @@ impl ToolRegistry {
                     None,
                     VerificationStatus::LaunchFailed,
                     &error.to_string(),
-                    snapshot_id,
+                    (snapshot_id, None),
                     None,
                 );
                 let mut error_text = error.to_string();
@@ -2208,8 +2208,8 @@ impl ToolRegistry {
             output.status.code(),
             finished.status,
             &text,
-            snapshot_id,
-            finished.observed_snapshot_id,
+            (snapshot_id, finished.observed_snapshot_id),
+            coverage_at_workspace_root.then_some(&coverage),
         );
         let goal_receipt = Self::finish_goal_verification(
             &self.goal_evidence,

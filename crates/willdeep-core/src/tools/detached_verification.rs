@@ -89,7 +89,7 @@ impl ToolRegistry {
                 None,
                 VerificationStatus::LaunchFailed,
                 &error.to_string(),
-                start.snapshot_id.clone(),
+                (start.snapshot_id.clone(), None),
                 None,
             );
         }
@@ -236,8 +236,8 @@ impl Observer {
             result.exit_code,
             result.status,
             &result.output,
-            journal.start.snapshot_id,
-            result.observed_snapshot_id,
+            (journal.start.snapshot_id, result.observed_snapshot_id),
+            None,
         );
     }
 }

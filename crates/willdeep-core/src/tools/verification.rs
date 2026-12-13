@@ -1,5 +1,6 @@
 use super::*;
 
+mod freshness;
 mod invocation;
 
 const RECENT_REPORT_LIMIT: usize = 256;
@@ -21,6 +22,8 @@ pub(super) struct EvidenceRecords {
     /// Configured checks survive new inputs; recovered task checks do not leak.
     configured_required: std::collections::BTreeSet<String>,
     pub(super) recent: Vec<CommandVerification>,
+    // Optional per-snapshot Cargo input fingerprints for successful checks.
+    scopes: BTreeMap<Option<String>, BTreeMap<String, [u8; 32]>>,
     latest: std::collections::BTreeMap<
         Option<String>,
         std::collections::BTreeMap<String, VerificationStatus>,
@@ -54,40 +57,75 @@ impl RunVerification {
     }
 }
 
+impl VerificationStatus {
+    pub(crate) fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::TimedOut | Self::LaunchFailed)
+    }
+
+    /// An inconclusive attempt cannot erase a real failure. An invocation
+    /// error does not supersede any previous result.
+    pub(crate) fn replaces(self, previous: Self) -> bool {
+        self == Self::Passed
+            || self.is_failure()
+            || (self != Self::InvocationError && !previous.is_failure())
+    }
+}
+
 impl EvidenceRecords {
-    pub(super) fn record(&mut self, mut record: CommandVerification) {
+    #[cfg(test)]
+    fn record(&mut self, record: CommandVerification) {
+        self.record_with_scope(record, None);
+    }
+
+    pub(super) fn record_with_scope(
+        &mut self,
+        mut record: CommandVerification,
+        scope: Option<[u8; 32]>,
+    ) {
         record.status = checked_exit_status(record.status, record.exit_code);
         // 调用错误不算一次实际验证；run_verified 不能把未启动的测试记成通过。
         if record.status != VerificationStatus::InvocationError {
             self.total += 1;
         }
+        if record.status.is_failure() {
+            // Restoring an old checkout must not revive a pass that predates a failure.
+            self.latest.retain(|_, checks| {
+                if checks.get(&record.command) == Some(&VerificationStatus::Passed) {
+                    checks.remove(&record.command);
+                }
+                !checks.is_empty()
+            });
+            self.scopes.retain(|_, scopes| {
+                scopes.remove(&record.command);
+                !scopes.is_empty()
+            });
+        }
         let observed = record
             .observed_snapshot_id
-            .clone()
-            .filter(|observed| Some(observed) != record.snapshot_id.as_ref());
-        let previous = self
-            .latest
-            .entry(record.snapshot_id.clone())
-            .or_default()
-            .entry(record.command.clone());
-        match previous {
-            std::collections::btree_map::Entry::Occupied(mut previous) => {
-                // 包选择错误不能覆盖已经观察到的真实失败或有效证据。
-                if record.status != VerificationStatus::InvocationError {
-                    previous.insert(record.status);
-                }
+            .as_ref()
+            .filter(|id| Some(*id) != record.snapshot_id.as_ref());
+        for snapshot in
+            std::iter::once(record.snapshot_id.clone()).chain(observed.cloned().map(Some))
+        {
+            let checks = self.latest.entry(snapshot.clone()).or_default();
+            if checks
+                .get(&record.command)
+                .is_some_and(|old| !record.status.replaces(*old))
+            {
+                continue;
             }
-            std::collections::btree_map::Entry::Vacant(previous) => {
-                previous.insert(record.status);
+            checks.insert(record.command.clone(), record.status);
+            if let Some(scopes) = self.scopes.get_mut(&snapshot) {
+                scopes.remove(&record.command);
             }
-        }
-        // 运行期间变了快照的检查对两个快照都不是证据：起始快照记「没验成」，
-        // 结束快照也让门禁知道「这条命令是在它形成期间跑的」。
-        if let Some(observed) = observed {
-            self.latest
-                .entry(Some(observed))
-                .or_default()
-                .insert(record.command.clone(), record.status);
+            if record.status == VerificationStatus::Passed
+                && let Some(hash) = scope
+            {
+                self.scopes
+                    .entry(snapshot)
+                    .or_default()
+                    .insert(record.command.clone(), hash);
+            }
         }
         self.recent.push(record);
         let excess = self.recent.len().saturating_sub(RECENT_REPORT_LIMIT);
@@ -99,7 +137,7 @@ impl EvidenceRecords {
             return false;
         }
         let Some(latest) = self.latest.get(current) else {
-            return current.as_deref() == baseline;
+            return self.latest.is_empty() && current.as_deref() == baseline;
         };
         latest
             .values()
@@ -237,6 +275,7 @@ impl ToolRegistry {
             .unwrap_or_else(|error| error.into_inner());
         records.required = records.configured_required.clone();
         records.latest.clear();
+        records.scopes.clear();
         records.recent.clear();
         // Keep total monotonic for per-run verification accounting.
     }
@@ -312,13 +351,15 @@ impl ToolRegistry {
             .latest
             .iter()
             .flat_map(|(snapshot, commands)| {
-                commands.iter().map(
-                    |(command, status)| crate::checkpoint::VerificationEvidence {
+                let scopes = records.scopes.get(snapshot);
+                commands.iter().map(move |(command, status)| {
+                    crate::checkpoint::VerificationEvidence {
+                        scope_digest: scopes.and_then(|entries| entries.get(command)).copied(),
                         snapshot_id: snapshot.clone(),
                         command: command.clone(),
                         status: *status,
-                    },
-                )
+                    }
+                })
             })
             .collect()
     }
@@ -331,7 +372,34 @@ impl ToolRegistry {
             .verification_records
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Restoring older checkpoint data into a live executor must not
+        // resurrect a pass revoked by a more recent local failure.
+        let live_failures: BTreeSet<_> = records
+            .latest
+            .values()
+            .flat_map(|checks| checks.iter())
+            .filter(|(_, status)| status.is_failure())
+            .map(|(command, _)| command.clone())
+            .collect();
         for record in evidence {
+            if record.status == VerificationStatus::Passed
+                && live_failures.contains(&record.command)
+            {
+                continue;
+            }
+            if record.status == VerificationStatus::Passed
+                && let Some(scope) = record.scope_digest
+                && !records
+                    .latest
+                    .get(&record.snapshot_id)
+                    .is_some_and(|entries| entries.contains_key(&record.command))
+            {
+                records
+                    .scopes
+                    .entry(record.snapshot_id.clone())
+                    .or_default()
+                    .insert(record.command.clone(), scope);
+            }
             records
                 .latest
                 .entry(record.snapshot_id)
@@ -339,8 +407,9 @@ impl ToolRegistry {
                 .entry(record.command)
                 .and_modify(|live| {
                     // 恢复的真实失败不能被本进程中一次调用错误遮住。
-                    if *live == VerificationStatus::InvocationError
-                        && record.status != VerificationStatus::InvocationError
+                    if (*live == VerificationStatus::InvocationError
+                        && record.status != VerificationStatus::InvocationError)
+                        || (*live == VerificationStatus::Invalidated && record.status.is_failure())
                     {
                         *live = record.status;
                     }
@@ -436,19 +505,43 @@ impl ToolRegistry {
         if baseline.is_some() && current.is_none() {
             return Some("The workspace no longer provides the verification snapshot recorded at task start. Restore access before claiming verified completion.".into());
         }
-        let records = self
-            .verification_records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let lock = || {
+            self.verification_records
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        };
+        let mut records = lock();
+        // Never run Git/Cargo under the evidence lock. Reacquire and decide
+        // from the latest results, including jobs that finished during capture.
+        let view = if let Some(capture) = &self.verification_dirty_paths
+            && let Some(now) = records.latest.get(&current)
+            && now
+                .values()
+                .any(|status| *status == VerificationStatus::Passed)
+            && records
+                .scopes
+                .values()
+                .any(|entries| entries.keys().any(|cmd| !now.contains_key(cmd)))
+        {
+            drop(records);
+            let view = capture();
+            records = lock();
+            Some(view)
+        } else {
+            None
+        };
         if !records.required.is_empty() && current.is_none() {
             return Some("Configured verification checks require a readable Git workspace snapshot; verification cannot be bound to the current files.".into());
         }
-        if records.has_current_evidence(&current, baseline) {
-            return None;
-        }
         let failed = records.outstanding_checks(&current);
         if failed.is_empty() {
-            return Some(format!(
+            let checked = records.has_current_evidence(&current, baseline);
+            let candidates = records.stale_candidates(&current, checked);
+            drop(records);
+            if !candidates.is_empty() {
+                return freshness::stale_feedback(candidates, &current, checked, view.as_ref());
+            }
+            return (!checked).then(|| format!(
                 "The workspace changed and has no passing verification for the current snapshot. Run the applicable checks against the current files. {EVIDENCE_FORM_HINT}"
             ));
         }
@@ -461,10 +554,18 @@ impl ToolRegistry {
                     .get(&current)
                     .and_then(|checks| checks.get(*command))
                     .is_some_and(|value| *value == VerificationStatus::Failed);
+                let previously_passed = || records.latest.values().any(|entries| {
+                    entries.get(*command) == Some(&VerificationStatus::Passed)
+                });
+                let missing = if status.is_none() && previously_passed() {
+                    "stale"
+                } else {
+                    "not_run"
+                };
                 serde_json::json!({
                     "command": truncate_utf8_bytes(command.to_string(), FEEDBACK_COMMAND_BYTES),
                     "command_truncated": command.len() > FEEDBACK_COMMAND_BYTES,
-                    "status": status.map(|value| serde_json::json!(value)).unwrap_or(serde_json::json!("not_run")),
+                    "status": status.map(|value| serde_json::json!(value)).unwrap_or(serde_json::json!(missing)),
                     "requires_current_snapshot_run": needs_current_run,
                     "failed_on_current_snapshot": failed_on_current_snapshot,
                 })
@@ -606,15 +707,7 @@ pub(crate) fn covered_paths_changed(
     let Some(roots) = coverage_roots(command, package_dirs) else {
         return true;
     };
-    let covers = |path: &str| {
-        roots.iter().any(|root| {
-            root.is_empty()
-                || path == root.as_str()
-                || path
-                    .strip_prefix(root.as_str())
-                    .is_some_and(|rest| root.ends_with('/') || rest.starts_with('/'))
-        })
-    };
+    let covers = |path: &str| roots.iter().any(|root| covers(root, path));
     before
         .iter()
         .any(|(path, fingerprint)| covers(path) && after.get(path) != Some(fingerprint))
@@ -629,6 +722,26 @@ fn coverage_roots(
     command: &str,
     package_dirs: Option<&std::collections::BTreeMap<String, Vec<String>>>,
 ) -> Option<Vec<String>> {
+    let mut roots = Vec::new();
+    for name in selected_cargo_targets(command)? {
+        let dirs = package_dirs?.get(&name)?;
+        if dirs.is_empty() {
+            return None;
+        }
+        roots.extend(dirs.iter().cloned());
+    }
+    Some(roots)
+}
+
+fn covers(root: &str, path: &str) -> bool {
+    root.is_empty()
+        || path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| root.ends_with('/') || rest.starts_with('/'))
+}
+
+fn selected_cargo_targets(command: &str) -> Option<Vec<String>> {
     let words = verification_words(command)?;
     if !matches!(words.as_slice(), [cargo, test, ..] if cargo == "cargo" && test == "test")
         || !executes_checks(&words)
@@ -685,11 +798,7 @@ fn coverage_roots(
             _ => return None,
         };
         if let Some(name) = target {
-            let dirs = package_dirs?.get(name)?;
-            if dirs.is_empty() {
-                return None;
-            }
-            roots.extend(dirs.iter().cloned());
+            roots.push(name.to_owned());
         }
     }
     (!roots.is_empty()).then_some(roots)
@@ -720,7 +829,7 @@ pub(super) fn report_verification(
         exit_code,
         status,
         output,
-        snapshot_id,
+        (snapshot_id, None),
         None,
     );
 }
@@ -731,8 +840,8 @@ pub(super) fn report_accepted_verification(
     exit_code: Option<i32>,
     status: VerificationStatus,
     output: &str,
-    snapshot_id: Option<String>,
-    observed_snapshot_id: Option<String>,
+    (snapshot_id, observed_snapshot_id): (Option<String>, Option<String>),
+    coverage: Option<&VerificationCoverage>,
 ) {
     let Some(reporter) = reporter else {
         return;
@@ -756,14 +865,22 @@ pub(super) fn report_accepted_verification(
         .rev()
         .collect::<Vec<_>>()
         .join("\n");
-    reporter(CommandVerification {
-        snapshot_id,
-        observed_snapshot_id,
-        command: command.trim().to_owned(),
-        exit_code,
-        status: checked_exit_status(status, exit_code),
-        summary: truncate_utf8_bytes(summary, MAX_VERIFICATION_SUMMARY_BYTES),
-    });
+    let scope = coverage
+        .filter(|_| status == VerificationStatus::Passed)
+        .and_then(|coverage| {
+            freshness::checked_scope(command, &snapshot_id, &observed_snapshot_id, coverage)
+        });
+    reporter(
+        CommandVerification {
+            snapshot_id,
+            observed_snapshot_id,
+            command: command.trim().to_owned(),
+            exit_code,
+            status: checked_exit_status(status, exit_code),
+            summary: truncate_utf8_bytes(summary, MAX_VERIFICATION_SUMMARY_BYTES),
+        },
+        scope,
+    );
 }
 
 pub(super) fn capture_accepted_snapshot(
@@ -1593,12 +1710,14 @@ mod tests {
             .with_verification_snapshot(|| Some("current".into()));
         let mut evidence = (0..12)
             .map(|index| crate::checkpoint::VerificationEvidence {
+                scope_digest: None,
                 snapshot_id: Some("current".into()),
                 command: format!("cargo test case_{index:02} \"{}\"", "中文".repeat(1000)),
                 status: VerificationStatus::TimedOut,
             })
             .collect::<Vec<_>>();
         evidence.push(crate::checkpoint::VerificationEvidence {
+            scope_digest: None,
             snapshot_id: Some("old".into()),
             command: "cargo test stale_success".into(),
             status: VerificationStatus::Passed,
@@ -1839,6 +1958,7 @@ mod tests {
             Some("current".into()),
         );
         tools.restore_verification_evidence(vec![crate::checkpoint::VerificationEvidence {
+            scope_digest: None,
             snapshot_id: Some("current".into()),
             command: "cargo test".into(),
             status: VerificationStatus::Passed,

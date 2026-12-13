@@ -207,6 +207,7 @@ async fn new_input_on_reused_agent_does_not_inherit_restored_failures_or_require
                 verification_baseline: Some("initial".into()),
                 required_verifications: vec!["rake test".into()],
                 verification_evidence: vec![VerificationEvidence {
+                    scope_digest: None,
                     snapshot_id: Some("initial".into()),
                     command: "rake test".into(),
                     status: crate::tools::VerificationStatus::Failed,
@@ -452,6 +453,7 @@ fn new_input_merges_evidence_without_certifying_or_weakening_the_failed_task() {
         verification_baseline: Some("original-baseline".into()),
         required_verifications: vec!["rake test".into()],
         verification_evidence: vec![VerificationEvidence {
+            scope_digest: None,
             snapshot_id: Some("current".into()),
             command: "rake test".into(),
             status: VerificationStatus::Failed,

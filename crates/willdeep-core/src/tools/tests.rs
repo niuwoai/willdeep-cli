@@ -1673,7 +1673,7 @@ fn smart_mode_still_covers_the_former_test_pipeline_carve_out() {
 fn verification_reporting_is_bounded_and_rejects_sensitive_commands() {
     let reported = Arc::new(Mutex::new(Vec::new()));
     let sink = reported.clone();
-    let reporter: VerificationReporter = Arc::new(move |value| {
+    let reporter: VerificationReporter = Arc::new(move |value, _scope| {
         sink.lock().unwrap().push(value);
     });
     report_verification(

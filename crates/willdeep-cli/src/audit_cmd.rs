@@ -2087,6 +2087,7 @@ mod tests {
             runtime_parameters_sha256: None,
             required_verifications: vec!["cargo test".to_owned()],
             verification_evidence: vec![VerificationEvidence {
+                scope_digest: None,
                 snapshot_id: Some("snap-b".to_owned()),
                 command: "cargo test".to_owned(),
                 status: VerificationStatus::Passed,

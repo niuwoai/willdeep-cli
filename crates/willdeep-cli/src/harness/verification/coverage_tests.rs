@@ -247,6 +247,78 @@ fn script_paths_are_entries_and_not_complete_dependency_sets() {
 }
 
 #[tokio::test]
+async fn later_edits_only_expire_checks_covering_the_changed_cargo_package() {
+    use willdeep_core::tools::RunVerification;
+    use willdeep_core::{ApprovalMode, ToolCall, ToolRegistry};
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"alpha\", \"beta\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(".gitignore", "/target/\n");
+    fixture.write(".cargo/config.toml", "[build]\ntarget-dir = \"target\"\n");
+    for name in ["alpha", "beta"] {
+        fixture.package(name, name, "[lib]\ndoctest = false\n");
+        fixture.write(
+            &format!("{name}/tests/check.rs"),
+            &format!("#[test] fn positive() {{ assert!({name}::value() > 0); }}\n"),
+        );
+    }
+    // The first check must not create a new shared build input.
+    let lock = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(&fixture.0)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    fixture.commit();
+
+    let baseline = snapshot(&fixture.0).unwrap().unwrap();
+    let capture_root = fixture.0.clone();
+    let view_root = fixture.0.clone();
+    let tools = ToolRegistry::new(&fixture.0, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_fallible_verification_snapshot(move || snapshot(&capture_root))
+        .with_verification_dirty_paths(move || workspace_view(&view_root));
+
+    // Each command succeeds. Only the third step leaves alpha's earlier result stale.
+    for (index, (edit, package, expected)) in [
+        (None, "alpha", RunVerification::Passed),
+        (Some("beta"), "beta", RunVerification::Passed),
+        (Some("alpha"), "beta", RunVerification::Stale),
+        (None, "alpha", RunVerification::Passed),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(name) = edit {
+            fixture.write(
+                &format!("{name}/src/lib.rs"),
+                "pub fn value() -> u8 { 2 }\n",
+            );
+        }
+        let command = format!("cargo test -p {package} --offline --locked");
+        let call = ToolCall {
+            id: format!("cargo-coverage-{index}"),
+            name: "run_command".into(),
+            arguments: serde_json::json!({"command": command}).to_string(),
+        };
+        let output = tools.execute(&call).await.unwrap();
+        assert!(output.contains("exit_code: 0"), "{command}: {output}");
+        assert_eq!(
+            tools.run_verification(Some(&baseline), 0),
+            (expected, index + 1),
+            "after {command}, edit={edit:?}: {output}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn script_mutations_reach_finish_and_never_pass_the_end_snapshot_gate() {
     use std::sync::{Arc, Mutex};
     use willdeep_core::tools::RunVerification;

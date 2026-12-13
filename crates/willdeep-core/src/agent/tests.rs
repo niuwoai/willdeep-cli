@@ -6,6 +6,8 @@ use crate::provider::Provider;
 use crate::tools::ApprovalMode;
 use crate::types::{Completion, MessageAttachment, ToolDefinition};
 
+mod stale_verification;
+
 struct RecordingProvider {
     replies: Mutex<VecDeque<String>>,
     requests: Mutex<Vec<Vec<Message>>>,

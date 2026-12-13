@@ -47,6 +47,9 @@ pub struct CheckpointMetadata {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct VerificationEvidence {
+    /// Only a digest of the checked inputs. Older checkpoints require a fresh check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_digest: Option<[u8; 32]>,
     pub snapshot_id: Option<String>,
     pub command: String,
     pub status: crate::tools::VerificationStatus,
@@ -664,21 +667,23 @@ impl CheckpointSink for NewInputCheckpointSink<'_> {
                 .clone()
                 .or(current.completion_patch.take());
             let mut evidence = previous.verification_evidence.clone();
+            // A failure observed on this input supersedes older passes even
+            // if restoring files makes the previous snapshot current again.
+            let failed = current
+                .verification_evidence
+                .iter()
+                .filter(|record| record.status.is_failure())
+                .map(|record| record.command.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            evidence.retain(|old| {
+                old.status != crate::tools::VerificationStatus::Passed
+                    || !failed.contains(old.command.as_str())
+            });
             for record in std::mem::take(&mut current.verification_evidence) {
                 if let Some(old) = evidence.iter_mut().find(|old| {
                     old.snapshot_id == record.snapshot_id && old.command == record.command
                 }) {
-                    use crate::tools::VerificationStatus;
-                    // Only a real pass may resolve an earlier real failure.
-                    if record.status == VerificationStatus::Passed
-                        || (record.status != VerificationStatus::InvocationError
-                            && !matches!(
-                                old.status,
-                                VerificationStatus::Failed
-                                    | VerificationStatus::TimedOut
-                                    | VerificationStatus::LaunchFailed
-                            ))
-                    {
+                    if record.status.replaces(old.status) {
                         *old = record;
                     }
                 } else {
