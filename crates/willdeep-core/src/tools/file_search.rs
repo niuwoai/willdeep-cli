@@ -14,6 +14,16 @@ const SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl ToolRegistry {
     pub(super) async fn search_files(&self, args: SearchArgs) -> Result<String, ToolError> {
+        if matches!(args.mode, super::SearchMode::Map) {
+            let map = crate::code_map::lookup(
+                &self.workspace,
+                &args.query,
+                args.max_results.unwrap_or(crate::code_map::DEFAULT_LIMIT),
+            )
+            .await?;
+            return serde_json::to_string(&map)
+                .map_err(|e| ToolError::Io(std::io::Error::other(e)));
+        }
         if args.query.is_empty() {
             return Ok("query is empty".to_owned());
         }

@@ -887,7 +887,8 @@ impl ToolRegistry {
                 json!({
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Literal text to search for. Case-insensitive."},
+                        "query": {"type": "string", "description": "Literal text, or in map mode a symbol, exact message or relative path:line[:column]."},
+                        "mode": {"type":"string","enum":["literal","map"],"description":"Default literal is case-insensitive. Map returns likely definitions, callers and tests in source code (case-sensitive, default 12, max 24). Links are heuristic."},
                         "max_results": {"type": "integer", "description": "Maximum matches. Defaults to 60, capped at 200."}
                     },
                     "required": ["query"], "additionalProperties": false
@@ -2763,9 +2764,19 @@ pub(crate) fn platform_shell(command: &str) -> Command {
     process
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchMode {
+    #[default]
+    Literal,
+    Map,
+}
+
 #[derive(Deserialize)]
 struct SearchArgs {
     query: String,
+    #[serde(default)]
+    mode: SearchMode,
     max_results: Option<usize>,
 }
 

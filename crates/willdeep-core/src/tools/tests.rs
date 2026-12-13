@@ -959,6 +959,7 @@ async fn search_files_returns_literal_matches_with_rg_or_fallback() {
     let registry = ToolRegistry::new(&root, ApprovalMode::Strict).expect("registry");
     let output = registry
         .search_files(SearchArgs {
+            mode: SearchMode::Literal,
             query: "ALPHA".to_owned(),
             max_results: None,
         })

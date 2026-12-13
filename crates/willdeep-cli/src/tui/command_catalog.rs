@@ -55,6 +55,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<等级>|set <等级>|default|auto|reset]",
             "/compress",
             "/model [模型名]",
+            "/map <符号、报错或文件:行号>",
             "/mcp [oauth <名字>]",
             "/permissions [档位]",
             "/routing",
@@ -98,6 +99,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<level>|set <level>|default|auto|reset]",
             "/compress",
             "/model [model]",
+            "/map <symbol, message or path:line>",
             "/mcp [oauth <name>]",
             "/permissions [mode]",
             "/routing",
@@ -141,6 +143,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/reasoning [show|<レベル>|set <レベル>|default|auto|reset]",
             "/compress",
             "/model [モデル名]",
+            "/map <シンボル、メッセージ、ファイル:行>",
             "/mcp [oauth <名前>]",
             "/permissions [モード]",
             "/routing",
@@ -351,6 +354,14 @@ pub(super) fn command_candidates(language: Language) -> Vec<(&'static str, &'sta
                 "列出、筛选或切换当前模型",
                 "List, filter, or switch the current model",
                 "現在のモデルを一覧・絞り込み・切替",
+            ),
+        ),
+        (
+            "/map",
+            language.text(
+                "在本地查找相关定义、调用和测试",
+                "Find likely definitions, calls and tests locally",
+                "定義・呼び出し・テストの候補をローカル検索",
             ),
         ),
         (
@@ -637,6 +648,19 @@ mod command_recognition_tests {
             "/plugins",
         ] {
             assert!(!is_command(prompt), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn map_is_local_even_during_an_active_turn() {
+        use super::super::{BusyInput, busy_input, narration};
+        let query = "/map src/view.rs:9:3";
+        assert_eq!(busy_input(query), BusyInput::RunNow);
+        assert!(narration::is_display_only_command(query));
+        assert!(!command_runs_immediately("/map"));
+        assert!(!is_command("/map/file.rs"));
+        for language in [Language::ZhCn, Language::En, Language::Ja] {
+            assert!(help_text(language).contains("/map <"));
         }
     }
 

@@ -2327,6 +2327,21 @@ pub(super) async fn event_loop(
                                 );
                                 continue;
                             }
+                            if prompt.split_whitespace().next() == Some("/map") {
+                                let query = prompt.trim_start()["/map".len()..].trim().to_owned();
+                                if query.is_empty() {
+                                    app.append_transcript(command_catalog::invalid_command_arguments(language, &prompt));
+                                    continue;
+                                }
+                                let workspace = session.workspace.clone();
+                                let session_id = session.id;
+                                let tx = runtime.tx.clone();
+                                tokio::spawn(async move {
+                                    let message = crate::map_cmd::interactive(&workspace, &query, language).await;
+                                    let _ = tx.send(UiMessage::ExtensionCommandResult { session_id, message });
+                                });
+                                continue;
+                            }
                             if let Some(parsed)=mcp_commands::parse(&prompt) {
                                 match parsed {
                                     Ok(mcp_commands::McpCommand::Open)=>mcp_commands::open(&mut app,&runtime.home,runtime.runtime_submit.config.as_deref(),language),

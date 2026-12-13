@@ -863,6 +863,7 @@ impl App {
                 let suffix = if matches!(
                     command.as_str(),
                     "/goal"
+                        | "/map"
                         | "/mcp"
                         | "/model"
                         | "/mobile"

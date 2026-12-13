@@ -46,6 +46,7 @@ mod job_cmd;
 mod lan_chat;
 mod local_provider_discovery;
 mod magpie_integration;
+mod map_cmd;
 mod mcp_cmd;
 mod mobile;
 mod model_defaults;
@@ -234,6 +235,8 @@ enum CliCommand {
     },
     /// Run one non-interactive coding-agent turn.
     Run(RunArgs),
+    /// Trace a symbol, message or source location to definitions, callers and tests offline.
+    Map(map_cmd::MapArgs),
     /// Inspect or explicitly invoke a supported external CLI.
     External(external_cmd::ExternalArgs),
     /// Generate a completion script from the current command tree.
@@ -760,6 +763,7 @@ async fn run() -> Result<()> {
     if let Some(command) = cli.command.clone() {
         return match command {
             CliCommand::Run(_) => unreachable!("run command is normalized above"),
+            CliCommand::Map(args) => map_cmd::run(args, &cli).await,
             CliCommand::External(args) => external_cmd::run(args, cli.workspace.as_deref()).await,
             CliCommand::Screenplay { action } => {
                 screenplay_cmd::run(action, &willdeep_home()?).await

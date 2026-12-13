@@ -13,6 +13,7 @@ willdeep [OPTIONS] [PROMPT]... [COMMAND]
 | 命令 | 用途 |
 |---|---|
 | `run` | 执行一次非交互 Coding Agent 轮次 |
+| `map` | 在本地从报错、符号或源码位置追踪相关定义、调用和测试 |
 | `external` | 查询或显式调用已验证的外部 CLI 执行器 |
 | `web` | 未运行时启动 Runtime Web App，并打开浏览器 |
 | `qr` | 开启手机中继并直接显示配对二维码 |
@@ -44,6 +45,22 @@ willdeep [OPTIONS] [PROMPT]... [COMMAND]
 `willdeep fed invite|join|list|say|remove` 管理跨实例联邦：邀请是一次性链接（10 分钟），配对后 `fed say` 直接发消息；入站消息进入 `[federation] workspace` 指定的工作区，并要求 `[intake] enabled` 且配了 `public_url`。协议、限流与自动回复策略见 [FEDERATION.md](FEDERATION.md)。
 
 TUI 中的 `/thinking [show|hide]` 控制思考内容是否显示；显示时每段思考先以可点击的 Thought 耗时摘要呈现。`[ui].show_thinking` 是初始默认值，TUI 中切换后会保存到本机偏好文件。显示设置只影响界面，不会改变模型收到的推理配置；模型推理档位仍由 Provider/API 能力决定。
+
+## 代码定位
+
+```sh
+willdeep map '正在准备会话'
+willdeep map McpRegistry::deferred_in --limit 6 --json
+willdeep map -w /path/to/project src/lib.rs:42:9
+```
+
+在交互界面直接输入 `/map 正在准备会话`，不用加引号。查询在本地后台执行，结果只显示在发起查询的会话中。它不会提交模型请求或等待 MCP。独立命令 `willdeep map` 在没有配置 Provider 的目录中也可以运行。
+
+查询区分大小写。报错或文案按原文查找，`文件:行号[:列号]` 使用工作区相对路径和从 1 开始的行号，列号只用于兼容诊断格式。对 `Type::method` 和 `object.method()` 按最后的名称匹配。结果用缩进和常见语法推断代码关系，同名函数和动态调用可能产生误报或漏报。箭头指向用于继续查找的符号。测试位置只代表关联线索，测试是否覆盖目标行为还需要阅读和执行确认。
+
+模型可用只读工具 `search_files`，例如 `{"mode":"map","query":"McpRegistry::deferred_in","max_results":6}`。省略 `mode` 仍按原来的方式搜索。`--json` 和工具返回相同的 `hits` 数组，每项有 `kind`、`path`、`line`、`snippet`，以及能识别到的 `enclosing` 和 `via`。默认显示 12 条，最多 24 条，`more_results` 表示还有未展示的命中。
+
+每次查询重新读取常见语言的 UTF-8 源码，遵守忽略规则，跳过隐藏文件、符号链接、二进制文件和常见构建目录。单文件上限 1 MiB，总计上限 48 MiB、12,000 个文件，扫描时间预算 5 秒。`partial` 为真表示有源码无法读取或达到了扫描上限。此时可以用 `-w` 缩小范围。普通文本、文档或配置请用默认的 `search_files` 或 `grep_files`。
 
 ## 全局选项
 
