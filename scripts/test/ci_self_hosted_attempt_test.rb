@@ -692,34 +692,41 @@ class CiRunnerWorkflowContractTest < Minitest::Test
   end
 
   def test_hosted_fallback_is_explicit_and_its_failure_is_a_real_gate
-    job = @ci.fetch('jobs').fetch('test')
-    assert_equal '${{ matrix.os }}', job.fetch('runs-on')
-    assert_equal 135, job.fetch('timeout-minutes')
-    refute job.key?('continue-on-error')
-    fallback = job.fetch('steps').find { |step| step['name'] == 'Run complete hosted CI suite' }
-    assert_equal "${{ !cancelled() && steps.changes.outputs.code == 'true' && steps.self_hosted.outputs.self_hosted_passed != 'true' }}", fallback.fetch('if')
-    assert_equal 60, fallback.fetch('timeout-minutes')
-    refute fallback.key?('continue-on-error')
-    assert_equal './.github/actions/ci-test', fallback.fetch('uses')
+    { 'test-linux' => 'ubuntu-latest', 'test-macos' => 'macos-latest' }.each do |job_id, runner|
+      job = @ci.fetch('jobs').fetch(job_id)
+      assert_equal runner, job.fetch('runs-on')
+      assert_equal 135, job.fetch('timeout-minutes')
+      refute job.key?('continue-on-error')
+      fallback = job.fetch('steps').find { |step| step['name'] == 'Run complete hosted CI suite' }
+      assert_equal "${{ !cancelled() && steps.changes.outputs.code == 'true' && steps.self_hosted.outputs.self_hosted_passed != 'true' }}", fallback.fetch('if')
+      assert_equal 60, fallback.fetch('timeout-minutes')
+      refute fallback.key?('continue-on-error')
+      assert_equal './.github/actions/ci-test', fallback.fetch('uses')
+      assert_equal '${{ inputs.skip_groups }}', fallback.dig('with', 'skip_groups')
+      assert_equal '${{ inputs.skip_rust_tests }}', fallback.dig('with', 'skip_rust_tests')
+    end
   end
 
   def test_fork_tag_and_release_cannot_dispatch_but_same_repo_pull_requests_can
-    step = @ci.fetch('jobs').fetch('test').fetch('steps').find { |item| item['id'] == 'self_hosted' }
-    assert_equal "steps.changes.outputs.code == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && github.workflow == 'CI' && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref) && !startsWith(github.ref, 'refs/tags/') && github.event.repository.fork == false", step.fetch('if')
-    assert_equal "${{ github.head_ref && format('refs/heads/{0}', github.head_ref) || github.ref }}", step.dig('env', 'CI_DISPATCH_REF')
-    assert_equal '${{ github.event.pull_request.head.sha || github.sha }}', step.dig('env', 'CI_DISPATCH_SHA')
-    assert_equal 'ruby scripts/ci_self_hosted_attempt.rb', step.fetch('run')
-    assert step.fetch('continue-on-error')
-    assert_equal false, @ci.dig('jobs', 'test', 'steps', 0, 'with', 'persist-credentials')
+    %w[test-linux test-macos].each do |job_id|
+      step = @ci.fetch('jobs').fetch(job_id).fetch('steps').find { |item| item['id'] == 'self_hosted' }
+      assert_equal "steps.changes.outputs.code == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && github.workflow == 'CI' && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref) && !startsWith(github.ref, 'refs/tags/') && github.event.repository.fork == false", step.fetch('if')
+      assert_equal "${{ github.head_ref && format('refs/heads/{0}', github.head_ref) || github.ref }}", step.dig('env', 'CI_DISPATCH_REF')
+      assert_equal '${{ github.event.pull_request.head.sha || github.sha }}', step.dig('env', 'CI_DISPATCH_SHA')
+      assert_equal 'ruby scripts/ci_self_hosted_attempt.rb', step.fetch('run')
+      assert step.fetch('continue-on-error')
+      assert_equal false, @ci.dig('jobs', job_id, 'steps', 0, 'with', 'persist-credentials')
+    end
     assert_equal({ 'contents' => 'read' }, @ci.fetch('permissions'))
     assert_equal 'write', @release.dig('jobs', 'verify', 'permissions', 'actions')
-    assert_equal %w[linux macos verify desktop-windows desktop-linux], @release.dig('jobs', 'publish', 'needs')
+    assert_equal %w[plan], @release.dig('jobs', 'verify', 'needs')
+    assert_equal %w[plan linux macos verify desktop-windows desktop-linux], @release.dig('jobs', 'publish', 'needs')
   end
 
   def test_stable_tags_build_desktop_installers_without_blocking_rc_publish
     %w[desktop-windows desktop-linux].each do |name|
       job = @release.fetch('jobs').fetch(name)
-      assert_equal "${{ !contains(github.ref_name, '-rc') }}", job.fetch('if')
+      assert_equal "${{ needs.plan.outputs.is_rc != 'true' }}", job.fetch('if')
     end
     assert_equal "${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}",
                  @release.dig('jobs', 'publish', 'if')
@@ -729,20 +736,25 @@ class CiRunnerWorkflowContractTest < Minitest::Test
     assert_equal '.github/workflows/ci-self-hosted.yml', CiSelfHostedAttempt::WORKFLOW
     main_events = @ci.fetch('on') { @ci.fetch(true) }
     worker_events = @worker.fetch('on') { @worker.fetch(true) }
-    assert_equal %w[push workflow_call], main_events.keys.sort
+    # ci.yml 只由 release.yml 通过 workflow_call 调用或手动 workflow_dispatch 触发，
+    # 不再单独监听 push.tags，避免同一发版 tag 并发跑双倍完整 CI。
+    assert_equal %w[workflow_call workflow_dispatch], main_events.keys.sort
     assert_equal ['workflow_dispatch'], worker_events.keys
-    # 完整 CI 只跑发版 tag 和 release.yml 的复用；日常推送与 PR 走 syntax.yml。
-    assert_nil main_events.dig('push', 'branches')
-    assert_equal ['v*'], Array(main_events.dig('push', 'tags'))
-    assert_equal 'ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}', @ci.dig('concurrency', 'group')
+    assert_equal 'ci-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.ref || github.ref }}', @ci.dig('concurrency', 'group')
     assert_equal true, @ci.dig('concurrency', 'cancel-in-progress')
-    assert_equal %w[linux-architectures test wsl-smoke], @ci.fetch('jobs').keys.sort
+    assert_equal %w[linux-architectures test-linux test-macos wsl-smoke], @ci.fetch('jobs').keys.sort
     assert_equal ['self-hosted-worker'], @worker.fetch('jobs').keys
-    # 三个重 job 保持无条件运行，供 release.yml 的 workflow_call 复用；
-    # 发版 tag 上它们必须真实执行，不能在 job 级用 if 跳过。
-    %w[test linux-architectures wsl-smoke].each do |name|
+    # test-linux 保持无条件运行，确保发版始终有干净的 Linux 验证门禁；
+    # test-macos / linux-architectures (aarch64) / wsl-smoke 支持按分类跳过。
+    refute @ci.fetch('jobs').fetch('test-linux').key?('if'), 'test-linux must remain unconditional'
+    assert_equal "${{ !contains(format(',{0},', inputs.skip_groups), ',macos-test,') }}", @ci.dig('jobs', 'test-macos', 'if')
+    assert_equal "${{ !contains(format(',{0},', inputs.skip_groups), ',aarch64,') }}", @ci.dig('jobs', 'linux-architectures', 'if')
+    assert_equal "${{ !contains(format(',{0},', inputs.skip_groups), ',wsl-smoke,') }}", @ci.dig('jobs', 'wsl-smoke', 'if')
+    # linux-architectures 只测 aarch64，避免和 test (ubuntu-latest) 重复跑 x86_64 cargo test。
+    assert_equal ['aarch64-unknown-linux-gnu'],
+                 @ci.dig('jobs', 'linux-architectures', 'strategy', 'matrix', 'include').map { |entry| entry.fetch('target') }
+    %w[test-linux test-macos linux-architectures wsl-smoke].each do |name|
       job = @ci.fetch('jobs').fetch(name)
-      refute job.key?('if'), "original #{name} check must remain unconditional"
       detect = job.fetch('steps').find { |step| step['id'] == 'changes' }
       assert_equal './.github/actions/ci-changes', detect.fetch('uses'), "#{name} must classify the diff"
       refute detect.key?('if'), "#{name} must always classify the diff"
@@ -854,7 +866,8 @@ class CiRunnerWorkflowContractTest < Minitest::Test
     assert_equal 'web', @suite.find { |step| step['name'] == 'Build embedded Web frontend' }.fetch('working-directory')
     assert_equal 'npm/willdeep', @suite.find { |step| step['name'] == 'npm package contract' }.fetch('working-directory')
     contract = @suite.find { |step| step['name'] == 'CI runner fallback offline contract' }
-    assert_equal "runner.os == 'Linux'", contract.fetch('if')
+    assert_equal "${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',eval-scripts,') }}", contract.fetch('if')
     assert_includes contract.fetch('run'), 'scripts/test/ci_self_hosted_attempt_test.rb'
+    assert_includes contract.fetch('run'), 'scripts/test/ci_verify_plan_test.rb'
   end
 end

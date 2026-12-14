@@ -1,57 +1,78 @@
 name: CI
 
 on:
-  # 完整 CI 只在打版本 tag（以及 release.yml 的 workflow_call）时运行。
-  # 日常的 develop/main 推送与 PR 由 syntax.yml 只做语法检查，不再完整编译和测试。
-  # 见 docs/decisions/2026-12-10-ci-syntax-only-until-tag.md。
-  push:
-    tags: ['v*']
+  # 完整 CI 由 release.yml 通过 workflow_call 调用（不再单独监听 push.tags，避免同一 tag 跑双倍 CI），
+  # 也支持手动 workflow_dispatch 按分类运行。日常推送与 PR 由 syntax.yml 做轻量语法检查。
+  # 见 docs/decisions/2026-12-15-ci-local-remote-split.md。
   workflow_call:
+    inputs:
+      ref:
+        description: Git ref to verify (defaults to triggering ref)
+        type: string
+        required: false
+        default: ''
+      skip_groups:
+        description: Comma-separated verification groups to skip
+        type: string
+        required: false
+        default: ''
+      skip_rust_tests:
+        description: Comma-separated Rust test filters passed to cargo test -- --skip
+        type: string
+        required: false
+        default: ''
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to verify (defaults to current branch)
+        type: string
+        required: false
+        default: ''
+      skip_groups:
+        description: Comma-separated verification groups to skip (default macos-test; use none for full run)
+        type: string
+        required: false
+        default: 'macos-test'
+      skip_rust_tests:
+        description: Comma-separated Rust test filters passed to cargo test -- --skip
+        type: string
+        required: false
+        default: ''
 
-# 同一分支（含合并队列的 merge_group）只保留最新一次。新提交取消还在排队或执行中的旧跑，
-# 腾出 runner 名额。取消只作用于本 workflow 内同组的 run，不会波及 PR 上其他 workflow 的检查。
+# 同一分支/标签只保留最新一次。新提交取消还在排队或执行中的旧跑，腾出 runner 名额。
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  test-linux:
+    name: test (ubuntu-latest)
     permissions:
       contents: read
       actions: write
-    strategy:
-      # 各平台独立出结果：一个平台失败不连带取消其余平台，否则看不到它们各自的问题。
-      fail-fast: false
-      matrix:
-        # Windows 不再发版，也不再跑 CI。windows-latest 的测试反复因 runner 上的进程枚举超时失败，
-        # 而发布步骤依赖整份验证，一次失败就把已经编好的 macOS 和 Linux 包也卡住。
-        os: [macos-latest, ubuntu-latest]
-    # 托管协调者不依赖自建 runner 接单；保留 test (matrix.os) 检查名称。
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     # 5 分钟排队 + 60 分钟自建 + 60 分钟托管，以及 API/checkout 余量。
     timeout-minutes: 135
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Detect code changes
         id: changes
         uses: ./.github/actions/ci-changes
       - name: Attempt bounded self-hosted suite
         id: self_hosted
-        # push 与本仓库自己的 pull_request 才派自建。pull_request 的 github.event.repository
-        # 是基线仓库，看它的 fork 字段挡不住从 fork 开来的 PR，所以要比对 head 仓库。
-        # tag、workflow_call（发版复用）和 fork 来的 PR 直接走托管。
+        # push 与本仓库自己的 pull_request 才派自建；tag、workflow_call（发版复用）和 fork PR 直接走托管。
         if: steps.changes.outputs.code == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && github.workflow == 'CI' && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref) && !startsWith(github.ref, 'refs/tags/') && github.event.repository.fork == false
         continue-on-error: true
         timeout-minutes: 70
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CI_WORKER_OS: ${{ matrix.os }}
-          # PR 的 GITHUB_REF/SHA 是合并提交；派发入口必须用真实源分支。
+          CI_WORKER_OS: ubuntu-latest
           CI_DISPATCH_REF: ${{ github.head_ref && format('refs/heads/{0}', github.head_ref) || github.ref }}
           CI_DISPATCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: ruby scripts/ci_self_hosted_attempt.rb
@@ -60,23 +81,64 @@ jobs:
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' && steps.self_hosted.outputs.self_hosted_passed != 'true' }}
         timeout-minutes: 60
         uses: ./.github/actions/ci-test
+        with:
+          skip_groups: ${{ inputs.skip_groups }}
+          skip_rust_tests: ${{ inputs.skip_rust_tests }}
+
+  test-macos:
+    name: test (macos-latest)
+    # 开发者本地即 macOS 且 release.yml 的 macos job 仍编译 universal 二进制；
+    # 默认发版可跳过 macos-test，免去分配 macOS runner，传 ci-skip: none 可强制开启。
+    if: ${{ !contains(format(',{0},', inputs.skip_groups), ',macos-test,') }}
+    permissions:
+      contents: read
+      actions: write
+    runs-on: macos-latest
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Detect code changes
+        id: changes
+        uses: ./.github/actions/ci-changes
+      - name: Attempt bounded self-hosted suite
+        id: self_hosted
+        if: steps.changes.outputs.code == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && github.workflow == 'CI' && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref) && !startsWith(github.ref, 'refs/tags/') && github.event.repository.fork == false
+        continue-on-error: true
+        timeout-minutes: 70
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_WORKER_OS: macos-latest
+          CI_DISPATCH_REF: ${{ github.head_ref && format('refs/heads/{0}', github.head_ref) || github.ref }}
+          CI_DISPATCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: ruby scripts/ci_self_hosted_attempt.rb
+      - name: Run complete hosted CI suite
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' && steps.self_hosted.outputs.self_hosted_passed != 'true' }}
+        timeout-minutes: 60
+        uses: ./.github/actions/ci-test
+        with:
+          skip_groups: ${{ inputs.skip_groups }}
+          skip_rust_tests: ${{ inputs.skip_rust_tests }}
 
   linux-architectures:
     name: Linux ${{ matrix.target }}
-    # 每个架构跑在同架构的原生 runner 上。aarch64 以前在 x86 上走 cross 容器（Ubuntu 16.04，
-    # git 2.7），不认 `git init -b`、`git status --porcelain=v1`，测试环境比产品要求的 git 还老。
+    # x86_64-unknown-linux-gnu 已由 test (ubuntu-latest) 覆盖，这里只跑原生 ARM64，消除重复编译测试。
+    if: ${{ !contains(format(',{0},', inputs.skip_groups), ',aarch64,') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - name: Detect code changes
         id: changes
         uses: ./.github/actions/ci-changes
@@ -90,18 +152,33 @@ jobs:
         if: steps.changes.outputs.code == 'true'
         working-directory: web
         run: yarn install --frozen-lockfile && yarn build
+      - name: Resolve cargo test args
+        id: cargo_args
+        if: steps.changes.outputs.code == 'true'
+        env:
+          SKIP_RUST_TESTS: ${{ inputs.skip_rust_tests }}
+        run: |
+          args=(--locked --print-args-only)
+          if [[ -n "${SKIP_RUST_TESTS}" ]]; then
+            args+=(--skip-rust-tests "${SKIP_RUST_TESTS}")
+          fi
+          echo "args=$(ruby scripts/ci_verify_plan.rb cargo-test "${args[@]}")" >> "${GITHUB_OUTPUT}"
       - uses: houseabsolute/actions-rust-cross@v1
         if: steps.changes.outputs.code == 'true'
         with:
           command: test
           target: ${{ matrix.target }}
-          args: --locked --workspace
+          args: ${{ steps.cargo_args.outputs.args }}
 
   wsl-smoke:
     name: WSL ABI smoke test
+    if: ${{ !contains(format(',{0},', inputs.skip_groups), ',wsl-smoke,') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - name: Detect code changes
         id: changes
         uses: ./.github/actions/ci-changes

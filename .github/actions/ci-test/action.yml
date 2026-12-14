@@ -1,5 +1,14 @@
 name: Complete CI test suite
-description: The same complete platform suite on self-hosted and GitHub-hosted runners.
+description: Platform verification suite with category-level skip support for locally verified groups.
+inputs:
+  skip_groups:
+    description: Comma-separated verification groups to skip (e.g. static,eval-scripts,web-plugins,linux-rust-e2e,linux-rust)
+    required: false
+    default: ''
+  skip_rust_tests:
+    description: Comma-separated Rust test filters passed to cargo test -- --skip
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -14,15 +23,16 @@ runs:
       working-directory: web
       run: yarn install --frozen-lockfile && yarn build
     - name: Lint Web frontend
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',static,') }}
       shell: bash
       working-directory: web
       run: yarn lint
     - name: Configuration Web bridge regression
+      if: ${{ !contains(format(',{0},', inputs.skip_groups), ',web-plugins,') }}
       shell: bash
       run: node --test scripts/test/config_web_bridge_test.mjs
     - name: Magpie Agent plugin contract
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',web-plugins,') }}
       shell: bash
       run: yarn --cwd integrations/magpie test
     - uses: dtolnay/rust-toolchain@stable
@@ -41,41 +51,55 @@ runs:
         # PRs and feature-branch dispatches restore only; successful baselines save.
         save-if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' }}
     - name: Format
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',static,') }}
       shell: bash
       run: cargo fmt --all -- --check
     - name: Hand-maintained file size boundary
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',static,') }}
       shell: bash
       run: ruby scripts/check_source_size.rb
     - name: CI runner fallback offline contract
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',eval-scripts,') }}
       shell: bash
-      run: ruby scripts/test/ci_self_hosted_attempt_test.rb --report-dir target/ci-runner-contracts
+      run: ruby scripts/test/ci_self_hosted_attempt_test.rb --report-dir target/ci-runner-contracts && ruby scripts/test/ci_verify_plan_test.rb
     - name: Test
+      if: ${{ !(runner.os == 'Linux' && contains(format(',{0},', inputs.skip_groups), ',linux-rust,')) }}
       shell: bash
-      run: cargo test --workspace
+      env:
+        RUNNER_OS_NAME: ${{ runner.os }}
+        SKIP_GROUPS: ${{ inputs.skip_groups }}
+        SKIP_RUST_TESTS: ${{ inputs.skip_rust_tests }}
+      run: |
+        args=()
+        if [[ "${RUNNER_OS_NAME}" == "Linux" && ",${SKIP_GROUPS}," == *",linux-rust-e2e,"* ]]; then
+          args+=(--lib-only)
+        fi
+        if [[ -n "${SKIP_RUST_TESTS}" ]]; then
+          args+=(--skip-rust-tests "${SKIP_RUST_TESTS}")
+        fi
+        ruby scripts/ci_verify_plan.rb cargo-test "${args[@]}"
     - name: Clippy
+      if: ${{ !contains(format(',{0},', inputs.skip_groups), ',static,') }}
       shell: bash
       run: cargo clippy --workspace --all-targets -- -D warnings
     - name: Model eval task set self-check
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',eval-scripts,') }}
       shell: bash
       run: ruby scripts/test/model_eval_test.rb && ruby scripts/test/p0_eval_tasks_test.rb --report-dir target/p0-eval-contracts && ruby scripts/test/agent_reliability_regression_test.rb && ruby scripts/test/support/browser_runtime_support_test.rb && ruby scripts/agent_reliability_regression.rb --check-manifest && ruby scripts/model_eval.rb --check-tasks
     - name: Agent metrics publish self-check
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',eval-scripts,') }}
       shell: bash
       run: ruby scripts/test/agent_metrics_test.rb
     - name: Prompt RSI gate self-check
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',eval-scripts,') }}
       shell: bash
       run: ruby scripts/test/prompt_rsi_test.rb
     - name: Eval concurrency, resume and feedback health
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',eval-scripts,') }}
       shell: bash
       run: ruby scripts/test/eval_execution_test.rb && ruby scripts/test/feedback_health_test.rb
     - name: CI samples parse
-      if: runner.os == 'Linux'
+      if: ${{ runner.os == 'Linux' && !contains(format(',{0},', inputs.skip_groups), ',static,') }}
       shell: bash
       # Keep the block scalar: the Ruby aliases: keyword must not become a YAML mapping.
       run: |

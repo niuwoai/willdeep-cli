@@ -4,20 +4,64 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to verify, build and publish (e.g. v0.192.0)
+        type: string
+        required: true
+      skip_groups:
+        description: Comma-separated CI groups to skip (default macos-test; options static,macos-test,eval-scripts,web-plugins,linux-rust-e2e,linux-rust,aarch64,wsl-smoke,none)
+        type: string
+        required: false
+        default: "macos-test"
+      skip_rust_tests:
+        description: Comma-separated Rust test filters passed to cargo test -- --skip
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
+  plan:
+    name: Resolve release verification plan
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      is_rc: ${{ steps.resolve.outputs.is_rc }}
+      skip_groups: ${{ steps.resolve.outputs.skip_groups }}
+      skip_rust_tests: ${{ steps.resolve.outputs.skip_rust_tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Resolve tag and CI skip categories
+        id: resolve
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          DISPATCH_SKIP_GROUPS: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_groups || '' }}
+          DISPATCH_SKIP_RUST_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests || '' }}
+        run: ruby scripts/ci_verify_plan.rb release-plan
+
   verify:
     name: Verify release
+    needs: [plan]
     permissions:
       contents: read
       actions: write
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.tag }}
+      skip_groups: ${{ needs.plan.outputs.skip_groups }}
+      skip_rust_tests: ${{ needs.plan.outputs.skip_rust_tests }}
 
   linux:
     name: Linux ${{ matrix.arch }}
+    needs: [plan]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -28,6 +72,8 @@ jobs:
             target: aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -50,10 +96,13 @@ jobs:
 
   macos:
     name: macOS universal
+    needs: [plan]
     # 固定 Intel 池，避开默认 arm64 runner 容量不足；仍编译并合并两个目标。
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -80,12 +129,15 @@ jobs:
 
   desktop-windows:
     name: Windows desktop installer
+    needs: [plan]
     # 正式版标签才构建桌面安装包。带 rc 的标签仍只发布 CLI。
     # 这里只打安装包，不跑 Windows 测试。CI 里的 Windows 测试仍因 runner 进程枚举超时停用。
-    if: ${{ !contains(github.ref_name, '-rc') }}
+    if: ${{ needs.plan.outputs.is_rc != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -116,10 +168,13 @@ jobs:
 
   desktop-linux:
     name: Linux desktop installer
-    if: ${{ !contains(github.ref_name, '-rc') }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.is_rc != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
@@ -153,13 +208,17 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [linux, macos, verify, desktop-windows, desktop-linux]
+    needs: [plan, linux, macos, verify, desktop-windows, desktop-linux]
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
       - name: Verify release version metadata
-        run: ruby scripts/check_release_version.rb "${GITHUB_REF_NAME#v}"
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: ruby scripts/check_release_version.rb "${RELEASE_VERSION}"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -168,11 +227,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes --verify-tag
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: gh release create "${RELEASE_TAG}" dist/* --generate-notes --verify-tag
 
   npm:
     name: Publish npm package
-    needs: publish
+    needs: [plan, publish]
     # Override implicit success() so skipped RC desktop jobs don't block npm.
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
@@ -181,6 +241,8 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -188,5 +250,6 @@ jobs:
       - name: Verify release assets, publish and sync rc/latest tags
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: ruby scripts/publish_npm_willdeep.rb --version "${GITHUB_REF_NAME#v}"
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: ruby scripts/publish_npm_willdeep.rb --version "${RELEASE_VERSION}"
         working-directory: .
