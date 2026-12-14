@@ -16,6 +16,11 @@ TAURI_CLI = File.join(DESKTOP, "node_modules", "@tauri-apps", "cli", "tauri.js")
 ARM_MAC = "aarch64-apple-darwin"
 INTEL_MAC = "x86_64-apple-darwin"
 UNIVERSAL_MAC = "universal-apple-darwin"
+DEVELOPER_ID = ENV.fetch(
+  "WILLDEEP_DEVELOPER_ID",
+  "Developer ID Application: Beijing Alibaba information Technology Co., Ltd. (ZH2S7D6PL6)"
+)
+NOTARY_PROFILE = "willdeep-desktop-notary"
 
 def run!(*command, directory: ROOT, env: {})
   return if system(env, *command, chdir: directory)
@@ -23,11 +28,48 @@ def run!(*command, directory: ROOT, env: {})
   abort "Build command failed: #{command.take(2).join(' ')}"
 end
 
-def capture!(*command)
-  output, status = Open3.capture2(*command, chdir: ROOT)
+def capture!(*command, env: {})
+  output, status = Open3.capture2(env, *command, chdir: ROOT)
   abort "Build command failed: #{command.take(2).join(' ')}" unless status.success?
 
   output
+end
+
+# Notarization credentials stay in the environment; the profile is only a local
+# Keychain alias so the app password never reaches this repository or a log.
+def store_notary_credentials
+  apple_id = ENV.fetch("APPLE_NOTARY_APPLE_ID", "").strip
+  team_id = ENV.fetch("APPLE_NOTARY_TEAM_ID", "").strip
+  password = ENV.fetch("APPLE_NOTARY_APP_PASSWORD", "").strip
+  abort "APPLE_NOTARY_APPLE_ID / APPLE_NOTARY_TEAM_ID / APPLE_NOTARY_APP_PASSWORD are required for a signed build" if
+    [apple_id, team_id, password].any?(&:empty?)
+
+  store = Open3.capture2(
+    "xcrun", "notarytool", "store-credentials", NOTARY_PROFILE,
+    "--apple-id", apple_id, "--team-id", team_id, "--password", password
+  )
+  abort "notarytool store-credentials failed: #{store[0].strip}" unless store[1].success?
+  puts "notary credentials stored: profile #{NOTARY_PROFILE}"
+end
+
+# The login keychain can hold several Developer ID Application certificates for one
+# team; codesign then refuses the ambiguous display name. Signing by certificate
+# SHA-1 selects exactly the intended identity.
+def signing_identity(identity)
+  return identity if identity.match?(/\A[0-9A-Fa-f]{40}\z/)
+
+  identities, status = Open3.capture2("security", "find-identity", "-v", "-p", "codesigning", chdir: ROOT)
+  abort "security find-identity failed" unless status.success?
+  fingerprint = identities.lines.map do |line|
+    line.match(/\)\s+([0-9A-Fa-f]{40})\s+"#{Regexp.escape(identity)}"/i)&.[](1)
+  end.compact
+  case fingerprint.length
+  when 1 then fingerprint.first
+  when 0 then abort "Developer ID signing identity not found: #{identity}"
+  else
+    abort "Developer ID signing identity is ambiguous (#{fingerprint.length} certificates); set " \
+          "WILLDEEP_DEVELOPER_ID to a certificate SHA-1"
+  end
 end
 
 def stage_runtime(target, host, cargo_target)
@@ -48,34 +90,64 @@ def stage_runtime(target, host, cargo_target)
   destination
 end
 
-def make_mac_image(app, version, target)
-  runtime = File.join(app, "Contents", "MacOS", "willdeep")
-  if target == UNIVERSAL_MAC
-    main = File.join(app, "Contents", "MacOS", "willdeep-desktop")
-    [main, runtime].each do |binary|
-      architectures = capture!("lipo", "-archs", binary).split
-      abort "Missing macOS architecture in #{binary}" unless (%w[arm64 x86_64] - architectures).empty?
-    end
+def check_universal_binaries(app, target)
+  return unless target == UNIVERSAL_MAC
+
+  [File.join(app, "Contents", "MacOS", "willdeep-desktop"), File.join(app, "Contents", "MacOS", "willdeep")].each do |binary|
+    architectures = capture!("lipo", "-archs", binary).split
+    abort "Missing macOS architecture in #{binary}" unless (%w[arm64 x86_64] - architectures).empty?
   end
-  run!("codesign", "--force", "--sign", "-", "--timestamp=none", runtime)
-  run!("codesign", "--force", "--sign", "-", "--timestamp=none", app)
+end
+
+def sign_bundle(app, target, identity)
+  check_universal_binaries(app, target)
+  runtime = File.join(app, "Contents", "MacOS", "willdeep")
+  main = File.join(app, "Contents", "MacOS", "willdeep-desktop")
+  # Sign the deepest bundles first so the outer signature covers already signed children.
+  # --options only accepts "runtime"; hardened runtime is implied for Developer ID apps.
+  [runtime, main, app].each do |item|
+    run!("codesign", "--force", "--sign", identity, "--options", "runtime", "--timestamp", item)
+  end
   run!("codesign", "--verify", "--deep", "--strict", app)
+end
+
+def create_image(app, target, version, suffix)
   arch = target == UNIVERSAL_MAC ? "universal" : target.split("-").first
-  image = File.join(BUILD, "WillDeep-Desktop-#{version}-macOS-#{arch}.dmg")
+  image = File.join(BUILD, "WillDeep-Desktop-#{version}-macOS-#{arch}#{suffix}.dmg")
   Dir.mktmpdir("willdeep-desktop-", BUILD) do |staging|
     run!("ditto", app, File.join(staging, "#{APP}.app"))
     File.symlink("/Applications", File.join(staging, "Applications"))
     run!("hdiutil", "create", "-ov", "-volname", APP, "-format", "UDZO", "-srcfolder", staging, image)
   end
   run!("hdiutil", "verify", image)
+  image
+end
+
+def report_image(image)
   puts "#{image}\nSHA-256 #{Digest::SHA256.file(image).hexdigest}"
+end
+
+# The DMG must be signed before notarization: stapling replaces the image payload,
+# so signing afterwards would drop the ticket.
+def notarize_and_staple(image)
+  puts "submitting for notarization: #{image}"
+  run!("xcrun", "notarytool", "submit", image, "--keychain-profile", NOTARY_PROFILE, "--wait")
+  run!("xcrun", "stapler", "staple", image)
+  run!("xcrun", "stapler", "validate", image)
+  puts "notarization accepted and stapled: #{image}"
 end
 
 host = capture!("rustc", "-vV").lines.grep(/^host: /).first.split.last
 mac = RbConfig::CONFIG.fetch("host_os").include?("darwin")
 target = mac ? UNIVERSAL_MAC : host
-OptionParser.new { |parser| parser.on("--target TARGET") { |value| target = value } }.parse!
+sign = false
+OptionParser.new do |parser|
+  parser.on("--target TARGET") { |value| target = value }
+  parser.on("--[no-]sign") { |value| sign = value }
+end.parse!
 abort "Unexpected arguments: #{ARGV.join(' ')}" unless ARGV.empty?
+identity = sign ? signing_identity(DEVELOPER_ID) : nil
+store_notary_credentials if sign
 
 version = JSON.parse(File.read(File.join(DESKTOP, "tauri.conf.json"))).fetch("version")
 run!(RbConfig.ruby, "scripts/check_release_version.rb", version)
@@ -104,13 +176,28 @@ bundle = if mac
          else
            "deb"
          end
+# The bundle step never signs; signing happens here so Developer ID and notarization
+# stay in one place instead of depending on Tauri's signing environment.
 signing = mac ? ["--no-sign"] : []
 run!("node", TAURI_CLI, "build", "--ci", "--target", target, "--bundles", bundle, *signing, "--", "--locked",
      directory: DESKTOP, env: { "CARGO_TARGET_DIR" => desktop_target })
 
 bundles = File.join(desktop_target, target, "release", "bundle")
 if mac
-  make_mac_image(File.join(bundles, "macos", "#{APP}.app"), version, target)
+  app = File.join(bundles, "macos", "#{APP}.app")
+  if sign
+    sign_bundle(app, target, identity)
+    image = create_image(app, target, version, "-signed")
+    report_image(image)
+    notarize_and_staple(image)
+    run!("codesign", "--verify", "--deep", "--strict", app)
+  else
+    check_universal_binaries(app, target)
+    run!("codesign", "--force", "--sign", "-", "--timestamp=none", File.join(app, "Contents", "MacOS", "willdeep"))
+    run!("codesign", "--force", "--sign", "-", "--timestamp=none", app)
+    run!("codesign", "--verify", "--deep", "--strict", app)
+    report_image(create_image(app, target, version, ""))
+  end
 else
   puts File.join(bundles, bundle)
 end
