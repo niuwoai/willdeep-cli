@@ -1328,7 +1328,7 @@ function renderModelPool(sec, id, disabled, source) {
     state.error ? t('models.failed', { msg: state.error }) : !state.models.length ? t('models.empty') :
     t('models.source', { provider: source.replace(/^providers\./, '') });
   return '<div style="display:flex;flex-wrap:wrap;gap:6px" role="group" aria-label="' + esc(t('models.choose')) + '">' + tags + '</div>' +
-    '<details><summary>' + esc(t('models.choose')) + '</summary><div style="max-height:220px;overflow:auto">' + options + '</div></details>' +
+    '<details open><summary>' + esc(t('models.choose')) + '</summary><div style="max-height:220px;overflow:auto">' + options + '</div></details>' +
     '<input type="text" id="' + id + '" data-model-add spellcheck="false" autocomplete="off" aria-label="' +
     esc(t('models.manual')) + '" placeholder="' + esc(t('models.manualPlaceholder')) + '"' + disabled + '>' +
     '<button type="button" class="btn btn-sm" data-act="add-model"' + disabled + '>' + esc(t('models.add')) + '</button> ' +
