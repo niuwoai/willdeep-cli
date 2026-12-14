@@ -235,6 +235,9 @@ pub struct SubagentProfile {
     /// user, no nesting, the report *is* the return value — is always sent:
     /// the server owns the trade, the client owns the边界.
     pub hosted_job_prompt: bool,
+    /// Optional external CLI executor (e.g., Antigravity `agy`) that fulfills
+    /// this subagent role instead of the built-in provider loop.
+    pub external_executor: Option<super::external_agy::ExternalSubagentExecutor>,
 }
 
 /// The structured half of a dispatch: what the parent already knows, so the

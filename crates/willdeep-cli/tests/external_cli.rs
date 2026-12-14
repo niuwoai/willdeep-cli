@@ -187,3 +187,122 @@ fn ends_when_descendant_keeps_output_pipes_open() {
     assert_eq!(receipt["truncated"], true);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn agy_and_antigravity_alias_run_in_sandboxed_print_mode() {
+    let dir = fixture(
+        "agy",
+        "#!/bin/sh\nprintf 'ARGS=%s\\n' \"$*\"\nread prompt\nprintf 'prompt=%s API_KEY=secret-fixture\\n' \"$prompt\"\n",
+    );
+    let mut process = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+        .args([
+            "external",
+            "antigravity",
+            "--run",
+            "--agy-model",
+            "gemini-4-pro",
+            "--agy-effort",
+            "high",
+            "--agy-mode",
+            "plan",
+            "--timeout",
+            "5",
+            "--workspace",
+        ])
+        .arg(&dir)
+        .env("PATH", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"inspect project")
+        .unwrap();
+    let output = process.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["executor"], "agy");
+    assert_eq!(receipt["status"], "completed");
+    let stdout = receipt["stdout"].as_str().unwrap();
+    assert!(stdout.contains("--print --sandbox --disable-slash-commands --output-format text --mode plan --model gemini-4-pro --effort high --print-timeout 5s"), "{stdout}");
+    assert!(stdout.contains("prompt=inspect project"), "{stdout}");
+    assert!(stdout.contains("API_KEY=[REDACTED]"), "{stdout}");
+    assert!(!stdout.contains("secret-fixture"), "{stdout}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn agy_subcommand_configures_and_unsets_willdeep_subagent() {
+    let dir = fixture(
+        "agy",
+        "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then printf 'gemini-4-pro\\n'; exit 0; fi\n",
+    );
+    let config_path = dir.join("config.toml");
+
+    let set_out = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+        .args([
+            "--config",
+            config_path.to_str().unwrap(),
+            "agy",
+            "subagent",
+            "set",
+            "reviewer",
+            "--model",
+            "gemini-4-pro",
+            "--effort",
+            "high",
+            "--mode",
+            "plan",
+        ])
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    assert!(set_out.status.success(), "{set_out:?}");
+    let set_json: serde_json::Value = serde_json::from_slice(&set_out.stdout).unwrap();
+    assert_eq!(set_json["status"], "configured");
+    assert_eq!(set_json["binding"]["role"], "reviewer");
+    assert_eq!(set_json["binding"]["external_executor"], "agy");
+
+    let status_out = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+        .args(["--config", config_path.to_str().unwrap(), "agy", "status"])
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    assert!(status_out.status.success(), "{status_out:?}");
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["status"], "ready");
+    assert_eq!(status_json["subagents"][0]["role"], "reviewer");
+
+    let models_out = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+        .args(["agy", "models"])
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    assert!(models_out.status.success(), "{models_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&models_out.stdout).trim(),
+        "gemini-4-pro"
+    );
+
+    let unset_out = Command::new(env!("CARGO_BIN_EXE_willdeep"))
+        .args([
+            "--config",
+            config_path.to_str().unwrap(),
+            "agy",
+            "subagent",
+            "unset",
+            "reviewer",
+        ])
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    assert!(unset_out.status.success(), "{unset_out:?}");
+    let unset_json: serde_json::Value = serde_json::from_slice(&unset_out.stdout).unwrap();
+    assert_eq!(unset_json["status"], "removed");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

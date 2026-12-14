@@ -142,7 +142,31 @@ pub(super) fn configure_worker_profiles(
             // A pool uses the same connection as the single-model override. The
             // actual entry is chosen only when a new dispatch is accepted.
             let model = settings.models.first().or(settings.model.as_ref());
-            if let Some(provider_name) = settings.provider_profile.as_deref() {
+            let external_agy = settings
+                .external_executor
+                .as_deref()
+                .map(|value| value.trim().to_ascii_lowercase())
+                .is_some_and(|value| matches!(value.as_str(), "agy" | "antigravity"));
+            if external_agy {
+                subagent.model = model.cloned();
+                subagent.external_executor = Some(willdeep_core::ExternalSubagentExecutor::Agy(
+                    willdeep_core::AgySubagentConfig {
+                        model: model.cloned(),
+                        mode: settings
+                            .external_mode
+                            .as_deref()
+                            .map(|value| value.trim().to_owned()),
+                        effort: settings
+                            .external_effort
+                            .as_deref()
+                            .map(|value| value.trim().to_owned()),
+                        agent: settings
+                            .external_agent
+                            .as_deref()
+                            .map(|value| value.trim().to_owned()),
+                    },
+                ));
+            } else if let Some(provider_name) = settings.provider_profile.as_deref() {
                 let mut configured = provider_config_from_profile(file, provider_name)?;
                 configured.policy_context = parent.policy_context.clone();
                 if let Some(model) = model {

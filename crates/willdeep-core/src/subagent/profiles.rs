@@ -394,6 +394,7 @@ fn profile(provider: Arc<dyn Provider>, spec: ProfileSpec<'_>) -> SubagentProfil
         max_attempts: DEFAULT_MAX_ATTEMPTS,
         shell: spec.shell,
         hosted_job_prompt: false,
+        external_executor: None,
     }
 }
 

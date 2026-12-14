@@ -854,6 +854,36 @@ pub struct SubagentProfileSettings {
     pub tool_output_limit: Option<usize>,
     /// Attempts a verified run makes before it reports failure and escalates.
     pub max_attempts: Option<usize>,
+    /// Optional external CLI executor backend (currently `"agy"` / `"antigravity"`).
+    pub external_executor: Option<String>,
+    /// Execution mode passed to an external executor (for `agy`: `plan`, `accept-edits`, `auto`).
+    pub external_mode: Option<String>,
+    /// Reasoning effort passed to an external executor (for `agy`: `none`, `low`, `medium`, `high`, `xhigh`, `max`).
+    pub external_effort: Option<String>,
+    /// Named agent passed via `--agent` to an external executor (`agy`).
+    pub external_agent: Option<String>,
+}
+
+pub(crate) fn is_known_subagent_profile(name: &str) -> bool {
+    matches!(
+        name,
+        // 五个公开职责 + 改名前的公开名 + 内部专门工种。旧名保留是为了
+        // 别人已经写好的 config 不因为一次改名就报「unknown subagent」。
+        "generalist"
+            | "reviewer"
+            | "scout"
+            | "reader"
+            | "deep"
+            | "judge"
+            | "editor"
+            | "implementer"
+            | "test_fixer"
+            | "build_fixer"
+            | "log_inspector"
+            | "git_detective"
+            | "tester"
+            | "ops_runner"
+    )
 }
 
 /// 一个工种改名前的段落名，按优先级排。已经写在别人 config 里的
@@ -1788,25 +1818,7 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
     for (name, subagent) in &file.subagents {
         willdeep_core::subagent::validate_models(&subagent.models)
             .map_err(|error| anyhow::anyhow!("subagents.{name}: {error}"))?;
-        if !matches!(
-            name.as_str(),
-            // 五个公开职责 + 改名前的公开名 + 内部专门工种。旧名保留是为了
-            // 别人已经写好的 config 不因为一次改名就报「unknown subagent」。
-            "generalist"
-                | "reviewer"
-                | "scout"
-                | "reader"
-                | "deep"
-                | "judge"
-                | "editor"
-                | "implementer"
-                | "test_fixer"
-                | "build_fixer"
-                | "log_inspector"
-                | "git_detective"
-                | "tester"
-                | "ops_runner"
-        ) {
+        if !is_known_subagent_profile(name) {
             let language = crate::i18n::Language::parse(file.agent.language.as_deref())?;
             bail!(
                 "unknown subagent profile: {name} ({}; [subagents.{name}])\n{}",
@@ -1879,6 +1891,36 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
             && !file.providers.contains_key(provider)
         {
             bail!("subagents.{name}.provider_profile not found: {provider}");
+        }
+        if let Some(executor) = subagent.external_executor.as_deref() {
+            let normalized = executor.trim().to_ascii_lowercase();
+            if !matches!(normalized.as_str(), "agy" | "antigravity") {
+                bail!(
+                    "subagents.{name}.external_executor must be 'agy' (or 'antigravity'), got '{executor}'"
+                );
+            }
+        } else if subagent.external_mode.is_some()
+            || subagent.external_effort.is_some()
+            || subagent.external_agent.is_some()
+        {
+            bail!(
+                "subagents.{name}.external_mode/external_effort/external_agent require external_executor to be set"
+            );
+        }
+        if let Some(mode) = subagent.external_mode.as_deref() {
+            willdeep_core::subagent::validate_agy_mode(mode.trim())
+                .map_err(|error| anyhow::anyhow!("subagents.{name}.external_mode: {error}"))?;
+        }
+        if let Some(effort) = subagent.external_effort.as_deref() {
+            willdeep_core::subagent::validate_agy_effort(effort.trim())
+                .map_err(|error| anyhow::anyhow!("subagents.{name}.external_effort: {error}"))?;
+        }
+        if subagent
+            .external_agent
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            bail!("subagents.{name}.external_agent cannot be empty");
         }
     }
     for (name, tier) in &file.worker_tiers {

@@ -33,6 +33,8 @@ pub enum Executor {
     Claude,
     Opencode,
     Pi,
+    #[value(alias = "antigravity")]
+    Agy,
 }
 
 impl Executor {
@@ -44,6 +46,7 @@ impl Executor {
             Self::Claude => "claude",
             Self::Opencode => "opencode",
             Self::Pi => "pi",
+            Self::Agy => "agy",
         }
     }
 
@@ -69,6 +72,13 @@ impl Executor {
                 "--no-session",
                 "--print",
             ]),
+            Self::Agy => Some(&[
+                "--print",
+                "--sandbox",
+                "--disable-slash-commands",
+                "--output-format",
+                "text",
+            ]),
             // OpenCode has a separate, platform-specific invocation with mandatory isolation.
             Self::Hermes | Self::Cline | Self::Opencode => None,
         }
@@ -93,6 +103,9 @@ impl Executor {
             Self::Claude => {
                 "restricted mode, MCP disabled and built-in tools disabled; installed CLI and configured provider are required"
             }
+            Self::Agy => {
+                "sandboxed print mode with slash commands disabled (defaults to --mode plan); installed agy CLI and signed-in account are required"
+            }
         }
     }
 }
@@ -111,6 +124,18 @@ pub struct ExternalArgs {
     /// Model name on the local endpoint for OpenCode.
     #[arg(long, requires = "run")]
     opencode_model: Option<String>,
+    /// Model override for Antigravity (`agy --model`).
+    #[arg(long, requires = "run")]
+    agy_model: Option<String>,
+    /// Execution mode for Antigravity (`agy --mode`: plan, accept-edits, auto). Defaults to plan.
+    #[arg(long, requires = "run")]
+    agy_mode: Option<String>,
+    /// Reasoning effort for Antigravity (`agy --effort`: none, low, medium, high, xhigh, max).
+    #[arg(long, requires = "run")]
+    agy_effort: Option<String>,
+    /// Named agent for Antigravity (`agy --agent`).
+    #[arg(long, requires = "run")]
+    agy_agent: Option<String>,
     /// Deadline in seconds, including process startup.
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECONDS, value_parser = clap::value_parser!(u64).range(1..=MAX_TIMEOUT_SECONDS))]
     timeout: u64,
@@ -222,6 +247,20 @@ pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
     {
         bail!("--opencode-port and --opencode-model are only valid for OpenCode");
     }
+    if executor != Executor::Agy
+        && (args.agy_model.is_some()
+            || args.agy_mode.is_some()
+            || args.agy_effort.is_some()
+            || args.agy_agent.is_some())
+    {
+        bail!("--agy-model, --agy-mode, --agy-effort and --agy-agent are only valid for agy");
+    }
+    if let Some(mode) = args.agy_mode.as_deref() {
+        willdeep_core::subagent::validate_agy_mode(mode.trim()).map_err(anyhow::Error::msg)?;
+    }
+    if let Some(effort) = args.agy_effort.as_deref() {
+        willdeep_core::subagent::validate_agy_effort(effort.trim()).map_err(anyhow::Error::msg)?;
+    }
     let Some(binary) = binary else {
         bail!(
             "{}: executable unavailable on absolute PATH",
@@ -249,6 +288,40 @@ pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
         }
         let mut command = Command::new(binary);
         command.args(flags).current_dir(cwd);
+        if executor == Executor::Agy {
+            let mode = args
+                .agy_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("plan");
+            command.args(["--mode", mode]);
+            if let Some(model) = args
+                .agy_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                command.args(["--model", model]);
+            }
+            if let Some(effort) = args
+                .agy_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                command.args(["--effort", effort]);
+            }
+            if let Some(agent) = args
+                .agy_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                command.args(["--agent", agent]);
+            }
+            command.args(["--print-timeout", &format!("{}s", args.timeout)]);
+        }
         command
     } else {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -410,6 +483,19 @@ mod tests {
                 ][..]
             )
         );
+        assert_eq!(
+            Executor::Agy.invocation(),
+            Some(
+                &[
+                    "--print",
+                    "--sandbox",
+                    "--disable-slash-commands",
+                    "--output-format",
+                    "text"
+                ][..]
+            )
+        );
+        assert!(Executor::Agy.supports_run());
         for executor in [Executor::Hermes, Executor::Cline] {
             assert!(!executor.supports_run());
         }

@@ -16,6 +16,7 @@ use willdeep_core::{
 mod agent_metrics;
 mod agent_registry;
 mod agent_rsi;
+mod agy_cmd;
 mod approval_journal;
 mod audit_cmd;
 mod builtin_plugins;
@@ -241,6 +242,11 @@ enum CliCommand {
     Map(map_cmd::MapArgs),
     /// Inspect or explicitly invoke a supported external CLI.
     External(external_cmd::ExternalArgs),
+    /// Inspect Antigravity (`agy`) CLI and configure it as a WillDeep subagent.
+    Agy {
+        #[command(subcommand)]
+        action: agy_cmd::AgyAction,
+    },
     /// Generate a completion script from the current command tree.
     Completions {
         #[arg(value_enum)]
@@ -767,6 +773,7 @@ async fn run() -> Result<()> {
             CliCommand::Run(_) => unreachable!("run command is normalized above"),
             CliCommand::Map(args) => map_cmd::run(args, &cli).await,
             CliCommand::External(args) => external_cmd::run(args, cli.workspace.as_deref()).await,
+            CliCommand::Agy { action } => agy_cmd::run(action, cli.config.as_deref()).await,
             CliCommand::Screenplay { action } => {
                 screenplay_cmd::run(action, &willdeep_home()?).await
             }
