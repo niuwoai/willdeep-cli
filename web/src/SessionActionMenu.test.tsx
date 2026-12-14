@@ -81,7 +81,7 @@ it.each([["{Tab}", "Search"], ["{Shift>}{Tab}{/Shift}", title]])("leaves the men
   expect(document.activeElement).toBe(next);
 });
 
-it.each([["p", "pin"], ["r", "rename"], ["f", "fork"], ["a", "archive"], ["d", "delete"]])(
+it.each([["p", "pin"], ["r", "rename"], ["f", "fork"], ["w", "rewind"], ["e", "export"], ["a", "archive"], ["d", "delete"]])(
   "runs %s only while menu focus is active",
   async (key, action) => {
     const { user, trigger, onAction } = mount();
@@ -109,12 +109,12 @@ it.each([false, true])("does not activate disabled actions (locally busy: %s)", 
   const rename = within(menu).getByRole("menuitem", { name: t.renameSession });
   expect(rename.getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(rename);
-  await user.keyboard("rfad");
+  await user.keyboard("rfwad");
   expect(onAction).not.toHaveBeenCalled();
   const search = screen.getByRole<HTMLInputElement>("textbox", { name: "Search" });
   await user.click(search);
   await waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
   expect(document.activeElement).toBe(search);
-  await user.keyboard("rfad");
-  expect(search.value).toBe("rfad");
+  await user.keyboard("rfwad");
+  expect(search.value).toBe("rfwad");
 });

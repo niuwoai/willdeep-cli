@@ -67,7 +67,7 @@ import chatScrollRocket from "./assets/chat-scroll-rocket.png";
 import { SfIcon } from "./sfSymbols";
 import { replayToolState } from "./replayTools";
 import { enqueueButtonState, queueText, runningInputFeedback } from "./queueMessages";
-import { Folder, FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, GitFork, History, Download, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis } from "lucide-react";
+import { Folder, FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, GitFork, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, X } from "lucide-react";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { WelcomeProjects } from "./WelcomeProjects";
@@ -1756,7 +1756,16 @@ export function App() {
   const forkTitleInput = useRef<HTMLInputElement>(null);
   // 「回到第 N 步」：步骤列表由服务端算（只有 Runtime 跑完的轮次才能回），
   // 前端只问两件事——回到哪一步、文件跟不跟着回。
+  const [rewindTarget, setRewindTarget] = useState<Session | null>(null);
   const [rewindPoints, setRewindPoints] = useState<RewindPoint[] | null>(null);
+  const [toast, setToast] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const showToast = useCallback((kind: "success" | "error", message: string) => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    setToast({ kind, message });
+    toastTimer.current = window.setTimeout(() => { setToast(null); toastTimer.current = null; }, 4500);
+  }, []);
+  useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current); }, []);
   const [rewindLoading, setRewindLoading] = useState(false);
   const [rewindSelection, setRewindSelection] = useState<number>(-1);
   const [rewindFiles, setRewindFiles] = useState(true);
@@ -1897,7 +1906,6 @@ export function App() {
         if (isDesktop && busy) openRelatedSession(item.id, item.active_turn_id);
         else void loadSession(item.id, item.active_turn_id);
       }}>
-        <MessageSquare className="session-row-icon" size={14} aria-hidden="true" />
         {item.parent_session_id && !item.delegation_detached && <span className="session-lineage-icon" title={childSessionsText(language).title}><GitFork size={12} aria-hidden="true" /></span>}
         {item.active && <span className="session-active-dot" aria-hidden="true" />}
         {/* 标题没生成时后端会带回首条用户消息。显示它而不是一排
@@ -1919,6 +1927,8 @@ export function App() {
             case "pin": void togglePinSession(item); break;
             case "rename": void renameSession(item); break;
             case "fork": openForkDialog(item); break;
+            case "rewind": void openRewindDialog(item); break;
+            case "export": void exportSession(item); break;
             case "move": setMoveFailure(""); setMoveTarget(item); break;
             case "archive": void toggleArchiveSession(item); break;
             case "delete": setDeleteTarget(item); break;
@@ -2008,25 +2018,26 @@ export function App() {
     }
   }
 
-  async function openRewindDialog() {
-    if (!selectedSession) return;
+  async function openRewindDialog(target: Session) {
+    setRewindTarget(target);
     setRewindNotice(""); setRewindLoading(true); setRewindPoints([]); setRewindSelection(-1); setRewindFiles(true);
     try {
-      const points = await json<RewindPoint[]>(`/api/sessions/${encodeURIComponent(selectedSession.id)}/rewind-points`);
+      const points = await json<RewindPoint[]>(`/api/sessions/${encodeURIComponent(target.id)}/rewind-points`);
       setRewindPoints(points);
       // 默认停在最近的一步：最常见的回退是「上一步做错了」。
       setRewindSelection(points.length - 1);
       setRewindFiles(points.length > 0 && points[points.length - 1].can_restore_workspace);
-    } catch (reason) { setRewindPoints(null); setError(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); }
+    } catch (reason) { setRewindTarget(null); setRewindPoints(null); setError(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); }
     finally { setRewindLoading(false); }
   }
 
   async function confirmRewind() {
-    const target = selectedSession; const points = rewindPoints; const point = points?.[rewindSelection];
+    const target = rewindTarget; const points = rewindPoints; const point = points?.[rewindSelection];
     if (!target || !point) return;
     const restore_workspace = rewindFiles && point.can_restore_workspace;
     try {
       const result = await json<RewindResult>(`/api/sessions/${encodeURIComponent(target.id)}/rewind`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ through_turn_id: point.turn_id, restore_workspace }) });
+      setRewindTarget(null);
       setRewindPoints(null);
       const done = (point.step === 0 ? t.rewindDoneBeginning : t.rewindDone.replace("{step}", String(point.step))).replace("{dropped}", String(result.dropped_turn_ids.length));
       const files = result.workspace ? ` · ${t.rewindFilesSummary.replace("{restored}", String(result.workspace.restored.length)).replace("{removed}", String(result.workspace.removed.length))}` : "";
@@ -2053,10 +2064,20 @@ export function App() {
     finally { setDeleteTarget(null); setDeletePending(false); }
   }
 
-  async function exportSelectedSession() {
-    if (!selectedSession) return;
-    try { const value = await json<unknown>(`/api/sessions/${encodeURIComponent(selectedSession.id)}/export`); const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `willdeep-session-${selectedSession.id}.json`; anchor.click(); URL.revokeObjectURL(url); }
-    catch (reason) { setError(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`); }
+  async function exportSession(target: Session) {
+    try {
+      const value = await json<unknown>(`/api/sessions/${encodeURIComponent(target.id)}/export`);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `willdeep-session-${target.id}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      showToast("success", t.exportSessionSuccess.replace("{title}", target.preview || target.title));
+    } catch (reason) {
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      showToast("error", t.exportSessionFailed.replace("{reason}", detail));
+    }
   }
 
   async function attachSelectedFiles(event: React.ChangeEvent<HTMLInputElement>) {
@@ -2431,11 +2452,11 @@ export function App() {
       </div>
       <div className="session-grouping-toolbar">
         <div className="session-grouping" role="group" aria-label={t.sessionGrouping}>
-          <button type="button" aria-pressed={sessionGrouping === "date"} onClick={() => changeSessionGrouping("date")}>
-            <CalendarDays size={14} aria-hidden="true" />{t.groupByDate}
+          <button type="button" title={t.groupByDate} aria-label={t.groupByDate} aria-pressed={sessionGrouping === "date"} onClick={() => changeSessionGrouping("date")}>
+            <CalendarDays size={14} aria-hidden="true" />
           </button>
-          <button type="button" aria-pressed={sessionGrouping === "project"} onClick={() => changeSessionGrouping("project")}>
-            <Folder size={14} aria-hidden="true" />{t.groupByProject}
+          <button type="button" title={t.groupByProject} aria-label={t.groupByProject} aria-pressed={sessionGrouping === "project"} onClick={() => changeSessionGrouping("project")}>
+            <Folder size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -2464,7 +2485,7 @@ export function App() {
                 return next;
               })}>
                 <span className={`archived-caret${open ? " open" : ""}`} aria-hidden="true">▸</span>
-                <CalendarDays size={14} aria-hidden="true" /><span className="project-name">{t[group]}</span>
+                <span className="project-name session-date-label">{t[group]}</span>
               </button></div>
               {open && <VStack align="stretch" gap="0" className="session-date-rows">
                 {group === "earlier"
@@ -2528,7 +2549,6 @@ export function App() {
           </button>
           {showArchived && <VStack align="stretch" gap="1" className="archived-sessions">{sessionTree(archivedSessions).map((entry) => sessionRow(entry.session, entry.depth))}</VStack>}
         </Box>}
-        {selectedSession && <Flex mt="2" gap="1" wrap="wrap" flex="0 0 auto"><Button size="xs" variant="ghost" title={t.forkSession} aria-label={t.forkSession} disabled={cannotForkSession(selectedSession)} onClick={() => openForkDialog(selectedSession)}><GitFork size={15} /></Button><Button size="xs" variant="ghost" title={t.rewindSession} aria-label={t.rewindSession} disabled={busy || selectedSession.active} onClick={() => void openRewindDialog()}><History size={15} /></Button><Button size="xs" variant="ghost" title={t.exportSession} aria-label={t.exportSession} disabled={busy} onClick={() => void exportSelectedSession()}><Download size={15} /></Button></Flex>}
         {rewindNotice && <Text mt="1" fontSize="xs" color="var(--text-dim)">{rewindNotice}</Text>}
       </Flex>
       {isDesktop ? <div className="desktop-sidebar-footer"><div className="desktop-sidebar-settings"><SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} /><DesktopMobilePairing language={language} /></div><DesktopVersions language={language} version={version} /></div> : <Text as="footer" mt="5" pt="3" borderTop="1px solid" borderColor="var(--bg-panel-hover)" color="var(--text-ghost)" fontSize="2xs" textAlign="right">{t.version}: {version ? `v${version}` : "—"}</Text>}
@@ -2646,7 +2666,10 @@ export function App() {
           <Dialog.Positioner>
             <Dialog.Content bg="var(--bg-raised)" color="var(--text)" border="1px solid" borderColor="var(--border)" borderRadius="12px" maxW="360px">
               <form onSubmit={(event) => { event.preventDefault(); void confirmFork(); }}>
-                <Dialog.Header><Dialog.Title fontSize="md">{t.forkDialogTitle}</Dialog.Title></Dialog.Header>
+                <Dialog.Header display="flex" alignItems="center" justifyContent="space-between">
+                  <Dialog.Title fontSize="md">{t.forkDialogTitle}</Dialog.Title>
+                  <button type="button" className="dialog-close-icon" aria-label={t.close} title={t.close} disabled={forkPending} onClick={() => setForkTarget(null)}><X size={16} aria-hidden="true" /></button>
+                </Dialog.Header>
                 <Dialog.Body>
                   <Text mb="3" fontSize="sm" color="var(--text-dim)" overflowWrap="anywhere">{forkTarget?.preview || forkTarget?.title}</Text>
                   <label>
@@ -2665,7 +2688,7 @@ export function App() {
           </Dialog.Positioner>
         </Portal>
       </Dialog.Root>
-      <Dialog.Root role="alertdialog" closeOnInteractOutside open={rewindPoints !== null} onOpenChange={(details) => { if (!details.open) setRewindPoints(null); }}>
+      <Dialog.Root role="alertdialog" closeOnInteractOutside open={rewindPoints !== null} onOpenChange={(details) => { if (!details.open) { setRewindTarget(null); setRewindPoints(null); } }}>
         <Portal>
           <Dialog.Backdrop bg="var(--shadow)" />
           <Dialog.Positioner>
@@ -2691,7 +2714,7 @@ export function App() {
                 </Box>}
               </Dialog.Body>
               <Dialog.Footer gap="2">
-                <Button size="sm" variant="outline" borderColor="var(--border-strong)" color="var(--text)" onClick={() => setRewindPoints(null)}>{t.cancel}</Button>
+                <Button size="sm" variant="outline" borderColor="var(--border-strong)" color="var(--text)" onClick={() => { setRewindTarget(null); setRewindPoints(null); }}>{t.cancel}</Button>
                 <Button size="sm" colorPalette="orange" disabled={rewindLoading || !rewindPoints || !rewindPoints[rewindSelection]} onClick={() => void confirmRewind()}>{t.rewindConfirm}</Button>
               </Dialog.Footer>
             </Dialog.Content>
@@ -2869,5 +2892,8 @@ export function App() {
     {sessionId && sidePanel === "artifacts" && <SessionArtifactsPanel session={sessionId} language={language}
       busy={busy || !!selectedSession?.active} onClose={() => setSidePanel(null)} />}
     {pluginOverlays}
-  </Flex></Box>;
+  </Flex>{toast && <div className={`app-toast ${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"} aria-live={toast.kind === "error" ? "assertive" : "polite"}>
+    <span>{toast.message}</span>
+    <button type="button" className="app-toast-close" aria-label={t.close} title={t.close} onClick={() => setToast(null)}><X size={14} aria-hidden="true" /></button>
+  </div>}</Box>;
 }

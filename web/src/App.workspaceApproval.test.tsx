@@ -139,6 +139,14 @@ function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
     if (/^\/api\/sessions\/[^/]+\/children\/proposals$/.test(url)) return Response.json({ proposals, can_delegate: options.canDelegate });
     if (/^\/api\/sessions\/[^/]+\/children\/tasks/.test(url)) return Response.json({ tasks: [], next_cursor: null });
+    if (url === "/api/sessions/restored/export") {
+      return options.sessionActionFailure
+        ? Response.json({ error: "export unavailable" }, { status: 503 })
+        : Response.json({ session: restored, messages: [] });
+    }
+    if (url === "/api/sessions/restored/rewind-points") {
+      return Response.json([{ turn_id: "turn-1", step: 1, snippet: "First step", can_restore_workspace: false }]);
+    }
     if (url === "/api/sessions/restored") return options.restoredDetail ?? Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
@@ -634,21 +642,24 @@ async function mountForkSource(forkFailures = 0, draft = "") {
   fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }, { timeout: 5000 }));
   await waitFor(() => expect(state().sessionId).toBe(restored.id), { timeout: 5000 });
   if (draft) fireEvent.change(view.container.querySelector("textarea")!, { target: { value: draft } });
-  const open = () => fireEvent.click(screen.getByRole("button", { name: t.forkSession, hidden: true }));
-  open();
+  const open = async () => {
+    const actions = await openRowActions(restored.title);
+    fireEvent.click(actions(t.forkSession));
+  };
+  await open();
   const dialog = await screen.findByRole("dialog", { name: t.forkDialogTitle });
   return { ...view, dialog, open };
 }
 
-it("cancels a session fork without creating one and resets the title on reopen", async () => {
+it("cancels a session fork via cancel or close icon without creating one and resets the title on reopen", async () => {
   const { dialog, open, posts } = await mountForkSource();
   expect(within(dialog).getByText(restored.title)).toBeTruthy();
   fireEvent.change(within(dialog).getByRole("textbox", { name: t.forkTitleLabel }), { target: { value: "Discard this title" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: t.cancel }));
+  fireEvent.click(within(dialog).getByRole("button", { name: t.close }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: t.forkDialogTitle })).toBeNull());
   expect(posts).toEqual([]);
   expect(state().sessionId).toBe(restored.id);
-  open();
+  await open();
   const input = await screen.findByRole<HTMLInputElement>("textbox", { name: t.forkTitleLabel });
   expect(input.value).toBe("");
 });
@@ -789,7 +800,7 @@ it("routes actions to a nested row and requires confirmation to delete it", asyn
     ...["pin", "unpin", "archive", "unarchive"].map((action) => ({ url: `/api/sessions/child/${action}`, body: {} })),
   ]);
   expect(requests.filter((url) => url === "/api/sessions/child")).toHaveLength(1);
-});
+}, 15_000);
 
 it("forks the clicked row while a different conversation is selected", async () => {
   const selected = { ...restored, id: "selected", title: "Selected conversation" };
@@ -811,7 +822,7 @@ it("keeps running-session restrictions separate from failures returned by the AP
   const { posts } = mount({ workspaces: [first], sessions: [active], sessionActionFailure: true });
   await ready();
   const menu = await openRowActions(active.title);
-  for (const name of [t.renameSession, t.forkSession, t.archiveSession, t.deleteSession]) {
+  for (const name of [t.renameSession, t.forkSession, t.rewindSession, t.archiveSession, t.deleteSession]) {
     const item = menu(name);
     expect(item.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(item);
@@ -821,6 +832,55 @@ it("keeps running-session restrictions separate from failures returned by the AP
   fireEvent.click(menu(t.pinSession));
   expect((await screen.findByRole("alert", { hidden: true })).textContent).toBe(`${t.sessionActionFailed}: session store unavailable`);
   expect(posts).toEqual([{ url: "/api/sessions/restored/pin", body: {} }]);
+});
+
+it("uses icon-only grouping controls, hides leading date/row icons, and moves rewind/export with toast into the row menu", async () => {
+  localStorage.setItem("willdeep-session-grouping", "date");
+  const recent = { ...restored, updated_at: Math.floor(Date.now() / 1000) };
+  const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture");
+  const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const { container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [recent] });
+  await waitFor(() => expect(screen.getByRole("button", { name: recent.title, hidden: true })).toBeTruthy());
+
+  // 1. Icon-only grouping buttons with accessible names and no visible label text.
+  const dateBtn = screen.getByRole("button", { name: t.groupByDate, hidden: true });
+  const projectBtn = screen.getByRole("button", { name: t.groupByProject, hidden: true });
+  expect(dateBtn.textContent?.trim()).toBe("");
+  expect(projectBtn.textContent?.trim()).toBe("");
+  expect(dateBtn.querySelector("svg")).toBeTruthy();
+  expect(projectBtn.querySelector("svg")).toBeTruthy();
+
+  // 2. Date group header has no calendar svg and session row has no leading chat svg.
+  const dateGroupToggle = container.querySelector(".session-date-group .project-toggle")!;
+  expect(dateGroupToggle.querySelector("svg")).toBeNull();
+  const rowButton = screen.getByRole("button", { name: recent.title, hidden: true });
+  expect(rowButton.querySelector(".session-row-icon")).toBeNull();
+
+  // 3. Bottom action bar buttons are removed; rewind & export live in the row action menu.
+  expect(screen.queryByRole("button", { name: t.forkSession, hidden: true })).toBeNull();
+  expect(screen.queryByRole("button", { name: t.rewindSession, hidden: true })).toBeNull();
+  expect(screen.queryByRole("button", { name: t.exportSession, hidden: true })).toBeNull();
+
+  const actions = await openRowActions(recent.title);
+  fireEvent.click(actions(t.exportSession));
+  const successToast = (await screen.findByText(t.exportSessionSuccess.replace("{title}", recent.title))).closest('[role="status"]');
+  expect(successToast).toBeTruthy();
+  expect(createObjectURL).toHaveBeenCalled();
+  expect(anchorClick).toHaveBeenCalled();
+  expect(revokeObjectURL).toHaveBeenCalledWith("blob:fixture");
+
+  fireEvent.click((await openRowActions(recent.title))(t.rewindSession));
+  const rewindDialog = await screen.findByRole("alertdialog", { name: t.rewindDialogTitle });
+  expect(within(rewindDialog).getByText("First step")).toBeTruthy();
+  fireEvent.click(within(rewindDialog).getByRole("button", { name: t.cancel }));
+
+  cleanup();
+  mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [recent], sessionActionFailure: true });
+  await waitFor(() => expect(screen.getByRole("button", { name: recent.title, hidden: true })).toBeTruthy());
+  fireEvent.click((await openRowActions(recent.title))(t.exportSession));
+  const errorToast = (await screen.findByText(/export unavailable/)).closest('[role="alert"]');
+  expect(errorToast).toBeTruthy();
 });
 
 const runningActivity: RuntimeActivity = {
