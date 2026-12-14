@@ -83,9 +83,10 @@ impl Agent {
                     catalog.continue_background_agent(args.agent_id, &args.message, request_id).await
                         .map(|run| serde_json::json!({"agent_id":run.agent_id,"run_id":run.id,"status":run.status}).to_string())
                 } else if call.name == "resume_agent" {
-                    catalog
-                        .resume_foreground_agent(parse::<ResumeArgs>(call)?.agent_id)
-                        .await
+                    Box::pin(
+                        catalog.resume_foreground_agent(parse::<ResumeArgs>(call)?.agent_id),
+                    )
+                    .await
                 } else {
                     catalog.list_agent_recoveries(parse::<ListArgs>(call)?.after_id)
                 };

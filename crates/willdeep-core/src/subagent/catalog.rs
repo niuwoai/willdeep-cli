@@ -545,14 +545,14 @@ impl SubagentCatalog {
             ));
         }
         super::dispatch_store::validate_workspace(&record.prepared, &self.workspace).await?;
-        self.run_with_id(
+        Box::pin(self.run_with_id(
             id,
             record.args.clone(),
             record.approved_targets.clone(),
             record.approved_command.clone(),
             Some(record),
             None,
-        )
+        ))
         .await
     }
 
@@ -1347,9 +1347,13 @@ impl SubagentCatalog {
                             }
                             let budget_scope = run.usage_ledger.clone();
                             let structured_output = run.structured_output.clone();
-                            let mut result =
-                                run_subagent(run, sink.clone(), agent_id, Some(instruction_inbox))
-                                    .await;
+                            let mut result = Box::pin(run_subagent(
+                                run,
+                                sink.clone(),
+                                agent_id,
+                                Some(instruction_inbox),
+                            ))
+                            .await;
                             if result.is_ok() && let Some(slot) = structured_output {
                                 let output = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                                 result = match (output, background.agent_run_store(), run_id) {
@@ -1542,7 +1546,7 @@ impl SubagentCatalog {
                     "[Recovered completed child report; tools and verifier were not rerun.]\n{report}"
                 ))
             } else {
-                let result = run_subagent(run, self.sink.clone(), agent_id, None).await;
+                let result = Box::pin(run_subagent(run, self.sink.clone(), agent_id, None)).await;
                 attach_worktree_report(result, &prepared).await
             };
             if !recovered_report
