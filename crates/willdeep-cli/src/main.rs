@@ -474,8 +474,21 @@ enum ApiArg {
     AnthropicMessages,
 }
 
-#[tokio::main]
-async fn main() {
+/// 与 `build.rs` 的主线程 8 MiB 栈对齐：`#[tokio::main]` 默认只给 `tokio-rt-worker`
+/// 线程分配 2 MiB 栈，Daemon 进程内运行父任务 → 同步子代理 → 工具调用的深层异步调用链
+/// 在 debug 构建下会溢出 worker 栈并导致 Daemon 直接 abort。
+const TOKIO_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(TOKIO_WORKER_STACK_BYTES)
+        .build()
+        .expect("build Tokio multi-thread runtime");
+    runtime.block_on(async_main());
+}
+
+async fn async_main() {
     // 崩溃也要把终端还回去。图库过滤层把真实终端设成了 raw，panic 会跳过正常的
     // 退出路径，鼠标追踪和 raw 模式就留在用户的终端上，退出后满屏乱码。
     let previous_panic = std::panic::take_hook();
