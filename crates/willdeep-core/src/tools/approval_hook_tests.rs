@@ -296,7 +296,7 @@ async fn judge_allow_reports_its_final_decision_without_asking_the_approver() {
         verdict: JudgeVerdict::Allow,
         requests: judged.clone(),
     }));
-    let command = "opaque_review_command API_KEY=judge-hook-fixture-value";
+    let command = "opaque_review_command --fixture";
     registry
         .gate_main_command(command, "review fixture")
         .await
@@ -311,8 +311,33 @@ async fn judge_allow_reports_its_final_decision_without_asking_the_approver() {
     assert_eq!(events[0].extra["mode"], "smart");
     assert_eq!(
         events[0].detail.as_deref(),
-        Some("opaque_review_command API_KEY=[REDACTED]")
+        Some("opaque_review_command --fixture")
     );
+}
+
+#[tokio::test]
+async fn credential_sensitive_command_skips_judge_and_escalates_to_approver() {
+    let fixture = Fixture::new();
+    let (registry, approvals) = fixture.registry(ApprovalDecision::Deny);
+    registry.approval_mode_handle().set(ApprovalMode::Smart);
+    let judged = Arc::new(Mutex::new(Vec::new()));
+    let registry = registry.with_safety_judge(Arc::new(FixedJudge {
+        verdict: JudgeVerdict::Allow,
+        requests: judged.clone(),
+    }));
+    let command = "opaque_review_command API_KEY=judge-hook-fixture-value";
+    assert!(matches!(
+        registry.gate_main_command(command, "review fixture").await,
+        Err(ToolError::ApprovalDenied(_))
+    ));
+    assert_eq!(judged.lock().unwrap().len(), 0);
+    assert_eq!(approvals.lock().unwrap().len(), 1);
+    let events = fixture.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].outcome.as_deref(), Some("deny"));
+    assert_eq!(events[0].extra["source"], "approver");
+    let raw = std::fs::read_to_string(&fixture.captured).unwrap();
+    assert!(!raw.contains("judge-hook-fixture-value"));
 }
 
 #[tokio::test]
