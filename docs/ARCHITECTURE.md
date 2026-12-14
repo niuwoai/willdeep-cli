@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-14 | 当前版本：v0.191.0
+> 最后更新：2026-12-15 | 当前版本：v0.191.1
+
+0.191.1 将 `willdeep-cli` 主入口的 Tokio multi-thread worker 栈大小显式设为 8 MiB（与 `build.rs` 主线程栈对齐），消除 Daemon 进程内执行父任务与同步子代理的栈溢出风险；并在 `scripts/ci_verify_plan.rb` 与 `scripts/local_verify.rb` 统一本地与远端发版验证分类。
 
 0.191.0 在 `willdeep-core` 子代理执行器新增 `external_agy` 后端，按角色读写边界对只读任务强制 `--mode plan` 并实行限量输出、凭据脱敏与进程组超时终止；`ForkSessionParams` 扩展可选 `workspace`，跨工作区分叉清空源工作区检查点与审批覆盖；TUI 审批区改为按内容与视口自适应高度。
 

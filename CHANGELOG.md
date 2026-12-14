@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.191.1] - 2026-12-15
+### Fixed
+- 将 `willdeep` 的 Tokio 多线程运行时 worker 栈大小显式对齐至 8 MiB（与主线程一致），修复 Daemon 进程内执行父任务与同步子代理调用链时触发 `tokio-rt-worker` 栈溢出崩溃的问题。
+### Changed
+- CI 与发版流水线按本地 / 远端分层（`scripts/local_verify.rb` 与 `scripts/ci_verify_plan.rb`），支持通过 annotated tag `ci-skip:` 或 `workflow_dispatch` 按分类跳过已在本地验证的检查，同时移除 tag 双倍 CI 与重复的 Ubuntu x86_64 测试。
+
 ## [0.191.0] - 2026-12-14
 ### Added
 - 新增 Antigravity（`agy`，别名 `antigravity`）外部执行器支持（`willdeep external agy --run`）及 `willdeep agy status|models|agents|subagent set/list/unset` 子命令，可将 `agy` 绑定为任意 WillDeep 子代理（只读角色强制 `--mode plan`）。
