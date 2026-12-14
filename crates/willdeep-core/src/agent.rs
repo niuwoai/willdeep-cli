@@ -2501,7 +2501,7 @@ impl Agent {
     > {
         Box::pin(async move {
             self.tools.check_tool_policy(&call.name)?;
-            if let Some(result) = self.execute_recovery_tool(call).await {
+            if let Some(result) = Box::pin(self.execute_recovery_tool(call)).await {
                 return result.map(ToolOutput::from);
             }
             if let Some(result) = self.execute_agent_control_tool(call) {
@@ -2533,7 +2533,9 @@ impl Agent {
                     tool: call.name.clone(),
                     source,
                 })?;
-            self.execute_spawn_agent(args).await.map(ToolOutput::from)
+            Box::pin(self.execute_spawn_agent(args))
+                .await
+                .map(ToolOutput::from)
         })
     }
 

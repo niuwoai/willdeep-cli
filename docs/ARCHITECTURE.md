@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-15 | 当前版本：v0.191.1
+> 最后更新：2026-12-15 | 当前版本：v0.191.2
+
+0.191.2 对 `Agent::execute_tool`、`execute_recovery_tool`、`SubagentCatalog::resume_foreground_agent` 与 `run_with_id` 中的嵌套子代理 Future 显式 `Box::pin`，消除默认 2 MiB 线程栈下的状态机叠加溢出。
 
 0.191.1 将 `willdeep-cli` 主入口的 Tokio multi-thread worker 栈大小显式设为 8 MiB（与 `build.rs` 主线程栈对齐），消除 Daemon 进程内执行父任务与同步子代理的栈溢出风险；并在 `scripts/ci_verify_plan.rb` 与 `scripts/local_verify.rb` 统一本地与远端发版验证分类。
 
