@@ -202,10 +202,24 @@ willdeep run --local "显式使用进程内兼容 Harness"
 
 ## `willdeep external` — 显式调用外部 CLI
 
-`willdeep external <executor>` 只返回 JSON 支持状态，不运行模型。支持查询 `hermes`、`cline`、`codex`、`claude`、`opencode`、`pi`。`codex`、`claude`、`pi` 提供非交互 stdin 调用；`opencode` 仅支持下述 macOS 沙箱模式，其他平台返回 `unsupported`。`hermes`、`cline` 不支持 `--run`。命令不走内部 `agent.spawn`，也不继承当前会话的审批。
+`willdeep external <executor>` 只返回 JSON 支持状态，不运行模型。支持查询 `hermes`、`cline`、`codex`、`claude`、`opencode`、`pi`、`agy`（别名 `antigravity`）。`codex`、`claude`、`pi`、`agy` 提供非交互 stdin 调用；`opencode` 仅支持下述 macOS 沙箱模式，其他平台返回 `unsupported`。`hermes`、`cline` 不支持 `--run`。命令不走内部 `agent.spawn`，也不继承当前会话的审批。
 
 ```bash
 printf '%s' '检查当前项目的目录结构' | willdeep external codex --run --workspace .
+printf '%s' '检查当前项目的目录结构' | willdeep external agy --run --agy-mode plan --workspace .
+```
+
+## `willdeep agy` — Antigravity (`agy`) 子命令与子代理配置
+
+通过 `willdeep agy` 检查本机 `agy` 状态、列出可用模型/智能体，或把 `agy` 直接绑定为任意 WillDeep 子代理（写入 `[subagents.<role>]` 的 `external_executor = "agy"`；只读子代理角色在运行时始终强制使用 `--mode plan`）：
+
+```bash
+willdeep agy status
+willdeep agy models
+willdeep agy agents
+willdeep agy subagent set implementer --model gemini-4-pro --mode accept-edits --effort high
+willdeep agy subagent list
+willdeep agy subagent unset implementer
 ```
 
 任务必须由 UTF-8 标准输入提供，上限 64 KiB；`--run` 必须显式传入。默认超时 120 秒，`--timeout` 允许 1–600 秒。输出为限量 JSON 回执，含状态、退出码和脱敏后的输出；若输出含无法识别的私密内容，仍可能出现在本机回执中，请不要将回执公开。Codex 使用只读沙箱，但外部 MCP 工具未必受它约束；Claude 禁用内建工具及 MCP；Pi 用 `--offline --no-tools --no-mcp --no-extensions --no-context-files --no-approve --no-session --print` 从 stdin 接收任务，其中 `--offline` 仅阻止启动阶段自动联网，不阻止按任务请求已配置的模型。Hermes 的一次性模式会自动跳过审批，提示词只能放进进程参数；`--safe-mode` 在此路径仍可能加载用户配置与额外工具。Cline 的 stdin 契约已核实，但本机缺少平台二进制；即使关闭自动审批，继承的 Desktop 审批 IPC、插件或启动钩子仍可能绕过无 TTY 拒绝。实际调用仍依赖用户本机安装的外部 CLI。

@@ -656,3 +656,52 @@ fn task_choice_is_bound_to_the_visible_offer_and_requires_review() {
         Err(oneshot::error::TryRecvError::Empty)
     ));
 }
+
+#[test]
+fn approval_popup_grows_to_fit_multiline_commands_and_shows_remaining_count() {
+    // 1. Short command stays compact at 6 rows.
+    let mut app = App::new(Vec::new(), Language::ZhCn);
+    let (tx, _rx) = oneshot::channel();
+    app.enqueue_approval(("run command: git status".into(), false, tx));
+    assert!(!app.approval_view.expanded);
+    paint(&mut app, 100, 35);
+    assert_eq!(app.approval_rect.height, 6);
+    assert!(app.approval_view.at_bottom());
+
+    // 2. Medium multi-line command grows automatically so the user sees every line without scrolling.
+    let mut app = App::new(Vec::new(), Language::ZhCn);
+    let (tx, _rx) = oneshot::channel();
+    let medium = (1..=8)
+        .map(|i| format!("step-{i}: echo line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.enqueue_approval((medium, false, tx));
+    assert!(!app.approval_view.expanded);
+    paint(&mut app, 100, 35);
+    assert_eq!(app.approval_rect.height, 12); // 8 body lines + 4 chrome rows
+    assert!(app.approval_view.at_bottom());
+    assert_eq!(app.approval_view.remaining_lines_below(), 0);
+
+    // 3. Long script (>12 lines) auto-expands and shows remaining line count when still overflowing.
+    let mut app = App::new(Vec::new(), Language::ZhCn);
+    let (tx, _rx) = oneshot::channel();
+    let long = (1..=35)
+        .map(|i| format!("cmd-{i}: set -euo pipefail && echo {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.enqueue_approval((long, false, tx));
+    assert!(app.approval_view.expanded);
+    let terminal = paint(&mut app, 100, 30);
+    // available = 26 -> expanded max_rows = 24 -> 20 visible body rows, 15 remaining.
+    assert_eq!(app.approval_rect.height, 24);
+    assert_eq!(app.approval_view.body.height, 20);
+    assert_eq!(app.approval_view.remaining_lines_below(), 15);
+    let hint_y = app.approval_view.body.bottom();
+    let hint_text: String = (app.approval_rect.x + 1..app.approval_rect.right() - 1)
+        .map(|x| terminal.backend().buffer()[(x, hint_y)].symbol())
+        .collect();
+    assert!(
+        hint_text.replace(' ', "").contains("还有15行"),
+        "expected remaining-lines hint, got: {hint_text:?}"
+    );
+}

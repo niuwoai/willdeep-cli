@@ -170,17 +170,7 @@ pub enum DaemonAction {
         title: Vec<String>,
     },
     /// Fork a stable Session snapshot without copying its Turn history.
-    ForkSession {
-        id: uuid::Uuid,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long, value_name = "TURN_ID")]
-        through_turn: Option<uuid::Uuid>,
-        #[arg(long, value_name = "PROFILE")]
-        provider_profile: Option<String>,
-        #[arg(long)]
-        model: Option<String>,
-    },
+    ForkSession(ForkSessionArgs),
     /// Rewind an inactive Runtime Session to the end of a completed Turn.
     RewindSession {
         id: uuid::Uuid,
@@ -920,5 +910,33 @@ pub async fn handle_session(action: SessionAction) -> Result<()> {
         SessionAction::Turns { id } => session_store::list_turns_cli(&home, id).await,
         SessionAction::Stop { id } => session_store::stop_session_cli(&home, id).await,
         SessionAction::Child { action } => handle_child_session(&home, action).await,
+    }
+}
+
+#[derive(Clone, Debug, clap::Args)]
+pub struct ForkSessionArgs {
+    pub id: uuid::Uuid,
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long, value_name = "TURN_ID")]
+    pub through_turn: Option<uuid::Uuid>,
+    #[arg(long, value_name = "PROFILE")]
+    pub provider_profile: Option<String>,
+    #[arg(long)]
+    pub model: Option<String>,
+    #[arg(long, value_name = "PATH")]
+    pub workspace: Option<PathBuf>,
+}
+
+impl From<ForkSessionArgs> for willdeep_runtime_protocol::ForkSessionParams {
+    fn from(args: ForkSessionArgs) -> Self {
+        Self {
+            id: args.id,
+            title: args.title,
+            through_turn_id: args.through_turn,
+            provider_profile: args.provider_profile,
+            model: args.model,
+            workspace: args.workspace,
+        }
     }
 }

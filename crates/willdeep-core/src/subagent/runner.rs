@@ -874,6 +874,25 @@ async fn run_once(
     if let Some(context) = &mut context {
         context.root_run_id = feedback.and_then(|recorder| recorder.execution_root_run_id());
     }
+    if let Some(super::external_agy::ExternalSubagentExecutor::Agy(agy_cfg)) =
+        &profile.external_executor
+    {
+        let allow_writes = profile.write_scope.writes_this_run(has_targets);
+        let (report, facts) = super::external_agy::run_agy_subagent(
+            workspace,
+            agy_cfg,
+            profile.model.as_deref(),
+            allow_writes,
+            &system_prompt,
+            &brief,
+            timeout_seconds,
+            execution_deadline,
+            agent_id,
+            lifecycle_sink,
+        )
+        .await?;
+        return Ok((report, facts, context));
+    }
     let feedback = feedback.cloned().map(|recorder| match &context {
         Some(context) => recorder.with_execution_context(context.clone()),
         None => recorder,

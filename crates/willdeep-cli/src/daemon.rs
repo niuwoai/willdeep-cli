@@ -700,15 +700,8 @@ pub async fn handle(action: DaemonAction, cli: &crate::Cli) -> Result<()> {
         DaemonAction::RenameSession { id, title } => {
             session_store::rename_session_cli(&home, id, title).await
         }
-        DaemonAction::ForkSession {
-            id,
-            title,
-            through_turn,
-            provider_profile,
-            model,
-        } => {
-            session_store::fork_session_cli(&home, id, title, through_turn, provider_profile, model)
-                .await
+        DaemonAction::ForkSession(args) => {
+            session_store::fork_session_cli(&home, args.into()).await
         }
         DaemonAction::RewindSession {
             id,

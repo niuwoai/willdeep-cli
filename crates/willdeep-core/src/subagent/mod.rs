@@ -28,6 +28,7 @@ mod dispatch_store;
 pub mod evaluation;
 mod execution_failure;
 pub mod execution_stats;
+pub mod external_agy;
 mod file_leases;
 pub mod free_review;
 mod profiles;
@@ -43,6 +44,10 @@ mod test_support;
 
 pub use audit::{CitationAudit, audit_citations};
 pub use catalog::{DispatchModel, SubagentCatalog, TierBinding};
+pub use external_agy::{
+    AgySubagentConfig, ExternalSubagentExecutor, VALID_AGY_EFFORTS, VALID_AGY_MODES,
+    resolve_agy_binary, validate_agy_effort, validate_agy_mode,
+};
 pub use profiles::{
     HOSTED_WORKER_MODEL_PREFIX, STANDARD_WINDOW, WORKER_WINDOW_BALANCED, WORKER_WINDOW_STANDARD,
     WORKER_WINDOW_WIDE, builtin_profiles, hosted_worker_model,

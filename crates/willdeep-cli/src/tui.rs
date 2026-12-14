@@ -1601,7 +1601,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             app.composer_expanded, activity, attach, input_height,
         ).to_vec();
         let fixed = if app.composer_expanded { 4 } else { activity.saturating_add(attach).saturating_add(input_height).saturating_add(2) };
-        constraints.insert(3, Constraint::Length(human_gate_ui::approval_rows(app, canvas.height, fixed)));
+        constraints.insert(3, Constraint::Length(human_gate_ui::approval_rows(app, canvas.width, canvas.height, fixed)));
         let layout = Layout::vertical(constraints).split(canvas);
         app.approval_rect = layout[3];
         let areas: std::rc::Rc<[Rect]> = vec![layout[0], layout[1], layout[2], layout[4], layout[5]].into();

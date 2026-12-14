@@ -20,7 +20,7 @@
 .instance-name { flex: none; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-panel); color: var(--text-muted) !important; font-size: 11px; line-height: 1.7; cursor: pointer; }
 .instance-name:hover { border-color: var(--border); color: var(--text) !important; }
 .chat-sidebar .session-row { border-radius: 9px; margin-bottom: 2px; }
-.chat-sidebar .session-title { display: flex; align-items: center; gap: 7px; padding-block: 7px; padding-inline-start: 9px; font-size: 13px; }
+.chat-workspace .chat-sidebar .session-title { display: flex; align-items: center; gap: 7px; padding-block: 7px; padding-inline-start: 10px; color: var(--text); font-size: 13px; }
 .chat-sidebar .session-row.selected { --row-bg: var(--accent-surface); box-shadow: inset 2px 0 var(--accent); }
 .session-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-row-icon, .session-lineage-icon, .chat-sidebar .session-pin { flex: none; color: var(--text-dim); }
@@ -72,8 +72,8 @@
   border-radius: 8px; max-width: 100%;
 }
 .chat-workspace .chat-sidebar .session-grouping button {
-  display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 29px;
-  padding: 4px 7px; background: transparent; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 29px; min-width: 34px;
+  padding: 4px 9px; background: transparent; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
 }
 .session-grouping button:first-child { border-radius: 7px 0 0 7px; }
 .session-grouping button:last-child { border-inline-start: 1px solid var(--border-strong); border-radius: 0 7px 7px 0; }
@@ -87,8 +87,34 @@
   margin-block-end: 8px; padding: 3px 4px 4px; border-radius: 10px;
   background: color-mix(in srgb, var(--accent-surface) 55%, var(--bg-page));
 }
-.pinned-sessions .session-title, .session-date-rows .session-title { padding-inline-start: 16px; }
+.pinned-sessions .session-title, .session-date-rows .session-title { padding-inline-start: 14px; }
 .session-date-group { padding-block: 4px; border-block-start: 1px solid var(--border-subtle); }
+.chat-workspace .chat-sidebar .session-date-group .project-toggle { color: var(--text-faint); font-size: 12px; font-weight: 500; }
+.dialog-close-icon { display: inline-flex; align-items: center; justify-content: center; padding: 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.dialog-close-icon:hover { background: var(--bg-panel); color: var(--text); }
+.dialog-close-icon:disabled { opacity: 0.4; cursor: default; }
+.fork-field { display: block; }
+.fork-workspace-select {
+  display: block; width: 100%; margin-top: 4px; padding: 6px 10px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--bg-page); color: var(--text); font: inherit; font-size: 13px;
+}
+.fork-workspace-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fork-workspace-select:disabled { opacity: 0.5; cursor: default; }
+.app-toast {
+  position: fixed; right: 20px; bottom: 20px; z-index: 2000;
+  display: inline-flex; align-items: center; gap: 10px; max-width: min(420px, calc(100vw - 32px));
+  padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-raised); color: var(--text); font-size: 13px;
+  box-shadow: 0 8px 24px var(--shadow);
+}
+.app-toast.success { border-color: var(--accent-dim); }
+.app-toast.error { border-color: var(--danger-text); color: var(--danger-text); }
+.app-toast-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  padding: 3px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; opacity: 0.75;
+}
+.app-toast-close:hover { opacity: 1; background: var(--bg-panel); }
 .session-project-header {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 2px; border-block: 1px solid var(--border-subtle); margin-block-end: 3px;

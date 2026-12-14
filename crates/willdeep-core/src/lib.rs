@@ -94,8 +94,9 @@ pub use session::{
 pub use session_title::TitleSource;
 pub use skills::SkillCatalog;
 pub use subagent::{
-    DispatchModel, PUBLIC_SUBAGENT_IDS, SubagentCatalog, SubagentProfile, SubagentWriteScope,
-    TaskPacket, TaskVerifier, TierBinding, builtin_profiles, public_profile_id,
+    AgySubagentConfig, DispatchModel, ExternalSubagentExecutor, PUBLIC_SUBAGENT_IDS,
+    SubagentCatalog, SubagentProfile, SubagentWriteScope, TaskPacket, TaskVerifier, TierBinding,
+    builtin_profiles, public_profile_id,
 };
 pub use subagent_worktree::SubagentWorktreePolicy;
 pub use tools::{

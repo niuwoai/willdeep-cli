@@ -202,6 +202,7 @@ async fn fork(app: &App, session: &Session, runtime: &TuiRuntime, title: &str) -
         options.through_turn_id,
         options.provider_profile,
         options.model,
+        None,
     )
     .await?;
     Ok(format!(
@@ -231,6 +232,7 @@ async fn fork_turn(
         session.id,
         title,
         Some(turn_id),
+        None,
         None,
         None,
     )

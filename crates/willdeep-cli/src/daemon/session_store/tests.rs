@@ -698,7 +698,7 @@ fn manages_session_snapshot_lifecycle_without_exporting_private_queue_data() {
     assert!(store.archive(session.id).is_err());
     assert!(
         store
-            .fork_through(session.id, None, None, None, None)
+            .fork_through(session.id, None, None, None, None, None)
             .is_err()
     );
     assert!(store.delete(session.id, session.id).is_err());
@@ -732,6 +732,7 @@ fn manages_session_snapshot_lifecycle_without_exporting_private_queue_data() {
         .fork_through(
             session.id,
             Some("Forked snapshot".to_owned()),
+            None,
             None,
             None,
             None,
@@ -1058,6 +1059,7 @@ fn records_message_boundaries_and_forks_through_a_completed_turn() {
             Some(first),
             Some("research".to_owned()),
             Some("deep-model".to_owned()),
+            None,
         )
         .unwrap();
     assert_eq!(fork.profile.as_deref(), Some("research"));
@@ -1088,6 +1090,7 @@ fn records_message_boundaries_and_forks_through_a_completed_turn() {
                 Some(first),
                 None,
                 None,
+                None,
             )
             .unwrap_err()
             .to_string()
@@ -1108,6 +1111,7 @@ fn records_message_boundaries_and_forks_through_a_completed_turn() {
             session.id,
             Some("Current boundary".to_owned()),
             Some(after_compression),
+            None,
             None,
             None,
         )
@@ -1184,6 +1188,7 @@ model = "target-model"
                 None,
                 Some(profile.into()),
                 Some("target-model".into()),
+                None,
             )
             .unwrap();
         assert_eq!(fork.reasoning_level.as_deref(), expected, "{profile}");
@@ -2082,5 +2087,79 @@ fn followups_and_cancellations_reach_the_feedback_ledger() {
     assert_eq!(rows[1]["prev_status"], "queued");
     let raw = serde_json::to_string(&rows).unwrap();
     assert!(!raw.contains("parser"), "prompt text leaked: {raw}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fork_into_different_workspace_updates_workspace_and_resets_scoped_state() {
+    let root = std::env::temp_dir().join(format!(
+        "willdeep-cross-workspace-fork-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let source_ws = root.join("project-a");
+    let target_ws = root.join("project-b");
+    let not_a_dir = root.join("plain-file.txt");
+    std::fs::create_dir_all(&source_ws).unwrap();
+    std::fs::create_dir_all(&target_ws).unwrap();
+    std::fs::write(&not_a_dir, "not a directory").unwrap();
+
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let store = RuntimeSessionStore::open(home.join("runtime-sessions.json"), &home).unwrap();
+    let core_store = willdeep_core::SessionStore::new(&home);
+    let source = store
+        .create(CreateRuntimeSession {
+            id: None,
+            workspace: source_ws.clone(),
+            profile: None,
+            model: None,
+            config: None,
+            title: Some("Original work".into()),
+        })
+        .unwrap();
+    store
+        .update_approval_mode(source.id, super::WorkspaceAccess::FullAccess)
+        .unwrap();
+    let mut core = core_store.load_baselined(source.id).unwrap();
+    core.messages
+        .push(willdeep_core::Message::user("carry this context over"));
+    core.execution_checkpoint = Some(willdeep_core::checkpoint::CheckpointMetadata::default());
+    core_store.save(&mut core).unwrap();
+
+    // Non-directory path must be rejected.
+    assert!(
+        store
+            .fork_through(source.id, None, None, None, None, Some(not_a_dir.clone()))
+            .is_err()
+    );
+
+    let fork = store
+        .fork_through(
+            source.id,
+            Some("Moved fork".into()),
+            None,
+            None,
+            None,
+            Some(target_ws.clone()),
+        )
+        .unwrap();
+    let canonical_target = target_ws.canonicalize().unwrap();
+    assert_eq!(fork.workspace, canonical_target);
+    assert_eq!(fork.started_by, Some(source.id));
+    assert_eq!(
+        fork.approval_mode, None,
+        "cross-workspace fork must not carry source approval override"
+    );
+
+    let fork_core = core_store.load(fork.id).unwrap();
+    assert_eq!(fork_core.workspace, canonical_target);
+    assert_eq!(fork_core.model_policy_workspace, Some(canonical_target));
+    assert!(
+        fork_core.execution_checkpoint.is_none(),
+        "source workspace checkpoint must be cleared on cross-workspace fork"
+    );
+    assert_eq!(fork_core.messages.len(), 1);
+    assert_eq!(fork_core.messages[0].content, "carry this context over");
+
     let _ = std::fs::remove_dir_all(&root);
 }
