@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.191.2] - 2026-12-15
+### Fixed
+- 对 `Agent::execute_tool`、`execute_recovery_tool`、`SubagentCatalog::resume_foreground_agent` 与 `run_with_id` 中的嵌套子代理异步 Future 边界显式 `Box::pin`，切断父任务与同步子代理 Future 状态机在栈上的叠加，消除默认 2 MiB 线程栈下的栈溢出风险。
+- 对齐 `approval_hook_tests.rs` 测试用例与含内联凭据命令跳过 AI Judge 直接交由人工审批的安全策略。
+
 ## [0.191.1] - 2026-12-15
 ### Fixed
 - 将 `willdeep` 的 Tokio 多线程运行时 worker 栈大小显式对齐至 8 MiB（与主线程一致），修复 Daemon 进程内执行父任务与同步子代理调用链时触发 `tokio-rt-worker` 栈溢出崩溃的问题。
