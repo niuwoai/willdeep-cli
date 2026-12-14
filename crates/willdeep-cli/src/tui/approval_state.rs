@@ -125,6 +125,9 @@ impl App {
         self.approval_rect = Rect::default();
         self.approval_view =
             human_gate_ui::ApprovalViewport::allowing_delayed_review(hints.delayed);
+        self.approval_view.expanded = self.approval.as_ref().is_some_and(|(description, _, _)| {
+            human_gate_ui::ApprovalViewport::should_auto_expand(description)
+        });
         self.approval_view.task_allow_available =
             hints.task && self.approval.as_ref().is_some_and(|(_, always, _)| *always);
         self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
@@ -168,11 +171,11 @@ impl App {
                 None
             }
             KeyCode::PageUp if plain && scrollable => {
-                view.scroll_by(-1);
+                view.scroll_page(-1);
                 None
             }
             KeyCode::PageDown if plain && scrollable => {
-                view.scroll_by(1);
+                view.scroll_page(1);
                 None
             }
             KeyCode::Home if plain && scrollable => {

@@ -52,6 +52,12 @@ impl Default for QuestionViewport {
 
 const QUESTION_SCROLL_ROWS: usize = 3;
 const APPROVAL_SCROLL_ROWS: usize = 3;
+const APPROVAL_CHROME_ROWS: u16 = 4;
+const APPROVAL_MIN_ROWS: u16 = 6;
+const APPROVAL_DEFAULT_MAX_ROWS: u16 = 16;
+const APPROVAL_EXPANDED_MIN_ROWS: u16 = 12;
+const APPROVAL_AUTO_EXPAND_LINES: usize = 12;
+const APPROVAL_AUTO_EXPAND_CHARS: usize = 600;
 const LOW_RISK_REVIEW_DELAY: Duration = Duration::from_secs(5);
 
 /// Scroll state for the approval description. Long commands must be read
@@ -97,6 +103,28 @@ impl ApprovalViewport {
         Self {
             allow_delayed_review: allow,
             ..Self::default()
+        }
+    }
+
+    pub(super) fn should_auto_expand(description: &str) -> bool {
+        description.lines().count() > APPROVAL_AUTO_EXPAND_LINES
+            || description.len() > APPROVAL_AUTO_EXPAND_CHARS
+    }
+
+    pub(super) fn remaining_lines_below(&self) -> usize {
+        self.total_lines
+            .saturating_sub(self.offset.saturating_add(usize::from(self.body.height)))
+    }
+
+    pub(super) fn scroll_page(&mut self, delta: isize) {
+        let step = usize::from(self.body.height.saturating_sub(1)).max(APPROVAL_SCROLL_ROWS);
+        if delta < 0 {
+            self.offset = self.offset.saturating_sub((-delta) as usize * step);
+        } else {
+            self.offset = self.offset.saturating_add(delta as usize * step).min(
+                self.total_lines
+                    .saturating_sub(usize::from(self.body.height)),
+            );
         }
     }
 
@@ -300,18 +328,45 @@ fn question_click(app: &mut App, x: u16, y: u16) {
 }
 
 /// Reserve rows before rendering; even in a short terminal the composer has priority.
-pub(super) fn approval_rows(app: &App, height: u16, composer_and_footer: u16) -> u16 {
-    if app.approval.is_none() || app.question.is_some() {
+/// Adapts height to the wrapped approval content up to a terminal-proportional cap so
+/// multi-line commands are visible without unnecessary truncation.
+pub(super) fn approval_rows(app: &App, width: u16, height: u16, composer_and_footer: u16) -> u16 {
+    let Some((description, _, _)) = app.approval.as_ref() else {
+        return 0;
+    };
+    if app.question.is_some() {
         return 0;
     }
-    let desired = if app.approval_view.expanded { 12 } else { 6 };
-    desired.min(height.saturating_sub(composer_and_footer))
+    let available = height.saturating_sub(composer_and_footer);
+    if available == 0 {
+        return 0;
+    }
+    let body_width = usize::from(width.saturating_sub(2).max(1));
+    let content_lines = rendering::wrap_styled_text(Text::from(description.clone()), body_width)
+        .lines
+        .len()
+        .min(usize::from(u16::MAX)) as u16;
+    let needed = content_lines.saturating_add(APPROVAL_CHROME_ROWS);
+    let desired = if app.approval_view.expanded {
+        let max_rows = available
+            .saturating_sub(2)
+            .max(APPROVAL_EXPANDED_MIN_ROWS)
+            .min(available);
+        needed.max(APPROVAL_EXPANDED_MIN_ROWS).min(max_rows)
+    } else {
+        let proportional_cap = ((u32::from(available) * 2) / 3) as u16;
+        let max_rows = proportional_cap
+            .clamp(APPROVAL_MIN_ROWS, APPROVAL_DEFAULT_MAX_ROWS)
+            .min(available);
+        needed.clamp(APPROVAL_MIN_ROWS, max_rows.max(APPROVAL_MIN_ROWS))
+    };
+    desired.min(available)
 }
 
 #[cfg(test)]
 pub(super) fn render_for_test(f: &mut ratatui::Frame<'_>, app: &mut App) {
     let area = f.area();
-    let height = approval_rows(app, area.height, 4);
+    let height = approval_rows(app, area.width, area.height, 4);
     app.approval_rect = Rect::new(
         area.x,
         area.bottom().saturating_sub(height + 4),
@@ -401,24 +456,57 @@ pub(super) fn render(f: &mut ratatui::Frame<'_>, app: &mut App) {
                 view.visible_since = None;
             }
             if hint_height > 0 {
+                let remaining_below = view.remaining_lines_below();
                 let hint = if let Some(deadline) = view
                     .deadline()
                     .filter(|deadline| *deadline > Instant::now())
                 {
                     let seconds = deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
-                    app.language.pick(
-                        format!("低风险 · {seconds} 秒后可允许一次"),
-                        format!("Low risk · allow once in {seconds}s"),
-                        format!("低リスク · {seconds} 秒後に一度だけ許可"),
-                    )
-                } else if approval_decision_blocked(ApprovalDecision::AllowOnce, view) {
-                    app.language
-                        .text(
-                            "查看到末尾后允许",
-                            "Review to the end to allow",
-                            "最後まで確認すると許可できます",
+                    if remaining_below > 0 {
+                        app.language.pick(
+                            format!(
+                                "还有 {remaining_below} 行，滚轮/PgDn 查看 · 低风险 · {seconds} 秒后可允许一次"
+                            ),
+                            format!(
+                                "{remaining_below} more lines (scroll/PgDn) · Low risk · allow once in {seconds}s"
+                            ),
+                            format!(
+                                "残り {remaining_below} 行（スクロール/PgDn）· 低リスク · {seconds} 秒後に一度だけ許可"
+                            ),
                         )
-                        .to_owned()
+                    } else {
+                        app.language.pick(
+                            format!("低风险 · {seconds} 秒后可允许一次"),
+                            format!("Low risk · allow once in {seconds}s"),
+                            format!("低リスク · {seconds} 秒後に一度だけ許可"),
+                        )
+                    }
+                } else if approval_decision_blocked(ApprovalDecision::AllowOnce, view) {
+                    if remaining_below > 0 {
+                        app.language.pick(
+                            format!("还有 {remaining_below} 行，滚轮/PgDn 查看到末尾后允许"),
+                            format!(
+                                "{remaining_below} more lines — scroll/PgDn to the end to allow"
+                            ),
+                            format!(
+                                "残り {remaining_below} 行 — スクロール/PgDn で最後まで確認すると許可できます"
+                            ),
+                        )
+                    } else {
+                        app.language
+                            .text(
+                                "查看到末尾后允许",
+                                "Review to the end to allow",
+                                "最後まで確認すると許可できます",
+                            )
+                            .to_owned()
+                    }
+                } else if remaining_below > 0 {
+                    app.language.pick(
+                        format!("还有 {remaining_below} 行，滚轮/PgDn 查看"),
+                        format!("{remaining_below} more lines — scroll/PgDn to review"),
+                        format!("残り {remaining_below} 行 — スクロール/PgDn で確認"),
+                    )
                 } else if view.task_allow_available {
                     app.language
                         .text(

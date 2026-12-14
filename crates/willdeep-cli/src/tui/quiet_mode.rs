@@ -58,6 +58,7 @@ pub(super) fn render(
     let preferred = app.input.visual_line_count(width).clamp(3, 6) as u16;
     let approval_rows = human_gate_ui::approval_rows(
         app,
+        canvas.width,
         canvas.height,
         if app.composer_expanded {
             4
