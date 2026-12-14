@@ -123,7 +123,8 @@ function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./
       }
       if (url === "/api/sessions/restored/fork") {
         if (forkFailures-- > 0) return Response.json({ error: "fork unavailable" }, { status: 503 });
-        fork = { ...restored, id: "forked", title: typeof body.title === "string" ? body.title : `${restored.title} (fork)` };
+        const targetWorkspace = typeof body.workspace === "string" && body.workspace ? body.workspace : restored.workspace;
+        fork = { ...restored, id: "forked", workspace: targetWorkspace, title: typeof body.title === "string" ? body.title : `${restored.title} (fork)` };
         return Response.json({ id: fork.id }, { status: 201 });
       }
       if (url === "/api/sessions/restored/queue" && queueFailures-- > 0) return Response.json({ error: "queue unavailable" }, { status: 503 });
@@ -689,6 +690,24 @@ it("keeps the title in the dialog when creating a session fork fails", async () 
   fireEvent.click(within(dialog).getByRole("button", { name: t.forkConfirm }));
   await waitFor(() => expect(state().sessionId).toBe("forked"));
   expect(posts).toHaveLength(2);
+});
+
+it("lets the user pick a different target workspace/project when forking a session", async () => {
+  const { posts } = mount({
+    workspaces: [{ ...other, active: true, approval_mode_configured: true }, { ...first, approval_mode_configured: true }],
+    sessions: [restored],
+  });
+  await ready("/other");
+  fireEvent.click((await openRowActions(restored.title))(t.forkSession));
+  const dialog = within(await screen.findByRole("dialog", { name: t.forkDialogTitle }));
+  const select = dialog.getByRole<HTMLSelectElement>("combobox", { name: t.forkWorkspaceLabel });
+  expect(select.value).toBe(other.path);
+  fireEvent.change(dialog.getByRole("textbox", { name: t.forkTitleLabel }), { target: { value: "Cross-project fork" } });
+  fireEvent.change(select, { target: { value: first.path } });
+  fireEvent.click(dialog.getByRole("button", { name: t.forkConfirm }));
+  await waitFor(() => expect(state().sessionId).toBe("forked"));
+  expect(posts).toEqual([{ url: "/api/sessions/restored/fork", body: { title: "Cross-project fork", workspace: first.path } }]);
+  await waitFor(() => expect(rowActions("Cross-project fork").closest(".project-group")?.querySelector(".project-name")?.textContent).toBe(first.name));
 });
 
 function rowActions(title: string) {

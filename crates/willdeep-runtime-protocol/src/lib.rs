@@ -405,6 +405,8 @@ pub struct ForkSessionParams {
     pub through_turn_id: Option<uuid::Uuid>,
     pub provider_profile: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<std::path::PathBuf>,
 }
 
 /// 回到第 N 步：把会话原地截断到 `through_turn_id` 结束时（`None` 为回到开头），

@@ -248,6 +248,7 @@ pub(crate) async fn fork_remote_session(
     through_turn_id: Option<uuid::Uuid>,
     provider_profile: Option<String>,
     model: Option<String>,
+    workspace: Option<PathBuf>,
 ) -> Result<uuid::Uuid> {
     let state = ensure_running(home).await?;
     let session = api_data(
@@ -259,6 +260,7 @@ pub(crate) async fn fork_remote_session(
                     through_turn_id,
                     provider_profile,
                     model,
+                    workspace,
                 },
                 uuid::Uuid::new_v4(),
             )

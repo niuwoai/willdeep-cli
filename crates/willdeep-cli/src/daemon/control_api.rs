@@ -1717,6 +1717,7 @@ fn session_fork(state: &ServerState, request: &ApiRequest) -> ApiResult {
             params.through_turn_id,
             params.provider_profile,
             params.model,
+            params.workspace,
         )
         .map_err(|error| ApiFailure::invalid(format!("cannot fork Session: {error}")))?;
     state

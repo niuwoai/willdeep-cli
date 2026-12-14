@@ -217,6 +217,8 @@ struct ForkSessionRequest {
     provider_profile: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    workspace: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2014,6 +2016,19 @@ async fn fork_session(
     Json(request): Json<ForkSessionRequest>,
 ) -> Result<(StatusCode, Json<ForkSessionResponse>), WebError> {
     ensure_web_runtime_session(&state, id).await?;
+    let target_workspace = match request.workspace.as_deref().map(str::trim) {
+        Some(requested) if !requested.is_empty() => {
+            let available = registered_web_workspaces(&state).await?;
+            let matched = available
+                .iter()
+                .find(|workspace| workspace.root.to_string_lossy() == requested)
+                .ok_or_else(|| {
+                    WebError::bad_request("target workspace is not in the server allowlist")
+                })?;
+            Some(matched.root.clone())
+        }
+        _ => None,
+    };
     let fork_id = crate::daemon::fork_remote_session(
         &state.home,
         id,
@@ -2021,6 +2036,7 @@ async fn fork_session(
         request.through_turn_id,
         request.provider_profile,
         request.model,
+        target_workspace,
     )
     .await
     .map_err(WebError::from_anyhow)?;

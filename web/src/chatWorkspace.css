@@ -93,6 +93,14 @@
 .dialog-close-icon { display: inline-flex; align-items: center; justify-content: center; padding: 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; }
 .dialog-close-icon:hover { background: var(--bg-panel); color: var(--text); }
 .dialog-close-icon:disabled { opacity: 0.4; cursor: default; }
+.fork-field { display: block; }
+.fork-workspace-select {
+  display: block; width: 100%; margin-top: 4px; padding: 6px 10px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--bg-page); color: var(--text); font: inherit; font-size: 13px;
+}
+.fork-workspace-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fork-workspace-select:disabled { opacity: 0.5; cursor: default; }
 .app-toast {
   position: fixed; right: 20px; bottom: 20px; z-index: 2000;
   display: inline-flex; align-items: center; gap: 10px; max-width: min(420px, calc(100vw - 32px));

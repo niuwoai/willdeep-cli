@@ -1751,6 +1751,7 @@ export function App() {
   const [deletePending, setDeletePending] = useState(false);
   const [forkTarget, setForkTarget] = useState<Session | null>(null);
   const [forkTitle, setForkTitle] = useState("");
+  const [forkWorkspace, setForkWorkspace] = useState("");
   const [forkPending, setForkPending] = useState(false);
   const [forkFailure, setForkFailure] = useState("");
   const forkTitleInput = useRef<HTMLInputElement>(null);
@@ -1986,6 +1987,7 @@ export function App() {
   function openForkDialog(target: Session) {
     if (cannotForkSession(target)) return;
     setForkTitle("");
+    setForkWorkspace(target.workspace);
     setForkFailure("");
     setForkTarget(target);
   }
@@ -1995,17 +1997,24 @@ export function App() {
     setForkPending(true);
     setForkFailure("");
     const title = forkTitle.trim() || undefined;
+    const targetWorkspace = forkWorkspace && forkWorkspace !== forkTarget.workspace ? forkWorkspace : undefined;
     try {
       let fork: { id: string };
       try {
         fork = await json<{ id: string }>(`/api/sessions/${encodeURIComponent(forkTarget.id)}/fork`, {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title }),
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title, ...(targetWorkspace ? { workspace: targetWorkspace } : {}) }),
         });
       } catch (reason) {
         setForkFailure(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
         return;
       }
       setForkTarget(null);
+      if (targetWorkspace) {
+        const groupId = projectGroup(targetWorkspace);
+        if (groupId) setExpandedProjects((current) => new Set(current).add(groupId));
+      }
       try {
         await refreshSessions();
       } catch (reason) {
@@ -2672,11 +2681,29 @@ export function App() {
                 </Dialog.Header>
                 <Dialog.Body>
                   <Text mb="3" fontSize="sm" color="var(--text-dim)" overflowWrap="anywhere">{forkTarget?.preview || forkTarget?.title}</Text>
-                  <label>
+                  <label className="fork-field">
                     <Text as="span" fontSize="sm">{t.forkTitleLabel}</Text>
                     <Input ref={forkTitleInput} mt="1" size="sm" value={forkTitle} onChange={(event) => setForkTitle(event.target.value)} readOnly={forkPending} />
                   </label>
-                  <Dialog.Description mt="2" fontSize="xs" color="var(--text-dim)">{t.forkTitleHint}</Dialog.Description>
+                  <Dialog.Description mt="1" mb="3" fontSize="xs" color="var(--text-dim)">{t.forkTitleHint}</Dialog.Description>
+                  <label className="fork-field">
+                    <Text as="span" fontSize="sm">{t.forkWorkspaceLabel}</Text>
+                    <select
+                      className="fork-workspace-select"
+                      aria-label={t.forkWorkspaceLabel}
+                      value={forkWorkspace}
+                      disabled={forkPending}
+                      onChange={(event) => setForkWorkspace(event.target.value)}
+                    >
+                      {orderedProjects.map((project) => (
+                        <option key={project.id} value={project.path}>{project.name} ({project.path})</option>
+                      ))}
+                      {forkTarget?.workspace && !orderedProjects.some((project) => project.path === forkTarget.workspace) && (
+                        <option value={forkTarget.workspace}>{forkTarget.workspace}</option>
+                      )}
+                    </select>
+                  </label>
+                  <Text mt="1" fontSize="xs" color="var(--text-dim)">{t.forkWorkspaceHint}</Text>
                   {forkFailure && <Text role="alert" mt="2" fontSize="sm">{forkFailure}</Text>}
                 </Dialog.Body>
                 <Dialog.Footer gap="2">

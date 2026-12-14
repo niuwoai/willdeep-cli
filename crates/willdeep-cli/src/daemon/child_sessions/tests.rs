@@ -906,7 +906,7 @@ fn child_depth_ownership_modes_and_busy_continuation_are_enforced() {
         fixture
             .state
             .sessions
-            .fork_through(task.child_session_id, None, None, None, None)
+            .fork_through(task.child_session_id, None, None, None, None, None)
             .is_err()
     );
 }
