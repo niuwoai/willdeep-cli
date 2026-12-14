@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.191.0] - 2026-12-14
+### Added
+- 新增 Antigravity（`agy`，别名 `antigravity`）外部执行器支持（`willdeep external agy --run`）及 `willdeep agy status|models|agents|subagent set/list/unset` 子命令，可将 `agy` 绑定为任意 WillDeep 子代理（只读角色强制 `--mode plan`）。
+- Fork 子会话支持选择目标 workspace / 项目，跨项目分叉时自动重置源工作区检查点与审批覆盖。
+- 桌面端 macOS 打包脚本 `desktop/bundle.rb` 支持 `--sign` Developer ID 代码签名与 `notarytool` 公证装订。
+### Changed
+- Web 和桌面端侧边栏精简：日期/项目分组切换改为纯图标，移除日期分组日历图标与会话行前缀图标并区分标题色，将「回到第 N 步」与「导出」移入会话三点菜单并提供导出成功/失败 Toast 反馈；Fork 弹窗新增右上角关闭图标。
+- 配置页子代理（worker）模型列表默认展开，手动折叠后在重渲染时保持状态。
+- 内置 `agentrules.md` 同步更新至 `v0.30.36` 单主干版本。
+### Fixed
+- 终端 TUI 审批弹窗按折行行数与终端可用高度自适应，超长命令自动展开并在截断时提示剩余行数。
+
 ## [0.190.0] - 2026-12-13
 ### Added
 - 新增服务密钥面板和终端 `/credentials` 命令。交互请求可单次输入，macOS 可选保存到钥匙串。密钥由宿主用于服务认证，不进入对话或模型提示词。
