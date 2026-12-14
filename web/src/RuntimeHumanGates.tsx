@@ -7,7 +7,7 @@ import "./humanGates.css";
 
 type Props = {
   gates: RuntimeGate[]; messages: Messages; language: Language;
-  onApproval: (id: string, decision: "allow_once" | "deny" | "always_allow") => Promise<void>;
+  onApproval: (id: string, decision: "allow_once" | "allow_task" | "deny" | "always_allow") => Promise<void>;
   onAnswer: (id: string, answer: string | null) => Promise<void>;
 };
 
@@ -28,6 +28,7 @@ function HumanGate({ gate, messages: t, language, onApproval, onAnswer }: Props 
   const [busy, setBusy] = useState(false);
   const [reviewing, setReviewing] = useState<string | null>(null);
   const confirming = gate.kind === "approval" && gate.always_allow_available && reviewing === gate.description;
+  const allowTask = gate.kind === "approval" && gate.task_allow_available === true && gate.always_allow_available;
   const interrupted = gate.kind === "approval" && gate.description.startsWith("Retry ") && gate.description.includes("effects are unknown");
   const [failed, setFailed] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -47,8 +48,10 @@ function HumanGate({ gate, messages: t, language, onApproval, onAnswer }: Props 
     {gate.kind === "approval" ? <pre className="human-gate-detail" dir="auto">{gate.description}</pre> : <p>{gate.question}</p>}
     {gate.parked && <p className="human-gate-note">{queueText("originalRetained", language)}</p>}
       {gate.kind === "approval" ? <>
+      {allowTask && <p className="human-gate-note" id={"task-scope-" + gate.id}>{t.taskApprovalScope}</p>}
       <div className="gate-actions">
         <button type="button" className="gate-action primary" disabled={disabled} onClick={() => void act(() => onApproval(gate.id, "allow_once"))}>{t.allowOnce}</button>
+        {allowTask && <button type="button" className="gate-action secondary" aria-describedby={"task-scope-" + gate.id} disabled={disabled} onClick={() => void act(() => onApproval(gate.id, "allow_task"))}>{t.allowTask}</button>}
         <button type="button" className="gate-action secondary" disabled={disabled} onClick={() => void act(() => onApproval(gate.id, "deny"))}>{t.deny}</button>
         {gate.always_allow_available && <button type="button" className="gate-action tertiary" disabled={disabled} aria-expanded={confirming} onClick={() => setReviewing(confirming ? null : gate.description)}>{t.alwaysAllow}</button>}
       </div>

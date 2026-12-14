@@ -64,6 +64,7 @@ pub(super) struct ApprovalViewport {
     pub(super) focused: bool,
     pub(super) expanded: bool,
     pub(super) allow_delayed_review: bool,
+    pub(super) task_allow_available: bool,
     pub(super) visible_since: Option<Instant>,
     details_hit: Rect,
 }
@@ -76,6 +77,7 @@ pub(super) fn approval_decision_blocked(
         ApprovalDecision::Deny => false,
         ApprovalDecision::AllowOnce => !(view.at_bottom() || view.delay_complete(Instant::now())),
         ApprovalDecision::AlwaysAllow => !view.at_bottom(),
+        ApprovalDecision::AllowTask => !view.task_allow_available || !view.at_bottom(),
     }
 }
 
@@ -417,6 +419,14 @@ pub(super) fn render(f: &mut ratatui::Frame<'_>, app: &mut App) {
                             "最後まで確認すると許可できます",
                         )
                         .to_owned()
+                } else if view.task_allow_available {
+                    app.language
+                        .text(
+                            "会运行项目代码 · T 仅本任务在同目录断网重跑原命令",
+                            "Runs project code · T allows offline repeats here for this task",
+                            "コードを実行 · T このタスク中だけ同じ場所で同じコマンドをオフライン実行",
+                        )
+                        .to_owned()
                 } else {
                     app.language
                         .text(
@@ -431,7 +441,7 @@ pub(super) fn render(f: &mut ratatui::Frame<'_>, app: &mut App) {
                     Rect::new(inner.x, body.bottom(), inner.width, 1),
                 );
             }
-            let choices = approval_decisions(always);
+            let choices = approval_state::choices(always, view.task_allow_available);
             let action_line = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
             let slots = Layout::horizontal(vec![
                 Constraint::Ratio(1, choices.len() as u32);

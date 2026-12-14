@@ -24,6 +24,17 @@ impl ToolRegistry {
         description: &str,
         cwd: &Path,
     ) -> Result<(), ToolError> {
+        self.gate_scoped_command(command, description, cwd, None)
+            .await
+    }
+
+    pub(super) async fn gate_scoped_command(
+        &self,
+        command: &str,
+        description: &str,
+        cwd: &Path,
+        task: Option<&mut task_approval::TaskGrant>,
+    ) -> Result<(), ToolError> {
         let trimmed = command.trim();
         // A worker with an allowlist runs its verifier and nothing else. This
         // gate is first because it is the narrowest: no approval mode, static
@@ -138,6 +149,7 @@ impl ToolRegistry {
                 )),
             };
         }
-        self.gate_main_command_at(command, description, cwd).await
+        self.gate_main_command_at(command, description, cwd, task)
+            .await
     }
 }

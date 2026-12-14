@@ -1457,7 +1457,7 @@ pub(crate) async fn build(
                 config_path,
                 Arc::new(std::sync::RwLock::new(vec![workspace.clone()])),
             )
-            .with_usage_context(session_id, workspace.clone()),
+            .with_session_context(session_id, workspace.clone()),
         );
         // 同一个客户端同时供两处用：作为 `LazyToolSource` 挂 `McpRegistry` 走
         // `list_mcp_tools` / `call_mcp_tool`（MCP 目录那套），也作为插件声明工具源
@@ -1667,6 +1667,15 @@ pub(crate) async fn build(
         };
         let mut catalog =
             SubagentCatalog::new(&workspace, subagent_profiles, background_tasks.clone())
+                // Automatic promotion is opt-in per dispatch and never uses gateway defaults.
+                .with_auto_worker_routing(
+                    loaded.file.agent.small_model_routing.unwrap_or(true)
+                        && loaded
+                            .file
+                            .worker_tiers
+                            .get("advanced")
+                            .is_some_and(|tier| tier.model.is_some()),
+                )
                 .with_sandbox(sandbox)
                 // 父会话在 full-access 时 Worker 跟着免审（rocky 2026-09-21 决定）。
                 .with_parent_approval_mode(parent_approval_handle)

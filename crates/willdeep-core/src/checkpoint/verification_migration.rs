@@ -188,6 +188,7 @@ mod tests {
 
     fn failed(command: &str, snapshot: &str) -> VerificationEvidence {
         VerificationEvidence {
+            scope_digest: None,
             snapshot_id: Some(snapshot.into()),
             command: command.into(),
             status: VerificationStatus::Failed,

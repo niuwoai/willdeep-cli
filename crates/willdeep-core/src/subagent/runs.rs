@@ -16,6 +16,7 @@ const REPORT_LIMIT: usize = 64 * 1024;
 mod continuation;
 mod retirement;
 mod team;
+mod worker;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct StoredRun {
@@ -200,6 +201,7 @@ impl AgentRunStore {
             .transpose()
             .map_err(storage_error)?;
         let record = AgentRun {
+            worker: request.worker(),
             workflow_owner,
             id: request.request_id,
             request_id: request.request_id,
@@ -368,6 +370,16 @@ impl AgentRunStore {
         status: AgentStatus,
         report: &str,
     ) -> Result<AgentRun, String> {
+        self.finish_with_verification(id, status, report, Default::default())
+    }
+
+    pub(crate) fn finish_with_verification(
+        &self,
+        id: Uuid,
+        status: AgentStatus,
+        report: &str,
+        verification: willdeep_runtime_protocol::agent_team::WorkerVerification,
+    ) -> Result<AgentRun, String> {
         if matches!(
             status,
             AgentStatus::Queued
@@ -382,6 +394,9 @@ impl AgentRunStore {
                 return Err("Agent run has already settled".into());
             }
             run.status = status;
+            if let Some(worker) = &mut run.worker {
+                worker.verification = verification;
+            }
             run.finished_at_ms = Some(crate::usage_ledger::now_millis());
             run.current_tool = None;
             run.report = Some(crate::background::keep_head_and_tail(

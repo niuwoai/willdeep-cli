@@ -168,6 +168,29 @@ pub(super) fn recover(home: &Path) {
     }
 }
 
+/// Read only completed exports for the originating conversation. The player
+/// separately checks current plugin permissions, acceptance, and the file hash.
+pub(crate) fn session_deliveries(
+    home: &Path,
+    session: Uuid,
+    workspace: &Path,
+) -> Result<Vec<(Uuid, u64, Value)>> {
+    let mut items = Vec::new();
+    for workflow in Store::new(home).list()? {
+        if workflow.status == ProductionStatus::Completed
+            && workflow.input.origin_session_id == Some(session)
+            && workflow.input.workspace == workspace
+            && budget::usage(&workflow)?.unknown_requests.is_empty()
+            && let Some(delivery) = workflow
+                .domain
+                .and_then(|mut domain| domain.get_mut("delivery").map(Value::take))
+        {
+            items.push((workflow.id, workflow.updated_at, delivery));
+        }
+    }
+    Ok(items)
+}
+
 fn public(workflow: ProductionWorkflow) -> Result<Value> {
     let usage = budget::usage(&workflow)?;
     let historical_snapshot = historical::snapshot(&workflow)?;

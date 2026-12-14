@@ -13,6 +13,8 @@ const CHUNK_BYTES: usize = 64 * 1024;
 pub(super) struct Options {
     #[serde(default)]
     download: bool,
+    /// Session gallery requests carry an additional ownership constraint.
+    session: Option<Uuid>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -58,6 +60,24 @@ pub(super) async fn serve(
     .await
     .map_err(|_| invalid())?;
     let current = &runtime["workflow"];
+    if let Some(id) = options.session {
+        let home = state.home.clone();
+        let workspace = tokio::task::spawn_blocking(move || {
+            let session = willdeep_core::SessionStore::new(&home).load(id).ok()?;
+            if session.id != id {
+                return None;
+            }
+            session.workspace.canonicalize().ok()
+        })
+        .await
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+        if current["input"]["origin_session_id"] != json!(id)
+            || current["input"]["workspace"] != json!(workspace)
+        {
+            return Err(invalid());
+        }
+    }
     if current["status"] != "completed" || current["usage"]["unknown_requests"] != json!([]) {
         return Err(invalid());
     }
@@ -303,6 +323,65 @@ mod tests {
         assert!(verified_file(root.parent().unwrap(), proof()).is_err());
         std::fs::write(&path, b"changed-data").unwrap();
         assert!(verified_file(&root, proof()).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn gallery_playback_and_download_produce_verified_bytes_without_a_listener() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("production-gallery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let expected: Vec<_> = (0..CHUNK_BYTES * 3 + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let proof = FileProof {
+            filename: "fixture.mp4".into(),
+            file_path: root.join("fixture.mp4"),
+            sha256: format!("{:x}", Sha256::digest(&expected)),
+            bytes: expected.len() as u64,
+            mime_type: "video/mp4".into(),
+        };
+        std::fs::write(&proof.file_path, &expected).unwrap();
+        for download in [true, false] {
+            let mut headers = HeaderMap::new();
+            if !download {
+                headers.insert(header::RANGE, "bytes=65530-65545".parse().unwrap());
+            }
+            let (file, verified) = verified_file(&root, proof.clone())
+                .unwrap_or_else(|_| panic!("valid gallery proof rejected"));
+            let response = stream_file(file, verified, download, &headers)
+                .unwrap_or_else(|_| panic!("gallery stream rejected"));
+            assert_eq!(
+                response.status(),
+                if download {
+                    StatusCode::OK
+                } else {
+                    StatusCode::PARTIAL_CONTENT
+                }
+            );
+            if download {
+                assert_eq!(
+                    response.headers()[header::CONTENT_DISPOSITION],
+                    "attachment; filename=\"fixture.mp4\""
+                );
+            }
+            let bytes = axum::body::to_bytes(response.into_body(), expected.len())
+                .await
+                .unwrap();
+            assert_eq!(
+                bytes.as_ref(),
+                if download {
+                    expected.as_slice()
+                } else {
+                    &expected[65530..=65545]
+                }
+            );
+        }
+        // Keep the length identical so the check has to catch a digest change.
+        std::fs::write(&proof.file_path, vec![0u8; expected.len()]).unwrap();
+        assert!(verified_file(&root, proof).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

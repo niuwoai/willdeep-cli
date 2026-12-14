@@ -614,3 +614,45 @@ fn review_delay_is_bound_to_visible_low_risk_one_time_approval() {
         &app.approval_view
     ));
 }
+
+#[test]
+fn task_choice_is_bound_to_the_visible_offer_and_requires_review() {
+    let mut app = App::new(Vec::new(), Language::ZhCn);
+    let (tx, mut rx) = oneshot::channel();
+    let (next, mut next_rx) = oneshot::channel();
+    app.enqueue_scoped_approval(
+        ("npm test\n".repeat(60), true, tx),
+        approval_state::ApprovalHints {
+            delayed: false,
+            task: true,
+        },
+    );
+    app.enqueue_approval(("send message".into(), true, next));
+    paint(&mut app, 100, 20);
+    assert!(
+        app.approval_action_hits
+            .iter()
+            .any(|(_, decision)| *decision == ApprovalDecision::AllowTask)
+    );
+    let press_task = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE);
+    app.handle_approval_key(press_task);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    app.handle_approval_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    paint(&mut app, 100, 20);
+    app.handle_approval_key(press_task);
+    assert_eq!(rx.try_recv().unwrap(), ApprovalDecision::AllowTask);
+    paint(&mut app, 100, 20);
+    assert!(
+        !app.approval_action_hits
+            .iter()
+            .any(|(_, decision)| *decision == ApprovalDecision::AllowTask)
+    );
+    app.handle_approval_key(press_task);
+    assert!(matches!(
+        next_rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+}

@@ -3,6 +3,7 @@ use super::*;
 impl App {
     pub(super) fn new(transcript: Vec<String>, language: Language) -> Self {
         Self {
+            credentials: None,
             peer_request: None,
             peer_observed: None,
             peer_unread: 0,
@@ -863,6 +864,7 @@ impl App {
                 let suffix = if matches!(
                     command.as_str(),
                     "/goal"
+                        | "/map"
                         | "/mcp"
                         | "/model"
                         | "/mobile"

@@ -391,6 +391,7 @@ impl TaskManager {
                 let decision = match (&resolution, automatic) {
                     (_, true) => "cancelled",
                     (InteractionResolution::AllowOnce, _) => "allow_once",
+                    (InteractionResolution::AllowTask, _) => "allow_task",
                     (InteractionResolution::AlwaysAllow, _) => "always_allow",
                     (InteractionResolution::Deny, _) => "deny",
                     (InteractionResolution::Answer(Some(_)), _) => "answer",

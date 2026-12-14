@@ -17,6 +17,8 @@ struct Entry {
     journal: Journal,
     recovered: bool,
     reported: bool,
+    // Presentation only. Replaying the immutable journal recomputes this hint.
+    diagnosis: Option<verification::diagnosis::Diagnosis>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,13 +85,13 @@ impl ToolRegistry {
         error: &std::io::Error,
     ) {
         if let Some(start) = start {
-            verification::report_accepted_verification(
+            let _ = verification::report_accepted_verification(
                 self.verification_reporter.as_ref(),
                 &start.evidence_command,
                 None,
                 VerificationStatus::LaunchFailed,
                 &error.to_string(),
-                start.snapshot_id.clone(),
+                (start.snapshot_id.clone(), None),
                 None,
             );
         }
@@ -121,6 +123,7 @@ impl ToolRegistry {
                     journal,
                     recovered: false,
                     reported: false,
+                    diagnosis: None,
                 },
             );
         let observer = self.detached_verification_observer();
@@ -146,6 +149,27 @@ impl ToolRegistry {
 
     pub(super) fn collect_detached_verification(&self, jobs: &DetachedJobStore, job: &DetachedJob) {
         self.detached_verification_observer().collect(jobs, job);
+    }
+
+    pub(super) fn append_detached_diagnosis(&self, job: &DetachedJob, output: &mut String) {
+        if !self
+            .detached_jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.owns(job))
+        {
+            return;
+        }
+        let diagnosis = self
+            .detached_verifications
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&job.id)
+            .filter(|entry| matches_job(&entry.journal, job, &self.workspace))
+            .and_then(|entry| entry.diagnosis.clone());
+        if let Some(diagnosis) = diagnosis {
+            diagnosis.append_to(output);
+        }
     }
 
     fn detached_verification_observer(&self) -> Observer {
@@ -179,6 +203,7 @@ impl Observer {
                     journal,
                     recovered: true,
                     reported: false,
+                    diagnosis: None,
                 },
             );
         }
@@ -230,15 +255,26 @@ impl Observer {
         let journal = entry.journal.clone();
         drop(entries);
         let result = journal.result.expect("settled result");
-        verification::report_accepted_verification(
+        let diagnosis = verification::report_accepted_verification(
             self.reporter.as_ref(),
             &journal.start.evidence_command,
             result.exit_code,
             result.status,
             &result.output,
-            journal.start.snapshot_id,
-            result.observed_snapshot_id,
+            (journal.start.snapshot_id, result.observed_snapshot_id),
+            None,
         );
+        // The reporter can call back into this registry. Never hold the tracker
+        // across it, and recheck identity in case the entry was replaced.
+        if let Some(diagnosis) = diagnosis {
+            let mut entries = self.tracker.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = entries.get_mut(&job.id)
+                && entry.reported
+                && matches_job(&entry.journal, job, &self.workspace)
+            {
+                entry.diagnosis = Some(diagnosis);
+            }
+        }
     }
 }
 

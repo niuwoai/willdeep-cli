@@ -29,6 +29,7 @@ fn startup_recovers_an_undelivered_team_report_once_without_a_new_parent_prompt(
         status: AgentStatus::Completed,
         label: "fixture".into(),
         model: None,
+        worker: None,
         queued_at_ms: 1,
         started_at_ms: Some(2),
         finished_at_ms: Some(3),

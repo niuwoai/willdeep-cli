@@ -109,6 +109,7 @@ impl Drop for Fixture {
 fn outcome(decision: ApprovalDecision) -> &'static str {
     match decision {
         ApprovalDecision::AllowOnce => "allow_once",
+        ApprovalDecision::AllowTask => "allow_task",
         ApprovalDecision::AlwaysAllow => "always_allow",
         ApprovalDecision::Deny => "deny",
     }
@@ -216,7 +217,9 @@ async fn execute_create_file_writes_only_when_approved_and_reports_once() {
                     "denied create_file must not create a file"
                 );
             }
-            ApprovalDecision::AlwaysAllow => unreachable!("fixture covers one-time decisions"),
+            ApprovalDecision::AllowTask | ApprovalDecision::AlwaysAllow => {
+                unreachable!("fixture covers one-time decisions")
+            }
         }
         assert_eq!(requests.lock().unwrap().len(), 1);
         let events = fixture.events();

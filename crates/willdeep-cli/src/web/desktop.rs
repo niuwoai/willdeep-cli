@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
-use crate::daemon::diff_review::{self, DiffArea, DiffAttributionRecord, DiffSnapshot};
+use crate::daemon::diff_review::{self, DiffArea, DiffAttributionRecord};
 
 use super::{WebConfig, WebError, WebState};
 
@@ -715,18 +715,27 @@ fn run_install(command: &str, search_path: &std::ffi::OsStr) -> Result<CliInstal
     })
 }
 
+mod workspace_changes;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChangesQuery {
     workspace: String,
     session: Option<Uuid>,
+    #[serde(default)]
+    untracked_offset: usize,
+    #[serde(default)]
+    untracked_filter: String,
+    #[serde(default)]
+    tracked_only: bool,
+    snapshot_id: Option<String>,
 }
 
 #[derive(Serialize)]
 struct WorkspaceChanges {
     git: bool,
     branch: Option<String>,
-    snapshot: Option<DiffSnapshot>,
+    snapshot: Option<workspace_changes::Snapshot>,
     session_paths: Option<BTreeSet<String>>,
 }
 
@@ -735,7 +744,15 @@ async fn changes(
     Query(query): Query<ChangesQuery>,
 ) -> Result<Json<WorkspaceChanges>, WebError> {
     let workspace = changes_workspace(&state, &query.workspace, query.session).await?;
-    let Some(branch) = git_worktree_branch(&workspace).await? else {
+    let Some((branch, snapshot)) = workspace_changes::list_page(
+        &workspace,
+        query.untracked_offset,
+        &query.untracked_filter,
+        query.tracked_only,
+        query.snapshot_id.as_deref(),
+    )
+    .await?
+    else {
         return Ok(Json(WorkspaceChanges {
             git: false,
             branch: None,
@@ -743,13 +760,11 @@ async fn changes(
             session_paths: None,
         }));
     };
-    let snapshot = diff_review::remote_snapshot(&state.home, &workspace)
-        .await
-        .map_err(WebError::from_anyhow)?;
-    let session_paths = if let Some(session) = query.session {
+    let session_paths = if let (Some(session), Some(snapshot_id)) =
+        (query.session, snapshot.attribution_id.clone())
+    {
         let path = diff_review::attribution_store_path(&state.home);
         let workspace = snapshot.workspace.clone();
-        let snapshot_id = snapshot.id.clone();
         match tokio::task::spawn_blocking(move || {
             diff_review::load_attributions(&path)
                 .map(|records| attributed_paths(&records, &workspace, &snapshot_id, session))
@@ -779,40 +794,6 @@ async fn changes(
         snapshot: Some(snapshot),
         session_paths,
     }))
-}
-
-async fn is_git_worktree_root(workspace: &FilePath) -> Result<bool, WebError> {
-    let output = git_worktree_command(
-        workspace,
-        &["rev-parse", "--show-prefix", "--is-inside-work-tree"],
-    )
-    .await?;
-    // Git snapshots use repository-relative paths. An allowed subdirectory must not
-    // implicitly authorize the rest of the repository.
-    Ok(output.status.success() && output.stdout == b"\ntrue\n")
-}
-
-async fn git_worktree_branch(workspace: &FilePath) -> Result<Option<Option<String>>, WebError> {
-    if !is_git_worktree_root(workspace).await? {
-        return Ok(None);
-    }
-    let result = git_worktree_command(workspace, &["branch", "--show-current"]).await?;
-    Ok(result.status.success().then(|| {
-        let branch = String::from_utf8_lossy(&result.stdout).trim().to_owned();
-        (!branch.is_empty()).then_some(branch)
-    }))
-}
-
-async fn git_worktree_command(
-    workspace: &FilePath,
-    args: &[&str],
-) -> Result<std::process::Output, WebError> {
-    tokio::process::Command::new("git")
-        .args(args)
-        .current_dir(workspace)
-        .output()
-        .await
-        .map_err(|error| WebError::internal(format!("cannot inspect Git worktree: {error}")))
 }
 
 fn attributed_paths(
@@ -863,28 +844,8 @@ async fn change_file(
     Query(query): Query<ChangeFileQuery>,
 ) -> Result<Json<serde_json::Value>, WebError> {
     let workspace = changes_workspace(&state, &query.workspace, query.session).await?;
-    if !is_git_worktree_root(&workspace).await? {
-        return Err(WebError::not_found("workspace is not a Git worktree root"));
-    }
-    let content = diff_review::remote_content(
-        &state.home,
-        &workspace,
-        &query.snapshot_id,
-        &query.path,
-        query.area,
-    )
-    .await
-    .map_err(|error| {
-        use willdeep_runtime_protocol::{ApiError, ErrorCode};
-        match error.downcast_ref::<ApiError>().map(|error| error.code) {
-            Some(ErrorCode::StaleSnapshot) => WebError::conflict("refresh the workspace snapshot"),
-            Some(ErrorCode::NotFound) => {
-                WebError::not_found("file is not in the workspace snapshot")
-            }
-            Some(ErrorCode::Forbidden) => WebError::forbidden("workspace is unavailable"),
-            _ => WebError::from_anyhow(error),
-        }
-    })?;
+    let content =
+        workspace_changes::content(&workspace, &query.snapshot_id, &query.path, query.area).await?;
     Ok(Json(serde_json::json!({ "content": content })))
 }
 

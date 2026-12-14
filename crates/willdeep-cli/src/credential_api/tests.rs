@@ -1,0 +1,293 @@
+use super::*;
+use std::{fs, path::PathBuf, time::Duration};
+
+const SERVICE: &str = "some-im";
+const ORIGIN: &str = "https://some.im";
+const CANARY: &str = "fake-key-credential-api-never-echo-this";
+
+struct Fixture {
+    home: PathBuf,
+    config: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let home = std::env::temp_dir().join(format!("willdeep-key-api-{}", Uuid::new_v4()));
+        fs::create_dir(&home).unwrap();
+        let config = home.join("config.toml");
+        fs::write(&config, "version = 1\n").unwrap();
+        Self { home, config }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn local_writes_require_exact_loopback_origin_and_credential_header() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "127.0.0.1:8271".parse().unwrap());
+    headers.insert("x-willdeep-credentials", "1".parse().unwrap());
+    assert!(local_request(&headers, false));
+    assert!(!local_request(&headers, true));
+    headers.insert(header::ORIGIN, "http://127.0.0.1:8271".parse().unwrap());
+    headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
+    assert!(local_request(&headers, true));
+    for (field, value) in [
+        ("origin", "http://127.0.0.1:8272"),
+        ("origin", "https://other.example.test"),
+        ("origin", "null"),
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-site", "same-site"),
+        ("x-willdeep-credentials", "0"),
+    ] {
+        let mut rejected = headers.clone();
+        rejected.insert(field, value.parse().unwrap());
+        assert!(!local_request(&rejected, true), "{field}: {value}");
+        assert!(!local_request(&rejected, false), "{field}: {value}");
+    }
+    for host in [
+        "notlocalhost",
+        "127.0.0.1.example.test",
+        "10.0.0.1:8271",
+        "user@localhost",
+    ] {
+        let mut rejected = headers.clone();
+        rejected.insert(header::HOST, host.parse().unwrap());
+        rejected.insert(header::ORIGIN, format!("http://{host}").parse().unwrap());
+        assert!(!local_request(&rejected, true), "{host}");
+    }
+    headers.remove("x-willdeep-credentials");
+    assert!(!local_request(&headers, true));
+}
+
+#[test]
+fn provider_origin_is_canonical_https_and_carries_no_credentials() {
+    assert_eq!(origin("https://SOME.im:443/v1/").unwrap(), ORIGIN);
+    assert_eq!(
+        origin("https://media.test:8443/v1").unwrap(),
+        "https://media.test:8443"
+    );
+    for base in [
+        "http://some.im/v1",
+        "https://user@some.im/v1",
+        "https://user:pass@some.im/v1",
+        "https://some.im/v1?token=value",
+        "https://some.im/v1#fragment",
+        "not a url",
+    ] {
+        assert!(origin(base).is_err());
+    }
+}
+
+#[tokio::test]
+async fn management_only_accepts_known_service_and_origin_and_never_returns_values() {
+    let f = Fixture::new();
+    let save = |service: &str, origin: &str| Action::Save {
+        service: service.into(),
+        origin: origin.into(),
+        value: CANARY.into(),
+    };
+    let delete = |service: &str, origin: &str| Action::Delete {
+        service: service.into(),
+        origin: origin.into(),
+    };
+    for (service, target) in [("unknown", ORIGIN), (SERVICE, "https://elsewhere.test")] {
+        for action in [save(service, target), delete(service, target)] {
+            let error = submit(&f.home, &f.config, action).await.unwrap_err();
+            assert!(!format!("{error:?}").contains(CANARY));
+        }
+        assert!(
+            !credentials::configured(&f.home, service, target)
+                .await
+                .unwrap()
+        );
+    }
+    submit(&f.home, &f.config, save(SERVICE, ORIGIN))
+        .await
+        .unwrap();
+    let view = status(&f.home, &f.config).await.unwrap();
+    assert!(
+        view.services
+            .iter()
+            .any(|s| s.service == SERVICE && s.origin == ORIGIN && s.configured)
+    );
+    assert!(!serde_json::to_string(&view).unwrap().contains(CANARY));
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), "version = 1\n");
+    submit(&f.home, &f.config, delete(SERVICE, ORIGIN))
+        .await
+        .unwrap();
+    assert!(
+        !credentials::configured(&f.home, SERVICE, ORIGIN)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn pending_submission_is_one_time_and_only_the_waiting_adapter_receives_the_value() {
+    let f = Fixture::new();
+    let home = f.home.clone();
+    let task = tokio::spawn(async move {
+        credentials::request(&home, SERVICE, ORIGIN, "Generate image").await
+    });
+    let id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(item) = pending(&f.home).await.first() {
+                return item.id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let before = status(&f.home, &f.config).await.unwrap();
+    assert_eq!(before.pending.len(), 1);
+    assert_eq!(before.pending[0].id, id);
+    assert!(!serde_json::to_string(&before).unwrap().contains(CANARY));
+    let once = || Action::Provide {
+        id,
+        value: CANARY.into(),
+        remember: false,
+    };
+    submit(&f.home, &f.config, once()).await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap().expose(), CANARY);
+    let after = status(&f.home, &f.config).await.unwrap();
+    assert!(after.pending.is_empty());
+    assert!(after.services.iter().all(|s| !s.configured));
+    assert!(!serde_json::to_string(&after).unwrap().contains(CANARY));
+    // No daemon state in this isolated home. A replay also fails closed on
+    // the remote path without opening a listener or issuing an HTTP request.
+    let replay = submit(&f.home, &f.config, once()).await.unwrap_err();
+    assert!(!format!("{replay:?}").contains(CANARY));
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), "version = 1\n");
+}
+
+#[tokio::test]
+async fn unavailable_keychain_still_allows_one_private_request_without_overwriting() {
+    let f = Fixture::new();
+    let service = "unavailable";
+    fs::write(&f.config, "version = 1\n[providers.unavailable]\nprovider = 'openai-compatible'\napi_base = 'https://some.im/v1'\nmodel = 'test'\n").unwrap();
+    let view = status(&f.home, &f.config).await.unwrap();
+    assert!(!view.persistent);
+    assert!(
+        view.services
+            .iter()
+            .any(|s| s.service == service && s.origin == ORIGIN)
+    );
+    assert!(
+        credentials::request(&f.home, service, "http://invalid.test", "Fixture")
+            .await
+            .is_err()
+    );
+    let home = f.home.clone();
+    let task =
+        tokio::spawn(async move { credentials::request(&home, service, ORIGIN, "Fixture").await });
+    let item = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(item) = credentials::pending(&f.home).pop() {
+                return item;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!item.can_remember);
+    let action = |remember| Action::Provide {
+        id: item.id,
+        value: CANARY.into(),
+        remember,
+    };
+    assert!(submit(&f.home, &f.config, action(true)).await.is_err());
+    submit(&f.home, &f.config, action(false)).await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap().expose(), CANARY);
+    assert!(credentials::pending(&f.home).is_empty());
+    assert!(!fs::read_to_string(&f.config).unwrap().contains(CANARY));
+}
+
+#[tokio::test]
+async fn background_adapters_never_prompt_and_never_follow_a_changed_origin() {
+    let f = Fixture::new();
+    let host = PluginAiHost {
+        home: &f.home,
+        config_path: &f.config,
+        usage_context: Some((Uuid::new_v4(), f.home.clone())),
+        production_prompt: true,
+        production_session: None,
+        origin_session: None,
+        workspaces: vec![f.home.clone()],
+    };
+    let request = || adapter_key(&host, SERVICE, "https://some.im/v1", "fixture");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), request())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(pending(&f.home).await.is_empty());
+    credentials::save(&f.home, SERVICE, ORIGIN, CANARY.into())
+        .await
+        .unwrap();
+    assert_eq!(request().await.ok().unwrap().expose(), CANARY);
+    assert!(
+        adapter_key(&host, SERVICE, "https://elsewhere.test/v1", "fixture")
+            .await
+            .is_err()
+    );
+    assert!(
+        adapter_key(&host, "another", ORIGIN, "fixture")
+            .await
+            .is_err()
+    );
+    let profile = crate::config::ProviderProfile {
+        api_base: Some(format!("{ORIGIN}/v1")),
+        ..Default::default()
+    };
+    assert_eq!(
+        profile_key(&f.home, SERVICE, &profile, ORIGIN)
+            .await
+            .unwrap()
+            .expose(),
+        CANARY
+    );
+    assert!(
+        profile_key(&f.home, SERVICE, &profile, "https://elsewhere.test")
+            .await
+            .is_err()
+    );
+    assert!(
+        profile_key(&f.home, SERVICE, &profile, "http://some.im")
+            .await
+            .is_err()
+    );
+    assert!(
+        profile_key(
+            &f.home,
+            crate::magpie_integration::PROFILE_ID,
+            &profile,
+            ORIGIN
+        )
+        .await
+        .is_err()
+    );
+    assert!(pending(&f.home).await.is_empty());
+    credentials::delete(&f.home, SERVICE, ORIGIN).await.unwrap();
+}
+
+#[test]
+fn reject_echo_in_remote_results_including_nested_tool_arguments() {
+    use serde_json::json;
+    for response in [
+        json!({"text": format!("Bearer {CANARY}")}),
+        json!({"data":[{"url":format!("https://example.test/?q={CANARY}")}]}),
+        json!({"toolCalls":[{"arguments":{"name":CANARY}}]}),
+        json!({(CANARY): "value"}),
+    ] {
+        assert!(reject_echo(&response, CANARY).is_err());
+    }
+    assert!(reject_echo(&json!({"text":"done", "toolCalls":[]}), CANARY).is_ok());
+}

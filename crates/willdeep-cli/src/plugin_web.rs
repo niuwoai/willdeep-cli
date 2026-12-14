@@ -1214,6 +1214,8 @@ async fn ai_complete(
         home: &state.home,
         config_path: &state.config_path,
         usage_context: None,
+        origin_session: None,
+        production_session: None,
         production_prompt: false,
         workspaces: state
             .workspaces
@@ -1302,9 +1304,14 @@ pub(crate) async fn complete(
             .or_else(|| directory.providers.keys().next().cloned())
             .ok_or_else(|| PluginWebError::BadRequest("unavailable".to_owned()))?,
     };
-    let mut provider_config = directory
-        .config(&profile_name)
-        .map_err(|_| PluginWebError::BadRequest("unavailable".to_owned()))?;
+    let mut provider_config = if profile_name == crate::magpie_integration::PROFILE_ID {
+        directory.config(&profile_name)
+    } else {
+        directory.profile(&profile_name).and_then(|profile| {
+            crate::provider_settings::ProviderEnvironment::read().for_host_adapter(profile)
+        })
+    }
+    .map_err(|_| PluginWebError::BadRequest("unavailable".to_owned()))?;
     if let Some(model) = &request.model {
         // 模型必须是这个 profile 自己列出来的：否则插件就能借用户的
         // 凭据去点一个更贵、或者根本不该被这条凭据访问的模型。
@@ -1325,18 +1332,6 @@ pub(crate) async fn complete(
     provider_config.policy_context = host.model_policy_context()?;
     configure_metered_request(&mut provider_config, host.usage_context.is_some());
     let model_name = provider_config.model.clone();
-
-    let provider = build_provider(provider_config)
-        .map_err(|_| PluginWebError::BadRequest("unavailable".to_owned()))?;
-    // 插件页的 AI 请求同样进本机用量账本（辅助请求）。
-    let provider = crate::harness::standalone_usage_ledger(
-        host.home,
-        host.usage_context.as_ref().map(|(id, _)| *id),
-        host.usage_context
-            .as_ref()
-            .map(|(_, workspace)| workspace.as_path()),
-    )
-    .auxiliary(provider);
 
     if request.skills.len() > MAX_AI_SKILLS {
         return Err(PluginWebError::BadRequest("tooManySkills".to_owned()));
@@ -1411,6 +1406,31 @@ pub(crate) async fn complete(
             },
         });
     }
+    let managed = if provider_config.api_key.is_empty() {
+        let key = crate::credential_api::adapter_key(
+            host,
+            &profile_name,
+            &provider_config.base_url,
+            &format!("{plugin} · AI"),
+        )
+        .await?;
+        provider_config.api_key = key.expose().to_owned();
+        Some(key)
+    } else {
+        None
+    };
+    let provider = build_provider(provider_config)
+        .map_err(|_| PluginWebError::BadRequest("unavailable".to_owned()))?;
+    // 插件页的 AI 请求同样进本机用量账本（辅助请求）。
+    let provider = crate::harness::standalone_usage_ledger(
+        host.home,
+        host.usage_context.as_ref().map(|(id, _)| *id),
+        host.usage_context
+            .as_ref()
+            .map(|(_, workspace)| workspace.as_path()),
+    )
+    .auxiliary(provider);
+
     // 注册可取消句柄。页面不传 streamID 就没有把手，这一轮跑到底为止。
     let cancel_key = request
         .stream_id
@@ -1440,6 +1460,9 @@ pub(crate) async fn complete(
             streams.lock().await.remove(key);
         }
         match outcome {
+            Some(Err(_)) if managed.is_some() => {
+                return Err(PluginWebError::BadRequest("unavailable".to_owned()));
+            }
             Some(result) => result
                 .map_err(|error| PluginWebError::BadRequest(format!("unavailable: {error}")))?,
             None => return Err(PluginWebError::BadRequest("cancelled".to_owned())),
@@ -1462,13 +1485,17 @@ pub(crate) async fn complete(
             })
         })
         .collect();
-    Ok(json!({
+    let result = json!({
         "text": text,
         "model": model_name,
         "providerID": profile_name,
         "toolCalls": tool_calls,
         "usage": completion.usage,
-    }))
+    });
+    if let Some(key) = managed {
+        crate::credential_api::reject_echo(&result, key.expose())?;
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------- 页面存储

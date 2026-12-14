@@ -179,6 +179,21 @@ impl ProviderEnvironment {
         profile: Option<&ProviderProfile>,
         cli: Option<&Cli>,
     ) -> Result<ProviderConfig> {
+        self.resolve_inner(profile, cli, false)
+    }
+
+    /// Resolve the endpoint and model before asking the user. An empty key
+    /// is intentionally invalid for build_provider until the host fills it.
+    pub(crate) fn for_host_adapter(&self, profile: &ProviderProfile) -> Result<ProviderConfig> {
+        self.resolve_inner(Some(profile), None, true)
+    }
+
+    pub(crate) fn resolve_inner(
+        &self,
+        profile: Option<&ProviderProfile>,
+        cli: Option<&Cli>,
+        allow_pending_key: bool,
+    ) -> Result<ProviderConfig> {
         let profile_provider = profile
             .and_then(|p| p.provider.as_deref())
             .map(parse_provider)
@@ -204,12 +219,16 @@ impl ProviderEnvironment {
                 .map(parse_api)
                 .transpose()?)
             .unwrap_or(ApiArg::Auto);
-        let key = self.key(
+        let key = match self.key(
             cli.and_then(|c| c.api_key.as_deref()),
             profile,
             kind,
             cli.is_some(),
-        )?;
+        ) {
+            Ok(key) => key,
+            Err(_) if allow_pending_key => String::new(),
+            Err(error) => return Err(error),
+        };
         let model = cli
             .and_then(|c| nonempty(c.model.as_deref()))
             .or_else(|| cli.and(self.model.clone()))

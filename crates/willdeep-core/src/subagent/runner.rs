@@ -622,6 +622,24 @@ async fn run_subagent_inner(
             })),
         )
         .map_err(|error| AgentError::Checkpoint(error.to_string()))?;
+        // Do not publish intermediate failures or invent a receipt for a signal,
+        // a launch failure, or an early stop. Only the host owns this slot.
+        if (result.passed || attempt == attempts)
+            && let Some(exit_code) = result.exit_code
+            && let Some(metrics) = &execution_metrics
+        {
+            *metrics
+                .terminal_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                Some(willdeep_runtime_protocol::agent_team::WorkerCheck {
+                    attempts: attempt,
+                    expected_exit_code: verifier.expected_exit_code(),
+                    exit_code,
+                    command_sha256: crate::agent_definition::digest(verifier.command.as_bytes()),
+                    output_sha256: result.output_sha256,
+                });
+        }
         if result.passed {
             lifecycle_sink
                 .emit(verdict(Some(true), attempt, &CitationAudit::default()))
@@ -641,7 +659,9 @@ async fn run_subagent_inner(
         if attempt < attempts {
             brief = format!(
                 "{brief}\n\n<verifier-failure attempt=\"{attempt}\" command={:?} exit_code=\"{}\">\nYour previous attempt did not pass. This is the digested output; the assertions below are verbatim, not paraphrased. Fix the cause, do not weaken the check.\n\n{}\n</verifier-failure>",
-                verifier.command, result.exit_code, result.digest
+                verifier.command,
+                result.exit_code.unwrap_or(-1),
+                result.digest
             );
         }
     }
@@ -971,7 +991,8 @@ async fn run_once(
 
 struct VerifierResult {
     passed: bool,
-    exit_code: i32,
+    exit_code: Option<i32>,
+    output_sha256: String,
     digest: String,
 }
 
@@ -992,14 +1013,15 @@ async fn run_verifier(
     )
     .await
     .map_err(|error| AgentError::Subagent(format!("verifier command failed: {error}")))?;
-    let exit_code = output.status.code().unwrap_or(-1);
+    let exit_code = output.status.code();
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(VerifierResult {
-        passed: exit_code == verifier.expected_exit_code(),
+        passed: exit_code == Some(verifier.expected_exit_code()),
+        output_sha256: crate::agent_definition::digest(combined.as_bytes()),
         exit_code,
         digest: digest_failure_output(&combined),
     })

@@ -544,3 +544,60 @@ async fn detached_non_verification_jobs_do_not_create_journals_or_evidence() {
     fixture.collect(&tools, &job);
     assert!(tools.verification_evidence().is_empty());
 }
+
+#[test]
+fn detached_diagnosis_is_bound_to_the_settled_job_not_the_latest_command() {
+    let fixture = Fixture::new();
+    let tools = fixture.tools();
+    let tracker = tools.detached_verifications.clone();
+    let tools = tools.with_verification_reporter(move |_| assert!(tracker.0.try_lock().is_ok()));
+    let mut jobs = Vec::new();
+    for change in ["first", "repeated"] {
+        let job = fixture.job("cargo test", None);
+        let start = tools
+            .prepare_detached_verification(&job.command, &job.command, &fixture.root, true)
+            .unwrap();
+        save(
+            &fixture.jobs,
+            &Journal {
+                job: job.clone(),
+                start,
+                result: None,
+            },
+        )
+        .unwrap();
+        fixture.finish(
+            &job,
+            BackgroundTaskStatus::Failed,
+            Some(101),
+            "error[E0308]: mismatched types\n --> src/lib.rs:4:2\nbuild failed",
+        );
+        let output = fixture.collect(&tools, &job);
+        assert!(
+            output.contains(&format!(r#""change":"{change}""#)),
+            "{output}"
+        );
+        assert!(output.contains("src/lib.rs:4:2"), "{output}");
+        let journal = fixture.jobs.directory().join(&job.id).join(JOURNAL);
+        assert!(
+            !std::fs::read_to_string(journal)
+                .unwrap()
+                .contains("verification-diagnosis")
+        );
+        jobs.push(job);
+    }
+    assert!(
+        fixture
+            .collect(&tools, &jobs[0])
+            .contains(r#""change":"first""#)
+    );
+    assert_eq!(tools.verification_count(), 2);
+    let foreign = tools.with_detached_jobs(Arc::new(
+        DetachedJobStore::new(&fixture.root).with_owner("other"),
+    ));
+    assert!(
+        !fixture
+            .collect(&foreign, &jobs[0])
+            .contains("[verification-diagnosis]")
+    );
+}

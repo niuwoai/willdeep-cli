@@ -176,7 +176,7 @@ impl ProviderKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProviderConfig {
     pub kind: ProviderKind,
     pub dialect: ApiDialect,
@@ -209,6 +209,19 @@ pub struct ProviderConfig {
     pub magpie_integration: bool,
     /// Explicit project ownership for routing checks; unrelated to ledger identity.
     pub policy_context: Option<ModelPolicyContext>,
+}
+
+// Keep the allowlist small. URLs can contain credentials or signed queries,
+// and session/workspace identifiers do not belong in diagnostic output.
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("kind", &self.kind)
+            .field("dialect", &self.dialect)
+            .field("model", &self.model)
+            .field("has_api_key", &!self.api_key.trim().is_empty())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProviderConfig {
@@ -795,6 +808,25 @@ mod reasoning_profile_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_config_debug_includes_only_nonsecret_routing_metadata() {
+        let mut config = ProviderConfig::new(
+            ProviderKind::Anthropic,
+            ApiDialect::AnthropicMessages,
+            "https://person:password-canary@provider.test/v1?auth=signed-canary",
+            "sk-debug-canary",
+            "fixture-model",
+        );
+        for dump in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(dump.contains("AnthropicMessages") && dump.contains("fixture-model"));
+            assert!(dump.contains("has_api_key: true"));
+            assert!(!dump.contains("canary") && !dump.contains("provider.test"));
+            assert!(!dump.contains(&config.session_id) && !dump.contains(&config.workspace_id));
+        }
+        config.api_key.clear();
+        assert!(format!("{config:?}").contains("has_api_key: false"));
+    }
 
     #[test]
     fn provider_kind_inference_is_host_exact() {

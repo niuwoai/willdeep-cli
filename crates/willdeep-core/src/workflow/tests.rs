@@ -53,6 +53,7 @@ fn agent(task: &WorkflowReadyTask, status: AgentStatus) -> AgentRun {
         status,
         label: task.node_path.clone(),
         model: Some("fixture-model".into()),
+        worker: None,
         queued_at_ms: 1,
         started_at_ms: Some(2),
         finished_at_ms: if matches!(status, AgentStatus::Queued | AgentStatus::Running) {

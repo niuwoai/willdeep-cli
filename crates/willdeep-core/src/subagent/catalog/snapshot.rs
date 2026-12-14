@@ -14,6 +14,8 @@ pub(super) type BindingResolver =
 pub(crate) struct ExecutionSnapshot {
     base_profile: String,
     tier: Option<crate::WorkerTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) auto_reason: Option<willdeep_runtime_protocol::agent_team::WorkerRouteReason>,
     binding: ModelBinding,
     #[serde(default)]
     provider_identity: Option<String>,
@@ -56,6 +58,7 @@ impl ExecutionSnapshot {
                 .map_or(&profile.id, |d| &d.base_role)
                 .clone(),
             tier,
+            auto_reason: None,
             binding,
             provider_identity: profile
                 .provider

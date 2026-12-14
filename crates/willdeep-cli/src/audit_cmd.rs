@@ -346,6 +346,7 @@ pub(crate) fn followup_context(rows: &[&FeedbackRow]) -> Vec<FollowupContext> {
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct HumanDecisions {
     pub allow_once: usize,
+    pub allow_task: usize,
     pub always_allow: usize,
     pub deny: usize,
     pub answered: usize,
@@ -1264,6 +1265,7 @@ fn enum_label<T: Serialize>(value: &T) -> String {
 fn resolution_label(resolution: &InteractionResolution) -> &'static str {
     match resolution {
         InteractionResolution::AllowOnce => "allow_once",
+        InteractionResolution::AllowTask => "allow_task",
         InteractionResolution::Deny => "deny",
         InteractionResolution::AlwaysAllow => "always_allow",
         InteractionResolution::Answer(_) => "answer",
@@ -1298,6 +1300,7 @@ fn summarize(
                 ("pending", _) => decisions.pending += 1,
                 ("cancelled", _) => decisions.cancelled += 1,
                 (_, Some("allow_once")) => decisions.allow_once += 1,
+                (_, Some("allow_task")) => decisions.allow_task += 1,
                 (_, Some("always_allow")) => decisions.always_allow += 1,
                 (_, Some("deny")) => decisions.deny += 1,
                 (_, Some("answer")) => decisions.answered += 1,
@@ -1443,9 +1446,11 @@ pub(crate) fn render_markdown(report: &AuditReport, language: Language) -> Strin
         &mut out,
         t("人工裁决", "Human decisions", "人による裁定"),
         format!(
-            "{} {} · {} {} · {} {} · {} {} · {} {}",
+            "{} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
             t("允许一次", "allow once", "一度許可"),
             decisions.allow_once,
+            t("本任务断网执行", "offline for task", "タスク内でオフライン"),
+            decisions.allow_task,
             t("始终允许", "always allow", "常に許可"),
             decisions.always_allow,
             t("拒绝", "deny", "拒否"),
@@ -2087,6 +2092,7 @@ mod tests {
             runtime_parameters_sha256: None,
             required_verifications: vec!["cargo test".to_owned()],
             verification_evidence: vec![VerificationEvidence {
+                scope_digest: None,
                 snapshot_id: Some("snap-b".to_owned()),
                 command: "cargo test".to_owned(),
                 status: VerificationStatus::Passed,
@@ -2136,6 +2142,7 @@ mod tests {
                     "curl -H 'Authorization: Bearer {SECRET}' https://api.invalid"
                 ),
                 always_allow_available: true,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
             status: InteractionStatus::Resolved,

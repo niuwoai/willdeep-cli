@@ -10,15 +10,23 @@ pub(super) struct BlockedToolTracker {
     blocked: Option<(String, usize)>,
 }
 
+// A new UI label does not make a command a new attempt or new evidence.
+// Keep all execution options, including cwd, timeout, and network access.
+fn execution_arguments(call: &ToolCall) -> String {
+    let Ok(mut args) = call.parsed_arguments() else {
+        return call.arguments.clone();
+    };
+    if call.name == "run_command"
+        && let Some(fields) = args.as_object_mut()
+    {
+        fields.remove("label");
+    }
+    args.to_string()
+}
+
 impl BlockedToolTracker {
     fn key(call: &ToolCall) -> String {
-        format!(
-            "{}:{}",
-            call.name,
-            call.parsed_arguments()
-                .map(|v| v.to_string())
-                .unwrap_or_else(|_| call.arguments.clone())
-        )
+        format!("{}:{}", call.name, execution_arguments(call))
     }
 
     /// A missing pytest module fails before any selector can run. Group only
@@ -111,10 +119,7 @@ impl ProgressTracker {
         {
             return false;
         }
-        let arguments = call
-            .parsed_arguments()
-            .map(|value| value.to_string())
-            .unwrap_or_else(|_| call.arguments.clone());
+        let arguments = execution_arguments(call);
         let mut hash = Sha256::new();
         for part in [call.name.as_str(), arguments.as_str(), output] {
             hash.update(part.as_bytes());
@@ -356,6 +361,41 @@ mod tests {
             tracker.observe(&call, "exit_code: 1\nassertion failed", false, false);
         }
         assert!(tracker.refuses(&call));
+    }
+
+    #[test]
+    fn relabeling_a_command_neither_resets_retries_nor_creates_progress() {
+        let check = |label: &str, cwd: &str, timeout: u64| ToolCall {
+            id: label.into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({
+                "command": "cargo test", "label": label, "cwd": cwd, "timeout_seconds": timeout
+            })
+            .to_string(),
+        };
+        let mut blocked = BlockedToolTracker::default();
+        for label in ["test", "retest", "try again"] {
+            blocked.observe(&check(label, "app", 30), "exit_code: 1\n", false, false);
+        }
+        let retry = check("verify", "app", 30);
+        assert!(blocked.refuses(&retry));
+        assert!(!blocked.refuses(&check("verify", "lib", 30)));
+        assert!(!blocked.refuses(&check("verify", "app", 60)));
+        blocked.observe(
+            &ToolCall {
+                id: "fix".into(),
+                name: "edit_file".into(),
+                arguments: "{}".into(),
+            },
+            "edited",
+            false,
+            true,
+        );
+        assert!(!blocked.refuses(&retry));
+
+        let mut progress = ProgressTracker::default();
+        assert!(progress.observe(&retry, "exit_code: 0\n", false));
+        assert!(!progress.observe(&check("final", "app", 30), "exit_code: 0\n", false));
     }
 
     #[test]

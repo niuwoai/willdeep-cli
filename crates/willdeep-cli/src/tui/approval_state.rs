@@ -1,5 +1,78 @@
 use super::*;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ApprovalHints {
+    pub(super) delayed: bool,
+    pub(super) task: bool,
+}
+
+pub(super) fn choices(always: bool, task: bool) -> &'static [ApprovalDecision] {
+    if task && always {
+        &[
+            ApprovalDecision::AllowOnce,
+            ApprovalDecision::AllowTask,
+            ApprovalDecision::AlwaysAllow,
+            ApprovalDecision::Deny,
+        ]
+    } else {
+        approval_decisions(always)
+    }
+}
+
+#[async_trait]
+impl Approver for TuiApprover {
+    async fn approve(&self, description: &str, always_allow_available: bool) -> ApprovalDecision {
+        self.approve_with_review(description, always_allow_available, false)
+            .await
+    }
+
+    async fn approve_with_review(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        allow_delayed_review: bool,
+    ) -> ApprovalDecision {
+        self.approve_with_scope(
+            description,
+            always_allow_available,
+            allow_delayed_review,
+            false,
+        )
+        .await
+    }
+
+    async fn approve_with_scope(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        allow_delayed_review: bool,
+        task_allow_available: bool,
+    ) -> ApprovalDecision {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .0
+            .send(UiMessage::Approval(
+                description.to_owned(),
+                always_allow_available,
+                tx,
+                allow_delayed_review,
+                task_allow_available,
+            ))
+            .is_err()
+        {
+            return ApprovalDecision::Deny;
+        }
+        rx.await.unwrap_or(ApprovalDecision::Deny)
+    }
+    async fn ask_user(&self, question: UserQuestion) -> Option<String> {
+        let (tx, rx) = oneshot::channel();
+        if self.0.send(UiMessage::Question(question, tx)).is_err() {
+            return None;
+        }
+        rx.await.unwrap_or(None)
+    }
+}
+
 impl App {
     /// Show an approval immediately, or queue it behind the one on screen.
     /// Returns true when the request became visible right now — the caller
@@ -10,31 +83,50 @@ impl App {
         self.enqueue_approval_with_review(request, false)
     }
 
+    #[cfg(test)]
     pub(super) fn enqueue_approval_with_review(
         &mut self,
         request: ApprovalRequest,
         allow_delayed_review: bool,
+    ) -> bool {
+        self.enqueue_scoped_approval(
+            request,
+            ApprovalHints {
+                delayed: allow_delayed_review,
+                task: false,
+            },
+        )
+    }
+
+    pub(super) fn enqueue_scoped_approval(
+        &mut self,
+        request: ApprovalRequest,
+        hints: ApprovalHints,
     ) -> bool {
         let waiting = self
             .language
             .text("等待你确认", "Waiting for you", "確認待ち");
         self.record_progress(format!("{waiting} · {}", first_line(&request.0)));
         if self.approval.is_some() {
-            self.approval_queue
-                .push_back((request, allow_delayed_review));
+            self.approval_queue.push_back((request, hints));
             return false;
         }
-        self.present_approval(Some((request, allow_delayed_review)));
+        self.present_approval(Some((request, hints)));
         true
     }
 
-    pub(super) fn present_approval(&mut self, pending: Option<(ApprovalRequest, bool)>) {
-        let allow_delayed_review = pending.as_ref().is_some_and(|(_, hint)| *hint);
+    pub(super) fn present_approval(&mut self, pending: Option<(ApprovalRequest, ApprovalHints)>) {
+        let hints = pending
+            .as_ref()
+            .map(|(_, hints)| *hints)
+            .unwrap_or_default();
         self.approval = pending.map(|(request, _)| request);
         self.approval_action_hits.clear();
         self.approval_rect = Rect::default();
         self.approval_view =
-            human_gate_ui::ApprovalViewport::allowing_delayed_review(allow_delayed_review);
+            human_gate_ui::ApprovalViewport::allowing_delayed_review(hints.delayed);
+        self.approval_view.task_allow_available =
+            hints.task && self.approval.as_ref().is_some_and(|(_, always, _)| *always);
         self.museterm_gate_generation = self.museterm_gate_generation.wrapping_add(1);
         self.approval_selected = 0;
         if self.input.is_empty() {
@@ -50,7 +142,7 @@ impl App {
             return;
         };
         let always = *always;
-        let decisions = approval_decisions(always);
+        let decisions = choices(always, self.approval_view.task_allow_available);
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::ALT);
@@ -111,6 +203,9 @@ impl App {
             }
             KeyCode::Char('a' | 'A') if plain && always => {
                 human_gate_ui::approval_allow_if_read(view, ApprovalDecision::AlwaysAllow)
+            }
+            KeyCode::Char('t' | 'T') if plain && view.task_allow_available => {
+                human_gate_ui::approval_allow_if_read(view, ApprovalDecision::AllowTask)
             }
             KeyCode::Char('n' | 'N' | '否') if plain => Some(ApprovalDecision::Deny),
             _ => None,

@@ -24,6 +24,8 @@ mod composer_references;
 mod config;
 mod config_plugin;
 mod configuration_host;
+mod credential_api;
+mod credentials;
 mod daemon;
 mod detached_delivery;
 mod doctor;
@@ -46,6 +48,7 @@ mod job_cmd;
 mod lan_chat;
 mod local_provider_discovery;
 mod magpie_integration;
+mod map_cmd;
 mod mcp_cmd;
 mod mobile;
 mod model_defaults;
@@ -234,6 +237,8 @@ enum CliCommand {
     },
     /// Run one non-interactive coding-agent turn.
     Run(RunArgs),
+    /// Trace a symbol, message or source location to definitions, callers and tests offline.
+    Map(map_cmd::MapArgs),
     /// Inspect or explicitly invoke a supported external CLI.
     External(external_cmd::ExternalArgs),
     /// Generate a completion script from the current command tree.
@@ -760,6 +765,7 @@ async fn run() -> Result<()> {
     if let Some(command) = cli.command.clone() {
         return match command {
             CliCommand::Run(_) => unreachable!("run command is normalized above"),
+            CliCommand::Map(args) => map_cmd::run(args, &cli).await,
             CliCommand::External(args) => external_cmd::run(args, cli.workspace.as_deref()).await,
             CliCommand::Screenplay { action } => {
                 screenplay_cmd::run(action, &willdeep_home()?).await
@@ -880,14 +886,15 @@ async fn run() -> Result<()> {
     let browser_setup = if cli.onboarding {
         onboarding::run(cli.config.as_deref()).await?
     } else {
-        !cli.web && !administrative && onboarding::needs_web_setup(&cli)
+        !cli.web && !administrative && onboarding::needs_web_setup(&cli).await
     };
     let _setup_server = if browser_setup && !cli.web {
         Some(onboarding::configure_in_browser(&cli).await?)
     } else {
         None
     };
-    let loaded = if cli.web && onboarding::needs_web_setup(&cli) {
+    let web_needs_setup = cli.web && onboarding::needs_web_setup(&cli).await;
+    let loaded = if web_needs_setup {
         LoadedConfig {
             file: config::ConfigFile::default(),
             mcp_skipped: Vec::new(),
@@ -962,7 +969,7 @@ async fn run() -> Result<()> {
             workspaces,
             home,
             language,
-            open_setup: cli.onboarding || onboarding::needs_web_setup(&cli),
+            open_setup: cli.onboarding || web_needs_setup,
             setup_started: None,
             intake: None,
         })
@@ -1818,6 +1825,17 @@ struct TerminalApprover(i18n::Language);
 #[async_trait]
 impl Approver for TerminalApprover {
     async fn approve(&self, description: &str, always_allow_available: bool) -> ApprovalDecision {
+        self.approve_with_scope(description, always_allow_available, false, false)
+            .await
+    }
+
+    async fn approve_with_scope(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        _allow_delayed_review: bool,
+        task_allow_available: bool,
+    ) -> ApprovalDecision {
         if !std::io::stdin().is_terminal() {
             return ApprovalDecision::Deny;
         }
@@ -1827,7 +1845,13 @@ impl Approver for TerminalApprover {
             eprint!(
                 "\n{}: {description}\n{} ",
                 language.text("需要确认", "Approval required", "承認が必要"),
-                if always_allow_available {
+                if task_allow_available && always_allow_available {
+                    language.text(
+                        "[y] 允许一次 / [t] 仅本任务在同目录断网重跑原命令 / [a] 始终允许 / [N] 拒绝",
+                        "[y] Once / [t] Repeat this command offline here for this task / [a] Always / [N] Deny",
+                        "[y] 一度だけ / [t] このタスク中だけ同じ場所でオフライン再実行 / [a] 常に許可 / [N] 拒否",
+                    )
+                } else if always_allow_available {
                     language.text(
                         "[y] 允许一次 / [a] 始终允许 / [N] 拒绝",
                         "[y] Allow once / [a] Always allow / [N] Disallow",
@@ -1848,6 +1872,9 @@ impl Approver for TerminalApprover {
             }
             match answer.trim().to_ascii_lowercase().as_str() {
                 "y" | "yes" => ApprovalDecision::AllowOnce,
+                "t" | "task" if task_allow_available && always_allow_available => {
+                    ApprovalDecision::AllowTask
+                }
                 "a" | "always" if always_allow_available => ApprovalDecision::AlwaysAllow,
                 _ => ApprovalDecision::Deny,
             }

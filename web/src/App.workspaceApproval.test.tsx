@@ -848,6 +848,46 @@ it("opens the affected session from the attention count and describes its pendin
   await waitFor(() => expect(state().sessionId).toBe(pending.id));
 });
 
+it.each([false, true])("refreshes obsolete partial attention on stream completion without waiting for polling (Desktop: %s)", async (desktopEnabled) => {
+  desktop.enabled = desktopEnabled;
+  localStorage.setItem("willdeep.web.last-session./other", restored.id);
+  const activity: RuntimeActivity = {
+    ...runningActivity, tools: [], tasks: [], attention_count: 1,
+    attention_sessions: [{
+      session_id: restored.id, title: "优化终端软件 README", active_turn_id: null,
+      reasons: [{ status: "partial", failure_domain: null, exit_code: null }],
+    }],
+  };
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const { container, requests } = mount({
+    workspaces: [focusedWorkspace], sessions: [restored], activity,
+    history: [{ role: "assistant", content: "工作已完成", attachment_count: 0 }],
+    chatResponse: () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } })),
+  });
+  await screen.findByText("工作已完成");
+  const badge = { name: `${t.needsAttention} 1` };
+  // Ordinary assistant text (even a completion claim) cannot settle the blocker.
+  expect(await screen.findByRole("button", badge)).toBeTruthy();
+  const composer = container.querySelector<HTMLTextAreaElement>(".composer-shell textarea")!;
+  fireEvent.change(composer, { target: { value: "继续验证" } });
+  fireEvent.click(screen.getByRole("button", { name: t.send }));
+  await waitFor(() => expect(stream).toBeDefined());
+  const event = (type: string) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, session_id: restored.id, turn_id: "turn" })}\n\n`));
+  const activityRequests = () => requests.filter(url => url.startsWith("/api/runtime/activity?")).length;
+  const before = activityRequests();
+  activity.attention_sessions = [];
+  activity.attention_count = 0;
+  await act(async () => {
+    event("submitted");
+    event("completed");
+    stream.close();
+  });
+  await waitFor(() => {
+    expect(activityRequests()).toBeGreaterThan(before);
+    expect(screen.queryByRole("button", badge)).toBeNull();
+  });
+});
+
 async function mountRunning(activity = runningActivity, queueFailures = 0) {
   localStorage.setItem("willdeep.web.last-session./other", "restored");
   const view = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [{ ...restored, active: true }], activity, queueFailures });

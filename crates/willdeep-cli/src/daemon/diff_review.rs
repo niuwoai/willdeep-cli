@@ -2079,7 +2079,7 @@ fn parse_status(status: &[u8]) -> BTreeMap<String, DiffFile> {
     files
 }
 
-fn status_kind(x: char, y: char) -> DiffFileKind {
+pub(crate) fn status_kind(x: char, y: char) -> DiffFileKind {
     if x == '?' {
         return DiffFileKind::Untracked;
     }

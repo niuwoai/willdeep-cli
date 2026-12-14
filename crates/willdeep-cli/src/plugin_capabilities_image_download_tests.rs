@@ -96,6 +96,8 @@ impl ImageFixture {
             home: &self.root,
             config_path: &self.config,
             usage_context: None,
+            origin_session: None,
+            production_session: None,
             production_prompt: false,
             workspaces: vec![self.root.clone()],
         };

@@ -31,6 +31,7 @@ use super::types::{
     public_profile_id,
 };
 
+mod automatic;
 mod control;
 mod enqueue;
 mod model_selection;
@@ -83,6 +84,7 @@ pub struct SubagentCatalog {
     /// 没配的档不换模型，只放宽预算——票据白拿不到东西，好过静默降级到一个
     /// 谁也没指定的模型。
     tier_bindings: BTreeMap<crate::WorkerTier, TierBinding>,
+    auto_worker_routing: bool,
     sandbox: crate::sandbox::SandboxSpec,
     /// 父会话的档位句柄；父会话在 full-access 时 Worker 跟着免审。
     parent_approval_mode: Option<crate::tools::SharedApprovalMode>,
@@ -160,6 +162,7 @@ impl SubagentCatalog {
             state_home: None,
             parent_session: None,
             tier_bindings: BTreeMap::new(),
+            auto_worker_routing: false,
             sandbox: crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
             parent_approval_mode: None,
             owned_background_agents: Arc::new(Mutex::new(BTreeSet::new())),
@@ -794,12 +797,18 @@ impl SubagentCatalog {
         // 预算只放宽不收窄：工种自己声明的窗口是它完成职责的下限，implementer
         // 的 256K 不该因为跑在基础档上被砍掉。换模型则走档位绑定——专家档已经
         // 在 agent 层过了票据与预算，到这里只负责兑现。
-        if !recovering
-            && let Some(tier) = args
-                .worker_tier
-                .as_deref()
-                .and_then(crate::WorkerTier::parse)
-        {
+        let (requested_tier, auto_reason) = if let Some(saved) = &restored_dispatch {
+            (
+                None,
+                saved
+                    .execution
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.auto_reason),
+            )
+        } else {
+            self.select_worker_tier(&args, &profile, approved_targets.as_ref())
+        };
+        if let Some(tier) = requested_tier {
             profile.context_window = profile.context_window.max(tier.context_budget());
             if !profile.definition_model_bound
                 && let Some(binding) = self.tier_bindings.get(&tier)
@@ -1042,10 +1051,11 @@ impl SubagentCatalog {
             approved_command: approved_command.clone(),
             model: profile.model.clone(),
             definition: profile.definition.clone(),
-            execution: Some(snapshot::ExecutionSnapshot::capture(
-                &profile,
-                execution_tier,
-            )),
+            execution: Some({
+                let mut snapshot = snapshot::ExecutionSnapshot::capture(&profile, execution_tier);
+                snapshot.auto_reason = auto_reason;
+                snapshot
+            }),
             workflow_owner: args.workflow_owner.clone().or_else(|| {
                 restored_dispatch
                     .as_ref()
@@ -1250,10 +1260,16 @@ impl SubagentCatalog {
                                 observations.lock().unwrap_or_else(|e| e.into_inner())
                                     .get(&snapshot.id).map(|timer| timer.metrics.clone())
                             });
-                            let execution_metrics = run.execution_metrics.clone();
+                            // Preserve verifier evidence even for embedded hosts without a ledger.
+                            let execution_metrics = run.execution_metrics.get_or_insert_with(Default::default).clone();
                             let finish = |result: Result<String, AgentError>| {
-                                if let (Some(metrics), Err(error)) = (&execution_metrics, &result) {
-                                    metrics.record_failure(error);
+                                if let Err(error) = &result {
+                                    execution_metrics.record_failure(error);
+                                }
+                                if let Some(id) = run_id
+                                    && let Some(check) = execution_metrics.terminal_check.lock().unwrap_or_else(|e| e.into_inner()).take()
+                                {
+                                    background.stage_worker_check(id, check);
                                 }
                                 subagent_task_result(result)
                             };

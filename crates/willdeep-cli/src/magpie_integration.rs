@@ -447,15 +447,40 @@ pub async fn resolve(
     } else {
         Ok(None)
     };
-    resolve_from_state(cli, loaded, resumed, &environment, state)
+    let mut selection = select_route(cli, loaded, resumed, &environment, state, true)?;
+    if selection.config.api_key.is_empty() {
+        let service = selection.name.as_deref().context("API key is required")?;
+        let profile = selection.profile.as_ref().context("API key is required")?;
+        let key = crate::credential_api::profile_key(
+            &crate::config::willdeep_home()?,
+            service,
+            profile,
+            &selection.config.base_url,
+        )
+        .await?;
+        selection.config.api_key = key.expose().to_owned();
+    }
+    Ok(selection)
 }
 
+#[cfg(test)]
 fn resolve_from_state(
     cli: &crate::Cli,
     loaded: &LoadedConfig,
     resumed: Option<&willdeep_core::Session>,
     environment: &crate::provider_settings::ProviderEnvironment,
     state: std::result::Result<Option<ProviderProfile>, ConnectionError>,
+) -> Result<Selection> {
+    select_route(cli, loaded, resumed, environment, state, false)
+}
+
+fn select_route(
+    cli: &crate::Cli,
+    loaded: &LoadedConfig,
+    resumed: Option<&willdeep_core::Session>,
+    environment: &crate::provider_settings::ProviderEnvironment,
+    state: std::result::Result<Option<ProviderProfile>, ConnectionError>,
+    allow_saved_key: bool,
 ) -> Result<Selection> {
     let requested = cli
         .profile
@@ -511,7 +536,14 @@ fn resolve_from_state(
             cli.max_output_tokens,
         )?
     } else {
-        let mut config = environment.resolve(profile.as_ref(), Some(cli))?;
+        let allow_saved_key = allow_saved_key
+            && profile.is_some()
+            && name.as_deref() != Some(PROFILE_ID)
+            && cli.api_base.is_none()
+            && cli.provider.is_none()
+            && cli.api.is_none()
+            && !environment.has_connection_overrides();
+        let mut config = environment.resolve_inner(profile.as_ref(), Some(cli), allow_saved_key)?;
         if let Some(model) = model {
             config.model = model.to_owned();
         }

@@ -23,6 +23,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use willdeep_core::{MessageAttachment, Role, Session, SessionStore};
 
 mod agent_library;
+pub(crate) mod artifacts;
 mod attention;
 mod child_sessions;
 mod client_events;
@@ -97,7 +98,7 @@ pub(crate) struct WebState {
     pub(crate) home: PathBuf,
     language: Language,
     harness_slots: Arc<Semaphore>,
-    settings_writable: bool,
+    pub(crate) settings_writable: bool,
     settings_write_lock: Mutex<()>,
     config_tools: tokio::sync::OnceCell<Arc<willdeep_core::McpRegistry>>,
     /// 会话归属校验的缓存：会话 id →（会话文件指纹, 工作区）。
@@ -371,6 +372,7 @@ struct WebAgentSpawnAction {
 #[serde(rename_all = "snake_case")]
 enum WebApprovalDecision {
     AllowOnce,
+    AllowTask,
     Deny,
     AlwaysAllow,
 }
@@ -445,6 +447,7 @@ enum WebRuntimeGate {
         task_id: uuid::Uuid,
         description: String,
         always_allow_available: bool,
+        task_allow_available: bool,
     },
     Question {
         parked: bool,
@@ -600,6 +603,8 @@ async fn serve_internal(
             post(set_workspace_approval_mode),
         )
         .merge(project_catalog::routes())
+        .merge(artifacts::routes())
+        .merge(crate::credential_api::routes())
         .route("/api/runtime/activity", get(runtime_activity))
         .route("/api/runtime/events", get(runtime_events))
         .route(
@@ -703,9 +708,7 @@ async fn serve_internal(
     Ok(())
 }
 
-pub(crate) fn setup_ready(path: &std::path::Path, profile: Option<&str>) -> bool {
-    setup::setup_ready(path, profile)
-}
+pub(crate) use setup::setup_ready;
 
 async fn model_routing_settings(
     State(state): State<Arc<WebState>>,
@@ -989,6 +992,7 @@ async fn runtime_activity(
                     task_id,
                     description,
                     always_allow_available,
+                    task_allow_available,
                     ..
                 } => WebRuntimeGate::Approval {
                     parked,
@@ -996,6 +1000,7 @@ async fn runtime_activity(
                     task_id,
                     description,
                     always_allow_available,
+                    task_allow_available,
                 },
                 crate::daemon::RemoteGate::Question {
                     parked,
@@ -1127,6 +1132,7 @@ async fn resolve_runtime_approval(
     }
     let decision = match action.decision {
         WebApprovalDecision::AllowOnce => willdeep_core::ApprovalDecision::AllowOnce,
+        WebApprovalDecision::AllowTask => willdeep_core::ApprovalDecision::AllowTask,
         WebApprovalDecision::Deny => willdeep_core::ApprovalDecision::Deny,
         WebApprovalDecision::AlwaysAllow => willdeep_core::ApprovalDecision::AlwaysAllow,
     };

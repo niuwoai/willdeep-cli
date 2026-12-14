@@ -54,6 +54,7 @@ impl InputFixture {
             verification_baseline: Some("before-release".into()),
             required_verifications: vec!["rake test".into()],
             verification_evidence: vec![VerificationEvidence {
+                scope_digest: None,
                 snapshot_id: Some("current".into()),
                 command: "rake test".into(),
                 status: willdeep_core::tools::VerificationStatus::Failed,

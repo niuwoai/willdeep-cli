@@ -26,6 +26,10 @@ pub(crate) struct HostRequests {
     workspaces: Arc<RwLock<Vec<PathBuf>>>,
     usage_context: Option<(uuid::Uuid, PathBuf)>,
     production_prompt: bool,
+    /// Real conversation owner, separate from a workflow accounting ID.
+    origin_session: Option<uuid::Uuid>,
+    /// Background production ownership never authorizes an interactive prompt.
+    production_session: Option<uuid::Uuid>,
 }
 
 impl HostRequests {
@@ -39,8 +43,15 @@ impl HostRequests {
             config_path,
             workspaces,
             usage_context: None,
+            origin_session: None,
+            production_session: None,
             production_prompt: false,
         }
+    }
+
+    pub(crate) fn with_session_context(mut self, session: uuid::Uuid, workspace: PathBuf) -> Self {
+        self.origin_session = Some(session);
+        self.with_usage_context(session, workspace)
     }
 
     pub(crate) fn with_usage_context(mut self, session: uuid::Uuid, workspace: PathBuf) -> Self {
@@ -48,7 +59,8 @@ impl HostRequests {
         self
     }
 
-    pub(crate) fn with_production_prompt(mut self) -> Self {
+    pub(crate) fn with_production_prompt(mut self, origin: Option<uuid::Uuid>) -> Self {
+        self.production_session = origin;
         self.production_prompt = true;
         self
     }
@@ -59,6 +71,8 @@ impl HostRequests {
             config_path: &self.config_path,
             usage_context: self.usage_context.clone(),
             production_prompt: self.production_prompt,
+            origin_session: self.origin_session,
+            production_session: self.production_session,
             workspaces: self
                 .workspaces
                 .read()
@@ -254,7 +268,11 @@ mod tests {
             PathBuf::from("/tmp/fixture-workspace"),
         );
         assert!(!host.ai_host().production_prompt);
-        assert!(host.with_production_prompt().ai_host().production_prompt);
+        assert!(
+            host.with_production_prompt(None)
+                .ai_host()
+                .production_prompt
+        );
     }
     use serde_json::json;
 

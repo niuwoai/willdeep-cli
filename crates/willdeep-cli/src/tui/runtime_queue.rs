@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum ParkedRemoteDialog {
-    Approval(ApprovalRequest, bool),
+    Approval(ApprovalRequest, approval_state::ApprovalHints),
     Question(AskDialog),
 }
 
@@ -33,7 +33,10 @@ pub(super) fn reconcile_parked_dialogs(app: &mut App) {
             .any(|gate| gate.id() == id && gate.parked())
     {
         if let Some(request) = app.approval.take() {
-            let review = app.approval_view.allow_delayed_review;
+            let review = approval_state::ApprovalHints {
+                delayed: app.approval_view.allow_delayed_review,
+                task: app.approval_view.task_allow_available,
+            };
             app.parked_remote_dialogs
                 .insert(id, ParkedRemoteDialog::Approval(request, review));
             app.present_approval(None);
@@ -644,6 +647,7 @@ mod tests {
             task_id: uuid::Uuid::new_v4(),
             description: "only once".into(),
             always_allow_available: false,
+            task_allow_available: false,
             allow_delayed_review: false,
             parked: false,
         });
@@ -673,6 +677,7 @@ mod tests {
             task_id: uuid::Uuid::new_v4(),
             description: "original operation".into(),
             always_allow_available: false,
+            task_allow_available: false,
             allow_delayed_review: false,
             parked: true,
         }];
@@ -707,13 +712,17 @@ mod tests {
         let (sender, mut receiver) = oneshot::channel();
         app.parked_remote_dialogs.insert(
             id,
-            ParkedRemoteDialog::Approval(("read directory".into(), false, sender), false),
+            ParkedRemoteDialog::Approval(
+                ("read directory".into(), false, sender),
+                Default::default(),
+            ),
         );
         app.runtime_gates.push(crate::daemon::RemoteGate::Approval {
             id,
             task_id: uuid::Uuid::new_v4(),
             description: "read directory".into(),
             always_allow_available: false,
+            task_allow_available: false,
             allow_delayed_review: false,
             parked: false,
         });

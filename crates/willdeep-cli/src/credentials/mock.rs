@@ -1,0 +1,37 @@
+//! Unit tests must never open the user's Keychain.
+use super::{Scope, Secret};
+use anyhow::{Result, ensure};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+static VALUES: LazyLock<Mutex<HashMap<Scope, Secret>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn configured(scope: &Scope) -> Result<bool> {
+    ensure!(scope.service != "unavailable", "store unavailable");
+    Ok(VALUES.lock().unwrap().contains_key(scope))
+}
+
+pub(super) fn lookup(scope: &Scope) -> Result<Option<Secret>> {
+    ensure!(scope.service != "unavailable", "store unavailable");
+    VALUES
+        .lock()
+        .unwrap()
+        .get(scope)
+        .map(|secret| Secret::new(secret.expose().to_owned()))
+        .transpose()
+}
+
+pub(super) fn save(scope: &Scope, secret: &Secret) -> Result<()> {
+    ensure!(scope.service != "locked", "credential store locked");
+    VALUES
+        .lock()
+        .unwrap()
+        .insert(scope.clone(), Secret::new(secret.expose().to_owned())?);
+    Ok(())
+}
+
+pub(super) fn delete(scope: &Scope) -> Result<()> {
+    VALUES.lock().unwrap().remove(scope);
+    Ok(())
+}

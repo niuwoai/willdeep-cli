@@ -32,6 +32,50 @@ pub struct WorkflowRunOwner {
     pub node_instance_id: String,
 }
 
+/// Why an automatic tier choice stayed with the role or used the configured advanced model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerRouteReason {
+    RoleDefault,
+    PinnedDefinition,
+    RoutingDisabled,
+    AdvancedUnavailable,
+    MultipleWriteTargets,
+    BroadInspection,
+}
+
+/// A terminal verifier observation from the host. No raw command, log, or private dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerCheck {
+    pub attempts: usize,
+    pub expected_exit_code: i32,
+    pub exit_code: i32,
+    pub command_sha256: String,
+    pub output_sha256: String,
+}
+
+/// Independent of the lifecycle: a completed read-only investigation may be unverified.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WorkerVerification {
+    #[default]
+    Unverified,
+    Passed(WorkerCheck),
+    Failed(WorkerCheck),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerExecution {
+    pub profile: String,
+    /// The selected model is AgentRun.model. An absent tier uses the role's own binding or pool.
+    pub requested_tier: Option<String>,
+    pub bound_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_reason: Option<WorkerRouteReason>,
+    #[serde(default)]
+    pub verification: WorkerVerification,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRun {
     pub id: Uuid,
@@ -46,6 +90,9 @@ pub struct AgentRun {
     pub status: AgentStatus,
     pub label: String,
     pub model: Option<String>,
+    /// Optional for older runs and tasks without a catalog dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerExecution>,
     pub queued_at_ms: u64,
     pub started_at_ms: Option<u64>,
     pub finished_at_ms: Option<u64>,

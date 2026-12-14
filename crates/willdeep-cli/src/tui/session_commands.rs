@@ -419,7 +419,7 @@ async fn switch_impl(
     runtime.runtime_submit.profile = resolved_profile;
     runtime.runtime_submit.model = target.model.clone();
     runtime.runtime_submit.config = target.config.clone();
-    let _ = runtime.refresh_provider_config();
+    let _ = runtime.refresh_provider_config().await;
     app.load_session(&target);
     app.set_effective_approval(approval_mode);
     refresh_session_lineage(app, &target, store);

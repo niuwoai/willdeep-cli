@@ -48,6 +48,7 @@ async fn waiting_approval(
             InteractionKind::Approval {
                 description: "pending operation".into(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -234,6 +235,7 @@ async fn stopped_session_cannot_claim_new_independent_work() {
             InteractionKind::Approval {
                 description: "pending operation".into(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -262,6 +264,7 @@ async fn unknown_queue_keeps_the_gate_visible_without_answering_or_representing_
             InteractionKind::Approval {
                 description: "pending operation".into(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -816,6 +819,7 @@ async fn old_decision_is_buffered_during_independent_work_then_resumes_exact_wai
             InteractionKind::Approval {
                 description: "original command".to_owned(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )
@@ -1045,6 +1049,7 @@ async fn stopped_group_does_not_resume_a_buffered_approval_until_explicitly_resu
             InteractionKind::Approval {
                 description: "original operation".into(),
                 always_allow_available: false,
+                task_allow_available: false,
                 allow_delayed_review: false,
             },
         )

@@ -97,7 +97,7 @@ async fn run(home: &Path, id: Uuid) -> Result<()> {
             ])),
         )
         .with_usage_context(id, workflow.input.workspace.clone())
-        .with_production_prompt(),
+        .with_production_prompt(workflow.input.origin_session_id),
     }));
     let mcp = plugin.mcp(PLUGIN).await?;
     let tools = mcp.request("video-studio", "tools/list", json!({})).await?;

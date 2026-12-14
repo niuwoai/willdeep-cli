@@ -637,7 +637,7 @@ mod tests {
             Some(0),
             VerificationStatus::Passed,
             "ok",
-            Some("current".into()),
+            (Some("current".into()), None),
             None,
         );
         assert!(!tools.completion_has_current_evidence(Some("current")));
@@ -670,6 +670,7 @@ mod tests {
         let (tools, root) = registry();
         attempt(&tools, BAD, VerificationStatus::Failed, DIAGNOSTIC);
         tools.restore_verification_evidence(vec![crate::checkpoint::VerificationEvidence {
+            scope_digest: None,
             command: BAD.into(),
             snapshot_id: Some("current".into()),
             status: VerificationStatus::Failed,
@@ -796,6 +797,7 @@ mod tests {
     fn unknown_legacy_failures_and_changed_snapshots_still_block() {
         let (tools, root) = registry();
         tools.restore_verification_evidence(vec![crate::checkpoint::VerificationEvidence {
+            scope_digest: None,
             command: BAD.into(),
             snapshot_id: Some("older".into()),
             status: VerificationStatus::Failed,
@@ -808,11 +810,13 @@ mod tests {
         let (tools, root) = registry();
         tools.restore_verification_evidence(vec![
             crate::checkpoint::VerificationEvidence {
+                scope_digest: None,
                 command: BAD.into(),
                 snapshot_id: Some("older".into()),
                 status: VerificationStatus::InvocationError,
             },
             crate::checkpoint::VerificationEvidence {
+                scope_digest: None,
                 command: GOOD.into(),
                 snapshot_id: Some("older".into()),
                 status: VerificationStatus::Passed,

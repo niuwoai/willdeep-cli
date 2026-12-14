@@ -1140,7 +1140,13 @@ impl Agent {
         let result = if let Some(message) = before.message() {
             Err(AgentError::Tool(ToolError::HookDenied(message)))
         } else {
-            self.run_checkpointed_unhooked(messages, user_message, sink, summary)
+            self.tools
+                .with_task_approvals(self.run_checkpointed_unhooked(
+                    messages,
+                    user_message,
+                    sink,
+                    summary,
+                ))
                 .await
         };
         let outcome = if before.is_denied() {

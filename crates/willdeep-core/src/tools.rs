@@ -95,7 +95,8 @@ pub enum VerificationStatus {
     Invalidated,
 }
 
-type VerificationReporter = Arc<dyn Fn(CommandVerification) + Send + Sync>;
+type VerificationReporter =
+    Arc<dyn Fn(CommandVerification, Option<[u8; 32]>, &str) -> Option<Diagnosis> + Send + Sync>;
 type VerificationSnapshot = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 /// 拍下与 HEAD 不一致的路径及其内容指纹，并解析 Cargo 目标覆盖的工作区目录。
 /// 任一材料缺失时，验证失效退回整库快照比较，不猜。
@@ -117,6 +118,7 @@ pub struct WebToolConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalDecision {
     AllowOnce,
+    AllowTask,
     Deny,
     AlwaysAllow,
 }
@@ -140,6 +142,18 @@ pub trait Approver: Send + Sync {
         _allow_delayed_review: bool,
     ) -> ApprovalDecision {
         self.approve(description, always_allow_available).await
+    }
+
+    /// New clients may offer a scoped choice. Old approvers keep their current UI.
+    async fn approve_with_scope(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+        allow_delayed_review: bool,
+        _task_allow_available: bool,
+    ) -> ApprovalDecision {
+        self.approve_with_review(description, always_allow_available, allow_delayed_review)
+            .await
     }
 
     async fn ask_user(&self, _question: UserQuestion) -> Option<String> {
@@ -638,11 +652,15 @@ impl ToolRegistry {
         F: Fn(CommandVerification) + Send + Sync + 'static,
     {
         let records = self.verification_records.clone();
-        self.verification_reporter = Some(Arc::new(move |record| {
+        let workspace = self.workspace.clone();
+        self.verification_reporter = Some(Arc::new(move |record, scope, output| {
+            let signal = verification::diagnosis::parse(&record, &workspace, output);
             let mut records = records.lock().unwrap_or_else(|error| error.into_inner());
-            records.record(record.clone());
+            let diagnosis = records.diagnoses.observe(&record, signal);
+            records.record_with_scope(record.clone(), scope);
             drop(records);
             reporter(record);
+            diagnosis
         }));
         self
     }
@@ -887,7 +905,8 @@ impl ToolRegistry {
                 json!({
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Literal text to search for. Case-insensitive."},
+                        "query": {"type": "string", "description": "Literal text, or in map mode a symbol, exact message or relative path:line[:column]."},
+                        "mode": {"type":"string","enum":["literal","map"],"description":"Default literal is case-insensitive. Map returns likely definitions, callers and tests in source code (case-sensitive, default 12, max 24). Links are heuristic."},
                         "max_results": {"type": "integer", "description": "Maximum matches. Defaults to 60, capped at 200."}
                     },
                     "required": ["query"], "additionalProperties": false
@@ -992,7 +1011,7 @@ impl ToolRegistry {
                     "prompt":{"type":"string","description":"Free-text instruction. Still required when `task` is present; keep it to what the packet does not already say."},
                     "label":{"type":"string"},
                     "profile":{"type":"string","description":"Built-in responsibility or installed specialist definition_id. Use agent_library_read to discover current user/ or official/ ids. Independent of worker_tier; runtime validates the current catalog."},
-                    "worker_tier":{"type":"string","enum":["standard","advanced","expert"],"description":"Model tier. Defaults to standard; expert requires the escalation ticket."},
+                    "worker_tier":{"type":"string","enum":["auto","standard","advanced","expert"],"description":"Omit for the role model. auto may use the configured advanced tier for multi-file work, never expert. Explicit expert requires an escalation ticket."},
                     "mcp_servers":{"type":"array","items":{"type":"string"},"description":"Optional MCP server allowlist. Omit to keep every connected server for a generalist worker; other profiles have no MCP unless this field lists servers. An empty array gives the worker no MCP tools. Unknown names are rejected."},
                     "run_in_background":{"type":"boolean","default":true,"description":"Set false only to wait for the report in this tool call."},
                     "target_file":{"type":"string","description":"Single write target for the editor profile."},
@@ -1901,10 +1920,9 @@ impl ToolRegistry {
             )));
         }
         let approved_mode = self.approval_mode();
-        self.gate_command_at(&args.command, &description, &command_workspace)
+        let mut sandbox = self
+            .gate_run_command(&args, &description, &command_workspace, wants_background)
             .await?;
-        // 围栏跟着档位走：审批刚按哪一档放行，命令就套哪一档的围栏。
-        let mut sandbox = self.effective_sandbox();
         if args.network.unwrap_or(false)
             && sandbox.policy.is_enforcing()
             && !sandbox.allows_network()
@@ -2048,7 +2066,7 @@ impl ToolRegistry {
                         &mut result.output,
                         coverage_at_workspace_root.then_some(&coverage),
                     );
-                    verification::report_accepted_verification(
+                    let diagnosis = verification::report_accepted_verification(
                         verification_reporter
                             .as_ref()
                             .filter(|_| accepted_verification),
@@ -2056,9 +2074,12 @@ impl ToolRegistry {
                         result.exit_code,
                         finished.status,
                         &result.output,
-                        snapshot_id,
-                        finished.observed_snapshot_id,
+                        (snapshot_id, finished.observed_snapshot_id),
+                        coverage_at_workspace_root.then_some(&coverage),
                     );
+                    if let Some(note) = diagnosis {
+                        note.append_to(&mut result.output);
+                    }
                     if let Some(receipt) = Self::finish_goal_verification(
                         &goal_evidence,
                         goal_attempt,
@@ -2123,7 +2144,7 @@ impl ToolRegistry {
                     None,
                     VerificationStatus::TimedOut,
                     &error.to_string(),
-                    snapshot_id,
+                    (snapshot_id, None),
                     None,
                 );
                 let reason = if accepted_verification {
@@ -2159,7 +2180,7 @@ impl ToolRegistry {
                     None,
                     VerificationStatus::LaunchFailed,
                     &error.to_string(),
-                    snapshot_id,
+                    (snapshot_id, None),
                     None,
                 );
                 let mut error_text = error.to_string();
@@ -2199,7 +2220,7 @@ impl ToolRegistry {
             &mut text,
             coverage_at_workspace_root.then_some(&coverage),
         );
-        verification::report_accepted_verification(
+        let diagnosis = verification::report_accepted_verification(
             self.verification_reporter
                 .as_ref()
                 .filter(|_| accepted_verification),
@@ -2207,8 +2228,8 @@ impl ToolRegistry {
             output.status.code(),
             finished.status,
             &text,
-            snapshot_id,
-            finished.observed_snapshot_id,
+            (snapshot_id, finished.observed_snapshot_id),
+            coverage_at_workspace_root.then_some(&coverage),
         );
         let goal_receipt = Self::finish_goal_verification(
             &self.goal_evidence,
@@ -2232,6 +2253,11 @@ impl ToolRegistry {
             && let Some(profile) = delegable_failure_profile(&args.command)
         {
             text.push_str(&delegation_hint(profile, &args.command));
+        }
+        // Keep the compact location in the tail when long output is paged.
+        // Goal receipts must still be the final line for existing consumers.
+        if let Some(note) = diagnosis {
+            note.append_to(&mut text);
         }
         if let Some(receipt) = goal_receipt {
             text.push_str(&receipt);
@@ -2342,7 +2368,9 @@ impl ToolRegistry {
             && let Some(job) = jobs.get(&args.job_id)
         {
             self.collect_detached_verification(jobs, &job);
-            return Ok(jobs.render_output(&job, args.tail_lines));
+            let mut output = jobs.render_output(&job, args.tail_lines);
+            self.append_detached_diagnosis(&job, &mut output);
+            return Ok(output);
         }
         Err(ToolError::Network(format!(
             "background task not found: {}",
@@ -2419,6 +2447,7 @@ impl ToolRegistry {
 
 mod agent_control;
 mod approval;
+mod task_approval;
 use approval::ApprovalReporter;
 pub use approval::{
     ApprovalMode, ApprovalSource, ApprovalTrace, SharedApprovalMode, current_action_id,
@@ -2452,7 +2481,7 @@ mod patch_contract;
 pub use patch_contract::CompletionContract;
 #[cfg(test)]
 use verification::report_verification;
-use verification::verification_status;
+use verification::{diagnosis::Diagnosis, verification_status};
 
 fn validate_workspace_relative(requested: &str) -> Result<(), ToolError> {
     let path = Path::new(requested);
@@ -2672,6 +2701,7 @@ fn delegable_failure_profile(command: &str) -> Option<&'static str> {
         "xcodebuild test",
         "swift test",
         "gradle test",
+        "./gradlew test",
         "mvn test",
     ];
     const BUILD_MARKERS: &[&str] = &[
@@ -2763,9 +2793,19 @@ pub(crate) fn platform_shell(command: &str) -> Command {
     process
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchMode {
+    #[default]
+    Literal,
+    Map,
+}
+
 #[derive(Deserialize)]
 struct SearchArgs {
     query: String,
+    #[serde(default)]
+    mode: SearchMode,
     max_results: Option<usize>,
 }
 

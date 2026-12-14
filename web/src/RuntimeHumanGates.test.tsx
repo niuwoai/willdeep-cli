@@ -96,3 +96,21 @@ it("keeps the exact multiline action visible and warns only on interrupted retri
   expect(screen.getByText(t.unknownEffectWarning)).toBeTruthy();
   expect(screen.queryByRole("button", { name: t.alwaysAllow })).toBeNull();
 });
+
+it("offers offline task approval only for a server-authorized check and submits once", async () => {
+  const approval = vi.fn(async () => {});
+  const gate = { id: "check", task_id: "task", kind: "approval" as const, description: "run command: npm test", always_allow_available: true };
+  const t = messages["zh-CN"];
+  const props = { messages: t, language: "zh-CN" as const, onAnswer: vi.fn(), onApproval: approval };
+  const view = render(<RuntimeHumanGates {...props} gates={[gate]} />);
+  expect(screen.queryByText(t.allowTask)).toBeNull();
+  view.rerender(<RuntimeHumanGates {...props} gates={[{ ...gate, task_allow_available: true, always_allow_available: false }]} />);
+  expect(screen.queryByText(t.allowTask)).toBeNull();
+  view.rerender(<RuntimeHumanGates {...props} gates={[{ ...gate, task_allow_available: true }]} />);
+  const button = screen.getByRole("button", { name: t.allowTask });
+  expect(screen.getByText(t.taskApprovalScope).id).toBe(button.getAttribute("aria-describedby"));
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await screen.findByRole("status");
+  expect(approval).toHaveBeenCalledExactlyOnceWith("check", "allow_task");
+});
