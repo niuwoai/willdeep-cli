@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "studio_assets"
+require_relative "studio_foley"
 
 # Assemble only the selected intervals of the optional location track. Writing
 # one bounded PCM file avoids opening all 80 clips at once or inserting AAC
@@ -69,14 +70,36 @@ class StudioMix
                  "volume=#{clip['gainDb']}dB,adelay=#{clip['atMs']}:all=1,apad=whole_len=#{samples},atrim=end_sample=#{samples}[#{name}]"
       tracks << name
     end
+    stem = StudioFoley.stem(@plan, @dir, @fps)
+    duck_music = !@music.empty? && @plan.fetch("duckMusic", true)
+    voices = (stem || duck_music) ? voice_tracks(tracks) : []
+    # Keep the time offsets, fades and volume of the actual narration. Each
+    # voice goes to the final mix once, regardless of the number of compressors.
+    if voices.length > 1
+      filters << voices.map { |name| "[#{name}]" }.join + "amix=inputs=#{voices.length}:normalize=0[dialogue]"
+      tracks -= voices
+      tracks.unshift("dialogue")
+    elsif voices.length == 1
+      tracks.unshift(tracks.delete(voices.first))
+    end
     unless @music.empty?
       add.call("music", [*StudioAssets::INPUT_OPTIONS, "-stream_loop", "-1", "-i", @assets.path(@music)], @plan.fetch("musicGainDb", -14))
-      if tracks.length > 1 && @plan.fetch("duckMusic", true)
+      if duck_music && !voices.empty?
         # Narration takes priority, or use the camera audio when it is the
         # only dialogue source. The music recovers naturally between phrases.
         filters << "[#{tracks.first}]asplit=2[voice][trigger]"
         filters << "[music][trigger]sidechaincompress=threshold=0.025:ratio=6:attack=15:release=280[ducked]"
         tracks[0], tracks[-1] = "voice", "ducked"
+      end
+    end
+    if stem
+      add.call("foley", ["-i", stem], @plan.fetch("effectsGainDb", 0))
+      # Feed the pre-music speech signal to both compressors independently.
+      # A knock must never duck the score or another dialogue track.
+      unless voices.empty?
+        filters << "[#{tracks.first}]asplit=2[spoken][fxkey]"
+        filters << "[foley][fxkey]sidechaincompress=threshold=0.035:ratio=4:attack=8:release=180[fxmix]"
+        tracks[0], tracks[-1] = "spoken", "fxmix"
       end
     end
     return false if tracks.empty?
@@ -89,5 +112,32 @@ class StudioMix
                "afade=in:d=0.03,afade=out:st=#{duration - fade}:d=#{fade}[mix]"
     args.concat(["-filter_complex", filters.join(";"), "-map", "[mix]", "-c:a", "aac", "-b:a", "192k", "-ar", RATE.to_s, "-ac", "2"])
     true
+  end
+
+  private
+
+  def voice_tracks(tracks)
+    voices = []
+    if @master.empty?
+      voices << "location" if tracks.include?("location")
+    elsif @plan["mode"] != "mv" && !instrumental?(@master)
+      voices << "master"
+    end
+    fallback = nil
+    Array(@plan["audioClips"]).each_with_index do |clip, i|
+      case clip["role"]
+      when "voice" then voices << "clip#{i}"
+      when "effect" then next
+      else
+        # Preserve the first unlabelled clip fallback for older projects.
+        fallback ||= "clip#{i}" unless instrumental?(clip["assetId"])
+      end
+    end
+    voices << fallback if voices.empty? && fallback && @master.empty?
+    voices
+  end
+
+  def instrumental?(id)
+    %w[studio-score studio-foley].include?(@assets.fetch(id).dig("credit", "provider"))
   end
 end

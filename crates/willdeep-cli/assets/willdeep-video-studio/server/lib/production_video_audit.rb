@@ -25,7 +25,10 @@ class ProductionVideoAudit
       media << media_proof(asset && MediaRef.selected(asset, @dramas.media_root))
     end
     shot["dialogue"].each { |line| media << media_proof(@audio.line_source(line)) }
-    ScreenplayRules.digest([shot.slice("id", "order", "duration", "summary", "dialogue", "package", "actionStart", "actionEnd", "cameraIntent", "soundscape", "music", "startPrompt", "endPrompt"), media, drama["visualStyle"]])
+    fields = shot.slice("id", "order", "duration", "summary", "dialogue", "package", "actionStart", "actionEnd", "cameraIntent", "soundscape", "music", "startPrompt", "endPrompt")
+    # Cache raw footage by its provider sound policy, never by local mix knobs.
+    fields["localEffects"] = true if ReferencePackage.local_effects?(shot)
+    ScreenplayRules.digest([fields, media, drama["visualStyle"]])
   end
 
   def reusable(drama, item)
@@ -49,8 +52,10 @@ class ProductionVideoAudit
     record = drama["production"].fetch("videoAudits", {})[key] || { "shotID" => shot["id"], "inputsDigest" => digest, "jobID" => job["id"] }
     return record["result"] if record["result"]
     text = shot["dialogue"].map { |line| line["text"] }.join
+    local_effects = ReferencePackage.local_effects?(shot)
     unless record["visual"]
       context = shot.slice("summary", "dialogue", "actionStart", "actionEnd", "cameraIntent", "soundscape", "music")
+      context.delete("soundscape") if local_effects
       context["offscreenDialogue"] = true if generation["postDub"] && !text.empty?
       visual = @visual.review_source(drama: drama, path: generation["filePath"], context: context,
         identity: "video:#{shot['id']}:#{job['id']}", character_ids: Array(shot.dig("package", "cast")).map { |cast| cast["characterID"] }, update: update)
@@ -62,7 +67,13 @@ class ProductionVideoAudit
     # When the provider cannot ingest the recorded dialogue, the composer
     # mutes the camera track. Verify the exact TTS takes that will replace it.
     # The mixed episode still requires a separate full soundtrack audit.
-    audio = if generation["postDub"] && !text.empty?
+    info = FFmpegTool.probe(generation["filePath"])
+    require!(info && info["hasVideo"], "production_video_unreadable")
+    audio = if local_effects && text.empty? && info["hasAudio"] == false
+              # Intentional silent footage. The final soundtrack (including
+              # locally arranged effects) still needs the complete film audit.
+              { "source" => "silent_picture", "heardAudio" => false, "issues" => [], "coverage" => [] }
+            elsif generation["postDub"] && !text.empty?
               require!(shot["dialogue"].all? { |line| @audio.accepted_line?(drama, line) }, "production_composition_dialogue_not_accepted")
               { "source" => "approved_dialogue", "heardAudio" => false, "issues" => [], "coverage" => [],
                 "lineIDs" => shot["dialogue"].map { |line| line["id"] } }
@@ -73,7 +84,6 @@ class ProductionVideoAudit
     return audio if audio["pending"]
     require!(inputs_digest(drama, item) == digest && valid_artifact?(generation), "production_video_audit_stale")
     issues = record["visual"]["issues"] + audio["issues"]
-    info = FFmpegTool.probe(generation["filePath"])
     frame = @dramas.frame(drama)["video"]
     ratio = frame["width"].to_f / frame["height"]
     if (info["width"].to_f / info["height"] - ratio).abs > 0.015 || (info["durationMs"].to_i - shot["duration"].to_i * 1000).abs > 500

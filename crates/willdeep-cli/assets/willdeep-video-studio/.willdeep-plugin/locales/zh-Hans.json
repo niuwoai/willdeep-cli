@@ -41,6 +41,7 @@
   "command.studio.analyze": "分析短片画面与声音",
   "command.studio.plan": "策划 MV 或教程视频",
   "command.studio.generate": "生成短片配图、配乐或旁白",
+  "command.studio.foley": "生成本地音效",
   "command.studio.score": "生成本地背景音乐",
   "command.studio.fill": "生成并补齐分镜视频",
   "command.studio.restore": "导入私有剪辑工程",

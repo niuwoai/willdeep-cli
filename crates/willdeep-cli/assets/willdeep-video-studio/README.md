@@ -99,7 +99,7 @@ AI 策划和内容审片接收导演要求与经验。补镜、重拍和候选�
 
 ## 安装与配置
 
-1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.61.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
+1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.62.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
 2. 审核插件声明的进程、网络、凭据、AI 聊天、图片生成、Provider 读取和技能读取权限后安装。
 3. 如需调用视频生成，在插件设置中填写 `Video API Key`。该字段为 `secret`，由宿主安全存储，不写入任务文件或页面。
 4. 默认 API Base 为 `https://hub.tsingfly.com`，默认视频模型为 `MiniMax-H3`，默认输出目录为 `~/Movies/WillDeep Video Studio`。
@@ -157,6 +157,38 @@ ruby scripts/standalone_pipeline_test.rb build/ci/standalone_report.md build/ci/
 - 插件不会创建后台定时任务。轮询只发生在页面打开、停在生成队列页、窗口可见且确实有活动任务时；任务跑完轮询自己停，用户也可以直接关掉。
 - 页面播放成片走宿主放行的本地媒体入口：macOS 宿主是 `willdeep-plugin://bundle/__media__/`（指向插件数据目录下的 `generated-images/`），willdeep-rs 的 Web 宿主是同源的 `/plugin-media/willdeep-video-studio/`（指向 `~/.willdeep/plugin-media/willdeep-video-studio/`，插件按需硬链接过去，跨卷退化为拷贝）。插件在 `generated-images/` 里为成片建一个同名硬链接并抽一张首帧 PNG，成片原件保留在用户的输出目录。默认不上传，按下面的 OSS 设置交付。
 - 服务端按 MCP `initialize` 的 `clientInfo.name` 认宿主（willdeep-rs 发 `willdeep`），据此决定媒体根、页面 URL 前缀和递给宿主的绝对路径；认不出来时按 macOS 宿主的老行为。`VIDEO_STUDIO_HOST_MODE=web|desktop`、`VIDEO_STUDIO_HOST_MEDIA_ROOT` 可手动覆盖。
+
+### 给镜头添加本地音效
+
+普通视频在分镜编辑器设置本地音效。选中短剧的「分集成片」可以按镜头编辑，自动模式采用分镜建议，手动模式只播放自定义内容，关闭时保留设置。音效与音乐独立，不配乐也可只留现场氛围。试听按需生成本地 WAV 素材，编辑时不会自动调用外部声音服务。
+
+| 类型 | 用途 | 省略长度时 |
+| --- | --- | --- |
+| `footsteps` | 轻重交替的脚步与鞋底摩擦 | 至镜尾 |
+| `knock` | 三次轻重不同的木门敲击 | 900 毫秒 |
+| `rain` | 连续雨声与稀疏水滴 | 至镜尾 |
+| `heartbeat` | 成对的低频心跳 | 至镜尾 |
+| `whoosh` | 由远及近的掠过声 | 650 毫秒 |
+| `roomtone` | 室内空气声和低频嗡鸣 | 至镜尾 |
+
+每镜最多 3 项，`offsetMs` 从本镜剪辑起点计算，默认 0。时长 `durationMs` 至少 50 毫秒，超出镜尾会截断，剩余时间不足 50 毫秒则跳过。相邻同增益的连续环境音可跨越剪辑点。单项音量和总音量各自支持 −60 至 +6 dB。普通视频按累计帧数确定起点，短剧按实际出片时长定位。手工插入的外部音频片段仍独立保留。
+
+例如给一个分镜安排雨声，在 1.25 秒处加入敲门声。
+
+```json
+{
+  "effects": [
+    {"kind":"rain","gainDb":-4},
+    {"kind":"knock","offsetMs":1250,"gainDb":-2}
+  ]
+}
+```
+
+- 普通视频把上述数组写入 `plan.shots[i].effects`。总开关和总增益使用 `plan.effectsEnabled` 和 `plan.effectsGainDb`。私有工程 ZIP 中的 `effects.wav` 为独立干声，`effects.json` 是可以直接传给 `studio.foley` 的配方。重新打开工程从可编辑分镜重建，不会叠加第二遍。对外成片不会自动包含干声文件。
+- 短剧调用 `episode.save_compose_settings` 写入 `settings.effects`，包括 `mode`（`auto`、`manual` 或 `off`）、`gainDb` 和按镜头 ID 索引的 `shotEffects`。空数组表示该镜不加本地音效，删除对应覆盖可恢复自动选择。旧项目未规划音效时默认沿用原混音。
+- 叠加音频可以逐段选择用途。旁白（`audioClips[i].role = "voice"`）会让分镜音效和开启自动降音的配乐让位，音效（`"effect"`）不触发降音。自动模式省略 `role`，沿用主音轨或原声。没有主音轨、原声和指定旁白时，才使用第一段普通叠加音频触发降音。本地配乐和本地音效素材不会被自动当成旁白。
+- 单独生成 WAV 用 `studio.foley`，如 `{"durationSec":4,"seed":12,"events":[{"kind":"rain","atMs":0},{"kind":"knock","atMs":1250}]}`。每个事件都必须填相对音轨的绝对 `atMs`，起点为零时也要填写。音轨长 0.1 至 300 秒，最多 240 项，最多同时响 6 项。只需要逐镜音效时直接使用分镜字段即可。
+- 开启有权限的听音审片后，模型必须实际听到声音遮挡并给出问题时段，才能降低该时段关联的音效。每轮每条最多降低 4 dB。纯画面识别或文本转录不能触发这个动作。
 
 ### 让主题旋律跨集回归
 

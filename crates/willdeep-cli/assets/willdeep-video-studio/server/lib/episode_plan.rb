@@ -7,6 +7,7 @@ require_relative "wav_tools"
 require_relative "video_selection"
 require_relative "clip_trim"
 require_relative "speech_rate"
+require_relative "episode_effects"
 
 # 一集成片的计划（设计稿 docs/design/episode-compose.md 3.1）：每镜用哪条视频、走哪种
 # 配音、每句台词的配音状态，以及哪些问题会挡住合成。页面的「成片」阶段与后台合成
@@ -28,7 +29,8 @@ module EpisodePlan
   module_function
 
   # jobs：VideoService#jobs_with_media（已排除软删除）。
-  def build(drama:, episode:, jobs:, settings:, media_root:)
+  def build(drama:, episode:, jobs:, settings:, media_root:, effects_preview: true, env: ENV)
+    settings = EpisodeEffects.resolve(settings, episode, preview: effects_preview)
     shots = Array(episode["shots"]).sort_by { |shot| shot["order"].to_i }
     blocking = []
     planned = shots.map do |shot|
@@ -128,7 +130,10 @@ module EpisodePlan
     if shots.empty?
       blocking << { "code" => "no_shots", "message" => "这一集还没有分镜。" }
     end
-    planned.each { |shot| shot["effectiveDurationMs"] = effective_ms(shot) }
+    planned.each_with_index do |item, index|
+      item["effectiveDurationMs"] = effective_ms(item)
+      EpisodeEffects.attach(item, shots[index], settings, preview: effects_preview, env: env)
+    end
     {
       "shots" => planned,
       "blocking" => blocking,

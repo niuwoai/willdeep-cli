@@ -185,7 +185,12 @@ class ProductionMedia
     project = lambda do |value|
       case value
       when Array then value.map { |entry| project.call(entry) }
-      when Hash then value.select { |key, _| CREATIVE_KEYS.include?(key) }.transform_values { |entry| project.call(entry) }
+      when Hash
+        # Keep cue timings intact without making generated media durationMs
+        # part of every pre-existing creative snapshot.
+        selected = value.select { |key, _| CREATIVE_KEYS.include?(key) }.transform_values { |entry| project.call(entry) }
+        selected.merge!(value.slice("effects", "effectsInferred")) if value.key?("effects")
+        selected
       else value
       end
     end

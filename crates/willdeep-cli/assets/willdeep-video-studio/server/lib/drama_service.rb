@@ -14,6 +14,7 @@ require_relative "consistency_check"
 require_relative "video_selection"
 require_relative "speech_rate"
 require_relative "shot_lifecycle"
+require_relative "studio_foley"
 
 class DramaService
   include ShotLifecycle
@@ -100,6 +101,7 @@ class DramaService
   DRAFT_SCOPES = DRAFT_TEXT_FIELDS.keys.freeze
 
   NOT_FOUND_MESSAGES = {
+    "invalid_effects" => "请检查本镜音效的类型、起点、时长及增益，最多可设 3 个。",
     "drama_not_found" => "Short drama was not found.",
     "episode_not_found" => "Episode was not found.",
     "shot_not_found" => "Storyboard shot was not found.",
@@ -590,6 +592,7 @@ class DramaService
         assign(shot, "endPrompt", arguments["endPrompt"], 8_000)
         assign(shot, "soundscape", arguments["soundscape"], 1_000)
         assign(shot, "music", arguments["music"], 500)
+        update_effects(shot, arguments["effects"]) if arguments.key?("effects")
         assign(shot, "caption", arguments["caption"], 60)
         shot["dialogue"] = normalize_dialogue(arguments["dialogue"], shot["dialogue"]) unless arguments["dialogue"].nil?
         shot["duration"] = positive(arguments["duration"], 4) unless arguments["duration"].nil?
@@ -818,6 +821,11 @@ class DramaService
         check_revision(node, arguments["expectedRev"])
         pending << version_of(scope, node)
         discarded = node["draft"].is_a?(Hash) && !node["draft"].empty?
+        if scope == "shot" && !fields.key?("effects")
+          # A historical shot with no local track used the original soundscape.
+          node.delete("effects")
+          node.delete("effectsInferred")
+        end
         apply_draft(scope, node, fields)
         node["draft"] = nil
         node["rev"] = node["rev"].to_i + 1
@@ -964,6 +972,10 @@ class DramaService
           end
           if entry.key?("holdFull")
             draft["holdFull"] = entry["holdFull"] == true
+            touched = true
+          end
+          if entry.key?("effects")
+            update_effects(draft, entry["effects"])
             touched = true
           end
           next skipped << { "order" => order, "reason" => "no_writable_field" } unless touched
@@ -1223,6 +1235,7 @@ class DramaService
       merged["dialogue"] = normalize_dialogue(patch["dialogue"]) if patch.key?("dialogue")
       merged["duration"] = positive(patch["duration"], node["duration"].to_i) if patch.key?("duration")
       merged["holdFull"] = patch["holdFull"] == true if patch.key?("holdFull")
+      update_effects(merged, patch["effects"]) if patch.key?("effects")
     end
     merged
   end
@@ -1253,6 +1266,7 @@ class DramaService
       fields["dialogue"] = Array(node["dialogue"])
       fields["duration"] = node["duration"].to_i
       fields["holdFull"] = node["holdFull"] == true
+      fields.merge!(node.slice("effects", "effectsInferred"))
     end
     # 新建的分镜空壳（draftOnly）没有正式内容，留一版空白没有意义。
     { "scope" => scope, "objectID" => node["id"].to_s, "rev" => node["rev"].to_i,
@@ -1303,6 +1317,17 @@ class DramaService
     node["dialogue"] = normalize_dialogue(draft["dialogue"], node["dialogue"]) if draft.key?("dialogue")
     node["duration"] = positive(draft["duration"], node["duration"].to_i) if draft.key?("duration")
     node["holdFull"] = draft["holdFull"] == true if draft.key?("holdFull")
+    update_effects(node, draft["effects"], inferred: draft["effectsInferred"] == true) if draft.key?("effects")
+  end
+
+  # Omission keeps the existing plan. An explicit edit (including []) clears
+  # provenance from an earlier automatic inference, except on history restore.
+  def update_effects(shot, cues, inferred: false)
+    shot["effects"] = StudioFoley.validate(cues)
+    shot.delete("effectsInferred")
+    shot["effectsInferred"] = true if inferred
+  rescue ArgumentError
+    raise NotFound, "invalid_effects"
   end
 
   # 写入后的返回值同样派生路径与 URL：页面拿写入工具的回包更新状态，与 get 读到的

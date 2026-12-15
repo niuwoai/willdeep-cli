@@ -3,6 +3,7 @@
 require_relative "production_text_rules"
 require_relative "production_text_contracts"
 require_relative "reference_package"
+require_relative "studio_foley"
 
 # Code owns durations, dialogue and identities. Models may propose only creative fields.
 module ProductionDesignRules
@@ -12,6 +13,19 @@ module ProductionDesignRules
              "startPrompt" => 8_000, "endPrompt" => 8_000 }.freeze
   KEY = /\A[a-z][a-z0-9_-]{0,63}\z/
   BATCH = 6
+  EFFECTS_INSTRUCTION = "每镜可在 effects 字段按 effectsSchema 安排 0 至 3 个本地音效。脚步 footsteps、敲门 knock、雨声 rain、心跳 heartbeat、转场 whoosh、室内底噪 roomtone。" \
+    "按动作发生时间填写本镜内的 offsetMs，默认 0；durationMs 可省略，gainDb 默认 0。无需本地音效用 []，这时保留 soundscape 的原生环境声。不要把音效参数、命令、网址或文件写入镜头描述和画面提示词。"
+
+  # Only fresh model output is normalized. Do not migrate stored storyboards
+  # during review or resume: their approval digests cover the original fields.
+  def normalize_effects!(shot)
+    shot.delete("effectsInferred")
+    shot["effects"] = StudioFoley.validate(shot["effects"])
+  rescue ArgumentError
+    shot["effects"] = StudioFoley.infer(shot.slice(*FIELDS.keys))
+    shot["effectsInferred"] = true
+  end
+
   OFFSCREEN_DIALOGUE = "当前视频模型不能用对白音轨生成口型。带对白的镜头请安排过肩、背影、听者反应或手部动作，避免拍到说话人的嘴；cameraIntent 和画面描述都要体现这个安排。"
 
   OFFSCREEN_CAMERA = /过肩|背影|背向|背面|背对|背后|听者|听众|反应|手部|画外|背拍|反打|over.the.shoulder|from behind|reaction|off.screen|hands/i

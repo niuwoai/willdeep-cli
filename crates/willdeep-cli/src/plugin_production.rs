@@ -55,6 +55,13 @@ pub(crate) async fn routing_guidance(home: &Path, allowed: bool) -> Option<Strin
              Candidate vision ranking and overnight autoResume each require separate user approval. Preserve the original limits and deadline.\n",
         );
     }
+    if manifest.command("studio.foley").is_some() {
+        guidance.push_str(
+            "\nCompose local sound effects within the storyboard. Use up to three shot.effects with kind footsteps, knock, rain, heartbeat, whoosh or roomtone, optional shot-relative offsetMs, durationMs and gainDb. \
+             Avoid duplicating location audio. Normal rendering mixes these automatically. Use studio.foley with events and absolute atMs only for a separate WAV preview. Mark each additional audioClips entry role=voice for narration ducking or role=effect for other sounds. \
+             Episode settings.effects use mode auto/manual/off and shotEffects by shot ID. A music model is unnecessary.\n",
+        );
+    }
     if manifest.command("studio.score").is_some() {
         guidance.push_str(
             "\n# Short film delivery\n\

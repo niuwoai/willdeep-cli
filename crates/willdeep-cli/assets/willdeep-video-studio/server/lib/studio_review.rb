@@ -441,6 +441,7 @@ class StudioReview
   def repair(best, version)
     plan = JSON.parse(JSON.generate(best[:plan]))
     changes = []
+    softened = {}
     issues = best[:record]["issues"].select { |s| s["level"] == "must" }
     unless @raw
       issues.each do |item|
@@ -459,6 +460,19 @@ class StudioReview
         when "correct_caption"
           entry = item["cue"] ? plan["subtitles"][item["cue"] - 1] : shot
           entry[item["field"]] = item["value"]
+        when "lower_effects"
+          next unless item["source"] == "audio"
+          hits = StudioFoley.overlaps(plan, item["firstMs"], item["lastMs"])
+          hits.each do |i, j|
+            next if softened[[i, j]]
+            cue = plan["shots"][i]["effects"][j]
+            prior = cue.fetch("gainDb", 0)
+            next if prior <= -60
+            cue["gainDb"] = [prior - 4, -60].max
+            softened[[i, j]] = true
+            changes << item.slice("action", "reason").merge("shot" => i + 1, "effect" => j + 1, "value" => cue["gainDb"])
+          end
+          next
         when "lower_music"
           next if plan["musicId"].to_s.empty? || changes.any? { |c| c["action"] == "lower_music" }
           plan["musicGainDb"] = [plan.fetch("musicGainDb", -14) - 4, -60].max

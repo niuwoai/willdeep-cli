@@ -43,7 +43,7 @@ class EpisodeComposer
     settings = @store.settings(context["drama"]["id"], context["episode"]["id"])
     return music_source_changed if arguments.key?("expectedSource") && arguments["expectedSource"] != settings.dig("bgm", "source")
     built = EpisodePlan.build(drama: context["drama"], episode: context["episode"], jobs: @video_jobs.call,
-                              settings: settings, media_root: @dramas.media_root)
+                              settings: settings, media_root: @dramas.media_root, env: @env)
     capabilities = self.capabilities(local: settings.dig("bgm", "source") == "local")
     blocking = gate(built, capabilities)
     shots = built["shots"].map do |shot|
@@ -94,8 +94,16 @@ class EpisodeComposer
     context = load_episode(arguments)
     return context unless context["ok"]
 
-    saved = @store.save_settings(context["drama"]["id"], context["episode"]["id"], arguments["settings"])
+    changes = arguments["settings"]
+    if changes.is_a?(Hash) && changes["effects"].is_a?(Hash) && !changes["effects"].key?("mode")
+      current = @store.settings(context["drama"]["id"], context["episode"]["id"])
+      mode = EpisodeEffects.resolve(current, context["episode"], preview: true).dig("effects", "mode")
+      changes = changes.merge("effects" => changes["effects"].merge("mode" => mode))
+    end
+    saved = @store.save_settings(context["drama"]["id"], context["episode"]["id"], changes)
     { "ok" => true, "settings" => decorate_settings(saved, context) }
+  rescue EpisodeEffects::Invalid => error
+    failure("invalid_effects_settings", error.message)
   rescue ArgumentError => error
     failure("invalid_music_settings", error.message)
   end
@@ -125,7 +133,8 @@ class EpisodeComposer
                      "blockers" => planned["blockers"], "blocking" => planned["blockers"])
     end
 
-    start("compose", drama_id, episode_id, arguments["requestID"], music_source: planned.dig("settings", "bgm", "source"))
+    start("compose", drama_id, episode_id, arguments["requestID"], music_source: planned.dig("settings", "bgm", "source"),
+          effects: planned.dig("settings", "effects"))
   end
 
   def generate_music(arguments)
@@ -188,7 +197,7 @@ class EpisodeComposer
     settings = @store.record_music(context["drama"]["id"], context["episode"]["id"],
                                    "source" => "file", "fileName" => name, "durationMs" => info["durationMs"],
                                    "generatedFor" => nil, "importedFrom" => File.basename(source))
-    { "ok" => true, "settings" => decorate_settings(settings) }
+    { "ok" => true, "settings" => decorate_settings(settings, context) }
   rescue SystemCallError => error
     failure("music_import_failed", "音乐文件导入失败：#{error.class}")
   end
@@ -222,9 +231,9 @@ class EpisodeComposer
     failure("music_source_changed", "配乐来源已更改，请刷新合成计划后再试。")
   end
 
-  def start(kind, drama_id, episode_id, request_id, production: nil, music_source: nil)
+  def start(kind, drama_id, episode_id, request_id, production: nil, music_source: nil, effects: nil)
     job = @store.create_job("kind" => kind, "dramaID" => drama_id, "episodeID" => episode_id,
-                            "musicSource" => music_source,
+                            "musicSource" => music_source, "effectsSettings" => effects,
                             "requestID" => request_id.to_s[0, 200], "step" => kind == "music" ? "music" : "dub",
                             "production" => production, "productionSourceDigest" => production && production["sourceDigest"])
     spec_path = File.join(File.dirname(@store.path), "compose-work", "#{job['id']}.json")
@@ -290,11 +299,12 @@ class EpisodeComposer
   def present(job)
     return nil unless job
 
-    shown = job.reject { |key, _| %w[pid mediaPath production].include?(key) }
+    shown = job.reject { |key, _| %w[pid mediaPath production effectsSettings].include?(key) }
     @media_host.rewrite_urls(shown)
   end
 
   def decorate_settings(settings, context = nil)
+    settings = EpisodeEffects.resolve(settings, context["episode"], preview: true) if context
     bgm = settings["bgm"]
     if context && bgm["source"] == "local" && bgm["fileName"] &&
        !EpisodeScore.current_direction?(bgm, context["drama"], context["episode"])
