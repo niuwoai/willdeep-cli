@@ -433,8 +433,15 @@ pub(super) async fn run_subagent(
             "missing external worker grant".into(),
         ));
     }
+    // Box the inner worker future so grant and deadline wrappers only move a
+    // pointer instead of multiplying the worker state machine on the stack.
     let future = async move {
-        let work = run_subagent_inner(run, lifecycle_sink, agent_id, instruction_inbox);
+        let work = Box::pin(run_subagent_inner(
+            run,
+            lifecycle_sink,
+            agent_id,
+            instruction_inbox,
+        ));
         match grant {
             Some(grant) => grant.run(revision, work).await,
             None => work.await,
@@ -584,7 +591,7 @@ async fn run_subagent_inner(
 
     let mut last_facts = WorkerFacts::default();
     for attempt in 1..=attempts {
-        let (report, facts, context) = run_once(
+        let (report, facts, context) = Box::pin(run_once(
             &workspace,
             &profile,
             &approved_targets,
@@ -618,7 +625,7 @@ async fn run_subagent_inner(
             offline_review_json,
             structured_output.as_ref(),
             global_rules.as_deref(),
-        )
+        ))
         .await?;
         let Some(verifier) = verifier.as_ref() else {
             crate::rsi::record_worker_event(

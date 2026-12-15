@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-16 | 当前版本：v0.193.0
+> 最后更新：2026-12-16 | 当前版本：v0.193.1
+
+0.193.1 对 `subagent::runner` 中的 `run_subagent_inner`、`run_once` 以及 `subagent::evaluation::run_isolated` 中的 `run_subagent` 调用边界显式 `Box::pin`，防止外部代理授权包装层与隔离评估在默认 2 MiB 线程栈下叠加溢出。
 
 0.193.0 在 `willdeep-core` 子代理模块引入 `delegation`、`external_policy` 与 `external_stage`：统一管理 Codex / Antigravity（`agy`）的会话级授权策略与运行中撤权，按次创建独立临时执行目录校验读写范围与敏感路径，并在导入工作区后由宿主驱动验收与失败诊断重派；同步在配置页、TUI 与 Web 运行历史中暴露外部执行器设置与回执元数据。
 

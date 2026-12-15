@@ -294,8 +294,12 @@ pub(super) async fn run_isolated_configured(
         execution_metrics: None,
     };
     let result = {
-        let worker_run = super::runner::run_subagent(run, events.clone(), worker, None);
-        tokio::pin!(worker_run);
+        let mut worker_run = Box::pin(super::runner::run_subagent(
+            run,
+            events.clone(),
+            worker,
+            None,
+        ));
         match stop {
             None => worker_run.await,
             Some(IsolatedStop::Timeout(duration)) => tokio::time::timeout(duration, worker_run)
