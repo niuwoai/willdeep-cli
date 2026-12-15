@@ -67,6 +67,17 @@ class StudioAssets
 
   # Internal only. Reuse the local decoder and persist attribution atomically
   # with the asset. The UI never supplies a URL, disk path or credit metadata.
+  def import_project(path, name, credit)
+    kind = KINDS.fetch(extension(name))
+    total = File.size(path)
+    raise ArgumentError, INVALID unless total.between?(1, LIMIT_MIB.fetch(kind) * 1024**2)
+    locked do
+      id = SecureRandom.hex(16)
+      FileUtils.mv(path, local(id, "part"))
+      finalize(id, name, kind, total, "archive", credit)
+    end
+  end
+
   def import_stock(path, name, credit)
     kind = KINDS.fetch(extension(name))
     total = File.size(path)
@@ -96,6 +107,21 @@ class StudioAssets
 
   def path(id)
     locked { checked_source(read_json(local(id, "json"))) }
+  end
+
+  def recipes(add: nil, remove: nil)
+    locked do
+      path = File.join(@root, "director-recipes.json")
+      rows = File.exist?(path) ? read_json(path).fetch("recipes") : []
+      if add
+        raise ArgumentError, "已保存 60 套方案，请先移除不用的方案。" if rows.size >= 60
+        rows.unshift(add)
+      elsif remove
+        raise ArgumentError, "未找到此方案。" unless rows.reject! { |r| r["id"] == remove }
+      end
+      write_json(path, "recipes" => rows) if add || remove
+      { "recipes" => rows }
+    end
   end
 
   def update_analysis(id, hash)

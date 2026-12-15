@@ -229,6 +229,23 @@ class JobRunner
     end
   end
 
+  # Reclaim the same job ID atomically across plugin processes. Finished,
+  # failed and user-canceled records must never be revived by a restart.
+  def recover_interrupted(id)
+    start
+    raise QueueFull if @queue.size >= @max_queued
+    claimed = false
+    @store.update(id) do |record|
+      next unless record["state"] == "interrupted" && !record["cancelRequested"] && @handlers.key?(record["kind"])
+      next if record["restartCount"].to_i >= 3
+      record.merge!("state" => "queued", "ownerPID" => Process.pid, "finishedAt" => nil,
+        "error" => nil, "restartCount" => record["restartCount"].to_i + 1)
+      claimed = true
+    end
+    @queue << id if claimed
+    claimed
+  end
+
   def worker_count
     @worker_count
   end

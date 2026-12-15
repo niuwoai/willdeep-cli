@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require_relative "studio_direction"
 
 require "time"
 require_relative "host_bridge"
@@ -17,7 +18,7 @@ class StudioReviewBudget
     requirements: { type: "array", maxItems: 12, items: { type: "string" } },
     maxRounds: { type: "integer", minimum: 0, maximum: 20 }, maxCalls: { type: "integer", minimum: 0, maximum: 500 },
     maxRetakes: { type: "integer", minimum: 0, maximum: 20 }, confirmRetakes: { type: "boolean" },
-    deadline: { type: "string" }, budgetCny: { type: "number" }, callCny: { type: "number" }, retakeCny: { type: "number" }
+    autoResume: { type: "boolean" }, deadline: { type: "string" }, budgetCny: { type: "number" }, callCny: { type: "number" }, retakeCny: { type: "number" }
   } }.freeze
 
   def self.validate(input, host)
@@ -49,6 +50,9 @@ class StudioReviewBudget
       if values["budgetCny"] && (!values["callCny"] || (values["maxRetakes"].positive? && !values["retakeCny"]))
         raise ArgumentError, "金额预算需要填写每次审片与每段重拍的预估费用。"
       end
+    end
+    if values["autoResume"] && (mode != "overnight" || !values["deadline"])
+      raise ArgumentError, "自动恢复只适用于已设置截止时间的通宵审片。"
     end
     if values["deadline"]
       time = Time.iso8601(values["deadline"]) rescue nil
@@ -331,6 +335,7 @@ class StudioReview
       @meter.phase(version, "scan", 0.55)
       @meter.check
       probe = StudioFilmProbe.new(path, @raw ? nil : plan, @assets).scan
+      check_spelling(probe, plan) unless Array(plan["corrections"]).empty?
       check_subtitles(probe, plan) unless Array(plan["subtitles"]).empty?
       @seen[self.class.digest(plan)] = true
       @mirror.call(path, File.basename(path))
@@ -413,6 +418,26 @@ class StudioReview
     end
   end
 
+  def check_spelling(probe, plan)
+    pairs = plan["corrections"].map { |p| [p["from"], p["to"]] }.to_h
+    pattern = Regexp.union(pairs.keys.sort_by { |word| -word.size })
+    timed = !Array(plan["subtitles"]).empty?
+    entries = timed ? plan["subtitles"] : plan["shots"]
+    entries.each_with_index do |entry, i|
+      first, last = timed ? entry.values_at("startMs", "endMs") : probe.timeline[i].values_at("firstMs", "lastMs")
+      (timed ? %w[text translation] : %w[caption]).each do |field|
+        original = entry[field].to_s
+        revised = original.gsub(pattern, pairs)
+        next if original == revised
+        safe = revised.size <= 120 && !revised.match?(pattern)
+        probe.issues << { "source" => "local", "rule" => "spelling", "level" => "must",
+          "firstMs" => first, "lastMs" => last, "shot" => probe.shot_at(first), "cue" => timed ? i + 1 : nil,
+          "field" => field, "value" => revised[0, 120], "action" => safe ? "correct_caption" : "none",
+          "reason" => safe ? "按本片纠错表修正字幕。" : "纠错后过长或仍命中纠错词，请手动修改。" }
+      end
+    end
+  end
+
   def repair(best, version)
     plan = JSON.parse(JSON.generate(best[:plan]))
     changes = []
@@ -431,6 +456,19 @@ class StudioReview
           prior = plan["gainDb"].to_f
           plan["gainDb"] = (prior + item.fetch("value")).clamp(-24, 24)
           next if prior == plan["gainDb"]
+        when "correct_caption"
+          entry = item["cue"] ? plan["subtitles"][item["cue"] - 1] : shot
+          entry[item["field"]] = item["value"]
+        when "lower_music"
+          next if plan["musicId"].to_s.empty? || changes.any? { |c| c["action"] == "lower_music" }
+          plan["musicGainDb"] = [plan.fetch("musicGainDb", -14) - 4, -60].max
+          plan["duckMusic"] = true
+        when "move_caption"
+          next if Array(plan["subtitles"]).empty? || changes.any? { |c| c["action"] == "move_caption" }
+          plan["captionPosition"] = plan["captionPosition"] == "upper" ? "lower" : "upper"
+        when "soften_cut"
+          next unless shot && item["shot"] > 1 && shot.fetch("transition", "cut") == "cut"
+          shot["transition"] = "black"
         when "extend_caption"
           plan.fetch("subtitles").fetch(item.fetch("cue") - 1)["endMs"] = item.fetch("value")
         else
@@ -441,6 +479,8 @@ class StudioReview
     end
     return [plan, changes, nil] if !changes.empty? && !@seen[self.class.digest(plan)]
 
+    # Never combine previously rejected local changes with a paid retake.
+    plan = JSON.parse(JSON.generate(best[:plan])) unless changes.empty?
     issue = issues.find { |i| i["action"] == "retake" }
     return [plan, [], nil] unless issue && @options["maxRetakes"].positive?
     return [plan, [], nil] if @raw && !@options["allowTextRetake"]
@@ -491,7 +531,7 @@ class StudioReview
         # Never turn an unconfirmed paid request into a second purchase.
         raise Unconfirmed, "无法确认上次重拍的提交状态，请先核对视频任务。" if resumed
         dimensions = AspectRatios.video_size(plan["aspectRatio"])
-        prompt = [plan["brief"], shot && shot["visual"], "请修复以下画面问题：#{issue['reason']}"].compact.join("\n")
+        prompt = [plan["brief"].to_s[0, 1200], shot && StudioDirection.visual(plan, shot), shot && shot["visual"], "请修复以下画面问题：#{issue['reason']}"].compact.join("\n")
         request = { "prompt" => prompt, "duration" => seconds.ceil.clamp(4, 15), "requestID" => slot["requestID"] }.merge(dimensions)
         result = @videos.generate(request, review_only: true)
         job = result["job"]

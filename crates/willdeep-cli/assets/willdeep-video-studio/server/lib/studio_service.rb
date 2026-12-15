@@ -7,6 +7,8 @@ require_relative "ffmpeg_tool"
 require_relative "job_runner"
 require_relative "studio_assets"
 require_relative "studio_generation"
+require_relative "studio_direction"
+require_relative "studio_project"
 require_relative "studio_planner"
 require_relative "studio_lipsync"
 require_relative "studio_stock"
@@ -33,16 +35,16 @@ class StudioService
     cropX: { type: "number", minimum: 0, maximum: 1 }, cropY: { type: "number", minimum: 0, maximum: 1 }
   } }.freeze
   PLAN_INPUT = {
-    branding: BRANDING, audioOnly: BOOLEAN,
+    direction: StudioDirection::SCHEMA, branding: BRANDING, audioOnly: BOOLEAN,
     mode: { type: "string", enum: %w[auto mv business] }, brief: STRING, title: STRING,
     assetIds: { type: "array", items: STRING, maxItems: 40 }, audioId: STRING,
     aspectRatio: ASPECT, durationSec: { type: "number", minimum: 3, maximum: 300 }
   }.merge(StudioTracks::SCHEMA).freeze
   MEDIA_SOURCE = { assetId: STRING, videoID: STRING, renderID: STRING, version: { type: "integer", minimum: 1 } }.freeze
   PLAN = { type: "object", properties: PLAN_INPUT.merge(StudioCoverage::PROPERTIES).merge(
-    gainDb: { type: "number", minimum: -24, maximum: 24 },
+    revision: { type: "string", maxLength: 48 }, gainDb: { type: "number", minimum: -24, maximum: 24 },
     shots: { type: "array", minItems: 1, maxItems: 80, items: {
-      type: "object", properties: { musicCue: StudioMusicCues::ROLE, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
+      type: "object", properties: { musicCue: StudioMusicCues::ROLE, transition: { type: "string", enum: StudioDirection::CUTS }, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
         durationSec: { type: "number", minimum: 0.5 }, assetId: STRING, startSec: { type: "number", minimum: 0 } },
       required: %w[durationSec]
     } }
@@ -56,7 +58,12 @@ class StudioService
   end
 
   TOOLS = [
-    tool("list", "List local studio assets, model readiness and recent music video or tutorial video jobs. No external request."),
+    tool("list", "List local studio assets, model readiness and recent music video or tutorial video jobs. No external request.",
+         { historyLimit: { type: "integer", minimum: 1, maximum: 500 } }),
+    tool("restore", "Read a private Studio project ZIP in ordered chunks. Never restore cloud permissions or review approval. On the last chunk, returns an editable plan. Save with studio.save.",
+         { uploadId: STRING, offset: { type: "integer" }, totalBytes: { type: "integer" }, data: STRING }, %w[offset totalBytes data]),
+    tool("recipe", "Save a new local reusable director and brand preset, or remove exactly one preset with id and confirm. Includes only explicitly chosen direction, lessons and branding. No credentials or media copies.",
+         { name: STRING, direction: StudioDirection::SCHEMA, branding: BRANDING, id: STRING, confirm: BOOLEAN }),
     tool("search", "Search stock photos or videos with permission to send just the keywords. Returns picks, author, license, source page and short-lived tokens, not local media.",
          { provider: { type: "string", enum: %w[all pexels pixabay wikimedia openverse nasa] },
            query: STRING, kind: { type: "string", enum: %w[image video] },
@@ -82,7 +89,7 @@ class StudioService
                        model: STRING, confirmExternal: BOOLEAN, voiceConsent: BOOLEAN), %w[kind text confirmExternal]),
     tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. For story scoring use cues [{startMs:0,role:suspense}, ...] at cumulative edit times, not source in-points. Map each shot musicCue to suspense, narration, steady, build, impact or resolve. Omit cues for a uniform arrangement. Use a different seed for each variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
          REQUEST.merge(StudioScore::PROPERTIES), %w[durationSec]),
-    tool("fill", "Generate paid shot candidates, check video quality locally and place the best usable takes. Omit shotNumbers for empty slots only. Requires explicit consent and an exact approved maxVideos = shots × candidates. Reuse requestID after interruption. Never publishes.",
+    tool("fill", "Generate paid shot candidates, check video quality locally and place the best usable takes. Omit shotNumbers for empty slots only. Optional semantic ranking sends candidate frames and visual directions to vision, requiring separate confirmVision and maxVisionCalls equal to maxVideos. Requires explicit consent and an exact approved maxVideos = shots × candidates. Reuse requestID after interruption. Never publishes.",
          REQUEST.merge(StudioFill::PROPERTIES).merge(plan: PLAN), %w[plan requestID confirmExternal confirmPaid maxVideos]),
     tool("resume", "Resume an interrupted Studio fill or review using the original job, inputs and approved limits. Only when the job is resumable. Poll studio.status with the returned jobID.",
          { jobID: STRING }, %w[jobID]),
@@ -115,9 +122,38 @@ class StudioService
     @lock = Mutex.new
     %w[plan generate score fill analyze save render lipsync download inspect review].each do |name|
       @runner.register("studio.#{name}") do |args, context|
-        protect { HostBridge.with_timeout(600) { execute(name, args, context) } }
+        run_with_recovery(name, args, context)
       end
     end
+  end
+
+  # This entry point runs only after the stdio host has initialized, never
+  # as a side effect of studio.list or an unauthenticated HTTP connection.
+  def recover_overnight
+    return unless File.file?(@runner.store.path)
+    @lock.synchronize do
+      return if @recovery_checked
+      @recovery_checked = true
+      jobs = @runner.start.store.jobs
+      seen = {}
+      jobs.each do |job|
+        token = job["requestID"]
+        next if token.to_s.empty? || seen[token]
+        seen[token] = true
+        next unless job["state"] == "interrupted" && resumable?(job)
+        input = job["arguments"]
+        next unless input.dig("review", "autoResume") == true
+        next unless input["recoveryTarget"] == recovery_target
+        begin
+          StudioReviewBudget.validate(input.fetch("review"), @host)
+        rescue ArgumentError
+          next
+        end
+        @runner.recover_interrupted(job.fetch("id"))
+      end
+    end
+  rescue BackgroundJobStore::Unavailable, JobRunner::QueueFull
+    warn "Studio overnight recovery paused. Reopen the job to resume."
   end
 
   def call(name, args)
@@ -127,10 +163,34 @@ class StudioService
                                               (args.keys - schema[:properties].keys.map(&:to_s)).empty?
       raise ArgumentError, "单次请求过大，请分块导入。" if JSON.generate(args).bytesize > 512 * 1024
       case name
+      when "restore"
+        StudioProject.new(root: @root, assets: @assets).upload(args) do |plan|
+          validated = validate_plan(plan)
+          raise ArgumentError, StudioProject::INVALID if JSON.generate(validated).bytesize > 490 * 1024
+          validated
+        end
+      when "recipe"
+        if args.key?("id")
+          unless args["id"].is_a?(String) && StudioAssets::ID.match?(args["id"]) && args["confirm"] == true && (args.keys - %w[id confirm]).empty?
+            raise ArgumentError, "请确认移除指定方案。"
+          end
+          @assets.recipes(remove: args["id"])
+        else
+          name = text(args["name"], 60)
+          raise ArgumentError, "请填写方案名称。" if name.empty?
+          item = StudioDirection.validate(args["direction"])
+          id = args.dig("branding", "avatarId").to_s if args["branding"].is_a?(Hash)
+          info = branding(args["branding"], id.to_s.empty? ? {} : { id => @assets.fetch(id) })
+          item["branding"] = info if info
+          raise ArgumentError, "请先填写导演方案或品牌资料。" if item.empty?
+          @assets.recipes(add: item.merge("name" => name, "id" => SecureRandom.hex(16)))
+        end
       when "search" then @stock.search(args)
       when "preview" then @stock.preview(args.fetch("token"))
       when "upload" then @assets.upload(args)
       when "list"
+        limit = args.fetch("historyLimit", 30)
+        raise ArgumentError, "历史条数须在 1 到 500 之间。" unless limit.is_a?(Integer) && limit.between?(1, 500)
         jobs = @runner.start.store.jobs
         config = @understanding.configuration.merge(@generation.configuration).merge(@lipsync.configuration).merge(
           "stock" => @stock.configuration,
@@ -139,7 +199,7 @@ class StudioService
           "ai" => @host.supports?(HostBridge::AI_COMPLETE), "ffmpeg" => FFmpegTool.available?
         )
         history = jobs.select { |job| %w[studio.plan studio.render studio.save studio.review studio.fill].include?(job["kind"]) || active?(job) }
-        { "assets" => @assets.list, "configuration" => config, "jobs" => history.first(30).map { |job| summary(job) } }
+        { "recipes" => @assets.recipes["recipes"], "assets" => @assets.list, "configuration" => config, "historyCount" => history.size, "jobs" => history.first(limit).map { |job| summary(job) } }
       when "remove"
         raise ArgumentError, "请先确认删除导入的副本。" unless args["confirm"] == true
         @lock.synchronize do
@@ -164,6 +224,33 @@ class StudioService
   end
 
   private
+
+  # Bind auto-recovery to the same configured destinations without storing
+  # keys. In particular, never deliver to a different bucket after restart.
+  def recovery_target
+    settings = ENV.select { |key, _| key.match?(/\AVIDEO_STUDIO_(?:HOST_)?(?:VISION|AUDIO_UNDERSTANDING|OSS|VIDEO|PROVIDER)/) &&
+      !key.match?(/KEY|TOKEN|SECRET|PASSWORD/) }
+    StudioReview.digest([settings, @understanding.configuration, @output, @videos && @videos.status.slice("provider", "apiBase")])
+  end
+
+  def run_with_recovery(name, args, context)
+    options = args["review"] || {}
+    retry_delays = options["autoResume"] ? [15, 45, 120] : []
+    loop do
+      if options["autoResume"] && args["recoveryTarget"] != recovery_target
+        return failure("review_interrupted", "服务或交付配置发生变化，已暂停自动恢复。")
+      end
+      result = protect { HostBridge.with_timeout(600) { execute(name, args, context) } }
+      return result unless result.dig("error", "code") == "review_interrupted" && !retry_delays.empty?
+      delay = retry_delays.shift
+      deadline = Time.iso8601(options.fetch("deadline"))
+      return result if Time.now + delay >= deadline
+      context.message = "0|1|reconnect|#{result.dig('review', 'calls').to_i}|#{result.dig('review', 'retakes').to_i}"
+      context.sleep(delay)
+      return { "canceled" => true } if context.canceled?
+      return result if Time.now >= deadline
+    end
+  end
 
   def protect
     { "ok" => true }.merge(yield)
@@ -201,6 +288,7 @@ class StudioService
       input = StudioScore.validate(input)
     elsif name == "fill"
       input = StudioFill.validate(args.merge("plan" => validate_plan(args["plan"])), @videos)
+      StudioCasting.new(assets: @assets).signature if input["confirmVision"]
     elsif %w[save render].include?(name)
       input = { "plan" => validate_plan(input["plan"]) }
       input["review"] = StudioReviewBudget.validate(args["review"], @host) if args.key?("review") && name == "render"
@@ -237,13 +325,14 @@ class StudioService
       config = @understanding.configuration
       raise ArgumentError, "请先配置图片理解服务。" unless config.dig("vision", "configured")
       plan = input["plan"] || {}
-      if (plan["keepSourceAudio"] || %w[audioId musicId].any? { |key| !plan[key].to_s.empty? }) && !config.dig("audio", "configured")
+      if (!Array(plan["audioClips"]).empty? || plan["keepSourceAudio"] || %w[audioId musicId].any? { |key| !plan[key].to_s.empty? }) && !config.dig("audio", "configured")
         raise ArgumentError, "请先配置音频理解服务。"
       end
       if input["review"]["maxRetakes"].positive? && !(@videos && @videos.status["apiConfigured"])
         raise ArgumentError, "启用重拍前请配置视频密钥。"
       end
     end
+    input["recoveryTarget"] = recovery_target if input.dig("review", "autoResume")
     digest = StudioReview.digest(input)
     token = args["requestID"].to_s
     token = SecureRandom.uuid if token.empty? && input["review"]
@@ -423,6 +512,7 @@ class StudioService
     _, version, stage, calls, retakes = job["message"].to_s.split("|")
     job.slice("id", "kind", "state", "createdAt", "error", "cancelRequested").merge(
       "resumable" => !!resumable?(job), "stage" => stage, "version" => version.to_i, "calls" => calls.to_i, "retakes" => retakes.to_i,
+      "revision" => job.dig("result", "plan", "revision") || job.dig("arguments", "plan", "revision"),
       "title" => job.dig("result", "plan", "title") || job["label"], "percent" => job["state"] == "completed" ? 100 : job["message"].to_i
     )
   end
@@ -568,11 +658,16 @@ class StudioService
         raise ArgumentError, "请选择有效的镜头配乐段落。" unless StudioMusicCues::ROLES.include?(shot["musicCue"])
         item["musicCue"] = shot["musicCue"]
       end
+      transition = shot.fetch("transition", "cut")
+      raise ArgumentError, "请选择有效的转场。" unless StudioDirection::CUTS.include?(transition)
+      item["transition"] = transition unless transition == "cut"
       item
     end
     total = number(shots.sum { |shot| (shot["durationSec"] * 1000).round } / 1000.0, 3, 300)
     plan = { "title" => title, "brief" => text(raw["brief"], 4000), "mode" => raw["mode"], "aspectRatio" => raw["aspectRatio"],
       "assetIds" => ids, "audioId" => audio, "durationSec" => total, "shots" => shots }
+    plan["revision"] = text(raw["revision"], 48) if raw.key?("revision")
+    plan.merge!(StudioDirection.validate(raw["direction"]))
     plan.merge!(StudioTracks.validate(raw, assets, total))
     plan.merge!(StudioCoverage.validate(raw))
     plan["gainDb"] = number(raw["gainDb"], -24, 24) if raw.key?("gainDb")

@@ -38,7 +38,7 @@ class StudioRenderer
       layout_h = [branding.content_height, 1080].max
       layout_w = (width * layout_h.fdiv(branding.content_height)).round
       mix = StudioMix.new(plan, @assets, dir, FPS)
-      timed = TimedCaptions.new(plan["subtitles"], dir, width, branding)
+      timed = TimedCaptions.new(plan["subtitles"], dir, width, branding, plan["captionPosition"])
       cursor = 0
       elapsed = 0.0
       files = shots.each_with_index.map do |shot, index|
@@ -53,9 +53,10 @@ class StudioRenderer
         # and encoder participates, including time offsets for live presenters.
         clip = File.join(dir, part)
         cues = timed.within(cursor, finish)
+        outgoing = shots.dig(index + 1, "transition")
         if @cache
           key = Digest::SHA256.hexdigest(JSON.generate([plan.slice("mode", "title", "aspectRatio", "branding", "durationSec", "audioId"),
-            shot, index, shots.size, cursor, finish, cues]))
+            shot, index, shots.size, cursor, finish, cues, outgoing, plan["captionPosition"], !Array(plan["subtitles"]).empty?]))
           pair = %w[mp4 png].map { |ext| File.join(@cache, "#{key}.#{ext}") }
         end
         if pair && pair.all? { |file| File.size?(file) }
@@ -65,7 +66,7 @@ class StudioRenderer
         else
           Titles.new(layout_w, layout_h).write(plan, index, artwork)
           encode(shot, plan["mode"], width, height, cursor, finish - cursor, index, index == shots.size - 1,
-                 audio, artwork, clip, branding, timed, cues)
+                 audio, artwork, clip, branding, timed, cues, outgoing)
           if pair
             File.link(clip, pair.first)
             File.link(artwork, pair.last)
@@ -106,7 +107,7 @@ class StudioRenderer
     FFmpegTool.run!([FFmpegTool.find("ffmpeg"), "-nostdin", "-y", "-v", "error", "-filter_complex_threads", "2", *args])
   end
 
-  def encode(shot, mode, width, height, cursor, frames, index, last, audio, artwork, output, branding, timed, cues)
+  def encode(shot, mode, width, height, cursor, frames, index, last, audio, artwork, output, branding, timed, cues, outgoing)
     inputs = ["-framerate", FPS.to_s, "-i", artwork]
     filters = []
     if shot["assetId"].to_s.empty?
@@ -122,6 +123,14 @@ class StudioRenderer
     film = "[base][type]overlay=0:#{branding.content_y}:shortest=1,setsar=1,format=yuv420p"
     film += ",fade=in:n=#{fade}" if index.zero? && fade.positive?
     film += ",fade=out:s=#{frames - fade}:n=#{fade}" if last && fade.positive?
+    # A dip is split equally around the existing cut. No overlap shortens
+    # the film or moves the voice, music, avatar or subtitle timebase.
+    if index.positive? && %w[white black].include?(shot["transition"])
+      film += ",fade=in:n=#{fade}:color=#{shot['transition']}"
+    end
+    if %w[white black].include?(outgoing)
+      film += ",fade=out:s=#{frames - fade}:n=#{fade}:color=#{outgoing}"
+    end
     # Branding must survive chapter cuts and the opening / closing fades.
     filters << "#{timed.overlay(film, inputs, filters, cues)}[#{branding.enabled? ? 'scene' : 'film'}]"
     branding.overlay(inputs, filters, cursor, FPS) if branding.enabled?
@@ -209,10 +218,11 @@ class StudioRenderer
   # 30 fps clock with picture edits, even when a cue crosses a cut. The concat
   # demuxer only receives internally generated numeric names and durations.
   class TimedCaptions
-    def initialize(cues, dir, width, branding)
+    def initialize(cues, dir, width, branding, position = nil)
       @dir, @width = dir, width
       @height = [(branding.content_height * 0.15).round * 2, 380].min
       @y = branding.content_y + (branding.content_height * 0.84).round - @height
+      @y = branding.content_y + (branding.content_height * 0.08).round if position == "upper"
       @timings = Array(cues).map do |cue|
         [(cue["startMs"] * FPS / 1000.0).round, (cue["endMs"] * FPS / 1000.0).round, cue]
       end

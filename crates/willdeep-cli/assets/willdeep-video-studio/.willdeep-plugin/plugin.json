@@ -33,6 +33,8 @@
       {"id":"studio.generate","titleKey":"command.studio.generate","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.generate"}},
       {"id":"studio.score","titleKey":"command.studio.score","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.score"}},
       {"id":"studio.fill","titleKey":"command.studio.fill","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.fill"}},
+      {"id":"studio.restore","titleKey":"command.studio.restore","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.restore"}},
+      {"id":"studio.recipe","titleKey":"command.studio.recipe","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.recipe"}},
       {"id":"studio.resume","titleKey":"command.studio.resume","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.resume"}},
       {"id":"studio.publish","titleKey":"command.studio.publish","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.publish"}},
       {"id":"production.publish","titleKey":"command.production.publish","handler":{"type":"mcpTool","server":"video-studio","tool":"production.publish"}},

@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require_relative "studio_direction"
 
 require "digest/sha2"
 require "fileutils"
@@ -7,6 +8,7 @@ require "securerandom"
 require_relative "aspect_ratios"
 require_relative "studio_coverage"
 require_relative "studio_generation"
+require_relative "studio_casting"
 
 # A fill buys only text-to-video candidates. Each slot is reserved durably
 # before submission so a restarted Studio job never rebuys a missing task.
@@ -17,6 +19,7 @@ class StudioFill
       description: "1-based shots to replace. Omit to fill only shots without media." },
     candidates: { type: "integer", minimum: 1, maximum: 3, default: 1 },
     maxVideos: { type: "integer", minimum: 1, maximum: 120, description: "Exact approved shot count × candidates per shot." },
+    confirmVision: { type: "boolean" }, maxVisionCalls: { type: "integer", minimum: 0, maximum: 120 },
     confirmExternal: { type: "boolean" }, confirmPaid: { type: "boolean" }
   }.freeze
   Pause = Class.new(StandardError)
@@ -43,6 +46,11 @@ class StudioFill
     unless count.is_a?(Integer) && count.between?(1, 3) && input["maxVideos"].is_a?(Integer) && input["maxVideos"] == targets.size * count
       raise ArgumentError, "每镜可生成 1 至 3 条，授权总条数必须等于镜头数乘以每镜候选数。"
     end
+    if input.key?("maxVisionCalls") || input.key?("confirmVision")
+      unless input["confirmVision"] == true && input["maxVisionCalls"].is_a?(Integer) && input["maxVisionCalls"] == input["maxVideos"]
+        raise ArgumentError, "请单独授权发送候选抽帧、画面描述及导演画面设定，额度须等于候选总数。"
+      end
+    end
     targets.each do |number|
       shot = shots[number - 1]
       raise ArgumentError, "请先填写第 #{number} 镜的画面描述。" if shot["visual"].to_s.strip.empty?
@@ -58,11 +66,13 @@ class StudioFill
 
   def self.referenced(plan, skip = [])
     ids = [plan["audioId"], plan["musicId"], plan.dig("branding", "avatarId")]
+    ids.concat(Array(plan["audioClips"]).map { |clip| clip["assetId"] })
     plan["shots"].each_with_index { |shot, i| ids << shot["assetId"] unless skip.include?(i + 1) }
     ids.compact.reject(&:empty?).uniq
   end
 
-  def initialize(videos:, generation:, assets:, root:)
+  def initialize(videos:, generation:, assets:, root:, critic: nil)
+    @critic = critic || StudioCasting.new(assets: assets)
     @videos, @generation, @assets = videos, generation, assets
     @directory = File.join(root, "fill")
   end
@@ -91,7 +101,7 @@ class StudioFill
     dimensions = AspectRatios.video_size(@plan["aspectRatio"])
     @input["shotNumbers"].each do |number|
       shot = @plan["shots"][number - 1]
-      prompt = [@plan["brief"].to_s[0, 1200].strip, "本镜画面：#{shot['visual'].strip}"].reject(&:empty?).join("\n")
+      prompt = [@plan["brief"].to_s[0, 1200].strip, StudioDirection.visual(@plan, shot), "本镜画面：#{shot['visual'].strip}"].reject(&:empty?).join("\n")
       request = dimensions.merge("prompt" => prompt, "duration" => shot["durationSec"].ceil.clamp(4, 15), "source" => "studio.fill")
       preview = @videos.generate(request.merge("dryRun" => true), review_only: true)
       unless preview["ok"] && preview["dryRun"] && preview["request"].is_a?(Hash)
@@ -100,7 +110,9 @@ class StudioFill
       @requests[number] = request.merge(preview["request"].slice("model", "inferenceSteps", "resolution", "ratio"))
     end
     provider = @videos.status.slice("provider", "apiBase")
-    @signature = Digest::SHA256.hexdigest(JSON.generate([@plan, @requests, @input["candidates"], provider]))
+    contract = [@plan, @requests, @input["candidates"], provider]
+    contract << [@input["maxVisionCalls"], @critic.signature] if @input["confirmVision"]
+    @signature = Digest::SHA256.hexdigest(JSON.generate(contract))
     slots = @input["shotNumbers"].product((1..@input["candidates"]).to_a)
     if File.exist?(@path)
       stored = File.open(@path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) { |io| JSON.parse(io.read) if io.stat.file? }
@@ -132,8 +144,23 @@ class StudioFill
     @rows.each_with_index do |row, i|
       check
       @context.message = "#{100 * i / @rows.size}|#{row['shot']}|fill|#{i}|0"
-      next unless row["status"] == "pending"
-      process(row)
+      if row["status"] == "pending"
+        process(row)
+        save
+      end
+      next unless @input["confirmVision"] && row["status"] == "ready" && !row.key?("score")
+      check
+      if row["visionReserved"]
+        row["reason"] = "评分已预扣但未取得结果，未重复调用。"
+      else
+        row["visionReserved"] = true
+        save
+        begin
+          row.merge!(@critic.judge(@plan, row))
+        rescue JSON::ParserError, StudioUnderstanding::Error, FFmpegTool::Failed, SystemCallError, ArgumentError
+          row["reason"] = "内容评分未完成，已保留视频供手选，未自动重试。"
+        end
+      end
       save
     end
     check
@@ -247,7 +274,8 @@ class StudioFill
     rows = @rows.map { |r| r.reject { |k, _| k == "reserved" }.merge("selected" => false) }
     rows.group_by { |r| r["shot"] }.each do |number, choices|
       ready = choices.select { |r| r["status"] == "ready" }
-      best = ready.min_by { |r| [r["freezeMs"], r["cropPermille"], -r["pixels"], r["candidate"]] }
+      ready = ready.select { |r| r.key?("score") } if @input["confirmVision"]
+      best = ready.min_by { |r| [-r.fetch("score", 0), r["freezeMs"], r["cropPermille"], -r["pixels"], r["candidate"]] }
       next unless best
       @assets.path(best.fetch("assetId"))
       best["selected"] = true
@@ -259,6 +287,6 @@ class StudioFill
     ids = plan["assetIds"] | active
     plan["assetIds"] = ids - (ids - active).first([ids.size - 40, 0].max)
     { "plan" => plan, "fill" => { "requested" => rows.size, "requestID" => @input["requestID"],
-      "candidates" => rows, "filled" => filled, "missing" => @input["shotNumbers"] - filled } }
+      "visionCalls" => rows.count { |r| r["visionReserved"] }, "candidates" => rows, "filled" => filled, "missing" => @input["shotNumbers"] - filled } }
   end
 end
