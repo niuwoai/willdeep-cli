@@ -4,6 +4,7 @@ require "tmpdir"
 require_relative "studio_assets"
 require_relative "studio_music_cues"
 require_relative "studio_arrangement"
+require_relative "studio_theme"
 
 # Self-contained score used by the original studio tutorial. Render one bar at a
 # time, retaining note tails between bars. No sound fonts, network or subprocess.
@@ -16,7 +17,7 @@ class StudioScore
   CHORDS = [[50, 57, 62, 65, 69, 76], [46, 53, 58, 62, 65, 69],
             [41, 53, 57, 60, 65, 69], [48, 55, 60, 64, 67, 74]].freeze
   PROPERTIES = {
-    cues: StudioMusicCues::SCHEMA,
+    cues: StudioMusicCues::SCHEMA, theme: StudioMusicCues::THEME,
     seed: { type: "integer", minimum: 0, maximum: 999_999 },
     preset: { type: "string", enum: PRESETS.keys }, bpm: { type: "integer", minimum: 70, maximum: 160 },
     durationSec: { type: "number", minimum: 3, maximum: 300 }
@@ -32,6 +33,7 @@ class StudioScore
     seed = args.fetch("seed", 0)
     raise ArgumentError, "版本号应为 0 至 999999 的整数。" unless seed.is_a?(Integer) && seed.between?(0, 999_999)
     options = { "seed" => seed, "preset" => style, "bpm" => bpm, "durationSec" => duration.round(3) }
+    options["theme"] = StudioMusicCues.theme!(args["theme"]) if args.key?("theme")
     options["cues"] = StudioMusicCues.validate(args["cues"], (duration * 1000).round) if args.key?("cues")
     options
   end
@@ -43,6 +45,9 @@ class StudioScore
     @bar = 240.0 / @bpm
     @variant = @options.fetch("seed")
     @transpose = @variant.zero? ? 0 : [-3, -2, 2, 3, 5, 0][@variant % 6]
+    @themed = @options["theme"] || @options["cues"]&.any? { |cue| cue.key?("theme") }
+    # A named series stays in key as the accompaniment seed changes.
+    @transpose = 0 if @options["theme"]
     @tones = {}
   end
 
@@ -64,6 +69,7 @@ class StudioScore
     @seed = 76_443 + @variant
     @notes = Random.new(@variant)
     @mix = []
+    @theme = StudioTheme.new(@options, RATE, @samples, @transpose) if @themed
     @story = StudioArrangement.new(@options["cues"], RATE, @bpm, @samples) if @options["cues"]
     @accent = false
     File.open(path, "wb") do |file|
@@ -75,11 +81,10 @@ class StudioScore
         @mix.fill(0.0, @mix.length...((@bar + (@story ? @bar + 0.5 : 3)).ceil * RATE))
         @bar_start = start
         arrange(index, finish == @samples)
-        if @story
-          @accent = true
-          @story.during(start, finish) { |beat, voice, gain| accent(beat, voice, gain) }
-          @accent = false
-        end
+        @accent = true
+        @story&.during(start, finish) { |beat, voice, gain| accent(beat, voice, gain) }
+        @theme&.during(start, finish) { |beat, note, gain, gate| melody(beat, note, gain, gate) }
+        @accent = false
         pcm = @mix.shift(finish - start)
         pcm.each_index do |j|
           fade = [1.0, (@samples - start - j).fdiv(RATE)].min
@@ -100,12 +105,13 @@ class StudioScore
     @seed / 1_073_741_824.0 - 1
   end
 
-  def play(beat, length, key = nil, gain = 1.0)
+  def play(beat, length, key = nil, gain = 1.0, gate = nil)
     offset = (beat * @bar * RATE / 4).round
     if @story && !@accent
       gain *= @story.gain(@bar_start + offset, beat, key)
       return if gain.zero?
     end
+    gain *= @theme.backing(@bar_start + offset, key.first) if @theme && key.is_a?(Array)
     wave = @tones[key] if key
     unless wave
       wave = Array.new((RATE * length).floor) do |i|
@@ -114,7 +120,14 @@ class StudioScore
       end
       @tones[key] = wave if key
     end
-    wave.each_index { |i| @mix[offset + i] += gain * wave[i] }
+    if gate && gate < wave.length
+      # Smooth the release into a cut without changing the cached timbre.
+      release = [gate, (0.055 * RATE).round].min
+      (gate - release).times { |i| @mix[offset + i] += gain * wave[i] }
+      (gate - release...gate).each { |i| @mix[offset + i] += gain * wave[i] * (gate - i) / release }
+    else
+      wave.each_index { |i| @mix[offset + i] += gain * wave[i] }
+    end
   end
 
   def w(note)
@@ -127,6 +140,27 @@ class StudioScore
       a = omega * t
       (Math.sin(a) + 0.32 * Math.sin(2 * a) * Math.exp(-12 * t) + 0.11 * Math.sin(3.003 * a)) *
         Math.exp(-3.9 * t) * [1, t / 0.004].min
+    end
+  end
+
+  def melody(beat, note, gain, gate)
+    omega = w(note)
+    # Warm mallets, a brighter plucked string or soft electric keys. No
+    # noise or shared random state so the backing stays reproducible.
+    bright = %w[guofeng tutorial pulse].include?(@style)
+    keys = %w[jazz lofi].include?(@style)
+    play(beat, 1.7, [:melody, note], gain, gate) do |t|
+      x = omega * t
+      attack = [1, t / (bright ? 0.006 : 0.018)].min
+      body = Math.sin(x) + 0.2 * Math.sin(x * 1.003)
+      shimmer = if keys
+                  0.32 * Math.sin(x + 0.85 * Math.sin(x * 2))
+                elsif bright
+                  0.42 * Math.sin(2.002 * x) + 0.18 * Math.sin(3.01 * x)
+                else
+                  0.26 * Math.sin(2 * x) + 0.13 * Math.sin(3.002 * x)
+                end
+      attack * Math.exp((bright ? -3.7 : -2.55) * t) * (body + shimmer * Math.exp(-5 * t))
     end
   end
 
@@ -171,7 +205,7 @@ class StudioScore
     # Change order, key and melodic phrasing without disturbing the drum clock.
     # Keep preset 0's tutorial arrangement identical to the 24-second demo.
     @phrase = (@variant.zero? ? 0 : @notes.rand(8))
-    @rotation = (@variant / 6) % 4
+    @rotation = @options["theme"] ? @variant % 4 : (@variant / 6) % 4
     case @style
     when "jazz", "lofi" then keys(k, last)
     when "guofeng" then strings(k)

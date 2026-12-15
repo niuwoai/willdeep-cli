@@ -78,8 +78,8 @@ class ComposePipeline
       end
       if job["kind"] == "music"
         if @local
-          _, episode, plan = load_plan
-          local_music(episode, plan["shots"].map { |shot| preview_length(shot) }, 0, 95)
+          drama, episode, plan = load_plan
+          local_music(drama, episode, plan["shots"].map { |shot| preview_length(shot) }, 0, 95)
         else
           generate_music(force: true)
         end
@@ -102,7 +102,7 @@ class ComposePipeline
           raise Failed.new("score_missing_shot", "读取合成镜头时长失败。") unless info && info["durationMs"]
           info["durationMs"]
         end
-        bgm = local_music(episode, durations, 86, 89)
+        bgm = local_music(drama, episode, durations, 86, 89)
       end
       final = joined
       if bgm
@@ -251,8 +251,8 @@ class ComposePipeline
     [kept || info["durationMs"], shot["voiceSource"] == "tts" ? EpisodePlan.shot_speech_ms(shot) : 0].max
   end
 
-  def local_music(episode, durations, from, to)
-    options = EpisodeScore.options(@bgm, episode, durations: durations)
+  def local_music(drama, episode, durations, from, to)
+    options = EpisodeScore.options(@bgm, episode, drama: drama, durations: durations)
     result = EpisodeScore.render(root: @dramas.media_root, store: @store, drama_id: @job["dramaID"],
       episode_id: episode["id"], previous: @bgm, options: options) do |percent|
       progress("music", from + percent * (to - from) / 100, "本地剧情配乐 #{percent}%")

@@ -54,7 +54,7 @@ class EpisodeComposer
     {
       "ok" => true,
       "episode" => { "id" => context["episode"]["id"], "order" => context["episode"]["order"], "title" => context["episode"]["title"] },
-      "settings" => decorate_settings(settings),
+      "settings" => decorate_settings(settings, context),
       "capabilities" => capabilities,
       "shots" => shots,
       # blockers 与 blocking 是同一份（0.38.0-rc3 起两个名字都给）：episode.compose 拒绝合成时用的就是它。
@@ -95,7 +95,7 @@ class EpisodeComposer
     return context unless context["ok"]
 
     saved = @store.save_settings(context["drama"]["id"], context["episode"]["id"], arguments["settings"])
-    { "ok" => true, "settings" => decorate_settings(saved) }
+    { "ok" => true, "settings" => decorate_settings(saved, context) }
   rescue ArgumentError => error
     failure("invalid_music_settings", error.message)
   end
@@ -294,8 +294,12 @@ class EpisodeComposer
     @media_host.rewrite_urls(shown)
   end
 
-  def decorate_settings(settings)
+  def decorate_settings(settings, context = nil)
     bgm = settings["bgm"]
+    if context && bgm["source"] == "local" && bgm["fileName"] &&
+       !EpisodeScore.current_direction?(bgm, context["drama"], context["episode"])
+      return settings.merge("bgm" => bgm.reject { |key, _| EpisodeScore::FILE_FIELDS.include?(key) })
+    end
     name = bgm["fileName"].to_s
     return settings if name.empty? || name.include?("/")
 

@@ -73,7 +73,7 @@ class ComposeStore
       changes = {} unless changes.is_a?(Hash)
       merged = merge_settings(previous, changes)
       keys = merged["bgm"]["source"] == previous["bgm"]["source"] ? music_keys(entry) : []
-      keys |= changes["bgm"].keys & %w[source preset bpm seed] if changes["bgm"].is_a?(Hash)
+      keys |= changes["bgm"].keys & %w[source preset bpm seed themeMode theme shotThemes] if changes["bgm"].is_a?(Hash)
       current["episodes"][key] = entry.merge("settings" => merged, "musicKeys" => keys)
       merged
     end
@@ -153,7 +153,7 @@ class ComposeStore
     bgm["volume"] = clamp(bgm["volume"], DEFAULT_BGM_VOLUME)
     if bgm["source"] == "local"
       bgm.merge!(EpisodeScore.settings(bgm_raw))
-      bgm.merge!(bgm_raw.slice("scoreCues", "scoreSHA256"))
+      bgm.merge!(bgm_raw.slice("scoreCues", "scoreSHA256", "scoreTheme"))
     end
     overrides = raw["shotVoiceSource"].is_a?(Hash) ? raw["shotVoiceSource"].select { |_, value| VOICE_SOURCES.include?(value) } : {}
     pacing_overrides = raw["shotPacing"].is_a?(Hash) ? raw["shotPacing"].select { |_, value| PACINGS.include?(value) } : {}
@@ -191,10 +191,23 @@ class ComposeStore
       track = merged["bgm"]
       previous = current["bgm"]
       if track["source"] == "local"
+        if previous["source"] == "local"
+          # Legacy renders lacked a themeMode. Pin off before invalidating
+          # generatedFor so that changing just the seed cannot enable a motif.
+          track["themeMode"] ||= "off"
+          before = EpisodeScore.settings(track)
+        else
+          # Another provider's fingerprint is not a legacy local take.
+          EpisodeScore::FILE_FIELDS.each { |key| track.delete(key) }
+        end
         # Switching preset without an explicit tempo selects its own default.
         track.delete("bpm") if bgm.key?("preset") && track["preset"] != bgm["preset"]
-        track.merge!(EpisodeScore.settings(track.merge(bgm.slice(*EpisodeScore::LOCAL_FIELDS))))
-        unless previous["source"] == "local" && previous.slice(*EpisodeScore::LOCAL_FIELDS) == track.slice(*EpisodeScore::LOCAL_FIELDS)
+        after = EpisodeScore.settings(track.merge(bgm.slice(*EpisodeScore::LOCAL_FIELDS)))
+        if before == after
+          # Preserve the old snapshot shape, including absent theme fields.
+          track.replace(previous.merge(track.slice("prompt", "volume")))
+        else
+          track.merge!(after)
           EpisodeScore::FILE_FIELDS.each { |key| track.delete(key) }
         end
       elsif previous["source"] == "local"

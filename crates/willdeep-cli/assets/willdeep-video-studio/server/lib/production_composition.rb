@@ -78,8 +78,9 @@ class ProductionComposition
     music = File.join(@dramas.media_root, bgm["fileName"])
     music_proof = ProductionSnapshot.proof(music)
     if bgm["source"] == "local"
-      options = EpisodeScore.options(bgm, episode)
-      require!(bgm["generatedFor"] == EpisodeScore.fingerprint(options) && bgm["scoreSHA256"] == music_proof["sha256"],
+      options = EpisodeScore.options(bgm, episode, drama: drama)
+      require!(bgm["generatedFor"] == EpisodeScore.fingerprint(options) && bgm["scoreSHA256"] == music_proof["sha256"] &&
+        bgm["scoreTheme"] == options["theme"] && bgm["scoreCues"] == options["cues"],
         "production_composition_score_changed")
     end
     require!(drama["production"].fetch("audioAudits", {}).values.any? { |audit| audit["kind"] == "music" && audit["sourceSHA256"] == music_proof["sha256"] && audit.dig("result", "accepted") == true }, "production_composition_music_not_accepted")
