@@ -8,6 +8,7 @@ require "time"
 require "tmpdir"
 
 require_relative "episode_plan"
+require_relative "episode_score"
 require_relative "clip_trim"
 require_relative "ffmpeg_tool"
 require_relative "caption_overlay"
@@ -58,23 +59,35 @@ class ComposePipeline
   end
 
   def run(job)
-    raise Failed.new("ffmpeg_missing", "没有找到 ffmpeg / ffprobe，请先安装（brew install ffmpeg）。") unless FFmpegTool.available?(env: @env)
+    unless job["kind"] == "music" && job["musicSource"] == "local"
+      raise Failed.new("ffmpeg_missing", "没有找到 ffmpeg / ffprobe，请先安装（brew install ffmpeg）。") unless FFmpegTool.available?(env: @env)
+    end
 
     @job = job
     @warnings = []
     @strict_context = nil
+    @bgm = job["production"] ? job["production"].dig("plan", "settings", "bgm") : @store.settings(job["dramaID"], job["episodeID"])["bgm"]
+    if job["musicSource"] && @bgm["source"] != job["musicSource"]
+      raise Failed.new("music_source_changed", "任务开始后配乐来源已更改，请重新开始。")
+    end
+    @local = !job["production"] && @bgm["source"] == "local"
     Dir.mktmpdir("episode-compose-") do |work|
       if job["production"]
         raise Failed.new("production_compose_kind_invalid", "自动制作快照只允许本地合成。") unless job["kind"] == "compose"
         @strict_context = ProductionSnapshot.freeze_inputs(job["production"], work)
       end
       if job["kind"] == "music"
-        generate_music(force: true)
+        if @local
+          _, episode, plan = load_plan
+          local_music(episode, plan["shots"].map { |shot| preview_length(shot) }, 0, 95)
+        else
+          generate_music(force: true)
+        end
         return finish({})
       end
 
       dub unless @strict_context
-      bgm = @strict_context ? @strict_context["bgmPath"] : prepare_music
+      bgm = @strict_context ? @strict_context["bgmPath"] : prepare_music unless @local
       drama, episode, plan = load_plan
       raise Failed.new("compose_blocked", plan["blocking"].map { |entry| entry["message"] }.join(" ")) unless plan["blocking"].empty?
 
@@ -83,6 +96,14 @@ class ComposePipeline
       joined = File.join(work, "joined.mp4")
       progress("concat", 85, "拼接 #{clips.length} 个镜头")
       concat(clips, joined, work)
+      if @local
+        durations = clips.map do |path|
+          info = FFmpegTool.probe(path, env: @env)
+          raise Failed.new("score_missing_shot", "读取合成镜头时长失败。") unless info && info["durationMs"]
+          info["durationMs"]
+        end
+        bgm = local_music(episode, durations, 86, 89)
+      end
       final = joined
       if bgm
         progress("mix", 90, "混入背景音乐")
@@ -172,8 +193,7 @@ class ComposePipeline
 
   # 第 2 步：拿到这一集要用的背景音乐文件路径（没有返回 nil）。
   def prepare_music
-    settings = @store.settings(@job["dramaID"], @job["episodeID"])
-    bgm = settings["bgm"]
+    bgm = @bgm
     case bgm["source"]
     when "file"
       path = music_path(bgm)
@@ -189,10 +209,9 @@ class ComposePipeline
 
   def generate_music(force:)
     raise Failed.new("production_hidden_generation_denied", "自动制作合成禁止隐式生成音乐。") if @job["production"]
-    settings = @store.settings(@job["dramaID"], @job["episodeID"])
-    bgm = settings["bgm"]
-    unless @music
-      raise Failed.new("music_unavailable", "没有可用的背景音乐服务（ACE-Step 未配置）。") if force
+    bgm = @bgm
+    if !@music || EpisodeScore.local?(@env)
+      raise Failed.new("music_unavailable", "没有可用的背景音乐服务（ACE-Step 未配置）。") if force || EpisodeScore.local?(@env)
 
       warn_about("music_unavailable")
       return nil
@@ -200,6 +219,11 @@ class ComposePipeline
     prompt = bgm["prompt"].to_s.strip
     prompt = "纯音乐，短剧背景配乐，情绪克制，无人声" if prompt.empty?
     seconds = music_seconds
+    # Dubbing can take minutes before this step. Re-read the choice directly
+    # before submitting so a switch to a local track cancels the purchase.
+    if @store.settings(@job["dramaID"], @job["episodeID"])["bgm"] != bgm
+      raise Failed.new("music_source_changed", "配乐设置已更改，请刷新合成计划后再试。")
+    end
     progress("music", 32, "生成背景音乐（约 #{seconds} 秒）")
     begin
       result = @music.generate(prompt: prompt, duration_seconds: seconds, request_id: @job["id"])
@@ -210,9 +234,32 @@ class ComposePipeline
       return nil
     end
     fingerprint = music_fingerprint(bgm)
-    @store.record_music(@job["dramaID"], @job["episodeID"],
-                        "fileName" => result["fileName"], "durationMs" => result["durationMs"], "generatedFor" => fingerprint)
+    saved = @store.record_music(@job["dramaID"], @job["episodeID"],
+      { "fileName" => result["fileName"], "durationMs" => result["durationMs"], "generatedFor" => fingerprint }, bgm)
+    raise Failed.new("music_changed", "配乐设置已更改，请核对原任务。") unless saved
     result["filePath"]
+  end
+
+  # A standalone preview also works before video generation. Prefer the
+  # actual selected clip window over the requested shot length when available.
+  def preview_length(shot)
+    clip = shot.dig("video", "outputPath")
+    info = FFmpegTool.probe(clip, env: @env) if clip
+    return shot["effectiveDurationMs"] unless info && info["durationMs"]
+    trim = EpisodePlan.effective_trim(shot)
+    kept = trim && ClipTrim.kept_ms(trim, info["durationMs"])
+    [kept || info["durationMs"], shot["voiceSource"] == "tts" ? EpisodePlan.shot_speech_ms(shot) : 0].max
+  end
+
+  def local_music(episode, durations, from, to)
+    options = EpisodeScore.options(@bgm, episode, durations: durations)
+    result = EpisodeScore.render(root: @dramas.media_root, store: @store, drama_id: @job["dramaID"],
+      episode_id: episode["id"], previous: @bgm, options: options) do |percent|
+      progress("music", from + percent * (to - from) / 100, "本地剧情配乐 #{percent}%")
+    end
+    result["filePath"]
+  rescue ArgumentError, WavTools::Error => error
+    raise Failed.new("local_music_failed", error.message)
   end
 
   def music_seconds
@@ -361,19 +408,21 @@ class ComposePipeline
     total = info["durationMs"].to_f / 1000
     raise Failed.new("concat_failed", "拼接后的成片读不出时长。") unless total.positive?
 
-    settings = @strict_context ? @strict_context["plan"]["settings"] : @store.settings(@job["dramaID"], @job["episodeID"])
-    volume = settings["bgm"]["volume"].to_f
+    volume = @bgm["volume"].to_f
     fade_out_start = format("%.3f", [total - BGM_FADE_OUT_SECONDS, 0].max)
     duration = format("%.3f", total)
+    # A score follows each shot. Never repeat its first note because AAC
+    # priming put the concatenated stream a few milliseconds past the score.
+    repeat = @local || @bgm["source"] == "local" ? [] : ["-stream_loop", "-1"]
     filters = [
-      "[1:a]aresample=#{AUDIO_RATE},aformat=channel_layouts=stereo,volume=#{volume},atrim=0:#{duration},asetpts=N/SR/TB," \
+      "[1:a]aresample=#{AUDIO_RATE},aformat=channel_layouts=stereo,volume=#{volume},apad,atrim=0:#{duration},asetpts=N/SR/TB," \
         "afade=t=in:st=0:d=#{BGM_FADE_IN_SECONDS},afade=t=out:st=#{fade_out_start}:d=#{BGM_FADE_OUT_SECONDS}[bg]",
       "[0:a]asplit=2[main][side]",
       "[bg][side]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=500[ducked]",
       "[main][ducked]amix=inputs=2:normalize=0:duration=first[a]"
     ]
     FFmpegTool.run!([FFmpegTool.find("ffmpeg", env: @env), "-nostdin", "-y", "-loglevel", "error", "-i", input,
-                     "-stream_loop", "-1", "-i", music, "-filter_complex", filters.join(";"),
+                     *repeat, "-i", music, "-filter_complex", filters.join(";"),
                      "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", AUDIO_RATE.to_s,
                      "-t", duration, "-movflags", "+faststart", output])
   end

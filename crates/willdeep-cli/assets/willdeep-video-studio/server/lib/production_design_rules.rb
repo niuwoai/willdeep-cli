@@ -125,7 +125,7 @@ module ProductionDesignRules
       "minItems" => items.length, "maxItems" => items.length }
   end
 
-  def asset_schema(expected, names, voice_catalog, locked)
+  def asset_schema(expected, names, voice_catalog, locked, local_music: false)
     contract = ProductionTextContracts
     assets = expected.map do |identity|
       contract.object(identity.transform_values { |value| { "const" => value } }.merge(
@@ -138,10 +138,12 @@ module ProductionDesignRules
       end
       contract.object(properties)
     end
-    contract.object("assets" => exact_array(assets), "characters" => exact_array(characters), "musicPrompt" => contract.text(2_000))
+    fields = { "assets" => exact_array(assets), "characters" => exact_array(characters) }
+    fields["musicPrompt"] = contract.text(2_000) unless local_music
+    contract.object(fields)
   end
 
-  def assets!(value, expected, names)
+  def assets!(value, expected, names, local_music: false)
     require!(value.is_a?(Hash) && value["assets"].is_a?(Array), "production_asset_definitions_invalid")
     require!(value["assets"].map { |entry| entry.slice("key", "kind", "character") } == expected, "production_asset_coverage_invalid")
     value["assets"].each_with_index do |entry, index|
@@ -149,7 +151,7 @@ module ProductionDesignRules
     end
     require!(value["characters"].is_a?(Array) && value["characters"].map { |entry| entry["name"] } == names, "production_visual_character_coverage_invalid")
     value["characters"].each { |entry| ProductionTextRules.text!(entry["visualPrompt"], "visualPrompt", 8_000) }
-    ProductionTextRules.text!(value["musicPrompt"], "musicPrompt", 2_000)
+    ProductionTextRules.text!(value["musicPrompt"], "musicPrompt", 2_000) unless local_music
     value
   end
 end

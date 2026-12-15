@@ -15,6 +15,8 @@ class ProductionConfiguration
       "music" => { "state" => compose["music"] != true ? "missing" : compose["musicReachable"] == true ? "available" : "unreachable" },
       "video" => { "state" => video["apiConfigured"] == true ? "configured" : "missing" },
       "ffmpeg" => { "state" => compose["ffmpeg"] == true ? "available" : "missing" } }
+    music_mode = { "local" => "local", "acestep" => "external" }[compose["musicBackend"]]
+    checks["music"]["mode"] = music_mode if music_mode
     { "ok" => true, "configurationOnly" => true, "checks" => checks }
   rescue StandardError
     { "ok" => false, "error" => { "code" => "production_configuration_failed" } }

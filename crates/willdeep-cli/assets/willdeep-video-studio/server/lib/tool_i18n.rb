@@ -82,7 +82,7 @@ module ToolI18n
   ARGUMENTS = {
     "deferUpload" => "等审片通过后再上传", "musicId" => "背景音乐", "musicGainDb" => "配乐增益", "sourceGainDb" => "原声增益",
     "keepSourceAudio" => "保留镜头原声", "duckMusic" => "自动压低背景音乐", "subtitles" => "定时字幕", "preset" => "音乐风格",
-    "bpm" => "每分钟节拍数", "shotNumbers" => "补拍镜号", "candidates" => "每镜候选数", "maxVideos" => "授权生成条数",
+    "expectedSource" => "所选配乐来源", "cues" => "剧情配乐时间轴", "bpm" => "每分钟节拍数", "shotNumbers" => "补拍镜号", "candidates" => "每镜候选数", "maxVideos" => "授权生成条数",
     "confirmPaid" => "确认付费生成", "renderID" => "合成任务", "version" => "版本", "firstMs" => "开始毫秒", "lastMs" => "结束毫秒",
     "frameCount" => "抽帧数", "sheets" => "审片拼图", "expectedTarget" => "已核准的发布目的地",
     "imageRetryPolicy" => "图片重试策略", "retryUnknownImageRequests" => "已授权重试的未知图片请求",

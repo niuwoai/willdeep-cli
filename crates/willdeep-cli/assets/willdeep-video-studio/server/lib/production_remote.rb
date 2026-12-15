@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "production_meter"
+require_relative "production_media_root"
+require_relative "episode_score"
 require_relative "production_design_rules"
 require_relative "production_reconciliation"
 require_relative "ffmpeg_tool"
@@ -12,7 +14,9 @@ require_relative "../adapters/openai_videos_async"
 # saved by VideoStore before the Runtime submission acknowledgement is reconciled
 # by requestID; polling and downloading never create another task.
 class ProductionRemote
-  def initialize(store:, videos:, video_store:, music_backend:, compose_store:, video_audit: nil, text: nil)
+  include ProductionMediaRoot
+  def initialize(store:, videos:, video_store:, music_backend:, compose_store:, video_audit: nil, text: nil, media_root: nil, env: ENV)
+    @root, @env = media_root, env
     @store, @videos, @video_store, @music_backend, @compose_store, @video_audit, @text = store, videos, video_store, music_backend, compose_store, video_audit, text
   end
 
@@ -32,7 +36,35 @@ class ProductionRemote
     music = input["stage"] == "generate_music"
     key = "#{arguments['taskID']}:#{input['attempt']}:#{ScreenplayRules.digest(item)}"
     stored = drama.dig("production", "remoteRequests", key)
+    if music
+      episode = drama["episodes"].find { |entry| entry["order"] == item["episodeOrder"] }
+      require!(episode, "production_episode_missing")
+      bgm, chosen = @compose_store.music_choices(drama["id"], episode["id"])
+      source = bgm["source"]
+      require!(!(source == "none" && chosen.include?("source")), "production_music_source_conflict")
+      if source == "local" || EpisodeScore.local?(@env)
+        require!(%w[none local].include?(source), "production_music_source_conflict")
+        # Never turn a previously purchased external request into a new local
+        # job, or silently submit an external replacement on a later retry.
+        require!(!stored, "production_provider_configuration_changed")
+        return local_score(drama, episode, key, bgm, chosen, update, authorize)
+      end
+      require!(!drama.dig("production", "localScores", key), "production_provider_configuration_changed")
+      if source == "file"
+        # The previous remote result is deliberately pinned as a file.
+        own_music = drama["production"].fetch("remoteRequests", {}).values.any? do |entry|
+          bgm["fileName"] && entry.dig("response", "fileName") == bgm["fileName"]
+        end
+        require!(own_music && !bgm["importedFrom"], "production_music_source_conflict")
+      end
+    end
     prepared = stored || prepare(drama, item, music)
+    # A prompt rewrite may take time. Before the first paid reservation,
+    # check that the user has not opted out or selected a local soundtrack.
+    if music && !stored
+      current, keys = @compose_store.music_choices(drama["id"], episode["id"])
+      require!(current == bgm && keys == chosen, "production_music_settings_changed")
+    end
     if stored
       require!(prepared["endpointDigest"] == endpoint(music, prepared["provider"]), "production_provider_configuration_changed")
     else
@@ -48,7 +80,7 @@ class ProductionRemote
       require!(reservation.dig("receipt", "succeeded") == true && reservation["response"].is_a?(Hash), "production_remote_prior_failure")
       if music
         authorize.call if authorize
-        return adopt_music(drama, item, reservation["response"], prepared)
+        return adopt_music(drama, item, reservation["response"], prepared, bgm)
       end
       return reservation["response"]
     end
@@ -80,7 +112,7 @@ class ProductionRemote
     kind = music ? "music" : "video"
     meter.settle(request_id: id, kind: kind, actual: { "#{kind}_calls" => 1, "#{kind}_seconds" => (response.fetch("durationMs") / 1000.0).ceil }, response: response, succeeded: true)
     authorize.call if authorize
-    music ? adopt_music(drama, item, response, prepared) : response
+    music ? adopt_music(drama, item, response, prepared, bgm) : response
   rescue MusicBackend::Error, VideoProviderError => error
     raise ProductionMeter::Error, "production_remote_provider_failed: #{error.class}", cause: nil
   end
@@ -89,6 +121,36 @@ class ProductionRemote
 
   def require!(condition, code)
     ProductionTextRules.require!(condition, code)
+  end
+
+  # No model reservation or settlement is needed for local synthesis.
+  # The subsequent review_music still hears the actual PCM recording.
+  def local_score(drama, episode, key, bgm, chosen, update, authorize)
+    options = EpisodeScore.production_options(drama, episode, bgm, chosen)
+    require!(options["durationSec"] == drama.dig("production", "spec", "episode_seconds"), "production_music_duration_mismatch")
+    stored = drama.dig("production", "localScores", key)
+    if stored
+      require!(options == stored["recipe"] || EpisodeScore.fingerprint(options) == stored["input"], "production_music_settings_changed")
+      options = stored.fetch("recipe")
+    else
+      input = EpisodeScore.fingerprint(options)
+      rejected = drama["production"].fetch("mediaSteps", {}).values.any? do |step|
+        step["stage"] == "review_music" && step["episodeOrder"] == episode["order"] &&
+          step.fetch("items", {}).values.any? { |row| row["accepted"] == false }
+      end
+      options["seed"] = (options["seed"] + 1) % 1_000_000 if rejected
+      update.call { |current| (current["production"]["localScores"] ||= {})[key] = { "input" => input, "recipe" => options } }
+    end
+    authorize.call if authorize
+    next_check = 10
+    result = EpisodeScore.render(root: production_media_root, store: @compose_store, drama_id: drama["id"],
+      episode_id: episode["id"], previous: bgm, options: options) do |percent|
+      if authorize && percent >= next_check
+        authorize.call
+        next_check = (percent / 10 + 1) * 10
+      end
+    end
+    result.slice("fileName", "filePath", "durationMs", "generatedFor", "scoreSHA256", "preset", "bpm", "seed", "scoreCues").merge("provider" => "local")
   end
 
   def endpoint(music, provider = nil)
@@ -178,14 +240,15 @@ class ProductionRemote
       "bytes" => File.size(job["outputPath"]), "sha256" => Digest::SHA256.file(job["outputPath"]).hexdigest }
   end
 
-  def adopt_music(drama, item, response, prepared)
+  def adopt_music(drama, item, response, prepared, bgm)
     require!(File.file?(response["filePath"].to_s), "production_music_file_missing")
     episode = drama["episodes"].find { |entry| entry["order"] == item["episodeOrder"] }
     require!(episode, "production_episode_missing")
     # source=file prevents the legacy compose worker from silently buying another
     # music generation. Its provenance stays in Runtime and remoteRequests.
-    @compose_store.record_music(drama["id"], episode["id"], "source" => "file", "prompt" => prepared["request"]["prompt"],
-      "fileName" => response["fileName"], "durationMs" => response["durationMs"], "generatedFor" => nil)
+    saved = @compose_store.record_music(drama["id"], episode["id"], { "source" => "file", "prompt" => prepared["request"]["prompt"],
+      "fileName" => response["fileName"], "durationMs" => response["durationMs"], "generatedFor" => nil, "importedFrom" => nil }, bgm)
+    require!(saved, "production_music_settings_changed")
     response
   end
 end

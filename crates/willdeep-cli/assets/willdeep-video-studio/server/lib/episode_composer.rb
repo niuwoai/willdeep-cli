@@ -41,9 +41,10 @@ class EpisodeComposer
     return context unless context["ok"]
 
     settings = @store.settings(context["drama"]["id"], context["episode"]["id"])
+    return music_source_changed if arguments.key?("expectedSource") && arguments["expectedSource"] != settings.dig("bgm", "source")
     built = EpisodePlan.build(drama: context["drama"], episode: context["episode"], jobs: @video_jobs.call,
                               settings: settings, media_root: @dramas.media_root)
-    capabilities = self.capabilities
+    capabilities = self.capabilities(local: settings.dig("bgm", "source") == "local")
     blocking = gate(built, capabilities)
     shots = built["shots"].map do |shot|
       page = shot.merge("lines" => shot["lines"].map { |line| line.reject { |key, _| key == "filePath" } })
@@ -74,17 +75,18 @@ class EpisodeComposer
     blockers
   end
 
-  def capabilities
+  def capabilities(local: false)
     tts = safe_call { @tts_backend.call }
-    music = safe_call { @music_backend.call }
+    local ||= EpisodeScore.local?(@env)
+    music = safe_call { @music_backend.call } unless local
     {
       "ffmpeg" => FFmpegTool.available?(env: @env),
       "tts" => !tts.nil?,
       "ttsBackend" => tts && tts.name,
-      "music" => !music.nil?,
-      "musicBackend" => music && music.name,
+      "music" => local || !music.nil?,
+      "musicBackend" => local ? "local" : music && music.name,
       # 配置了但本机服务没起：页面据此提示「ACE-Step 没有启动」，而不是等生成失败。
-      "musicReachable" => music && music.respond_to?(:reachable?) ? music.reachable? : nil
+      "musicReachable" => local ? true : (music && music.respond_to?(:reachable?) ? music.reachable? : nil)
     }
   end
 
@@ -94,6 +96,8 @@ class EpisodeComposer
 
     saved = @store.save_settings(context["drama"]["id"], context["episode"]["id"], arguments["settings"])
     { "ok" => true, "settings" => decorate_settings(saved) }
+  rescue ArgumentError => error
+    failure("invalid_music_settings", error.message)
   end
 
   def compose(arguments, production: nil)
@@ -121,22 +125,31 @@ class EpisodeComposer
                      "blockers" => planned["blockers"], "blocking" => planned["blockers"])
     end
 
-    start("compose", drama_id, episode_id, arguments["requestID"])
+    start("compose", drama_id, episode_id, arguments["requestID"], music_source: planned.dig("settings", "bgm", "source"))
   end
 
   def generate_music(arguments)
     context = load_episode(arguments)
     return context unless context["ok"]
-    return failure("music_unavailable", "没有可用的背景音乐服务：请在插件设置里选择 ACE-Step 并确认本机服务已启动。") unless safe_call { @music_backend.call }
-    return failure("ffmpeg_missing", "没有找到 ffmpeg，请先安装（brew install ffmpeg）。") unless FFmpegTool.available?(env: @env)
-
     drama_id = context["drama"]["id"]
     episode_id = context["episode"]["id"]
+    bgm, chosen = @store.music_choices(drama_id, episode_id)
+    source = bgm["source"]
+    return music_source_changed if arguments.key?("expectedSource") && arguments["expectedSource"] != source
+    if source == "file" || (source == "none" && (chosen.include?("source") || !EpisodeScore.local?(@env)))
+      return failure("music_unavailable", "请先选择本地配乐或配置好的 ACE-Step。")
+    end
+    local = source == "local" || source == "none"
+    return failure("music_unavailable", "请选择本地配乐或配置 ACE-Step。") unless local || (!EpisodeScore.local?(@env) && safe_call { @music_backend.call })
+    return failure("ffmpeg_missing", "没有找到 ffmpeg，请先安装（brew install ffmpeg）。") unless local || FFmpegTool.available?(env: @env)
     running = refresh(@store.active_job(drama_id, episode_id, "music"), persist: true)
     return { "ok" => true, "job" => present(running), "alreadyRunning" => true } if running && running["state"] != "failed"
 
-    @store.save_settings(drama_id, episode_id, "bgm" => { "source" => "acestep" })
-    start("music", drama_id, episode_id, arguments["requestID"])
+    desired = local ? "local" : "acestep"
+    if desired != source
+      return music_source_changed unless @store.save_settings(drama_id, episode_id, { "bgm" => { "source" => desired } }, source)
+    end
+    start("music", drama_id, episode_id, arguments["requestID"], music_source: desired)
   end
 
   def status(arguments)
@@ -205,8 +218,13 @@ class EpisodeComposer
     { "ok" => true, "drama" => loaded["drama"], "episode" => episode }
   end
 
-  def start(kind, drama_id, episode_id, request_id, production: nil)
+  def music_source_changed
+    failure("music_source_changed", "配乐来源已更改，请刷新合成计划后再试。")
+  end
+
+  def start(kind, drama_id, episode_id, request_id, production: nil, music_source: nil)
     job = @store.create_job("kind" => kind, "dramaID" => drama_id, "episodeID" => episode_id,
+                            "musicSource" => music_source,
                             "requestID" => request_id.to_s[0, 200], "step" => kind == "music" ? "music" : "dub",
                             "production" => production, "productionSourceDigest" => production && production["sourceDigest"])
     spec_path = File.join(File.dirname(@store.path), "compose-work", "#{job['id']}.json")

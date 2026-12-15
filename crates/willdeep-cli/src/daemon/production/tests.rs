@@ -703,6 +703,31 @@ fn every_item_in_a_batch_consumes_the_same_cumulative_quota() {
 }
 
 #[test]
+fn local_score_caps_never_authorize_external_music_reservations() {
+    use ProductionUnit::{MusicCalls, MusicSeconds};
+    for unit in [MusicCalls, MusicSeconds] {
+        let (_root, mut workflow) = fixture(1);
+        workflow.input.limits.insert(unit, Some(0));
+        workflow.input.validate().unwrap();
+        let mut purchase = request(&mut workflow, GenerationKind::Music);
+        assert!(
+            budget::reserve(&mut workflow, &purchase)
+                .unwrap_err()
+                .to_string()
+                .contains("production_budget_limited")
+        );
+        purchase.quantities.insert(unit, 0);
+        assert!(
+            budget::reserve(&mut workflow, &purchase)
+                .unwrap_err()
+                .to_string()
+                .contains("production_positive_reservation_required")
+        );
+        assert!(workflow.generations.is_empty());
+    }
+}
+
+#[test]
 fn wrong_stage_wrong_units_zero_reservation_or_missing_grant_cannot_spend() {
     let (_root, mut workflow) = fixture(20);
     let mut request = request(&mut workflow, GenerationKind::Video);

@@ -60,7 +60,11 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.58.0-rc1"
+SERVER_VERSION = "0.59.0-rc1"
+
+# Match the plugin default for standalone MCP clients, preserving explicit
+# import-only and ACE-Step configurations as well as manual per-episode choices.
+ENV["VIDEO_STUDIO_MUSIC_PROVIDER"] = "local" if ENV["VIDEO_STUDIO_MUSIC_PROVIDER"].to_s.strip.empty?
 
 # 宿主按 pluginID 给每个插件分一个目录，本插件的 pluginID 是
 # willdeep-video-studio，生成的图片也由宿主写进这个目录。任务存档早先落在
@@ -307,7 +311,7 @@ PRODUCTION_AUDIO = ProductionAudioAudit.new(store: DramaStore.new(drama_store_pa
 PRODUCTION_VISUAL = ProductionVisualAudit.new(text: PRODUCTION_TEXT, video_qa: VideoQA.new(media_host: DRAMA_SERVICE.media_host), media_root: -> { DRAMA_SERVICE.media_root })
 PRODUCTION_VIDEO_AUDIT = ProductionVideoAudit.new(videos: SERVICE, video_store: STORE, dramas: DRAMA_SERVICE, visual: PRODUCTION_VISUAL, audio: PRODUCTION_AUDIO, reviews: REVIEW_RUNNER)
 PRODUCTION_REMOTE = ProductionRemote.new(store: DramaStore.new(drama_store_path), videos: SERVICE, video_store: STORE,
-  music_backend: -> { MusicBackend.select(media_root: DRAMA_SERVICE.media_root) }, compose_store: COMPOSE_STORE, video_audit: PRODUCTION_VIDEO_AUDIT, text: PRODUCTION_TEXT)
+  media_root: -> { DRAMA_SERVICE.media_root }, music_backend: -> { MusicBackend.select(media_root: DRAMA_SERVICE.media_root) }, compose_store: COMPOSE_STORE, video_audit: PRODUCTION_VIDEO_AUDIT, text: PRODUCTION_TEXT)
 PRODUCTION_COMPOSITION = ProductionComposition.new(dramas: DRAMA_SERVICE, videos: SERVICE, composer: EPISODE_COMPOSER, compose_store: COMPOSE_STORE,
   video_audit: PRODUCTION_VIDEO_AUDIT, audio: PRODUCTION_AUDIO)
 PRODUCTION_FILM = ProductionFilmAudit.new(visual: PRODUCTION_VISUAL, audio: PRODUCTION_AUDIO, composition: PRODUCTION_COMPOSITION)
@@ -673,13 +677,13 @@ ASSET_TOOLS = [
   },
   {
     name: "episode.save_compose_settings",
-    description: "Save an episode's compose settings. settings.voiceSource: tts (dub dialogue with TTS, the clip's own audio lowered to originalVolume) or video (keep the dialogue the video model generated). settings.shotVoiceSource maps shotID to tts / video (null follows the episode). settings.originalVolume 0-1 (default 0.3). settings.pacing: picture (use each clip whole; default) or dialogue (cut each shot where its dialogue ends plus pacingTailSeconds, default 0.4; shots without dialogue keep at most pacingSilentMaxSeconds, default 2; shots marked holdFull or whose camera / summary says 留白 / 反应镜头 / 空镜 keep their full length; the plan shows the computed cut as paceTrim and video.generate requests only the needed duration). settings.shotPacing maps shotID to picture / dialogue (null follows the episode). settings.bgm: source none / acestep / file, prompt (instrumental mood), volume 0-1 (default 0.18).",
+    description: "Save an episode's compose settings. settings.voiceSource: tts (dub dialogue with TTS, the clip's own audio lowered to originalVolume) or video (keep the dialogue the video model generated). settings.shotVoiceSource maps shotID to tts / video (null follows the episode). settings.originalVolume 0-1 (default 0.3). settings.pacing: picture (use each clip whole; default) or dialogue (cut each shot where its dialogue ends plus pacingTailSeconds, default 0.4; shots without dialogue keep at most pacingSilentMaxSeconds, default 2; shots marked holdFull or whose camera / summary says 留白 / 反应镜头 / 空镜 keep their full length; the plan shows the computed cut as paceTrim and video.generate requests only the needed duration). settings.shotPacing maps shotID to picture / dialogue (null follows the episode). settings.bgm supports source local / none / file / acestep and volume 0-1. Prefer local for model-free scoring. Set preset, bpm (70-160), seed (0-999999), and optional shotCues mapping shot ID to suspense, narration, steady, build, impact or resolve. Omitted shots follow the cut and dialogue. Prompt applies to ACE-Step only.",
     inputSchema: { type: "object", properties: { dramaID: { type: "string" }, episodeID: { type: "string" }, settings: { type: "object" } }, required: %w[dramaID episodeID settings] }
   },
   {
     name: "episode.compose",
-    description: "Start composing one episode in the background: dub missing or stale lines for tts shots, prepare background music, render every shot to one format with the dub mixed in, concatenate them in shot order, mix the music (ducked under speech) and write <output directory>/<drama>/第NN集-<title>.mp4. Returns the job immediately; poll episode.compose_status. Refuses while shots have no completed video; returns the running job instead of starting a second one.",
-    inputSchema: { type: "object", properties: { dramaID: { type: "string" }, episodeID: { type: "string" }, requestID: { type: "string" } }, required: %w[dramaID episodeID] }
+    description: "Pass expectedSource to reject concurrent soundtrack source changes. Start composing one episode in the background: dub missing or stale lines for tts shots, prepare background music, render every shot to one format with the dub mixed in, concatenate them in shot order, mix the music (ducked under speech) and write <output directory>/<drama>/第NN集-<title>.mp4. Returns the job immediately; poll episode.compose_status. Refuses while shots have no completed video; returns the running job instead of starting a second one.",
+    inputSchema: { type: "object", properties: { dramaID: { type: "string" }, episodeID: { type: "string" }, requestID: { type: "string" }, expectedSource: { type: "string", enum: %w[local acestep file none] } }, required: %w[dramaID episodeID] }
   },
   {
     name: "episode.compose_status",
@@ -693,8 +697,8 @@ ASSET_TOOLS = [
   },
   {
     name: "episode.generate_music",
-    description: "Generate the episode's instrumental background music in the background with the configured music backend (ACE-Step), from settings.bgm.prompt, sized to the episode's estimated length. Sets bgm.source to acestep. Returns a job to poll with episode.compose_status.",
-    inputSchema: { type: "object", properties: { dramaID: { type: "string" }, episodeID: { type: "string" }, requestID: { type: "string" } }, required: %w[dramaID episodeID] }
+    description: "Pass expectedSource to reject concurrent soundtrack source changes. Generate an episode score based on its edit. First save settings.bgm.source=local for on-device synthesis from shotCues with no music model. ACE-Step is optional and requires explicit selection. Returns a job to poll with episode.compose_status.",
+    inputSchema: { type: "object", properties: { dramaID: { type: "string" }, episodeID: { type: "string" }, requestID: { type: "string" }, expectedSource: { type: "string", enum: %w[local acestep file none] } }, required: %w[dramaID episodeID] }
   },
   {
     name: "episode.import_music",
@@ -1152,7 +1156,7 @@ TOOLS = [
   { name: "screenplay.status", description: "Read screenplay-only domain progress, unresolved issues and final export without media production prerequisites.", annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: { workflowID: { type: "string" } }, required: ["workflowID"] } }
 ]).concat(StudioService::TOOLS).concat(ScreenplayControl::TOOLS).concat(ProductionControl::TOOLS).concat([
-  { name: "production.configuration", description: "Read sanitized production setup checks, including audio review configuration, usable stock voices and music health. No model probes or generation; does not return credentials, URLs or voice IDs. Configuration is not proof of model capability.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", additionalProperties: false } },
+  { name: "production.configuration", description: "Read sanitized production setup checks, including audio review configuration, usable stock voices and local score or optional music service readiness. No model probes or generation; does not return credentials, URLs or voice IDs. Configuration is not proof of model capability.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", additionalProperties: false } },
   { name: "production.step", description: "Execute one host-authorized production node. Runtime grants, frozen inputs, domain revisions, reviews and metering are required; does not launch a second scheduler.",
     inputSchema: { type: "object", properties: { workflowID: { type: "string" }, taskID: { type: "string" }, grant: { type: "string" }, inputDigest: { type: "string" }, input: { type: "object" } }, required: %w[workflowID taskID grant inputDigest input] } }
 ]).concat(ASSET_TOOLS).concat(JOB_TOOLS).concat(QA_TOOLS).concat(IMAGE_QA_TOOLS).map { |tool| READ_ONLY_TOOLS.include?(tool[:name]) ? tool.merge(annotations: { readOnlyHint: true }) : tool }

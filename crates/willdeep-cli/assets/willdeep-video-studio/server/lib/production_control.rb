@@ -5,9 +5,13 @@ require_relative "production_meter"
 class ProductionControl
   METHOD = "willdeep/production/control"
   UNITS = %w[model_calls tokens images tts_characters music_calls music_seconds video_calls video_seconds].freeze
+  MUSIC_UNITS = %w[music_calls music_seconds].freeze
+  MODEL_UNITS = %w[model_calls tokens].freeze
   LIMITS = { type: "object", additionalProperties: false, properties: UNITS.to_h { |unit|
-    [unit, { type: %w[model_calls tokens].include?(unit) ? "integer" : ["integer", "null"], minimum: 1,
-             description: "Cumulative cap. Media null means explicitly authorized unlimited quantity, still metered. Omission is not authorization." }]
+    music = MUSIC_UNITS.include?(unit)
+    [unit, { type: MODEL_UNITS.include?(unit) ? "integer" : ["integer", "null"], minimum: music ? 0 : 1,
+             description: music ? "Use 0 for local scoring with no external music purchases. Positive values cap external use. Only explicit null authorizes unlimited use." :
+               "Cumulative cap. Media null means explicitly authorized unlimited quantity, still metered. Omission is not authorization." }]
   }, required: UNITS }.freeze
   ID = { type: "string", format: "uuid" }.freeze
   IMAGE_RETRY_POLICY = { type: "object", additionalProperties: false,
@@ -72,6 +76,16 @@ class ProductionControl
     raise ArgumentError, "production_operation_invalid" unless OPERATIONS.include?(operation)
     input = arguments.dup
     input["workspace"] = input.delete("_workspace") if operation == "start" && input["_workspace"]
+    if %w[start budget].include?(operation)
+      limits = input["limits"]
+      unless valid_limits?(limits) && (operation == "start" || valid_limits?(input["expected"]))
+        return { "ok" => false, "error" => { "code" => "production_media_budget_required" } }
+      end
+      no_external_music = MUSIC_UNITS.any? { |unit| limits[unit] == 0 }
+      if operation == "start" && no_external_music && ENV["VIDEO_STUDIO_MUSIC_PROVIDER"].to_s.strip.downcase == "acestep"
+        return { "ok" => false, "error" => { "code" => "production_external_music_not_authorized" } }
+      end
+    end
     if operation == "file"
       raise ArgumentError, "production_delivery_selector_invalid" unless input["selector"].to_s.match?(/\A(?:manifest|records|archive|episode-[1-9][0-9]?)\z/)
     end
@@ -100,6 +114,22 @@ class ProductionControl
     end
     result
   rescue HostBridge::Unsupported, HostBridge::RequestFailed, ArgumentError, KeyError => error
+    # Older hosts reject zero caps before creating a task. Never retry with
+    # higher limits or silently convert a denial into unlimited authorization.
+    if no_external_music && error.is_a?(HostBridge::RequestFailed) && error.message.include?("production_media_budget_required")
+      return { "ok" => false, "error" => { "code" => "production_zero_music_unsupported" } }
+    end
     { "ok" => false, "error" => { "code" => "production_control_failed", "detail" => error.class.name } }
+  end
+
+  private
+
+  def valid_limits?(limits)
+    return false unless limits.is_a?(Hash) && limits.size == UNITS.size
+    UNITS.all? do |unit|
+      value = limits[unit]
+      limits.key?(unit) && ((value.nil? && !MODEL_UNITS.include?(unit)) ||
+        (value.is_a?(Integer) && value >= (MUSIC_UNITS.include?(unit) ? 0 : 1)))
+    end
   end
 end

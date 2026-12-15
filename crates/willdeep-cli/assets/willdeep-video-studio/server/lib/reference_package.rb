@@ -2,6 +2,7 @@
 
 require_relative "media_ref"
 require_relative "h3_prompt"
+require_relative "studio_music_cues"
 require_relative "wav_tools"
 require_relative "qa_remediation"
 require_relative "identity_text"
@@ -339,12 +340,16 @@ module ReferencePackage
     end.compact
     retention = AUDIO_RETENTIONS.include?(package["audioRetention"].to_s) ? package["audioRetention"].to_s : "fully_copy"
     look, source = visual_look(drama)
+    # Score markers direct the local arrangement. They must never request a
+    # second soundtrack from the video provider, even when the clip has audio.
+    music = shot["music"].to_s.strip
+    music = H3Prompt::DEFAULT_MUSIC if music.empty? || StudioMusicCues::ROLES.include?(music.downcase)
     {
       "style" => style_line(look), "visualStyle" => look, "styleSource" => source, "subjects" => subjects, "scene" => scene, "props" => props,
       "summary" => shot["summary"].to_s, "actionStart" => shot["actionStart"].to_s, "actionEnd" => shot["actionEnd"].to_s,
       "cameraIntent" => shot["cameraIntent"].to_s, "dialogue" => dialogue,
       "soundscape" => shot["soundscape"].to_s.strip.empty? ? H3Prompt::DEFAULT_SOUNDSCAPE : H3Prompt.plain(shot["soundscape"]),
-      "music" => shot["music"].to_s.strip.empty? ? H3Prompt::DEFAULT_MUSIC : H3Prompt.plain(shot["music"]),
+      "music" => H3Prompt.plain(music),
       "audioRetention" => retention, "videos" => [], "duration" => shot["duration"].to_i
     }
   end

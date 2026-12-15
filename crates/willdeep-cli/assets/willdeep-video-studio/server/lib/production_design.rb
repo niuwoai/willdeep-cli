@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "production_design_rules"
+require_relative "studio_music_cues"
+require_relative "episode_score"
 require_relative "drama_service"
 
 class ProductionDesign
@@ -76,7 +78,7 @@ class ProductionDesign
     slots = ProductionDesignRules.slots(candidate, series["spec"]["episode_seconds"])
     expected = slots.drop(board["candidate"].length).first(ProductionDesignRules::BATCH)
     unless expected.empty?
-      instruction = '把已定稿剧本拍成连续分镜。输出 {shots:[{order,sceneID,duration,dialogueIDs,title,summary,actionStart,actionEnd,cameraIntent,soundscape,music,startPrompt,endPrompt,sceneKey,cast:[{name,appearanceKey}],propKeys:[]}]}。每项严格复制expectedSlots的order/sceneID/duration/dialogueIDs，不增删、换序或改写任何台词；动作只来自对应场次。所有文字字段完整非空；无需音乐写music="N/A"。首尾帧提示词描述静止构图、人物年龄外形衣着、动作起止、空间光照，不含字幕。场景、服装、道具key为小写英文语义标识，优先复用catalog相同设定；不同角色服装不能共用key。重要道具不得遗漏。'
+      instruction = '把已定稿剧本拍成连续分镜。输出 {shots:[{order,sceneID,duration,dialogueIDs,title,summary,actionStart,actionEnd,cameraIntent,soundscape,music,startPrompt,endPrompt,sceneKey,cast:[{name,appearanceKey}],propKeys:[]}]}。每项严格复制expectedSlots的order/sceneID/duration/dialogueIDs，不增删、换序或改写任何台词；动作只来自对应场次。所有文字字段完整非空；music 只填一个配乐段落标记，悬念 suspense、旁白或对白让位 narration、平稳 steady、蓄势 build、关键反转落重音 impact、结尾收束 resolve。不要连续强调同一反转。首尾帧提示词描述静止构图、人物年龄外形衣着、动作起止、空间光照，不含字幕。场景、服装、道具key为小写英文语义标识，优先复用catalog相同设定；不同角色服装不能共用key。重要道具不得遗漏。'
       instruction += 'cast只使用allowedCharacters中的完整姓名，禁止为匿名顾客等背景人物新建角色。每镜cast必须包含requiredSpeakers中该镜的所有说话人，以绑定既有身份和声音；门外、画外或电话声音保留原文的画外关系，不因cast绑定把角色移进画面。'
       capabilities = @video&.call
       instruction += ProductionDesignRules::OFFSCREEN_DIALOGUE if ProductionDesignRules.post_dub?(capabilities)
@@ -92,6 +94,13 @@ class ProductionDesign
         "catalog" => catalog_index(series), "revisionNotes" => input["previousAttempts"] }, writing: true) do |value|
         ProductionDesignRules.shots!(value, expected, candidate, names)
         ProductionDesignRules.check_cameras!(value["shots"], capabilities)
+      end
+      # Older planners may still put free-form music suggestions here.
+      # Convert them once, before the board and its audit digest are frozen.
+      output["shots"].each do |shot|
+        next if StudioMusicCues::ROLES.include?(shot["music"])
+        text = [shot["music"], shot["summary"]].join(" ")
+        shot["music"] = StudioMusicCues.infer(shot["order"] - 1, slots.size, text, dialogue: !shot["dialogueIDs"].empty?)
       end
       board["candidate"].concat(output["shots"])
     end
@@ -134,7 +143,9 @@ class ProductionDesign
     names = shots.flat_map { |shot| shot["cast"].map { |entry| entry["name"] } }.uniq
     voice_catalog = @voices ? @voices.selection_catalog : []
     voice_selections = series["voiceSelections"] ||= {}
-    instruction = '把分镜中缺少的资产定义成可跨集复用的视觉规范。只输出 {assets:[{key,kind,character(仅appearance),name,prompt,notes}],characters:[{name,visualPrompt}],musicPrompt}。assets严格按expectedAssets逐项复制key/kind/character，不能添加或改变既有catalog；prompt含完整可出图的静态外观和光照，notes写连续性约束。characters严格按expectedCharacters顺序补全视觉身份，不改变已有身份。musicPrompt为本集纯器乐配乐的情绪、乐器和节奏，不含人声或歌词，不模仿在世艺人。'
+    local_music = EpisodeScore.local?
+    instruction = '把分镜中缺少的资产定义成可跨集复用的视觉规范。输出 assets 和 characters 两个数组。assets严格按expectedAssets逐项复制key/kind/character，不能添加或改变既有catalog；prompt含完整可出图的静态外观和光照，notes写连续性约束。characters严格按expectedCharacters顺序补全视觉身份，不改变已有身份。'
+    instruction += '另附 musicPrompt 描述本集纯器乐配乐的情绪、乐器和节奏，不含人声或歌词，不模仿在世艺人。' unless local_music
     instruction += '严格遵守expectedOutputSchema；每项assets必须另外生成非空name（简短展示名称）、prompt、notes，不得因复制身份字段而省略名称。'
     instruction += '若voiceCatalog非空，每个characters还必须含voicePresetID，只能从目录选取；结合角色年龄、性别、音色选择，不能按角色顺序轮换。lockedVoiceSelections中的已有选择必须严格复用。' unless voice_catalog.empty?
     design = board["design"] ||= { "assets" => [] }
@@ -144,8 +155,8 @@ class ProductionDesign
       "catalog" => catalog_index(series), "style" => drama["visualStyle"], "voiceCatalog" => voice_catalog,
       "characterRoles" => series.fetch("plan").fetch("characters").select { |entry| names.include?(entry["name"]) },
       "lockedVoiceSelections" => voice_selections }, writing: true,
-      schema: ProductionDesignRules.asset_schema(expected, names, voice_catalog, voice_selections)) do |value|
-      ProductionDesignRules.assets!(value, expected, names)
+      schema: ProductionDesignRules.asset_schema(expected, names, voice_catalog, voice_selections, local_music: local_music)) do |value|
+      ProductionDesignRules.assets!(value, expected, names, local_music: local_music)
       validate_voices!(value["characters"], voice_catalog, voice_selections)
     end
     generated["characters"].each { |entry| voice_selections[entry["name"]] = entry["voicePresetID"] } unless voice_catalog.empty?
@@ -167,7 +178,7 @@ class ProductionDesign
     end
     adopt_shots(drama, episode, shots, candidate, catalog, board)
     @voices.assign(drama, episode, selections: voice_selections) if @voices
-    board["musicPrompt"] = generated["musicPrompt"]
+    board["musicPrompt"] = generated["musicPrompt"] unless local_music
     result(drama, input, "assetIDs" => definitions.map { |entry| catalog[entry["key"]]["id"] }, "shots" => episode["shots"].length)
   end
 

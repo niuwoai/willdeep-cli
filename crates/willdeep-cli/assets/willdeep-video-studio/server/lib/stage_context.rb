@@ -38,7 +38,7 @@ class StageContext
     "storyboard" => {
       "tool" => "drama.save_shot_drafts commit=true (create=true when the episode has no shots yet)",
       "fields" => %w[order title summary dialogue actionStart actionEnd cameraIntent soundscape music caption startPrompt endPrompt duration],
-      "note" => "shots is an array; order is required. dialogue is [{speaker, text}]. duration is 4 to 15 seconds (video provider contract; 4 is the floor, lines get rushed below 6). soundscape is ambient and action sound only (English, 1-4 sentences, no dialogue); music is off-screen score the characters cannot hear, or N/A. caption is on-screen text such as a day count (第 3 天), overlaid at compose time; keep it out of startPrompt/endPrompt."
+      "note" => "shots is an array; order is required. dialogue is [{speaker, text}]. duration is 4 to 15 seconds (video provider contract; 4 is the floor, lines get rushed below 6). soundscape is ambient and action sound only (English, 1-4 sentences, no dialogue); for on-device scoring set music to one of suspense, narration, steady, build, impact or resolve. Use N/A for no direction. caption is on-screen text such as a day count (第 3 天), overlaid at compose time; keep it out of startPrompt/endPrompt."
     },
     "shot" => {
       "tool" => "drama.save_shot_drafts commit=true (one entry)",

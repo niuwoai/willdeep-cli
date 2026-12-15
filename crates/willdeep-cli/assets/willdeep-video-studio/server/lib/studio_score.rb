@@ -2,6 +2,8 @@
 
 require "tmpdir"
 require_relative "studio_assets"
+require_relative "studio_music_cues"
+require_relative "studio_arrangement"
 
 # Self-contained score used by the original studio tutorial. Render one bar at a
 # time, retaining note tails between bars. No sound fonts, network or subprocess.
@@ -14,6 +16,7 @@ class StudioScore
   CHORDS = [[50, 57, 62, 65, 69, 76], [46, 53, 58, 62, 65, 69],
             [41, 53, 57, 60, 65, 69], [48, 55, 60, 64, 67, 74]].freeze
   PROPERTIES = {
+    cues: StudioMusicCues::SCHEMA,
     seed: { type: "integer", minimum: 0, maximum: 999_999 },
     preset: { type: "string", enum: PRESETS.keys }, bpm: { type: "integer", minimum: 70, maximum: 160 },
     durationSec: { type: "number", minimum: 3, maximum: 300 }
@@ -28,7 +31,9 @@ class StudioScore
     raise ArgumentError, "配乐时长需要在 3 至 300 秒之间。" unless duration.is_a?(Numeric) && duration.between?(3, 300)
     seed = args.fetch("seed", 0)
     raise ArgumentError, "版本号应为 0 至 999999 的整数。" unless seed.is_a?(Integer) && seed.between?(0, 999_999)
-    { "seed" => seed, "preset" => style, "bpm" => bpm, "durationSec" => duration.round(3) }
+    options = { "seed" => seed, "preset" => style, "bpm" => bpm, "durationSec" => duration.round(3) }
+    options["cues"] = StudioMusicCues.validate(args["cues"], (duration * 1000).round) if args.key?("cues")
+    options
   end
 
   def initialize(options)
@@ -43,7 +48,8 @@ class StudioScore
 
   def generate(assets, context)
     Dir.mktmpdir("studio-score-") do |dir|
-      name = "本地配乐-#{PRESETS.fetch(@style).last}-#{@bpm}bpm-v#{@variant}.wav"
+      kind = @options["cues"] ? "剧情配乐" : "本地配乐"
+      name = "#{kind}-#{PRESETS.fetch(@style).last}-#{@bpm}bpm-v#{@variant}.wav"
       path = File.join(dir, name)
       write(path) do |progress|
         return { "canceled" => true } if context.canceled?
@@ -58,14 +64,22 @@ class StudioScore
     @seed = 76_443 + @variant
     @notes = Random.new(@variant)
     @mix = []
+    @story = StudioArrangement.new(@options["cues"], RATE, @bpm, @samples) if @options["cues"]
+    @accent = false
     File.open(path, "wb") do |file|
       file.write(["RIFF", 36 + 2 * @samples, "WAVEfmt ", 16, 1, 1, RATE, RATE * 2, 2, 16, "data", @samples * 2].pack("a4Va8VvvVVvva4V"))
       start = 0
       index = 0
       while start < @samples
         finish = [((index + 1) * @bar * RATE).round, @samples].min
-        @mix.fill(0.0, @mix.length...((@bar + 3).ceil * RATE))
+        @mix.fill(0.0, @mix.length...((@bar + (@story ? @bar + 0.5 : 3)).ceil * RATE))
+        @bar_start = start
         arrange(index, finish == @samples)
+        if @story
+          @accent = true
+          @story.during(start, finish) { |beat, voice, gain| accent(beat, voice, gain) }
+          @accent = false
+        end
         pcm = @mix.shift(finish - start)
         pcm.each_index do |j|
           fade = [1.0, (@samples - start - j).fdiv(RATE)].min
@@ -88,6 +102,10 @@ class StudioScore
 
   def play(beat, length, key = nil, gain = 1.0)
     offset = (beat * @bar * RATE / 4).round
+    if @story && !@accent
+      gain *= @story.gain(@bar_start + offset, beat, key)
+      return if gain.zero?
+    end
     wave = @tones[key] if key
     unless wave
       wave = Array.new((RATE * length).floor) do |i|
@@ -109,6 +127,43 @@ class StudioScore
       a = omega * t
       (Math.sin(a) + 0.32 * Math.sin(2 * a) * Math.exp(-12 * t) + 0.11 * Math.sin(3.003 * a)) *
         Math.exp(-3.9 * t) * [1, t / 0.004].min
+    end
+  end
+
+  def accent(beat, voice, gain)
+    case voice
+    when :heart, :hit
+      play(beat, 0.72, voice, gain) do |t|
+        pitch = voice == :heart ? 62 : 49
+        phase = TAU * pitch * t + 9 * (1 - Math.exp(-55 * t))
+        (Math.sin(phase) + 0.17 * Math.sin(2 * phase)) * Math.exp(-10 * t) * [1, t / 0.002].min
+      end
+    when :roll
+      play(beat, 0.23, nil, gain) do |t|
+        (0.54 * noise + Math.sin(TAU * 158 * t + 3 * (1 - Math.exp(-34 * t)))) *
+          Math.exp(-21 * t) * [1, t / 0.002].min
+      end
+    when :crash
+      play(beat, 1.2, nil, gain) do |t|
+        noise * Math.sin(23_400 * t) * Math.exp(-5 * t) * [1, t / 0.004].min
+      end
+    else
+      major = %w[jazz guofeng calm lofi].include?(@style)
+      root = (major ? 36 : 38) + @transpose
+      if voice == :home
+        [0, 12, 19, major ? 28 : 27].each do |interval|
+          note = root + interval
+          omega = w(note)
+          length = @bar + 0.42
+          play(beat, length, [:home, note], gain) do |t|
+            (Math.sin(omega * t) + 0.25 * Math.sin(omega * 1.003 * t)) *
+              [1, t / 0.09, (length - t) / 0.55].min * Math.exp(-0.48 * t)
+          end
+        end
+      else
+        note = root + { fifth: 31, third: major ? 28 : 27, tonic: 24 }.fetch(voice)
+        pluck(note, beat, gain)
+      end
     end
   end
 

@@ -42,7 +42,7 @@ class StudioService
   PLAN = { type: "object", properties: PLAN_INPUT.merge(StudioCoverage::PROPERTIES).merge(
     gainDb: { type: "number", minimum: -24, maximum: 24 },
     shots: { type: "array", minItems: 1, maxItems: 80, items: {
-      type: "object", properties: { label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
+      type: "object", properties: { musicCue: StudioMusicCues::ROLE, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
         durationSec: { type: "number", minimum: 0.5 }, assetId: STRING, startSec: { type: "number", minimum: 0 } },
       required: %w[durationSec]
     } }
@@ -77,10 +77,10 @@ class StudioService
          REQUEST.merge(assetId: STRING, vision: BOOLEAN, audio: BOOLEAN, brief: STRING, confirmExternal: BOOLEAN), %w[assetId confirmExternal]),
     tool("plan", "Queue an editable music video (mv) or tutorial (business, legacy ID). Select assets by ID and one optional audioId. ai=true sends the brief and asset summaries to the host model. Poll studio.status.",
          PLAN_INPUT.merge(REQUEST).merge(ai: BOOLEAN, providerID: STRING, model: STRING), %w[brief]),
-    tool("generate", "Queue one AI image, instrumental music track (10–300 s) or narration asset using configured generation backends. Requires explicit external consent and, for speech, an authorized voice and voiceConsent. Poll studio.status.",
+    tool("generate", "Queue one AI image, explicitly authorized ACE-Step track (10–300 s) or narration asset. Use studio.score for background music by default. Requires explicit external consent and, for speech, an authorized voice and voiceConsent. Poll studio.status.",
          REQUEST.merge(kind: { type: "string", enum: %w[image speech music] }, durationSec: { type: "number", minimum: 10, maximum: 300 }, text: STRING, aspectRatio: ASPECT, voice: STRING,
                        model: STRING, confirmExternal: BOOLEAN, voiceConsent: BOOLEAN), %w[kind text confirmExternal]),
-    tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. Use a different seed for each variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
+    tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. For story scoring use cues [{startMs:0,role:suspense}, ...] at cumulative edit times, not source in-points. Map each shot musicCue to suspense, narration, steady, build, impact or resolve. Omit cues for a uniform arrangement. Use a different seed for each variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
          REQUEST.merge(StudioScore::PROPERTIES), %w[durationSec]),
     tool("fill", "Generate paid shot candidates, check video quality locally and place the best usable takes. Omit shotNumbers for empty slots only. Requires explicit consent and an exact approved maxVideos = shots × candidates. Reuse requestID after interruption. Never publishes.",
          REQUEST.merge(StudioFill::PROPERTIES).merge(plan: PLAN), %w[plan requestID confirmExternal confirmPaid maxVideos]),
@@ -562,8 +562,13 @@ class StudioService
       raise ArgumentError, "主音轨已选择仅使用原声，请更换镜头画面。" if !id.empty? && id == audio && raw["audioOnly"] == true
       framing = shot.fetch("framing", raw["mode"] == "mv" && assets.dig(id, "credit") ? "cover" : "fit")
       raise ArgumentError, "请选择完整显示或铺满画幅。" unless %w[fit cover].include?(framing)
-      { "framing" => framing, "searchQuery" => text(shot["searchQuery"], 80), "assetId" => id, "startSec" => start, "label" => text(shot["label"], 24), "visual" => text(shot["visual"], 1000),
+      item = { "framing" => framing, "searchQuery" => text(shot["searchQuery"], 80), "assetId" => id, "startSec" => start, "label" => text(shot["label"], 24), "visual" => text(shot["visual"], 1000),
         "highlight" => text(shot["highlight"], 24), "caption" => text(shot["caption"], 120), "durationSec" => number(shot["durationSec"], 0.5, 300) }
+      if shot.key?("musicCue")
+        raise ArgumentError, "请选择有效的镜头配乐段落。" unless StudioMusicCues::ROLES.include?(shot["musicCue"])
+        item["musicCue"] = shot["musicCue"]
+      end
+      item
     end
     total = number(shots.sum { |shot| (shot["durationSec"] * 1000).round } / 1000.0, 3, 300)
     plan = { "title" => title, "brief" => text(raw["brief"], 4000), "mode" => raw["mode"], "aspectRatio" => raw["aspectRatio"],
