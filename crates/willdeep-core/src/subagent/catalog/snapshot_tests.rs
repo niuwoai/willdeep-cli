@@ -530,3 +530,87 @@ fn owner_cannot_be_forged_by_tool_json_and_legacy_dispatch_is_readable() {
     assert!(record.execution.is_none());
     assert!(record.workflow_owner.is_none());
 }
+
+#[tokio::test]
+async fn live_roster_projects_public_and_specialist_profiles_without_granting_writes() {
+    let (catalog, background, provider, root) = fixture(false, 2);
+    let mut readonly = specialist(
+        &catalog,
+        "user/investigate",
+        "inspect carefully",
+        "local-review",
+    );
+    // A local pin supersedes an agy executor inherited from the base role.
+    readonly.external_executor = Some(crate::subagent::ExternalSubagentExecutor::Agy(
+        Default::default(),
+    ));
+    let mut writing = specialist(&catalog, "user/editor", "edit files", "local-code");
+    writing.write_scope = SubagentWriteScope::FileSet;
+    writing.tool_names.push("edit_file".to_owned());
+    catalog
+        .replace_specialist_profiles(vec![readonly, writing])
+        .unwrap();
+    let roles = catalog.read_only_profiles();
+    assert!(roles.iter().any(|row| row.id == "user/investigate"
+        && !row.agy
+        && row.model.as_deref() == Some("local-review")));
+    assert!(roles.iter().all(|row| !matches!(
+        row.id.as_str(),
+        "implementer" | "ops_runner" | "user/editor"
+    )));
+    for role in [
+        "generalist",
+        "git_detective",
+        "reviewer",
+        "user/investigate",
+    ] {
+        assert!(roles.iter().any(|row| row.id == role));
+        let id = uuid::Uuid::new_v4();
+        catalog
+            .spawn_external_read_only(id, "inspect".into(), None, Some(role.into()))
+            .await
+            .unwrap();
+        let done = settled(&background, id).await;
+        assert_eq!(
+            done.status,
+            willdeep_runtime_protocol::AgentStatus::Completed
+        );
+        let record = super::super::dispatch_store::load(&root.join("workers"), id)
+            .unwrap()
+            .unwrap();
+        assert!(record.execution.as_ref().unwrap().external_read_only);
+        let restored = catalog.restored_profile(&record).unwrap();
+        enqueue::validate_external_profile(&restored).unwrap();
+        assert_eq!(restored.shell, crate::subagent::SubagentShell::None);
+        if role == "user/investigate" {
+            assert_eq!(done.model.as_deref(), Some("local-review"));
+        }
+    }
+    assert!(
+        catalog
+            .profile(Some("generalist"))
+            .unwrap()
+            .write_scope
+            .writes()
+    );
+    catalog.replace_specialist_profiles(vec![]).unwrap();
+    assert!(
+        !catalog
+            .read_only_profiles()
+            .iter()
+            .any(|p| p.id == "user/investigate")
+    );
+    assert!(
+        catalog
+            .spawn_external_read_only(
+                uuid::Uuid::new_v4(),
+                "inspect".into(),
+                None,
+                Some("user/investigate".into())
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(provider.histories.lock().unwrap().len(), 4);
+    std::fs::remove_dir_all(root).unwrap();
+}

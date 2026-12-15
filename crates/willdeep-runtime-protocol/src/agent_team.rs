@@ -42,6 +42,7 @@ pub enum WorkerRouteReason {
     AdvancedUnavailable,
     MultipleWriteTargets,
     BroadInspection,
+    RetryAfterFailure,
 }
 
 /// A terminal verifier observation from the host. No raw command, log, or private dispatch.
@@ -161,7 +162,19 @@ pub struct AgentTeamPolicy {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReadOnlyAgentProfile {
+    pub id: String,
+    /// Absent for a model pool or an executor with its own default.
+    pub model: Option<String>,
+    #[serde(default)]
+    pub agy: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentTeamSummary {
+    /// Advertised by the active parent task. These choices do not grant permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_profiles: Option<Vec<ReadOnlyAgentProfile>>,
     pub parent_session_id: Uuid,
     /// Root Session whose family-wide budget and concurrency cover this team.
     #[serde(default, skip_serializing_if = "Option::is_none")]

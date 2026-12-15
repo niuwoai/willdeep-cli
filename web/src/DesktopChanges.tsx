@@ -39,15 +39,23 @@ export function DesktopChangesToggle({ language, summary, open, onToggle }: {
   language: Language; summary?: ChangeSummary; open: boolean; onToggle: () => void;
 }) {
   const t = desktopText(language);
+  // Keep the full count and path search inside the panel. Large generated
+  // trees should never turn the toolbar into an untracked-file counter.
+  const compact = summary && summary.count > 999;
+  const count = !summary ? "" : !compact ? fileCount(t, summary)
+    : summary.trackedCount > 999 ? ""
+    : summary.trackedCount ? fileCount(t, { ...summary, count: summary.trackedCount, trackedOnly: true })
+    : t.untracked;
+  const showLines = summary && summary.trackedCount > 0;
   const label = summary
-    ? [t.changes, fileCount(t, summary), t.trackedLines, "+" + summary.additions, "−" + summary.deletions, summary.partial && t.partial].filter(Boolean).join(" ")
+    ? [t.changes, count, ...(showLines ? [t.trackedLines, "+" + summary.additions, "−" + summary.deletions] : []), summary.partial && t.partial].filter(Boolean).join(" ")
     : t.changes;
   return <button type="button" className="desktop-toolbar-button desktop-changes-toggle" title={label} aria-label={label}
     aria-expanded={open} aria-controls="desktop-changes" onClick={onToggle}>
     <FileDiff size={16} />
-    <span className={summary ? "desktop-changes-label" : undefined}>{t.changeLabel}</span>
-    {summary && <span className="desktop-changes-count">{fileCount(t, summary)}</span>}
-    {summary && summary.count > 0 && <Lines {...summary} />}
+    <span className={count ? "desktop-changes-label" : undefined}>{t.changeLabel}</span>
+    {count && <span className="desktop-changes-count">{count}</span>}
+    {showLines && <Lines {...summary} />}
   </button>;
 }
 

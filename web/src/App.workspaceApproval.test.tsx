@@ -541,6 +541,41 @@ it.each(["deep-link", "remembered"])("restores the existing session override aft
   expect(posts.map((item) => item.url)).toEqual(["/api/workspaces/approval-mode"]);
 });
 
+it("smart approval tip waits for an idle strict session and opens review without writing", async () => {
+  const { container, posts } = mount({
+    workspaces: [{ ...other, active: true, approval_mode_configured: true }],
+    sessions: [restored], override: "strict",
+    history: [{ role: "assistant", content: "已经完成", attachment_count: 0 }],
+  });
+  await ready("/other");
+  const tip = () => screen.queryByText(/试试智能审批/);
+  expect(tip()).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
+  await waitFor(() => expect(tip()).toBeTruthy());
+  const field = container.querySelector("textarea")!;
+  fireEvent.change(field, { target: { value: "正在输入" } });
+  expect(tip()).toBeNull();
+  fireEvent.change(field, { target: { value: "" } });
+  fireEvent.click(tip()!);
+  expect(state()).toMatchObject({ open: true, reviewSmart: true, override: "strict" });
+  expect(tip()).toBeNull();
+  expect(posts.some(item => item.url.endsWith("/approval-mode"))).toBe(false);
+});
+
+it.each([["read_only", "strict"], ["smart", "smart"], ["smart", "full_access"]] as const)(
+  "smart approval tip stays hidden for workspace %s and mode %s", async (access, override) => {
+    mount({
+      workspaces: [{ ...other, active: true, access, approval_mode_configured: true }],
+      sessions: [restored], override,
+      history: [{ role: "assistant", content: "已经完成", attachment_count: 0 }],
+    });
+    await ready("/other");
+    fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
+    await screen.findByText("已经完成");
+    expect(screen.queryByText(/试试智能审批/)).toBeNull();
+  },
+);
+
 it.each([true, false])("restores a model-revised goal without changing the human's enabled choice (%s)", async (enabled) => {
   localStorage.setItem(`willdeep.web.goal.${restored.id}`, JSON.stringify({ text: "旧目标", enabled }));
   mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [restored], goalStatement: "模型更新的目标" });
@@ -1006,7 +1041,11 @@ it.each(["existing session", "new chat"] as const)("navigates Desktop after subm
   else fireEvent.click(screen.getByRole("button", { name: second.title, hidden: true }));
   expect(activeSignal?.aborted).toBe(false);
   expect(state().sessionId).toBe(restored.id);
-  stream?.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "submitted", session_id: restored.id, turn_id: "turn" })}\n\n`));
+  // Resolve the server acknowledgement in the same React test turn as
+  // the resulting stream teardown and deferred Desktop navigation.
+  await act(async () => {
+    stream?.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "submitted", session_id: restored.id, turn_id: "turn" })}\n\n`));
+  });
   await waitFor(() => expect(state().sessionId).toBe(entry === "new chat" ? null : second.id));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(activeSignal?.aborted).toBe(true);

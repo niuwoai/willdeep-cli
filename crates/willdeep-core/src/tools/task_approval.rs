@@ -6,8 +6,19 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-type Slots = HashMap<[u8; 32], Arc<AsyncMutex<bool>>>;
+mod package;
+use package::Check;
+
+type Slots = HashMap<[u8; 32], Arc<AsyncMutex<Permission>>>;
 const MAX_SLOTS: usize = 64;
+
+#[derive(Default)]
+enum Permission {
+    #[default]
+    Fresh,
+    Approved(Check),
+    Revoked,
+}
 
 struct TaskApprovals {
     // Registry identity, held for the lifetime of the scope. The context
@@ -24,15 +35,28 @@ tokio::task_local! {
 /// the task. Once and deny decisions never authorize a second execution.
 pub(super) struct TaskGrant {
     revision: u64,
-    slot: OwnedMutexGuard<bool>,
+    check: Check,
+    slot: OwnedMutexGuard<Permission>,
 }
 
 impl TaskGrant {
     pub(super) fn allowed(&self) -> bool {
-        *self.slot
+        matches!(&*self.slot, Permission::Approved(check) if check == &self.check)
     }
 
-    fn validate(&self, tools: &ToolRegistry) -> Result<(), ToolError> {
+    pub(super) fn revoked(&self) -> bool {
+        matches!(*self.slot, Permission::Revoked)
+    }
+
+    pub(super) fn can_offer(&self) -> bool {
+        self.check != Check::Unverified
+    }
+
+    pub(super) fn review_note(&self) -> Option<String> {
+        self.check.review_note(self.revoked())
+    }
+
+    fn validate_policy(&self, tools: &ToolRegistry) -> Result<(), ToolError> {
         if self.revision != tools.approval_mode.revision()
             || tools.approval_mode() != ApprovalMode::Smart
         {
@@ -43,9 +67,26 @@ impl TaskGrant {
         Ok(())
     }
 
+    fn validate(&mut self, tools: &ToolRegistry) -> Result<(), ToolError> {
+        self.validate_policy(tools)?;
+        if !self.check.current(&tools.workspace) {
+            *self.slot = Permission::Revoked;
+            return Err(ToolError::ApprovalDenied(
+                "package.json changed during approval. Review the current scripts before retrying."
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn allow(&mut self, tools: &ToolRegistry) -> Result<(), ToolError> {
+        if !self.can_offer() {
+            return Err(ToolError::ApprovalDenied(
+                "Cannot bind task approval to the local package scripts.".into(),
+            ));
+        }
         self.validate(tools)?;
-        *self.slot = true;
+        *self.slot = Permission::Approved(self.check.clone());
         Ok(())
     }
 }
@@ -148,9 +189,18 @@ impl ToolRegistry {
                 Some(grants.entry(key).or_default().clone())
             })
             .ok()??;
+        // Keep one slot per command, even across script edits. Including the
+        // digest in the key would resurrect old grants after a revert. Read
+        // after the lock so a queued caller sees changes during the prompt.
+        let mut slot = slot.lock_owned().await;
+        let check = Check::capture(&self.workspace, cwd, &args.command);
+        if matches!(&*slot, Permission::Approved(previous) if previous != &check) {
+            *slot = Permission::Revoked;
+        }
         Some(TaskGrant {
             revision,
-            slot: slot.lock_owned().await,
+            check,
+            slot,
         })
     }
 
@@ -167,13 +217,16 @@ impl ToolRegistry {
             None
         };
         if let Some(grant) = &grant {
-            grant.validate(self)?;
+            grant.validate_policy(self)?;
         }
         self.gate_scoped_command(&args.command, description, cwd, grant.as_mut())
             .await?;
         let mut sandbox = self.effective_sandbox();
-        if let Some(grant) = grant.filter(|grant| grant.allowed()) {
+        if let Some(grant) = &mut grant {
+            // Human and judge review may both suspend for a long time.
             grant.validate(self)?;
+        }
+        if grant.is_some_and(|grant| grant.allowed()) {
             sandbox = sandbox.with_network(crate::sandbox::NetworkPolicy::Deny);
             if sandbox.allows_network() {
                 return Err(ToolError::ApprovalDenied(

@@ -28,6 +28,7 @@ mod configuration_host;
 mod credential_api;
 mod credentials;
 mod daemon;
+mod delivery_cmd;
 mod detached_delivery;
 mod doctor;
 mod editor;
@@ -240,6 +241,12 @@ enum CliCommand {
     Run(RunArgs),
     /// Trace a symbol, message or source location to definitions, callers and tests offline.
     Map(map_cmd::MapArgs),
+    /// Verify a release step using exact Git or GitHub identities. Never writes to the remote.
+    #[command(after_help = delivery_cmd::HELP)]
+    VerifyDelivery {
+        #[arg(required = true, num_args = 1.., value_name = "CHECK")]
+        check: Vec<String>,
+    },
     /// Inspect or explicitly invoke a supported external CLI.
     External(external_cmd::ExternalArgs),
     /// Inspect Antigravity (`agy`) CLI and configure it as a WillDeep subagent.
@@ -785,6 +792,9 @@ async fn run() -> Result<()> {
         return match command {
             CliCommand::Run(_) => unreachable!("run command is normalized above"),
             CliCommand::Map(args) => map_cmd::run(args, &cli).await,
+            CliCommand::VerifyDelivery { check } => {
+                delivery_cmd::run(&check, cli.workspace.as_deref()).await
+            }
             CliCommand::External(args) => external_cmd::run(args, cli.workspace.as_deref()).await,
             CliCommand::Agy { action } => agy_cmd::run(action, cli.config.as_deref()).await,
             CliCommand::Screenplay { action } => {
@@ -906,7 +916,10 @@ async fn run() -> Result<()> {
     let browser_setup = if cli.onboarding {
         onboarding::run(cli.config.as_deref()).await?
     } else {
-        !cli.web && !administrative && onboarding::needs_web_setup(&cli).await
+        !cli.web
+            && !administrative
+            && onboarding::needs_web_setup(&cli).await
+            && !onboarding::offer_missing_key(&cli).await?
     };
     let _setup_server = if browser_setup && !cli.web {
         Some(onboarding::configure_in_browser(&cli).await?)
@@ -1611,7 +1624,7 @@ pub(crate) fn provider_config_from_profile(
         .get(name)
         .with_context(|| format!("provider profile not found: {name}"))?;
     provider_settings::ProviderEnvironment::read()
-        .resolve(Some(profile), None)
+        .resolve_bound(&willdeep_home()?, name, profile, None)
         .with_context(|| format!("resolve provider profile {name}"))
 }
 

@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ShieldCheck, X } from "lucide-react";
 import { accessLabel, isDangerousAccess, selectableAccessModes, type WorkspaceAccess } from "./accessModes";
-import { ApprovalModeFailure, changeApprovalMode } from "./approvalModeApi";
+import { ApprovalModeFailure, changeApprovalMode, revokeTaskGrants } from "./approvalModeApi";
 import { permissionsText } from "./permissionsMessages";
 import { useInspectorDismiss } from "./useInspectorDismiss";
 import type { Language, Messages } from "./i18n";
 import "./permissionsPanel.css";
 
-export function PermissionsPanel({ sessionId, language, messages, override, workspaceAccess, open, onOpenChange, onSaved, onApplied }: {
+export function PermissionsPanel({ sessionId, language, messages, override, workspaceAccess, open, reviewSmart, onOpenChange, onSaved, onApplied }: {
   /// 还没有会话时为空：这一选只是草稿，由调用方带进第一条消息。
   sessionId?: string | null;
   language: Language;
@@ -18,6 +18,8 @@ export function PermissionsPanel({ sessionId, language, messages, override, work
   workspaceAccess: WorkspaceAccess;
   /** 由 App 持有：`/permissions` 命令也要能把面板摊开。 */
   open: boolean;
+  /** 提示入口仅预选智能档位，仍需在面板里手动应用。 */
+  reviewSmart?: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: (mode: WorkspaceAccess) => void;
   /** 保存成功后调用：面板收起，成功提示交给常驻的宿主显示。 */
@@ -27,29 +29,45 @@ export function PermissionsPanel({ sessionId, language, messages, override, work
   const panel = useInspectorDismiss();
   const readOnlyWorkspace = workspaceAccess === "read_only";
   const effective = override ?? workspaceAccess;
+  const preview = open && reviewSmart === true && effective === "strict" && !readOnlyWorkspace;
   const [draft, setDraft] = useState<WorkspaceAccess>(readOnlyWorkspace ? "strict" : effective);
   const [acknowledged, setAcknowledged] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"apply" | "revoke" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
   // 外部（换会话、TUI 那边切换档位、/permissions 命令）改了当前值或开合状态时，
   // 面板要跟上，而不是停在自己那份过期的草稿上。
   useEffect(() => {
-    setDraft(readOnlyWorkspace ? "strict" : effective);
+    setDraft(readOnlyWorkspace ? "strict" : preview ? "smart" : effective);
     setAcknowledged(false);
-  }, [effective, readOnlyWorkspace]);
+    setFailure(null);
+    setNotice(null);
+  }, [effective, preview, readOnlyWorkspace]);
   useEffect(() => {
     const node = panel.current;
     if (node && node.open !== open) node.open = open;
-  }, [open, panel]);
+    if (preview) node?.querySelector<HTMLInputElement>('input[value="smart"]')?.focus();
+  }, [open, panel, preview]);
 
   const needsAcknowledgement = isDangerousAccess(draft) && !acknowledged;
   const unchanged = draft === override || (override === null && draft === workspaceAccess);
 
+  async function revoke() {
+    if (!sessionId || effective !== "smart" || readOnlyWorkspace || pending) return;
+    setPending("revoke"); setFailure(null); setNotice(null);
+    try {
+      await revokeTaskGrants(sessionId);
+      setNotice(t.revoked);
+    } catch (reason) {
+      if (reason instanceof ApprovalModeFailure && reason.status === 403) setFailure(t.notWritable);
+      else setFailure(`${t.revokeFailed} · ${reason instanceof Error ? reason.message : String(reason)}`);
+    } finally { setPending(null); }
+  }
+
   async function apply() {
     if (needsAcknowledgement || pending || readOnlyWorkspace || unchanged) return;
-    setPending(true); setFailure(null); setNotice(null);
+    setPending("apply"); setFailure(null); setNotice(null);
     try {
       // 有会话就当场生效；没有会话时这一档跟着第一条消息一起交出去，
       // 不必为了选个档位先把空会话建出来。
@@ -66,7 +84,7 @@ export function PermissionsPanel({ sessionId, language, messages, override, work
       if (reason instanceof ApprovalModeFailure && reason.status === 403) setFailure(t.notWritable);
       else if (reason instanceof ApprovalModeFailure && reason.status === 409) setFailure(t.readOnlyWorkspace);
       else setFailure(`${t.failed}: ${reason instanceof Error ? reason.message : String(reason)}`);
-    } finally { setPending(false); }
+    } finally { setPending(null); }
   }
 
   const hint = (mode: WorkspaceAccess) => mode === "strict" ? t.strictHint
@@ -98,7 +116,7 @@ export function PermissionsPanel({ sessionId, language, messages, override, work
 
         {readOnlyWorkspace && <p className="permissions-blocked" role="note">{t.readOnlyWorkspace}</p>}
 
-        <fieldset className="permissions-options" disabled={readOnlyWorkspace || pending}>
+        <fieldset className="permissions-options" disabled={readOnlyWorkspace || !!pending}>
           <legend>{t.choose}</legend>
           {selectableAccessModes.map((mode) => (
             <label key={mode} className={`permissions-option${mode === draft ? " selected" : ""}${isDangerousAccess(mode) ? " dangerous" : ""}`}>
@@ -121,8 +139,11 @@ export function PermissionsPanel({ sessionId, language, messages, override, work
         {notice && <p className="permissions-notice" role="status">{notice}</p>}
 
         <div className="permissions-footer">
-          <button type="button" className="permissions-apply" disabled={pending || readOnlyWorkspace || needsAcknowledgement || unchanged} onClick={() => void apply()}>
-            <Check size={14} />{pending ? t.applying : t.apply}
+          {sessionId && effective === "smart" && !readOnlyWorkspace && <button type="button" className="permissions-revoke" title={t.revokeHint} disabled={!!pending} onClick={() => void revoke()}>
+            {t.revoke}
+          </button>}
+          <button type="button" className="permissions-apply" disabled={!!pending || readOnlyWorkspace || needsAcknowledgement || unchanged} onClick={() => void apply()}>
+            <Check size={14} />{pending === "apply" ? t.applying : t.apply}
           </button>
         </div>
       </div>

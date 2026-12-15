@@ -1,5 +1,7 @@
-//! Session media is registered by the host, never discovered by interpreting
+//! Session artifacts are registered by the host, never discovered by interpreting
 //! chat text or by walking the user's project. No file paths cross the API.
+mod files;
+pub(crate) use files::bind_artifacts;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,14 @@ pub(super) fn routes() -> Router<Arc<WebState>> {
     Router::new()
         .route("/api/sessions/{id}/artifacts", get(list))
         .route("/api/sessions/{id}/artifacts/{image}", get(image_file))
+        .route(
+            "/api/sessions/{id}/artifacts/files/{file}",
+            get(files::download),
+        )
+        .route(
+            "/api/sessions/{id}/artifacts/tasks/{task}/archive",
+            get(files::archive),
+        )
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,32 +121,48 @@ pub(crate) fn record_image(host: &PluginAiHost<'_>, plugin: &str, id: Uuid, byte
     // Each generation has an immutable UUID, so concurrent completions never
     // read-modify-write a shared list. Ignore incomplete entries when listing.
     let write = || -> std::io::Result<()> {
-        let mut current = host.home.canonicalize()?;
-        // Do not let a symlink under the runtime redirect private metadata.
-        for component in ["runtime", "session-artifacts", &session.to_string()] {
-            current.push(component);
-            if let Err(error) = fs::create_dir(&current)
-                && error.kind() != std::io::ErrorKind::AlreadyExists
-            {
-                return Err(error);
-            }
-            if !current.symlink_metadata()?.is_dir() {
-                return Err(std::io::Error::other("invalid gallery directory"));
-            }
-        }
-        let mut options = File::options();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(current.join(format!("{id}.json")))?;
-        file.write_all(&serde_json::to_vec(&entry)?)
+        let current = ensure_directory(host.home, session)?;
+        write_private(
+            &current.join(format!("{id}.json")),
+            &serde_json::to_vec(&entry)?,
+        )
     };
     if write().is_err() {
         eprintln!("Could not register the generated image in the session gallery.");
     }
+}
+
+fn ensure_directory(home: &Path, session: Uuid) -> std::io::Result<PathBuf> {
+    let mut current = home.canonicalize()?;
+    // Do not let a symlink under the runtime redirect private metadata.
+    for component in ["runtime", "session-artifacts", &session.to_string()] {
+        current.push(component);
+        if let Err(error) = fs::create_dir(&current)
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error);
+        }
+        if !current.symlink_metadata()?.is_dir() {
+            return Err(std::io::Error::other("invalid gallery directory"));
+        }
+    }
+    Ok(current)
+}
+
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut options = File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if let Err(error) = file.write_all(data) {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn unavailable() -> WebError {
@@ -274,6 +300,10 @@ async fn list(
     let result = tokio::task::spawn_blocking(move || {
         let mut items = images(&state.home, session, &workspace)
             .map_err(|_| WebError::internal("failed to read session gallery"))?;
+        items.extend(
+            files::list(&state.home, session, &workspace)
+                .map_err(|_| WebError::internal("failed to read session artifacts"))?,
+        );
         let films = crate::daemon::production::session_deliveries(&state.home, session, &workspace);
         let partial = films.is_err();
         for (workflow, updated, delivery) in films.unwrap_or_default() {

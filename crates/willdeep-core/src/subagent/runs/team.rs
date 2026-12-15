@@ -35,6 +35,7 @@ impl AgentRunStore {
             return Ok(());
         };
         let mut summary = AgentTeamSummary {
+            read_only_profiles: None,
             parent_session_id: self.parent,
             family_session_id: Some(self.family),
             policy: None,
@@ -157,6 +158,7 @@ impl AgentRunStore {
         let mut records: Vec<_> = entries.into_iter().map(|entry| entry.record).collect();
         records.sort_by_key(|run| run.sequence);
         let mut summary = AgentTeamSummary {
+            read_only_profiles: None,
             parent_session_id: self.parent,
             family_session_id: Some(self.family),
             policy: self.team_policy()?,

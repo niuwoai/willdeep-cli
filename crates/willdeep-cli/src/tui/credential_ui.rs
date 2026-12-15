@@ -173,7 +173,10 @@ impl Controller {
                 app.credentials = Some(Dialog::Sending);
                 let (home, config) = (self.home.clone(), self.config.clone());
                 self.worker = Some(tokio::spawn(async move {
-                    let refresh = matches!(action, Action::Save { .. } | Action::Delete { .. });
+                    let refresh = matches!(
+                        action,
+                        Action::Migrate { .. } | Action::Save { .. } | Action::Delete { .. }
+                    );
                     match tokio::time::timeout(
                         ACTION_TIMEOUT,
                         credential_api::submit(&home, &config, action),
@@ -231,6 +234,7 @@ pub(super) enum Dialog {
     Invite(Pending, Instant),
     Input(Input),
     ConfirmDelete(Service),
+    ConfirmMigrate(Service),
     Sending,
     Expired,
     Failed,
@@ -305,7 +309,9 @@ impl Dialog {
                     ..
                 })
                 | Self::Invite(request, _) => Step::Submit(Action::Cancel { id: request.id }),
-                Self::Input(_) | Self::ConfirmDelete(_) if !ctrl => Step::Refresh,
+                Self::Input(_) | Self::ConfirmDelete(_) | Self::ConfirmMigrate(_) if !ctrl => {
+                    Step::Refresh
+                }
                 Self::Sending => Step::Stay,
                 _ => Step::Close,
             };
@@ -331,6 +337,9 @@ impl Dialog {
                 match key.code {
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(status.services.len() - 1),
+                    KeyCode::Enter if status.persistent && service.inline => {
+                        *self = Self::ConfirmMigrate(service.clone())
+                    }
                     KeyCode::Enter if status.persistent => {
                         *self = Self::input(Target::Save(service.clone()))
                     }
@@ -346,6 +355,12 @@ impl Dialog {
             // already destined for the chat must not become a credential.
             Self::Invite(request, started) if key.code == KeyCode::Enter => {
                 *self = Self::input_at(Target::Request(request.clone()), *started);
+            }
+            Self::ConfirmMigrate(service) if matches!(key.code, KeyCode::Char('y' | 'Y')) => {
+                return Step::Submit(Action::Migrate {
+                    service: service.service.clone(),
+                    origin: service.origin.clone(),
+                });
             }
             Self::ConfirmDelete(service) if matches!(key.code, KeyCode::Char('y' | 'Y')) => {
                 return Step::Submit(Action::Delete {

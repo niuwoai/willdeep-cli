@@ -137,6 +137,7 @@ impl App {
             runtime_event_cursor: 0,
             runtime_follow_after: None,
             workspace_status: String::new(),
+            workspace_git_pending: false,
             progress_log: VecDeque::new(),
             language,
             transient_thought: None,
@@ -379,8 +380,9 @@ impl App {
         self.attention_read = session.attention_read.clone();
         self.workspace = Some(session.workspace.clone());
         self.session_lineage = None;
-        self.workspace_status = workspace_status(&session.workspace, self.language);
-        self.workspace_attention = workspace_attention(&session.workspace);
+        self.workspace_status = workspace_status_placeholder(&session.workspace, self.language);
+        self.workspace_attention.clear();
+        self.workspace_git_pending = true;
         self.focus = FocusPane::Prompt;
     }
     pub(super) fn sidebar_move(&mut self, delta: isize) {

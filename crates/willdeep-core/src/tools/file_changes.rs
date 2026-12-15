@@ -40,6 +40,30 @@ static WRITE_COORDINATOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 /// Read a regular UTF-8 file in an already-authorized Workspace without
 /// changing edit baselines. Never follow symlinks within the Workspace.
 pub fn read_workspace_preview(workspace: &Path, requested: &Path) -> std::io::Result<String> {
+    let destination = workspace_destination(workspace, requested)?;
+    let invalid = || std::io::Error::other("not a regular workspace text file");
+    let bytes = disk::read_under(workspace, &destination, super::MAX_READ_BYTES)?.bytes;
+    if bytes.contains(&0) {
+        return Err(invalid());
+    }
+    String::from_utf8(bytes).map_err(|_| invalid())
+}
+
+/// Pin every component before reading a user-approved, relative delivery file.
+/// Binary files are allowed, but may never alias a private file via a hard link.
+pub fn read_workspace_artifact(
+    workspace: &Path,
+    requested: &Path,
+    cap: usize,
+) -> std::io::Result<Vec<u8>> {
+    if requested.is_absolute() {
+        return Err(std::io::Error::other("expected a relative artifact path"));
+    }
+    let destination = workspace_destination(workspace, requested)?;
+    disk::read_artifact_under(workspace, &destination, cap)
+}
+
+fn workspace_destination(workspace: &Path, requested: &Path) -> std::io::Result<PathBuf> {
     let invalid = || std::io::Error::other("not a regular workspace text file");
     let root = workspace.canonicalize()?;
     // Session roots are canonical when registered. A root replaced with a
@@ -84,11 +108,7 @@ pub fn read_workspace_preview(workspace: &Path, requested: &Path) -> std::io::Re
     if path.file_name().is_none() {
         return Err(invalid());
     }
-    let bytes = disk::read_under(&root, &destination, super::MAX_READ_BYTES)?.bytes;
-    if bytes.contains(&0) {
-        return Err(invalid());
-    }
-    String::from_utf8(bytes).map_err(|_| invalid())
+    Ok(destination)
 }
 
 /// Other cooperating writers (notably create_file) must take the same lock,

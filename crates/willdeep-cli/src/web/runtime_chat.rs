@@ -69,7 +69,7 @@ pub(super) async fn run_runtime_turn_inner(
             cli.config = (!state.integration_default).then(|| state.config_path.clone());
             cli.profile = session_profile;
             cli.model = requested_model.clone();
-            let selection = crate::magpie_integration::resolve(&cli, &loaded, None)
+            let selection = crate::magpie_integration::resolve_route(&cli, &loaded, None)
                 .await
                 .map_err(WebError::from_anyhow)?;
             session.profile = selection.name;

@@ -752,8 +752,9 @@ pub(crate) async fn execute_noninteractive(
         let finished_jobs = crate::detached_delivery::publish_finished_jobs(
             &built.kernel,
             &built.detached_jobs,
+            &built.kernel_store,
             session.id,
-        );
+        )?;
         if built.agent.reconcile_plan_jobs(&mut session.current_plan) {
             store.save(session)?;
             if let Some(plan) = &session.current_plan {
@@ -1023,7 +1024,13 @@ pub(crate) async fn build(
         .map(|session| session.id)
         .unwrap_or_else(uuid::Uuid::new_v4);
     preparation.mark("runtime_parameters");
-    let selection = crate::magpie_integration::resolve(cli, loaded, resumed).await?;
+    let prompt_for_key = matches!(&frontend,
+        HarnessFrontend::Runtime { usage_origin, independent_execution: false, .. }
+        if usage_origin.origin_client.as_deref().is_some_and(|client|
+            client.starts_with("tui:") || client.starts_with("web:")));
+    let selection =
+        crate::magpie_integration::resolve_for_turn(cli, loaded, resumed, home, prompt_for_key)
+            .await?;
     preparation.mark("provider_selection");
     let provider_profile = selection.name;
     let selected_profile = selection.profile;
@@ -1200,6 +1207,24 @@ pub(crate) async fn build(
         });
     let host_input = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
         if delegation::is_host_input(usage_origin.origin_client.as_deref()));
+    // Desktop submits through Web. Only the parent session on these surfaces
+    // has an Artifacts panel, never a delegated or independent execution.
+    let artifact_task = match &frontend {
+        HarnessFrontend::Runtime {
+            usage_origin,
+            connection,
+            independent_execution: false,
+            ..
+        } if !delegation_child
+            && usage_origin
+                .origin_client
+                .as_deref()
+                .is_some_and(|origin| origin.starts_with("web:")) =>
+        {
+            Some(connection.task_id())
+        }
+        _ => None,
+    };
     let maintenance_enabled = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
         if willdeep_core::usage_ledger::ClientKind::parse_origin(usage_origin.origin_client.as_deref()).0 == willdeep_core::usage_ledger::ClientKind::Tui);
     let turn_id = match &frontend {
@@ -1776,6 +1801,11 @@ pub(crate) async fn build(
             .with_workflow_host(workflows.clone())
             .with_group_conversation_host(Arc::new(GroupConversation::new(home.to_path_buf())))
     };
+    let tools = if let Some(task) = artifact_task {
+        crate::web::artifacts::bind_artifacts(tools, home, &workspace, session_id, task)
+    } else {
+        tools
+    };
     let tools = if screenplay_plugins_allowed {
         let config_path = cli
             .config
@@ -2013,7 +2043,16 @@ pub(crate) fn resolve_parent_provider_config(
         return Ok(config);
     }
     let profile = loaded.select_provider(requested)?;
-    crate::provider_settings::ProviderEnvironment::read().resolve(profile, Some(cli))
+    let env = crate::provider_settings::ProviderEnvironment::read();
+    let name = requested
+        .or(loaded.file.default_provider.as_deref())
+        .or_else(|| loaded.file.providers.keys().next().map(String::as_str));
+    match (name, profile) {
+        (Some(name), Some(profile)) => {
+            env.resolve_bound(&crate::willdeep_home()?, name, profile, Some(cli))
+        }
+        _ => env.resolve(profile, Some(cli)),
+    }
 }
 
 /// 启动与 TUI 手动刷新共用：全部候选成功构建后才交给 Agent 一次替换，
@@ -2090,7 +2129,7 @@ fn compressor_candidate_configs(
             profile.model = loaded.file.agent.compressor_model.clone();
         }
         let mut compressor_config = crate::provider_settings::ProviderEnvironment::read()
-            .resolve(Some(&profile), None)
+            .resolve_bound(&crate::willdeep_home()?, profile_name, &profile, None)
             .with_context(|| format!("resolve compressor provider profile {profile_name}"))?;
         if let Some(compressor_model) = loaded.file.agent.compressor_model.clone() {
             compressor_config.model = compressor_model;

@@ -979,7 +979,14 @@ fn web_agent_spawn_accepts_only_bounded_read_only_profiles() {
 
     // `deep` 不在这里了：它现在是档位别名，档位的准入由 Agent 层的票据
     // 把关，不归这条工种白名单管。
-    for profile in ["implementer", "editor", "scout", "writer", "shell"] {
+    for profile in [
+        "implementer",
+        "editor",
+        "deep",
+        "writer",
+        "shell",
+        "user/../editor",
+    ] {
         let action = WebAgentSpawnAction {
             workspace: "/allowed".to_owned(),
             session_id,
@@ -1349,6 +1356,22 @@ async fn the_mcp_endpoint_initializes_and_lists_read_only_tools() {
     .await;
     assert_eq!(called["error"]["code"], -32602);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn remote_web_cannot_revoke_task_grants_or_probe_for_sessions() {
+    let (state, root) = suggestion_state("task-grants", "");
+    let before = tree_snapshot(&root);
+    let error = revoke_session_task_grants(
+        State(state),
+        Path(uuid::Uuid::new_v4()),
+        Json(serde_json::json!({})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+    assert_eq!(tree_snapshot(&root), before);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

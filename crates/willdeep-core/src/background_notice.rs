@@ -194,7 +194,7 @@ pub(crate) fn clean(value: &str) -> String {
 /// 逐行脱敏。`redact_credentials` 按空白切词再拼回，会把缩进和对齐吃掉；
 /// 只有真的命中了凭据的那一行才换成脱敏版本，其余行保持原样。
 fn redact_lines(value: &str) -> String {
-    value
+    crate::judge::redact_shell_output(value)
         .split('\n')
         .map(|line| {
             let redacted = crate::judge::redact_credentials(line);

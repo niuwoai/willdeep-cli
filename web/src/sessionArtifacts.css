@@ -53,3 +53,27 @@
   .chat-workspace .conversation-toolbar:has(.session-artifacts-toggle) .conversation-location { flex: 1; }
   .chat-workspace .conversation-tools:has(.session-artifacts-toggle) { flex-basis: 100%; justify-content: flex-end; flex-wrap: wrap; }
 }
+
+.session-artifact-group + .session-artifact-group { border-top: 1px solid var(--border-subtle); }
+.session-artifact-group > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 0 16px; }
+.session-artifact-group h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+.session-artifact-group > header a { font-size: 11px; gap: 5px; text-decoration: none; }
+.session-artifact-card.file { grid-template-columns: auto minmax(0, 1fr) auto; grid-column: 1 / -1; }
+.session-artifact-card.file:has(.session-artifact-name) { position: relative; }
+.session-artifact-card.file:has(.session-artifact-name) .session-artifact-file { color: var(--accent); }
+.session-artifact-name::after { content: ""; position: absolute; inset: 0 44px 0 0; }
+.session-artifact-name:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 10px; }
+.session-artifact-name {
+  color: var(--text); font-weight: 600; font-size: 12px; text-align: start; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0;
+}
+.session-artifact-name:hover { color: var(--accent); text-decoration: underline; }
+.session-artifact-lightbox header strong { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-artifact-lightbox header span { flex-shrink: 0; }
+.session-artifact-document {
+  align-self: stretch; width: 100%; min-width: 0; box-sizing: border-box; max-height: calc(94dvh - 58px);
+  overflow: auto; padding: 20px 24px; background: var(--bg-page); color: var(--text);
+}
+.session-artifact-document pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; }
+.session-artifact-document small { display: block; margin-bottom: 12px; color: var(--text-dim); }
+.session-artifact-stage audio { max-width: 90%; }

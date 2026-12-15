@@ -58,11 +58,10 @@ async fn setup_ready_with_env(
     // Match main chat's saved-key eligibility. An explicit connection override
     // must not cause setup to approve reuse of a profile's Keychain entry.
     let allow_saved_key = home.is_some()
-        && profile.is_some()
+        && profile.is_some_and(|p| env.allows_saved_key(p))
         && cli.api_base.is_none()
         && cli.provider.is_none()
-        && cli.api.is_none()
-        && !env.has_connection_overrides();
+        && cli.api.is_none();
     let Ok(provider) = env.resolve_inner(profile, Some(cli), allow_saved_key) else {
         return false;
     };
@@ -143,7 +142,9 @@ mod tests {
         cli.api_base = None;
         cli.api_key = None;
         cli.model = None;
-        let env = ProviderEnvironment::from_values(Default::default());
+        let env = ProviderEnvironment::from_values(
+            [("OPENAI_API_KEY".into(), "unrelated-key".into())].into(),
+        );
         assert!(!setup_ready_with_env(&path, &cli, Some(&home), &env).await);
         crate::credentials::save(
             &home,

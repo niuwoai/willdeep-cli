@@ -479,7 +479,7 @@ fn an_open_circuit_allows_one_trial_after_the_cooldown() {
     let cooldown = std::time::Duration::from_secs(600);
     let failed: Result<String, AgentError> = Err(AgentError::Subagent("boom".into()));
     for _ in 0..3 {
-        record_profile_result(&failures, "tester", &failed);
+        record_profile_result(&failures, "tester", &failed, None);
     }
     let opened = failures.lock().unwrap()["tester"].last_failure;
     let admit = |at: std::time::Instant| {
@@ -499,12 +499,12 @@ fn an_open_circuit_allows_one_trial_after_the_cooldown() {
         "only one trial at a time"
     );
     // 试探失败：重新计时，仍然开着。
-    record_profile_result(&failures, "tester", &failed);
+    record_profile_result(&failures, "tester", &failed, None);
     let reopened = failures.lock().unwrap()["tester"].last_failure;
     assert!(admit(reopened + std::time::Duration::from_secs(1)).is_err());
     // 试探成功：清零。
     assert!(admit(reopened + cooldown).is_ok());
-    record_profile_result(&failures, "tester", &Ok("fixed".into()));
+    record_profile_result(&failures, "tester", &Ok("fixed".into()), None);
     assert!(admit(reopened).is_ok());
     assert!(failures.lock().unwrap().is_empty());
     // 别的工种不受影响。

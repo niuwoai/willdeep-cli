@@ -13,19 +13,18 @@ impl App {
         if trimmed.is_empty() {
             return None;
         }
-        let lines: Vec<&str> = trimmed.lines().map(str::trim).collect();
-        let candidates: Vec<PathBuf> = lines
-            .iter()
-            .filter_map(|line| pasted_path_candidate(line))
-            .collect();
-        if candidates.is_empty() || candidates.len() > MAX_IMAGE_PATHS {
-            return None;
-        }
-        if lines
-            .iter()
-            .any(|line| !line.is_empty() && pasted_path_candidate(line).is_none())
+        // A long pasted transcript is almost never a list of image paths.
+        // Stop at the first non-path rather than allocating every line twice.
+        let mut candidates = Vec::new();
+        for line in trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
         {
-            return None;
+            if candidates.len() == MAX_IMAGE_PATHS {
+                return None;
+            }
+            candidates.push(pasted_path_candidate(line)?);
         }
         let workspace = self.workspace.clone()?;
         let mut attached = 0usize;
@@ -55,7 +54,8 @@ fn pasted_path_candidate(line: &str) -> Option<PathBuf> {
     let path = Path::new(raw);
     let ext = path
         .extension()
-        .and_then(|e| e.to_str())?
+        .and_then(|e| e.to_str())
+        .filter(|ext| ext.len() <= 4)?
         .to_ascii_lowercase();
     let dotted = format!(".{ext}");
     if !PASTED_IMAGE_SUFFIXES.contains(&dotted.as_str()) {

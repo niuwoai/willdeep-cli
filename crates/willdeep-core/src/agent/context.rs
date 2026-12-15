@@ -2,7 +2,7 @@ use super::*;
 use crate::token_estimate::{estimate_tokens, text_tokens, tool_schema_tokens};
 use crate::types::{MessageAttachment, MessageSource, Role, ToolDefinition};
 use crate::usage_ledger::{CompressionMode, CompressionOperation};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -73,6 +73,7 @@ const COMPRESSION_TRIGGER_PERCENT: u64 = 90;
 const KEEP_RECENT_MESSAGES: usize = 6;
 const OUTPUT_RESERVE_DIVISOR: u64 = 8;
 const TOOL_MESSAGE_WINDOW_DIVISOR: u64 = 8;
+const MIN_DUPLICATE_OUTPUT_TOKENS: u64 = 256;
 /// 摘要器一次能吃下的原料上限，最低也要留出这么多，否则分块会碎到没有意义。
 const MIN_SUMMARY_INPUT_BUDGET: u64 = 8_192;
 /// 摘要指令本身、JSON 包装和回复要占的位置。
@@ -187,6 +188,7 @@ impl Agent {
             uncertain::UncertainCalls::recover(&mut messages);
             (0, None)
         };
+        check_protected_capacity(&messages, capacity)?;
         if summary.is_none()
             && messages.len() < KEEP_RECENT_MESSAGES + 2
             && estimate_tokens(&messages) < target
@@ -346,10 +348,15 @@ impl Agent {
         &self,
         rules: &crate::project_rules::ProjectRules,
     ) -> Result<Message, AgentError> {
+        let project = if self.tools.allows_agent_tool("read_file") {
+            rules.render_with_overview_limit((self.effective_context_window() / 8).max(128))
+        } else {
+            rules.render()
+        };
         let mut content = format!(
             "{}\n\n{}\n\n{}\n\n{}",
             self.config.system_prompt,
-            rules.render(),
+            project,
             self.tools.required_verification_prompt(),
             self.tools.completion_contract_prompt()
         );
@@ -371,7 +378,8 @@ impl Agent {
             .await
     }
 
-    pub(super) async fn request_messages_accounted(
+    #[cfg(test)]
+    async fn request_messages_accounted(
         &self,
         messages: &[Message],
         cache: &mut Option<SummaryCache>,
@@ -389,11 +397,32 @@ impl Agent {
         .await
     }
 
+    #[cfg(test)]
     async fn request_messages_with_budget(
         &self,
         messages: &[Message],
         cache: &mut Option<SummaryCache>,
         context: (Option<&Message>, &str),
+        record_usage: &mut (dyn FnMut(&Usage) -> Result<(), AgentError> + Send),
+        time_budget: Option<&mut CompressionBudget>,
+    ) -> Result<Vec<Message>, AgentError> {
+        self.request_messages_for_tools(
+            messages,
+            cache,
+            context,
+            &self.request_definitions(),
+            record_usage,
+            time_budget,
+        )
+        .await
+    }
+
+    pub(super) async fn request_messages_for_tools(
+        &self,
+        messages: &[Message],
+        cache: &mut Option<SummaryCache>,
+        context: (Option<&Message>, &str),
+        tools: &[ToolDefinition],
         record_usage: &mut (dyn FnMut(&Usage) -> Result<(), AgentError> + Send),
         mut time_budget: Option<&mut CompressionBudget>,
     ) -> Result<Vec<Message>, AgentError> {
@@ -401,7 +430,7 @@ impl Agent {
         let settings = self.compression_settings()?;
         let capacity = message_capacity(
             self.effective_context_window(),
-            &self.request_definitions(),
+            tools,
             self.completion_reserve(),
         )?;
         // The caller appends live plan/goal/budget state as one host message after
@@ -435,6 +464,7 @@ impl Agent {
         if raw_estimate < watermark {
             return Ok(paged.messages);
         }
+        check_protected_capacity(&paged.messages, capacity)?;
         // Durable history is never rewritten here, so the raw estimate stays above
         // the watermark for the rest of the run. Hysteresis is judged on the
         // compacted projection instead: an existing summary is reused until the
@@ -494,11 +524,7 @@ impl Agent {
             }
             // 新摘要要落盘，锚点必须是 durable 下标。
             let split_through = paged.durable_index(split, messages.len());
-            let replaceable = |range: &[Message]| {
-                range
-                    .iter()
-                    .any(|message| matches!(message.role, Role::Tool | Role::Assistant))
-            };
+            let replaceable = has_summary_material;
             let mut result = paged.messages;
             let mut next_cache = None;
             if let Some((through, entry)) = cached {
@@ -623,53 +649,53 @@ impl Agent {
         // occurrence, preserving its ordering/authority; operator input and
         // distinct instructions are never deduplicated or summarized away.
         let mut seen = HashSet::new();
-        let mut keep = vec![true; messages.len()];
-        for (index, message) in messages.iter().enumerate().rev() {
-            if message.role == Role::User
-                && message.source == Some(MessageSource::HostInstruction)
-                && !seen.insert(summary_source(std::slice::from_ref(message))?)
-            {
-                keep[index] = false;
-            }
-        }
+        let mut outputs: HashMap<&str, Option<String>> = HashMap::new();
         let mut paged = PagedHistory {
             messages: Vec::with_capacity(messages.len()),
             durable: Vec::with_capacity(messages.len()),
             abbreviated: false,
         };
-        for (index, message) in messages.iter().enumerate() {
-            if !keep[index]
-                || (exclude_federation_notices
-                    && message.role == Role::System
-                    && message.source == Some(MessageSource::FederationNotice))
+        for (index, message) in messages.iter().enumerate().rev() {
+            if (exclude_federation_notices && crate::checkpoint::is_federation_notice(message))
+                || (message.role == Role::User
+                    && message.source == Some(MessageSource::HostInstruction)
+                    && !seen.insert(summary_source(std::slice::from_ref(message))?))
             {
                 continue;
             }
             let mut result = message.clone();
             if message.role == Role::Tool
                 && !uncertain::has_unknown_effect(std::slice::from_ref(message))
-                && text_tokens(&message.content) > limit
             {
-                let id = self.tools.archive_output(&message.content)?;
-                // Unicode-safe excerpts are hints; the archived result is authoritative.
-                let head: String = message.content.chars().take(limit as usize).collect();
-                let tail: String = message
-                    .content
-                    .chars()
-                    .rev()
-                    .take(limit as usize / 2)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                result.content = format!(
-                    "{head}\n[Tool output abbreviated; use read_tool_output with id={id:?} and character offset to retrieve the full result.]\n{tail}"
-                );
-                paged.abbreviated = true;
+                let text = message.content.as_str();
+                let cost = text_tokens(text);
+                if cost > limit || cost >= MIN_DUPLICATE_OUTPUT_TOKENS {
+                    // Retain every receipt and call id. The latest copy keeps
+                    // its normal excerpt. Older identical bodies share one
+                    // archived page, even for multiple calls in one batch.
+                    let duplicate = outputs.contains_key(text);
+                    let archived = outputs.entry(text).or_default();
+                    if cost > limit || duplicate {
+                        let id = match archived {
+                            Some(id) => id,
+                            None => archived.insert(self.tools.archive_output(text)?),
+                        };
+                        result.content = if duplicate {
+                            format!(
+                                "[Repeated tool output; recover the exact text with read_tool_output id={id}.]"
+                            )
+                        } else {
+                            output_excerpt(text, id, limit)
+                        };
+                        paged.abbreviated = true;
+                    }
+                }
             }
             paged.messages.push(result);
             paged.durable.push(index);
         }
+        paged.messages.reverse();
+        paged.durable.reverse();
         Ok(paged)
     }
 
@@ -1040,23 +1066,43 @@ impl Agent {
     }
 }
 
-fn has_summary_material(messages: &[Message]) -> bool {
-    let mut index = 0;
-    while index < messages.len() {
-        let message = &messages[index];
+fn batches(mut messages: &[Message]) -> impl Iterator<Item = &[Message]> {
+    std::iter::from_fn(move || {
+        let message = messages.first()?;
         let end = if message.role == Role::Assistant && !message.tool_calls.is_empty() {
-            batch_boundary(messages, index + 1)
+            batch_boundary(messages, 1)
         } else {
-            index + 1
+            1
         };
-        if matches!(message.role, Role::Tool | Role::Assistant)
-            && !uncertain::has_unknown_effect(&messages[index..end])
-        {
-            return true;
-        }
-        index = end;
+        let (batch, rest) = messages.split_at(end);
+        messages = rest;
+        Some(batch)
+    })
+}
+
+fn protected(batch: &[Message]) -> bool {
+    matches!(batch[0].role, Role::User | Role::System) || uncertain::has_unknown_effect(batch)
+}
+
+fn has_summary_material(messages: &[Message]) -> bool {
+    batches(messages).any(|batch| !protected(batch))
+}
+
+/// Avoid billing for summaries that cannot possibly fit. This lower bound
+/// uses the same batch boundaries as compaction and includes original tool
+/// arguments whenever a receipt has an unknown effect.
+fn check_protected_capacity(messages: &[Message], capacity: u64) -> Result<(), AgentError> {
+    let estimated = batches(messages)
+        .filter(|batch| protected(batch))
+        .map(estimate_tokens)
+        .sum::<u64>();
+    if estimated > capacity {
+        return Err(AgentError::ContextCapacity {
+            estimated,
+            capacity,
+        });
     }
-    false
+    Ok(())
 }
 
 /// One copy of the derived state followed by precisely the uncovered transcript.
@@ -1073,20 +1119,8 @@ fn extend_summary(messages: &[Message], through: usize, summary: &str) -> Vec<Me
 
 fn compact_prefix(messages: &[Message], split: usize, summary: &str) -> Vec<Message> {
     let mut result = Vec::new();
-    let mut index = 0;
-    while index < split {
-        let message = &messages[index];
-        let end = if message.role == Role::Assistant && !message.tool_calls.is_empty() {
-            batch_boundary(messages, index + 1).min(split)
-        } else {
-            index + 1
-        };
-        if matches!(message.role, Role::User | Role::System)
-            || uncertain::has_unknown_effect(&messages[index..end])
-        {
-            result.extend_from_slice(&messages[index..end]);
-        }
-        index = end;
+    for batch in batches(&messages[..split]).filter(|batch| protected(batch)) {
+        result.extend_from_slice(batch);
     }
     result.push(summary_message(
         summary,
@@ -1351,6 +1385,24 @@ fn clamp_text(text: &str, budget: u64) -> String {
         .rev()
         .collect();
     format!("{prefix}{SUMMARY_TRUNCATION_MARKER}{suffix}")
+}
+
+/// Character counts do not bound token cost. In particular, taking `limit`
+/// CJK characters at the head and half as many at the tail spent three times
+/// the intended budget before even accounting for the retrieval marker.
+fn output_excerpt(text: &str, id: &str, limit: u64) -> String {
+    let page = (limit.saturating_sub(64) / 2).clamp(1, 8_000);
+    let marker = format!(
+        "\n[Tool output abbreviated; read_tool_output id={id} offset=0 limit={page}. Offsets count Unicode characters.]\n"
+    );
+    let remaining = limit.saturating_sub(text_tokens(&marker));
+    let tail_budget = remaining / 3;
+    let head = token_excerpt(text.chars().take(limit as usize), remaining - tail_budget);
+    let tail: String = token_excerpt(text.chars().rev().take(limit as usize / 2), tail_budget)
+        .chars()
+        .rev()
+        .collect();
+    format!("{head}{marker}{tail}")
 }
 
 fn token_excerpt(characters: impl Iterator<Item = char>, budget: u64) -> String {

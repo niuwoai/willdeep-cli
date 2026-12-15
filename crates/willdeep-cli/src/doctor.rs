@@ -151,7 +151,7 @@ fn write_diagnostic_bundle(
     write_private_atomic(path, &bytes)
 }
 
-fn stored_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+pub(crate) fn stored_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
     if entries.len() > u16::MAX as usize {
         bail!("too many diagnostic bundle entries");
     }
@@ -166,7 +166,7 @@ fn stored_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
 
         push_u32(&mut output, 0x0403_4b50);
         push_u16(&mut output, 20);
-        push_u16(&mut output, 0);
+        push_u16(&mut output, 1 << 11); // UTF-8 filenames
         push_u16(&mut output, 0);
         push_u16(&mut output, 0);
         push_u16(&mut output, 0);
@@ -181,7 +181,7 @@ fn stored_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
         push_u32(&mut central, 0x0201_4b50);
         push_u16(&mut central, 0x0314);
         push_u16(&mut central, 20);
-        push_u16(&mut central, 0);
+        push_u16(&mut central, 1 << 11); // UTF-8 filenames
         push_u16(&mut central, 0);
         push_u16(&mut central, 0);
         push_u16(&mut central, 0);
@@ -265,7 +265,7 @@ fn push_u32(output: &mut Vec<u8>, value: u32) {
 
 async fn collect(options: &DoctorOptions) -> DoctorReport {
     let mut checks = Vec::new();
-    check_config(options, &mut checks);
+    check_config(options, &mut checks).await;
     check_workspace(options, &mut checks);
     check_git(options, &mut checks);
     check_sandbox(options, &mut checks);
@@ -291,7 +291,7 @@ async fn collect(options: &DoctorOptions) -> DoctorReport {
     }
 }
 
-fn check_config(options: &DoctorOptions, checks: &mut Vec<DoctorCheck>) {
+async fn check_config(options: &DoctorOptions, checks: &mut Vec<DoctorCheck>) {
     let path = match options
         .config_path
         .clone()
@@ -359,7 +359,7 @@ fn check_config(options: &DoctorOptions, checks: &mut Vec<DoctorCheck>) {
     match loaded.select_provider(options.profile.as_deref()) {
         Ok(Some(provider)) => {
             let environment = crate::provider_settings::ProviderEnvironment::read();
-            let credentials = options.api_key_present
+            let mut credentials = options.api_key_present
                 || environment.resolve(Some(provider), None).is_ok()
                 || provider
                     .api_key
@@ -369,6 +369,23 @@ fn check_config(options: &DoctorOptions, checks: &mut Vec<DoctorCheck>) {
                     .api_key_env
                     .as_deref()
                     .is_some_and(env_value_present);
+            if !credentials
+                && !options.api_base_present
+                && environment.allows_saved_key(provider)
+                && let Some(name) = options
+                    .profile
+                    .as_ref()
+                    .or(loaded.file.default_provider.as_ref())
+                    .or_else(|| loaded.file.providers.keys().next())
+                && name != crate::magpie_integration::PROFILE_ID
+                && let Ok(target) = environment
+                    .profile_base(provider)
+                    .and_then(|base| crate::credential_api::origin(&base))
+            {
+                credentials = crate::credentials::configured(&options.home, name, &target)
+                    .await
+                    .unwrap_or(false);
+            }
             let endpoint = options.api_base_present || environment.profile_base(provider).is_ok();
             let model = options.model_present
                 || provider

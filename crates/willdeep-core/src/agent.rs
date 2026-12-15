@@ -1397,6 +1397,8 @@ impl Agent {
         // a bounded action is relevant to the current goal, never whether a
         // destructive one is permitted.
         self.tools.set_task_context(&user_message.content);
+        let mut guard_replays =
+            checkpoint.verification_resumed() && stream_recovery::checkpoint_resume(&messages);
         messages.push(user_message);
         messages.extend(route_context);
         let mut definitions = self.request_definitions();
@@ -1567,11 +1569,11 @@ impl Agent {
                     .map_err(AgentError::TeamBudgetBlocked)?;
             }
             let prepared = self
-                .request_messages_accounted(
+                .request_messages_for_tools(
                     &messages,
                     compressed,
-                    Some(&stable_system),
-                    &runtime_context,
+                    (Some(&stable_system), &runtime_context),
+                    &definitions,
                     &mut |usage| {
                         input_tokens = input_tokens.saturating_add(usage.input_tokens.unwrap_or(0));
                         output_tokens =
@@ -1598,6 +1600,7 @@ impl Agent {
                         }
                         Ok(())
                     },
+                    None,
                 )
                 .await;
             // Commit the last successful summary with its full source history
@@ -1726,7 +1729,6 @@ impl Agent {
                 usage.total_tokens.is_some()
                     || (usage.input_tokens.is_some() && usage.output_tokens.is_some())
             });
-            let resumed_from_stream = recovering_stream;
             let mut completion = match response {
                 Ok(Some(completion)) => {
                     recovering_stream = false;
@@ -1797,6 +1799,7 @@ impl Agent {
                         }
                         stream_recoveries += 1;
                         recovering_stream = true;
+                        guard_replays = true;
                         stream_recovery_pending = true;
                         let delay = stream_recovery::delay(stream_recoveries);
                         self.sink
@@ -1957,17 +1960,19 @@ impl Agent {
                 continue;
             }
             incomplete_responses = 0;
-            if resumed_from_stream {
-                let original_calls = completion.tool_calls.len();
-                completion.tool_calls.retain(|call| {
-                    !messages
-                        .iter()
-                        .any(|message| message.tool_call_id.as_deref() == Some(call.id.as_str()))
-                });
-                if original_calls > 0 && completion.tool_calls.is_empty() {
+            if guard_replays && !completion.tool_calls.is_empty() {
+                if stream_recovery::discard_replays(&messages, &mut completion.tool_calls) {
                     messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
-                    continue;
+                    if completion.tool_calls.is_empty() {
+                        continue;
+                    }
                 }
+                // A reconciliation read (e.g. git_status) is still part of
+                // recovery. After new work an intentional rerun can be valid.
+                guard_replays = completion
+                    .tool_calls
+                    .iter()
+                    .all(guidance::is_exploration_read);
             }
             // 预算耗尽，或收尾引导已经注入：这一轮的工具调用都不执行。收尾引导
             // 注入后 `budget_exhausted` 不再报，只看它会把收尾那一轮的工具放行。

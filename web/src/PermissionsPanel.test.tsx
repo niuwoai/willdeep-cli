@@ -2,10 +2,46 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PermissionsPanel } from "./PermissionsPanel";
+import { SmartApprovalTip } from "./SmartApprovalTip";
 import { messages } from "./i18n";
 import type { WorkspaceAccess } from "./accessModes";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
+
+it("smart approval tip previews a draft, then applies only after confirmation", async () => {
+  const save = vi.fn();
+  const fetcher = vi.fn(async () => Response.json({}));
+  vi.stubGlobal("fetch", fetcher);
+  const panel = (reviewSmart: boolean) => <PermissionsPanel
+    sessionId="s-1" language="zh-CN" messages={messages["zh-CN"]} override="strict"
+    workspaceAccess="smart" open reviewSmart={reviewSmart} onOpenChange={() => {}} onSaved={save}
+  />;
+  const view = render(panel(true));
+  const smart = screen.getByRole("radio", { name: /^智能/ }) as HTMLInputElement;
+  expect(smart.checked).toBe(true);
+  expect(document.activeElement).toBe(smart);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+  view.rerender(panel(false));
+  expect(smart.checked).toBe(false);
+  expect((screen.getByRole("radio", { name: /^严格/ }) as HTMLInputElement).checked).toBe(true);
+  view.rerender(panel(true));
+  fireEvent.click(screen.getByRole("button", { name: "应用" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith("smart"));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("smart approval tip remembers dismissal without changing approval settings", () => {
+  const onReview = vi.fn();
+  const renderTip = () => render(<SmartApprovalTip visible language="zh-CN" onReview={onReview} />);
+  const first = renderTip();
+  fireEvent.click(screen.getByRole("button", { name: "不再提示智能审批" }));
+  expect(screen.queryByRole("button", { name: /试试智能审批/ })).toBeNull();
+  first.unmount();
+  renderTip();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(onReview).not.toHaveBeenCalled();
+});
 
 function mount(props: { override?: WorkspaceAccess | null; workspaceAccess?: WorkspaceAccess; sessionId?: string | null } = {}) {
   const saved: WorkspaceAccess[] = [];
@@ -31,6 +67,20 @@ function mount(props: { override?: WorkspaceAccess | null; workspaceAccess?: Wor
 }
 
 describe("permissions panel", () => {
+  it("revokes task grants without applying a draft or touching permanent rules", async () => {
+    const { saved, requests } = mount({ sessionId: "s/2" });
+    fireEvent.click(screen.getByRole("radio", { name: /^完全访问/ }));
+    fireEvent.click(screen.getByRole("button", { name: "撤销任务授权" }));
+    expect((await screen.findByRole("status")).textContent).toContain("已撤销本会话的任务授权");
+    expect(requests).toEqual([{ url: "/api/sessions/s%2F2/revoke-task-grants", body: {} }]);
+    expect(saved).toEqual([]);
+  });
+
+  it("does not offer to revoke grants on an unsent draft", () => {
+    mount({ sessionId: null });
+    expect(screen.queryByRole("button", { name: "撤销任务授权" })).toBeNull();
+  });
+
   it("shows the effective mode and applies a plain switch", async () => {
     const { container, saved, applied, opened, requests } = mount();
     expect(container.textContent).toContain("跟随工作区");

@@ -291,3 +291,120 @@ fn reject_echo_in_remote_results_including_nested_tool_arguments() {
     }
     assert!(reject_echo(&json!({"text":"done", "toolCalls":[]}), CANARY).is_ok());
 }
+
+#[tokio::test]
+async fn migrate_inline_key_preserves_other_settings_and_checks_old_origin() {
+    let f = Fixture::new();
+    let source = format!(
+        "# retained\nversion = 1\n[providers.preview]\napi_base = '{ORIGIN}/v1'\napi_key = '{CANARY}'\nmodel = 'test-model'\n"
+    );
+    crate::model_routing::write_private_atomic(&f.config, source.as_bytes()).unwrap();
+    let status = status(&f.home, &f.config).await.unwrap();
+    assert!(
+        status
+            .services
+            .iter()
+            .any(|s| s.service == "preview" && s.inline)
+    );
+    assert!(!serde_json::to_string(&status).unwrap().contains(CANARY));
+    let migrate = |origin: &str| Action::Migrate {
+        service: "preview".into(),
+        origin: origin.into(),
+    };
+    assert!(
+        submit(&f.home, &f.config, migrate("https://elsewhere.test"))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), source);
+    submit(&f.home, &f.config, migrate(ORIGIN)).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&f.config).unwrap(),
+        source.replace(&format!("api_key = '{CANARY}'\n"), "")
+    );
+    assert_eq!(
+        credentials::lookup(&f.home, "preview", ORIGIN)
+            .await
+            .unwrap()
+            .unwrap()
+            .expose(),
+        CANARY
+    );
+}
+
+#[tokio::test]
+async fn migration_never_overwrites_another_key_or_erases_inline_key_when_locked() {
+    for name in ["preview", "locked", "unavailable"] {
+        let f = Fixture::new();
+        let source = format!(
+            "version = 1\n[providers.{name}]\napi_base = '{ORIGIN}/v1'\napi_key = '{CANARY}'\nmodel = 'test-model'\n"
+        );
+        crate::model_routing::write_private_atomic(&f.config, source.as_bytes()).unwrap();
+        if name == "preview" {
+            credentials::save(&f.home, name, ORIGIN, "previous-key".into())
+                .await
+                .unwrap();
+        }
+        let error = provider::migrate(&f.home, &f.config, name, ORIGIN)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?}").contains(CANARY));
+        assert_eq!(fs::read_to_string(&f.config).unwrap(), source);
+        if name == "preview" {
+            assert_eq!(
+                credentials::lookup(&f.home, name, ORIGIN)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose(),
+                "previous-key"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn foreground_profile_key_prompts_once_and_never_follows_an_override() {
+    let f = Fixture::new();
+    let profile = crate::config::ProviderProfile {
+        api_base: Some(format!("{ORIGIN}/v1")),
+        ..Default::default()
+    };
+    assert!(
+        profile_key_for_turn(&f.home, SERVICE, &profile, "https://elsewhere.test", true)
+            .await
+            .is_err()
+    );
+    assert!(
+        profile_key(&f.home, SERVICE, &profile, ORIGIN)
+            .await
+            .is_err()
+    );
+    assert!(credentials::pending(&f.home).is_empty());
+    let home = f.home.clone();
+    let worker =
+        tokio::spawn(
+            async move { profile_key_for_turn(&home, SERVICE, &profile, ORIGIN, true).await },
+        );
+    let item = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(item) = credentials::pending(&f.home).pop() {
+                break item;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(item.origin, ORIGIN);
+    credentials::provide(&f.home, item.id, CANARY.into(), false)
+        .await
+        .unwrap();
+    assert_eq!(worker.await.unwrap().unwrap().expose(), CANARY);
+    assert!(credentials::pending(&f.home).is_empty());
+    assert!(
+        !credentials::configured(&f.home, SERVICE, ORIGIN)
+            .await
+            .unwrap()
+    );
+}

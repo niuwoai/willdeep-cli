@@ -238,6 +238,11 @@ async fn process_drop_kills_descendants_and_aborts_stderr_drain() {
         .unwrap()
         .unwrap();
     let descendant: u32 = pid.trim().parse().unwrap();
+    // The fixture's sleep inherits stdout for its entire lifetime. Retain a
+    // nonblocking reader so we can independently prove that all writers
+    // exited, even when the host sandbox forbids process enumeration.
+    use std::os::fd::AsFd;
+    let mut probe = std::fs::File::from(stdout.get_ref().as_fd().try_clone_to_owned().unwrap());
     let mut rpc = Rpc::from_io(
         stdout,
         child.stdin.take().unwrap(),
@@ -252,11 +257,23 @@ async fn process_drop_kills_descendants_and_aborts_stderr_drain() {
     drop(rpc);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let state = tokio::process::Command::new("/bin/ps")
+            match std::io::Read::read(&mut probe, &mut [0]) {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+                result => panic!("expected EOF from the child process group, got {result:?}"),
+            }
+            let state = match tokio::process::Command::new("/bin/ps")
                 .args(["-o", "stat=", "-p", &descendant.to_string()])
                 .output()
                 .await
-                .unwrap();
+            {
+                Ok(state) => state,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => break,
+                Err(error) => panic!("cannot check descendant state: {error}"),
+            };
             let state = String::from_utf8_lossy(&state.stdout);
             // An orphan can briefly remain a zombie on CI; it is terminated and
             // owns no stdio handles even before init reaps it.

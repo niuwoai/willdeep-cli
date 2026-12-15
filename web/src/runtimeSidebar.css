@@ -72,3 +72,14 @@
 .runtime-team p { margin: 0; }
 
 .runtime-footer { padding-top: 9px; border-top: 1px solid var(--border-subtle); overflow: hidden; color: var(--text-ghost); font-size: 10px; white-space: nowrap; text-overflow: ellipsis; }
+
+.session-agent-team:focus { outline: none; }
+.session-agent-team .runtime-panel { margin: 0; background: transparent; border: none; }
+.session-agent-team .runtime-body { margin: 0; max-height: none; padding: 0; overflow: visible; }
+.session-agent-team .runtime-team { display: grid; gap: 4px; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.session-agent-team .runtime-team p:first-child { font-weight: 600; color: var(--text); }
+.session-agent-team .team-action { display: grid; gap: 8px; padding: 12px; margin: 12px; font-size: 13px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
+.session-agent-team .team-action input { width: 100%; padding: 6px 8px; background: var(--bg-page); border: 1px solid var(--border); border-radius: 6px; }
+.session-agent-team .team-action div { display: flex; gap: 10px; justify-content: flex-end; }
+.session-agent-team .team-action button { color: var(--accent); cursor: pointer; }
+.session-agent-team .team-action button:disabled { opacity: .5; cursor: default; }

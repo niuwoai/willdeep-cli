@@ -99,7 +99,8 @@ it("bounds the DOM for 87923 legacy paths and filters across all pages", async (
   vi.spyOn(response, "json").mockResolvedValue({ git: true, snapshot: { id: "large", files } });
   vi.stubGlobal("fetch", vi.fn(async () => response));
   const trigger = workbench();
-  expect(await screen.findByRole("button", { name: /87923 个文件 已跟踪文件行数 \+0 −0/ })).toBe(trigger);
+  expect(await screen.findByRole("button", { name: "工作区改动 未跟踪" })).toBe(trigger);
+  expect(trigger.textContent).not.toContain("87923");
   fireEvent.click(trigger);
   expect(screen.getAllByRole("listitem")).toHaveLength(100);
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
@@ -126,7 +127,8 @@ it("pages and searches untracked paths on the host without requesting file conte
   vi.stubGlobal("fetch", responses);
   fireEvent.click(workbench());
   expect(await screen.findByText("部分统计")).toBeTruthy();
-  expect(screen.getByRole("button", { name: /≥87923 个文件 已跟踪文件行数 \+4 −2/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /已跟踪 ≥1 个文件 已跟踪文件行数 \+4 −2/ })).toBeTruthy();
+  expect(screen.getByText(/≥87923 个文件/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   expect(await screen.findByText("tmp/1")).toBeTruthy();
   expect(params(responses.mock.calls.at(-1)![0]).get("snapshot_id")).toBe("large");
@@ -224,4 +226,23 @@ it("keeps tracked changes if the full scan fails and refreshes to the complete v
   expect(await screen.findByText("+recovered-unstaged")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByText(other.path)).toBeTruthy();
+});
+
+it("keeps a very large tracked tree accessible without displaying a giant count on the toolbar", async () => {
+  const files = Array.from({ length: 1000 }, (_, index) => ({ ...tracked, path: "src/" + index }));
+  vi.stubGlobal("fetch", vi.fn(async () => changes("many-tracked", files)));
+  const trigger = workbench();
+  expect(await screen.findByRole("button", { name: "工作区改动 已跟踪文件行数 +4000 −2000" })).toBe(trigger);
+  expect(trigger.textContent).not.toContain("1000");
+  fireEvent.click(trigger);
+  expect(await screen.findByText("1000 个文件")).toBeTruthy();
+  expect(screen.getByRole("searchbox")).toBeTruthy();
+});
+
+it("counts a mixed staged and unstaged path only once when generated files swamp the tree", async () => {
+  const files = Array.from({ length: 18 }, (_, index) => ({ ...tracked, path: "src/" + index }));
+  vi.stubGlobal("fetch", vi.fn(async () => changes("mixed", [...files, other], { total_files: 87923, untracked_total: 87905 })));
+  const trigger = workbench();
+  expect(await screen.findByRole("button", { name: "工作区改动 已跟踪 18 个文件 已跟踪文件行数 +72 −36" })).toBe(trigger);
+  expect(trigger.textContent).not.toContain("87923");
 });

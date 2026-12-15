@@ -37,6 +37,11 @@ pub(crate) enum ProviderAction {
         #[arg(long)]
         model: Option<String>,
     },
+    /// Move an inline HTTPS provider key into the local Keychain.
+    MigrateKey {
+        /// Profile id as in [providers.<name>].
+        name: String,
+    },
     /// Remove a Provider profile by name.
     Remove {
         /// Profile id, as in `[providers.<name>]`.
@@ -54,7 +59,7 @@ pub(crate) enum ProviderAction {
 
 pub(crate) async fn run(action: ProviderAction, config_path: Option<&Path>) -> Result<()> {
     match action {
-        ProviderAction::List { json } => list(config_path, json),
+        ProviderAction::List { json } => list(config_path, json).await,
         ProviderAction::Add {
             url,
             name,
@@ -67,6 +72,26 @@ pub(crate) async fn run(action: ProviderAction, config_path: Option<&Path>) -> R
             api_key_env.as_deref(),
             model.as_deref(),
         ),
+        ProviderAction::MigrateKey { name } => {
+            let path = resolve_path(config_path)?;
+            let file = LoadedConfig::load(Some(&path))?.file;
+            let profile = file.providers.get(&name).context("missing profile")?;
+            let target = crate::credential_api::origin(
+                profile
+                    .api_base
+                    .as_deref()
+                    .context("explicit HTTPS API base required")?,
+            )?;
+            crate::credential_api::provider::migrate(
+                &config::willdeep_home()?,
+                &path,
+                &name,
+                &target,
+            )
+            .await?;
+            println!("Moved {name} to Keychain for {target}. Existing backups are unchanged.");
+            Ok(())
+        }
         ProviderAction::Remove { name } => remove(config_path, &name),
         ProviderAction::Models { name, json } => models(config_path, name.as_deref(), json).await,
     }
@@ -94,25 +119,36 @@ fn parse_file(contents: &str) -> Result<ConfigFile> {
     crate::config::parse_config_text(contents).context("parse configuration")
 }
 
-fn list(config_path: Option<&Path>, json: bool) -> Result<()> {
+async fn list(config_path: Option<&Path>, json: bool) -> Result<()> {
     let loaded = LoadedConfig::load(config_path)?;
     let default = loaded.file.default_provider.as_deref();
-    let mut rows = loaded
-        .file
-        .providers
-        .iter()
-        .map(|(name, profile)| {
-            serde_json::json!({
-                "name": name,
-                "provider": profile.provider.clone().unwrap_or_default(),
-                "api": profile.api.clone().unwrap_or_default(),
-                "api_base": profile.api_base.clone().unwrap_or_default(),
-                "model": profile.model.clone().unwrap_or_default(),
-                "default": default == Some(name.as_str()),
-                "credentials": credential_label(profile),
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut rows = vec![];
+    let env = crate::provider_settings::ProviderEnvironment::read();
+    let home = config::willdeep_home()?;
+    for (name, profile) in &loaded.file.providers {
+        let mut status = credential_label(profile);
+        if status == "missing"
+            && name != crate::magpie_integration::PROFILE_ID
+            && let Ok(origin) = env
+                .profile_base(profile)
+                .and_then(|base| crate::credential_api::origin(&base))
+        {
+            status = match crate::credentials::configured(&home, name, &origin).await {
+                Ok(true) => "keychain".to_owned(),
+                Ok(false) => "missing".to_owned(),
+                Err(_) => "unavailable".to_owned(),
+            };
+        }
+        rows.push(serde_json::json!({
+            "name": name,
+            "provider": profile.provider.clone().unwrap_or_default(),
+            "api": profile.api.clone().unwrap_or_default(),
+            "api_base": profile.api_base.clone().unwrap_or_default(),
+            "model": profile.model.clone().unwrap_or_default(),
+            "default": default == Some(name.as_str()),
+            "credentials": status,
+        }));
+    }
     rows.sort_by(|left, right| {
         left["name"]
             .as_str()
@@ -173,11 +209,40 @@ async fn models(config_path: Option<&Path>, name: Option<&str>, json: bool) -> R
         .and_then(|profile| profile.api_base.clone())
         .filter(|value| !value.is_empty())
         .unwrap_or_default();
-    let mut provider = crate::provider_config_from_profile(&loaded.file, &profile_name)
-        .with_context(|| format!("resolve provider profile `{profile_name}`"))?;
+    let mut provider = if profile_name == crate::magpie_integration::PROFILE_ID {
+        crate::provider_config_from_profile(&loaded.file, &profile_name)?
+    } else {
+        let profile = loaded
+            .file
+            .providers
+            .get(&profile_name)
+            .context("unknown provider profile")?;
+        let mut config =
+            crate::provider_settings::ProviderEnvironment::read().for_host_adapter(profile)?;
+        if config.api_key.is_empty() {
+            let home = config::willdeep_home()?;
+            config.api_key =
+                crate::credential_api::profile_key(&home, &profile_name, profile, &config.base_url)
+                    .await?
+                    .expose()
+                    .to_owned();
+        }
+        config
+    };
     provider.request_timeout_secs = 30;
     let models = match willdeep_core::provider::list_models(&provider).await {
+        Ok(models)
+            if !provider.api_key.is_empty()
+                && models.iter().any(|model| model.contains(&provider.api_key)) =>
+        {
+            bail!("Provider returned an invalid model list")
+        }
         Ok(models) => models,
+        Err(error)
+            if !provider.api_key.is_empty() && error.to_string().contains(&provider.api_key) =>
+        {
+            bail!("Provider returned an invalid error response")
+        }
         Err(error) => {
             let detail = crate::model_lookup_log::detail(&error);
             crate::model_lookup_log::record_failure(
@@ -500,7 +565,7 @@ fn suggested_api_key_env(kind: ProviderKind) -> &'static str {
     }
 }
 
-fn ensure_env_name(value: &str) -> Result<()> {
+pub(crate) fn ensure_env_name(value: &str) -> Result<()> {
     if !(1..=128).contains(&value.len())
         || !value
             .chars()
@@ -557,8 +622,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn add_list_remove_round_trip_without_plaintext_key() {
+    #[tokio::test]
+    async fn add_list_remove_round_trip_without_plaintext_key() {
         let (_guard, path) = temp_home();
         add(Some(&path), "https://some.im/", Some("someim"), None, None).expect("add");
         let written = std::fs::read_to_string(&path).expect("read");
@@ -576,7 +641,7 @@ mod tests {
                 .contains("already exists")
         );
 
-        list(Some(&path), true).expect("list");
+        list(Some(&path), true).await.expect("list");
         remove(Some(&path), "someim").expect("remove");
         let after = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(!after.contains("[providers.someim]"));

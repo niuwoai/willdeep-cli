@@ -41,7 +41,7 @@ fn parse_agent_command(arguments: &str) -> Result<AgentCommand<'_>> {
     let (action, arguments) = split_head(arguments).context("missing Agent action")?;
     if action == "spawn" {
         let (profile, prompt) = split_head(arguments).context("missing Agent profile")?;
-        if !matches!(profile, "generalist" | "reviewer" | "reader" | "judge") {
+        if !willdeep_core::SubagentCatalog::is_external_profile_id(profile) {
             bail!("unsupported external Agent profile");
         }
         if prompt.is_empty() {
@@ -138,10 +138,34 @@ pub(super) async fn handle_agent_command(
         return Ok(false);
     }
     let arguments = value.strip_prefix("/agent").unwrap_or_default().trim();
+    if arguments == "profiles" {
+        let profiles =
+            crate::daemon::tui_bridge::active_read_only_profiles(&runtime.home, session_id).await?;
+        if profiles.is_empty() {
+            app.append_transcript(
+                app.language
+                    .text(
+                        "当前没有正在接收只读子任务的 Agent 团队。",
+                        "No active team is accepting read-only tasks.",
+                        "読み取り専用タスクを受け付けるチームがありません。",
+                    )
+                    .to_owned(),
+            );
+        } else {
+            let mut rows = vec![];
+            for profile in profiles {
+                let name = if profile.agy { "agy · " } else { "" };
+                let model = profile.model.as_deref().unwrap_or("auto");
+                rows.push(format!("/agent spawn {} …    {name}{model}", profile.id));
+            }
+            app.append_transcript(rows.join("\n"));
+        }
+        return Ok(true);
+    }
     let usage = app.language.text(
-        "用法：/agent team <ID> | runs <ID> [游标] | spawn <reader|judge> <任务> | continue <ID> <新任务> | instruct <ID> <指令> | stop <ID> | retry <ID> [--model <模型>]",
-        "Usage: /agent team <id> | runs <id> [cursor] | spawn <reader|judge> <task> | continue <id> <new task> | instruct <id> <message> | stop <id> | retry <id> [--model <model>]",
-        "使用法：/agent team <ID> | runs <ID> [カーソル] | spawn <reader|judge> <タスク> | continue <ID> <新しいタスク> | instruct <ID> <指示> | stop <ID> | retry <ID> [--model <モデル>]",
+        "用法：/agent profiles | team <ID> | runs <ID> [游标] | spawn <generalist|reviewer|user/ID|official/ID> <任务> | continue <ID> <新任务> | instruct <ID> <指令> | stop <ID> | retry <ID> [--model <模型>]",
+        "Usage: /agent profiles | team <id> | runs <id> [cursor] | spawn <generalist|reviewer|user/ID|official/ID> <task> | continue <id> <new task> | instruct <id> <message> | stop <id> | retry <id> [--model <model>]",
+        "使用法：/agent profiles | team <ID> | runs <ID> [カーソル] | spawn <generalist|reviewer|user/ID|official/ID> <タスク> | continue <ID> <新しいタスク> | instruct <ID> <指示> | stop <ID> | retry <ID> [--model <モデル>]",
     );
     let command = match parse_agent_command(arguments) {
         Ok(command) => command,
@@ -280,7 +304,9 @@ mod tests {
             }
         );
         assert!(parse_agent_command("spawn editor change files").is_err());
-        assert!(parse_agent_command("spawn scout inspect the repository").is_err());
+        assert!(parse_agent_command("spawn scout inspect the repository").is_ok());
+        assert!(parse_agent_command("spawn user/security-review inspect").is_ok());
+        assert!(parse_agent_command("spawn user/../editor inspect").is_err());
         assert!(parse_agent_command("spawn deep inspect everything").is_err());
     }
 }

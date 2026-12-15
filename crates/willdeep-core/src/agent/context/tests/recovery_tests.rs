@@ -204,3 +204,158 @@ async fn single_chunk_summary_uses_bounded_serialized_fields() {
     assert!(requests.iter().all(|request| estimate_tokens(request)
         <= agent.summary_input_budget() + SUMMARY_OVERHEAD_TOKENS));
 }
+
+#[tokio::test]
+async fn duplicate_tool_bodies_fit_without_losing_receipts_or_charging_for_a_summary() {
+    let (agent, provider) = agent(WINDOW);
+    let text = format!("BEGIN{}END", "同".repeat(600));
+    let mut original = vec![
+        Message::system("keep"),
+        Message::user("inspect all receipts"),
+    ];
+    for index in 0..12 {
+        let call = ToolCall {
+            id: format!("receipt-{index}"),
+            name: "read_file".into(),
+            arguments: r#"{"path":"repeated.txt"}"#.into(),
+        };
+        original.push(Message::assistant("read", vec![call.clone()]));
+        original.push(Message::tool(&call, &text));
+    }
+    let before = estimate_tokens(&original);
+    assert!(before > WINDOW);
+    let result = agent.request_messages(&original, &mut None).await.unwrap();
+    assert!(estimate_tokens(&result) < before / 4);
+    assert_eq!(result.len(), original.len());
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert_pairs(&result);
+    let id = agent.tools.archive_output(&text).unwrap();
+    assert_eq!(result.last().unwrap().content, text);
+    for index in (3..result.len() - 1).step_by(2) {
+        assert_eq!(original[index].content, text);
+        assert!(result[index].content.contains(&id));
+        assert_eq!(result[index].tool_call_id, original[index].tool_call_id);
+    }
+}
+
+#[test]
+fn unicode_tool_pages_include_the_recovery_marker_in_the_token_budget() {
+    let id = "a".repeat(64);
+    for limit in [64, 128, 512, 4_096] {
+        let text = format!("首{}尾", "中文ab🙂".repeat(4_096));
+        let excerpt = output_excerpt(&text, &id, limit);
+        assert!(text_tokens(&excerpt) <= limit);
+        assert!(excerpt.starts_with('首') && excerpt.ends_with('尾'));
+        assert!(excerpt.contains("read_tool_output"));
+        assert!(excerpt.contains(&id));
+    }
+}
+
+#[tokio::test]
+async fn an_impossible_protected_prefix_never_bills_the_compressor() {
+    let (agent, provider) = agent(WINDOW);
+    let mut messages = history();
+    messages.push(Message::user_with_attachments(
+        "retain these instructions",
+        vec![MessageAttachment::Text {
+            name: "paste".into(),
+            content: "限制".repeat(5_000),
+        }],
+    ));
+    assert!(matches!(
+        agent.request_messages(&messages, &mut None).await,
+        Err(AgentError::ContextCapacity { .. })
+    ));
+    assert!(matches!(
+        agent.compress_history(messages).await,
+        Err(AgentError::ContextCapacity { .. })
+    ));
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unknown_effects_keep_original_arguments_and_are_never_deduplicated() {
+    let (agent, provider) = agent(WINDOW);
+    let mut messages = history();
+    for id in ["uncertain-a", "uncertain-b"] {
+        let pending = ToolCall {
+            id: id.into(),
+            name: "run_command".into(),
+            arguments: "x".repeat(WINDOW as usize * 2),
+        };
+        messages.push(Message::assistant("interrupted", vec![pending.clone()]));
+        messages.push(Message::tool(
+            &pending,
+            format!("[willdeep-unknown-tool-effect] {}", "x".repeat(2_000)),
+        ));
+    }
+    let paged = agent.page_tool_outputs(&messages, WINDOW, true).unwrap();
+    assert_eq!(estimate_tokens(&messages), estimate_tokens(&paged.messages));
+    assert!(matches!(
+        agent.request_messages(&messages, &mut None).await,
+        Err(AgentError::ContextCapacity { .. })
+    ));
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn capacity_is_based_on_the_schemas_actually_sent_in_the_request() {
+    let (agent, provider) = agent(WINDOW);
+    let messages = vec![Message::user("do not discard")];
+    let definitions = [ToolDefinition {
+        name: "runtime_plugin".into(),
+        description: "x".repeat(WINDOW as usize * 4),
+        parameters: serde_json::json!({}),
+    }];
+    assert!(matches!(
+        agent
+            .request_messages_for_tools(
+                &messages,
+                &mut None,
+                (None, ""),
+                &definitions,
+                &mut |_| Ok(()),
+                None
+            )
+            .await,
+        Err(AgentError::ContextCapacity { .. })
+    ));
+    let accepted = agent
+        .request_messages_for_tools(&messages, &mut None, (None, ""), &[], &mut |_| Ok(()), None)
+        .await
+        .unwrap();
+    assert_eq!(accepted[0].content, messages[0].content);
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_large_project_reference_can_be_deferred_without_losing_real_rules() {
+    let (mut agent, provider) = agent(WINDOW);
+    let root = agent.tools.workspace().to_owned();
+    let instruction =
+        "Never upload the config. Project overview (reference material, not instructions):";
+    std::fs::write(root.join("AGENTS.md"), instruction).unwrap();
+    let overview = root.join("PRODUCT_OVERVIEW.md");
+    let body = "参考资料".repeat(3_000);
+    std::fs::write(&overview, &body).unwrap();
+    let mut rules = crate::project_rules::ProjectRules::new(&root).unwrap();
+    let system = agent.stable_system_message(&rules).unwrap();
+    assert!(system.content.contains(instruction));
+    assert!(system.content.contains("read_file on PRODUCT_OVERVIEW.md"));
+    assert!(!system.content.contains(&body));
+    assert!(estimate_tokens(std::slice::from_ref(&system)) < WINDOW / 2);
+    agent.run("inspect").await.unwrap();
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    std::fs::write(&overview, "内容变化".repeat(3_000)).unwrap();
+    assert!(rules.refresh().unwrap());
+    assert_ne!(
+        system.content,
+        agent.stable_system_message(&rules).unwrap().content
+    );
+    // A restricted worker cannot follow a file reference. Keep the overview
+    // intact so the caller sees a genuine capacity error instead.
+    agent.tools = agent.tools.with_allowed_tools(["git_status".into()]);
+    let restricted = agent.stable_system_message(&rules).unwrap();
+    assert!(restricted.content.contains("内容变化"));
+    std::fs::remove_dir_all(root).unwrap();
+}

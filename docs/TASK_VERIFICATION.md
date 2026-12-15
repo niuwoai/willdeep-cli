@@ -52,3 +52,32 @@ shell、MCP、委派或 Hook 执行窗口中发现变化时，快照不能证明
 每条命令最多 2048 字节，只接受运行器可识别的测试/验证命令。拒绝敏感参数、管道、条件串联、未引用的换行及 `--list`、`--no-run` 等已识别的非执行选项。不同命令按去除首尾空白后的完整字符串匹配，不推断两个不同命令是否等价，也不保证识别所有测试框架的特殊选项。
 
 该清单提供命令级验收要求，不自动证明全部自然语言需求；测试覆盖范围仍由调用方定义。真实任务评测覆盖及完整 Runtime 派工恢复见 `AGENT_RELIABILITY_WORK.md`。
+
+## 交付任务的独立验收
+
+把提交、推送、创建 PR、合并、正式发布和下载校验拆成独立步骤。在项目根目录执行 `willdeep verify-delivery --help` 可以查看参数。检查仅查询现状，不执行提交、推送、合并、上传或安装。网络访问仍按当前审批和沙箱规则处理。
+
+| 命令参数 | 通过条件 |
+| --- | --- |
+| `commit SHA` | 本地 HEAD 等于指定的完整 40 位提交 ID |
+| `push BRANCH SHA` | 直接查询 origin，该分支此刻指向指定提交 |
+| `pr OWNER/REPO NUMBER HEAD_SHA` | 目标仓库、PR 编号和来源提交一致，PR 仍打开或已合并 |
+| `merge OWNER/REPO NUMBER HEAD_SHA` | 同一 PR 已合并且有合并时间 |
+| `release OWNER/REPO TAG ASSET` | 正式版已公开发布，指定附件上传完成且大小大于零 |
+| `download OWNER/REPO TAG ASSET SHA256` | 正式版附件实际下载字节数和独立提供的 SHA-256 均匹配 |
+| `installed VERSION` | 当前调用的 WillDeep 可执行文件版本匹配 |
+
+GitHub 检查通过当前机器的 `gh` 查询 github.com，下载校验采用流式计算，不写文件。受限仓库的通过结果只证明当前账户有权访问。安装验证限本次调用的 CLI，桌面应用的签名、公证、实际启动和其他分发渠道需额外验收。
+
+任务开始前已知的条件可放入该任务配置中的 `agent.verification_commands`。以下示例使用占位仓库、版本及文件名，需替换成实际交付对象。
+
+```toml
+[agent]
+verification_commands = [
+  "cargo test -p example",
+  "willdeep verify-delivery release example/project v1.2.3 app.zip",
+  "willdeep verify-delivery installed 1.2.3",
+]
+```
+
+执行中才获得的 PR 编号、来源提交等可以在 Goal 中通过前台 `run_command` 逐项核实，并将宿主返回的 `evidence_ref` 绑定到对应验收项。大文件校验时应给出足够的前台超时，如 600 秒。恢复未完成任务时，显式清单中的交付条件需要重新查询。若结果暂不可查，先保留未完成状态并核对远端，避免直接重复执行发布操作。

@@ -559,6 +559,19 @@ pub(crate) async fn update_remote_session_provider(
     Ok(())
 }
 
+pub(crate) async fn revoke_remote_task_grants(home: &Path, id: uuid::Uuid) -> Result<usize> {
+    let state = ensure_running(home).await?;
+    api_data(
+        runtime_client(&state)?
+            .call(
+                "session.revoke_task_grants",
+                &serde_json::json!({"id": id}),
+                Some(uuid::Uuid::new_v4()),
+            )
+            .await?,
+    )
+}
+
 pub(crate) async fn update_remote_session_approval_mode(
     home: &Path,
     id: uuid::Uuid,
@@ -1324,6 +1337,24 @@ pub(crate) async fn continue_remote_agent(
         )
         .await?;
     api_data(response)
+}
+
+pub(crate) async fn active_read_only_profiles(
+    home: &Path,
+    session_id: uuid::Uuid,
+) -> Result<Vec<willdeep_runtime_protocol::agent_team::ReadOnlyAgentProfile>> {
+    let state = load_state(&DaemonPaths::new(home).state).context("Runtime is not running")?;
+    let client = runtime_client(&state)?;
+    let session = api_data(client.session(session_id).await?)?;
+    Ok(api_data(
+        client
+            .agent_team(&willdeep_runtime_protocol::IdParams {
+                id: session.root_agent_id,
+            })
+            .await?,
+    )?
+    .read_only_profiles
+    .unwrap_or_default())
 }
 
 pub(crate) async fn remote_agent_team(

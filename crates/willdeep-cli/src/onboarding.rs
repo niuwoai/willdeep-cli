@@ -6,7 +6,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config;
+use crate::{config, credentials};
+use zeroize::Zeroizing;
 
 const SOME_IM_ORIGIN: &str = "https://some.im";
 const CLIENT_ID: &str = "willdeep";
@@ -55,20 +56,45 @@ pub async fn run(explicit_path: Option<&Path>) -> Result<bool> {
         println!("将在本机启动 WebApp，终端会给出配置地址；保存配置后自动继续启动命令行。");
         return Ok(true);
     }
-    let (provider, base, key, model) = if choice.trim() == "2" {
-        some_im_login(&crate::willdeep_home()?).await?
+    let home = crate::willdeep_home()?;
+    let (provider, base, auth, model) = if choice.trim() == "2" {
+        anyhow::ensure!(
+            credentials::CAN_REMEMBER,
+            "本机无法保存登录密钥，请选择 3 并使用环境变量"
+        );
+        let (provider, base, key, model) = some_im_login(&home).await?;
+        (
+            provider,
+            base,
+            Authorization::Managed(credentials::Secret::new(key)?),
+            model,
+        )
     } else if choice.trim() == "3" {
         let base = required("API Base: ")?;
-        let key = required("API Key（输入会显示，请留意终端历史）: ")?;
         let model = required("模型名: ")?;
-        ("openai-compatible".to_owned(), base, key, model)
+        let auth = match crate::credential_api::origin(&base) {
+            Ok(origin) if credentials::CAN_REMEMBER => {
+                println!("default · {origin} · API Key 将存入本机钥匙串");
+                Authorization::Managed(hidden_key()?)
+            }
+            _ => {
+                let name = required("请输入已设置密钥的环境变量名，请勿输入密钥本身: ")?;
+                crate::provider_cmd::ensure_env_name(&name)?;
+                anyhow::ensure!(
+                    std::env::var(&name).is_ok_and(|value| !value.trim().is_empty()),
+                    "环境变量不可用"
+                );
+                Authorization::Environment(name)
+            }
+        };
+        ("openai-compatible".to_owned(), base, auth, model)
     } else {
         bail!("请选择 1、2 或 3");
     };
     let path = explicit_path
         .map(Path::to_path_buf)
         .unwrap_or(config::default_config_path()?);
-    write_config(&path, &provider, &base, &key, &model)?;
+    write_config(&home, &path, &provider, &base, auth, &model).await?;
     println!("配置已保存到 {}（权限仅当前用户可读写）", path.display());
     Ok(false)
 }
@@ -86,6 +112,54 @@ pub(crate) async fn needs_web_setup(cli: &crate::Cli) -> bool {
     };
     !crate::zero_config_ready(cli)
         && !crate::web::setup_ready(&path, cli, crate::willdeep_home().ok().as_deref()).await
+}
+
+/// An existing HTTPS profile with a missing key need not open a browser.
+/// This runs before the TUI owns the terminal. Never prompt scripts or use
+/// an origin chosen by an override, an integration, or an unset env binding.
+pub(crate) async fn offer_missing_key(cli: &crate::Cli) -> Result<bool> {
+    if !credentials::CAN_REMEMBER
+        || cli.no_tui
+        || cli.web_input_json
+        || !cli.prompt.is_empty()
+        || !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+    {
+        return Ok(false);
+    }
+    let Ok(loaded) = config::LoadedConfig::load(cli.config.as_deref()) else {
+        return Ok(false);
+    };
+    let Ok(route) = crate::magpie_integration::resolve_route(cli, &loaded, None).await else {
+        return Ok(false);
+    };
+    let (Some(service), Some(profile)) = (route.name, route.profile) else {
+        return Ok(false);
+    };
+    if !route.config.api_key.is_empty()
+        || profile.api_key_env.is_some()
+        || profile.api_base_env.is_some()
+        || !crate::web::safe_provider_id(&service)
+        || service == crate::magpie_integration::PROFILE_ID
+    {
+        return Ok(false);
+    }
+    let Ok(target) = crate::credential_api::origin(&route.config.base_url) else {
+        return Ok(false);
+    };
+    let home = crate::willdeep_home()?;
+    if credentials::configured(&home, &service, &target).await? {
+        return Ok(true);
+    }
+    println!("{service} · {target} 尚未配置 API Key。");
+    if !prompt("按 Enter 输入并存入本机钥匙串，或输入 w 打开 Web 设置: ")?
+        .trim()
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    credentials::install_new(&home, &service, &target, hidden_key()?).await?;
+    Ok(true)
 }
 
 /// Keep the local configuration WebApp alive only for this CLI process.
@@ -294,36 +368,132 @@ fn string(value: &Value, names: &[&str]) -> Option<String> {
     None
 }
 
-fn write_config(path: &Path, provider: &str, base: &str, key: &str, model: &str) -> Result<()> {
-    let mut root = toml::map::Map::new();
-    root.insert("version".to_owned(), toml::Value::Integer(1));
-    root.insert(
-        "default_provider".to_owned(),
-        toml::Value::String("default".to_owned()),
-    );
-    let mut profile = toml::map::Map::new();
-    profile.insert(
-        "provider".to_owned(),
-        toml::Value::String(provider.to_owned()),
-    );
-    profile.insert(
-        "api".to_owned(),
-        toml::Value::String("chat-completions".to_owned()),
-    );
-    profile.insert("api_base".to_owned(), toml::Value::String(base.to_owned()));
-    profile.insert("api_key".to_owned(), toml::Value::String(key.to_owned()));
-    profile.insert("model".to_owned(), toml::Value::String(model.to_owned()));
-    let mut providers = toml::map::Map::new();
-    providers.insert("default".to_owned(), toml::Value::Table(profile));
-    root.insert("providers".to_owned(), toml::Value::Table(providers));
-    std::fs::create_dir_all(path.parent().context("configuration path has no parent")?)?;
-    std::fs::write(path, toml::to_string_pretty(&toml::Value::Table(root))?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+enum Authorization {
+    Managed(credentials::Secret),
+    Environment(String),
+}
+
+// Read events only while raw mode is active. In particular, never fall back
+// to read_line (which echoes) if the terminal cannot disable echo.
+fn hidden_key() -> Result<credentials::Secret> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
+            let _ = crossterm::terminal::disable_raw_mode();
+            println!();
+        }
     }
-    Ok(())
+    anyhow::ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "需要交互式终端"
+    );
+    crossterm::terminal::enable_raw_mode()?;
+    let _restore = Restore;
+    crossterm::execute!(io::stdout(), event::EnableBracketedPaste)?;
+    print!("API Key（输入不回显，Esc 取消）: ");
+    io::stdout().flush()?;
+    let mut value = Zeroizing::new(String::with_capacity(credentials::MAX_SECRET_BYTES));
+    loop {
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Esc => bail!("已取消密钥输入"),
+                KeyCode::Enter => return credentials::Secret::new(std::mem::take(&mut *value)),
+                KeyCode::Backspace => {
+                    value.pop();
+                }
+                KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if matches!(c, 'c' | 'C' | 'd' | 'D') {
+                        bail!("已取消密钥输入");
+                    }
+                }
+                KeyCode::Char(c) => {
+                    anyhow::ensure!(
+                        c.is_ascii_graphic() && value.len() < credentials::MAX_SECRET_BYTES,
+                        "无效密钥"
+                    );
+                    value.push(c);
+                }
+                _ => {}
+            },
+            Event::Paste(text) => {
+                let text = Zeroizing::new(text);
+                anyhow::ensure!(
+                    text.len() <= credentials::MAX_SECRET_BYTES - value.len()
+                        && text.bytes().all(|b| b.is_ascii_graphic()),
+                    "密钥不可包含空格或换行"
+                );
+                value.push_str(&text);
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn write_config(
+    home: &Path,
+    path: &Path,
+    provider: &str,
+    base: &str,
+    auth: Authorization,
+    model: &str,
+) -> Result<()> {
+    use crate::model_routing::{patch_key, toml_string};
+    let url = reqwest::Url::parse(base)?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "API Base 需为不含密钥的 HTTP(S) 地址"
+    );
+    let previous = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let old = crate::config::parse_config_text(&previous).context("读取已有配置失败")?;
+    anyhow::ensure!(
+        !old.providers.contains_key("default"),
+        "default 已存在，请在设置中更新服务"
+    );
+    let mut patched = patch_key(
+        &previous,
+        None,
+        "default_provider",
+        Some(toml_string("default")),
+    );
+    if old.version.is_none() {
+        patched = patch_key(&patched, None, "version", Some("1".to_owned()));
+    }
+    let section = Some("providers.default");
+    for (name, value) in [
+        ("provider", provider),
+        ("api", "chat-completions"),
+        ("api_base", base),
+        ("model", model),
+    ] {
+        patched = patch_key(&patched, section, name, Some(toml_string(value)));
+    }
+    match auth {
+        Authorization::Managed(secret) => {
+            let target = crate::credential_api::origin(base)?;
+            crate::credential_api::provider::install(
+                home, path, &previous, &patched, "default", &target, secret,
+            )
+            .await
+        }
+        Authorization::Environment(name) => {
+            crate::provider_cmd::ensure_env_name(&name)?;
+            let patched = patch_key(&patched, section, "api_key_env", Some(toml_string(&name)));
+            crate::config::validate(&crate::config::parse_config_text(&patched)?, path)?;
+            std::fs::create_dir_all(path.parent().context("configuration path has no parent")?)?;
+            crate::model_routing::write_private_atomic(path, patched.as_bytes())
+        }
+    }
 }
 
 fn required(label: &str) -> Result<String> {
@@ -385,14 +555,25 @@ mod tests {
             std::fs::write(&path, "version = 1\n").unwrap();
             assert!(needs_web_setup(&cli).await);
             write_config(
+                &root,
                 &path,
                 "openai-compatible",
                 "https://example.invalid/v1",
-                "placeholder",
+                Authorization::Managed(credentials::Secret::new("placeholder".into()).unwrap()),
                 "model",
             )
+            .await
             .unwrap();
-            assert!(!needs_web_setup(&cli).await);
+            assert!(
+                credentials::configured(&root, "default", "https://example.invalid")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("placeholder")
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -406,20 +587,31 @@ mod tests {
         );
     }
 
-    #[test]
-    fn writes_valid_private_config() {
+    #[tokio::test]
+    async fn writes_valid_private_config() {
         let root = std::env::temp_dir().join(format!("willdeep-onboarding-{}", Uuid::new_v4()));
         let path = root.join("config.toml");
         write_config(
+            &root,
             &path,
             "some-im",
             "https://some.im/v1",
-            "placeholder",
+            Authorization::Managed(credentials::Secret::new("placeholder".into()).unwrap()),
             "model",
         )
+        .await
         .unwrap();
         let parsed: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(parsed["default_provider"].as_str(), Some("default"));
+        assert!(parsed["providers"]["default"].get("api_key").is_none());
+        assert_eq!(
+            credentials::lookup(&root, "default", "https://some.im")
+                .await
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "placeholder"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

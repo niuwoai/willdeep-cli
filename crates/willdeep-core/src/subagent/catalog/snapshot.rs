@@ -12,6 +12,11 @@ pub(super) type BindingResolver =
 /// Every execution-owned policy is frozen here. Provider objects and ProviderConfig never enter it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ExecutionSnapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) external_read_only: bool,
+    /// Recovery must not switch between a native provider and an external CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executor_hash: Option<String>,
     base_profile: String,
     tier: Option<crate::WorkerTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +43,21 @@ pub(crate) struct ExecutionSnapshot {
     definition_binding: Option<ModelBinding>,
 }
 
+fn executor_hash(profile: &SubagentProfile) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let crate::subagent::ExternalSubagentExecutor::Agy(config) =
+        profile.external_executor.as_ref()?;
+    let fields = (
+        "agy",
+        &config.model,
+        &config.mode,
+        &config.effort,
+        &config.agent,
+    );
+    let encoded = serde_json::to_vec(&fields).expect("executor settings contain only strings");
+    Some(format!("{:x}", Sha256::digest(encoded)))
+}
+
 impl ExecutionSnapshot {
     pub(super) fn tier(&self) -> Option<crate::WorkerTier> {
         self.tier
@@ -45,13 +65,19 @@ impl ExecutionSnapshot {
 
     pub(super) fn capture(profile: &SubagentProfile, tier: Option<crate::WorkerTier>) -> Self {
         let mut binding = profile.definition_binding.clone().unwrap_or_default();
-        binding.model = profile
-            .model
-            .clone()
-            .or_else(|| crate::provider::provider_model(profile.provider.as_ref()));
+        binding.model = if profile.external_executor.is_some() {
+            profile.model.clone()
+        } else {
+            profile
+                .model
+                .clone()
+                .or_else(|| crate::provider::provider_model(profile.provider.as_ref()))
+        };
         binding.context_window = Some(profile.context_window);
         binding.max_turns = Some(profile.max_turns);
         Self {
+            external_read_only: false,
+            executor_hash: executor_hash(profile),
             base_profile: profile
                 .definition
                 .as_ref()
@@ -60,10 +86,14 @@ impl ExecutionSnapshot {
             tier,
             auto_reason: None,
             binding,
-            provider_identity: profile
-                .provider
-                .ledger_identity()
-                .map(|identity| identity.provider),
+            provider_identity: if profile.external_executor.is_some() {
+                None
+            } else {
+                profile
+                    .provider
+                    .ledger_identity()
+                    .map(|identity| identity.provider)
+            },
             id: profile.id.clone(),
             purpose: profile.purpose.clone(),
             tool_names: profile.tool_names.clone(),
@@ -100,7 +130,11 @@ impl SubagentCatalog {
         profiles: Vec<SubagentProfile>,
     ) -> Result<(), AgentError> {
         let mut specialists = BTreeMap::new();
-        for profile in profiles {
+        for mut profile in profiles {
+            if profile.definition_model_bound {
+                // A locally pinned provider overrides an inherited agy binding.
+                profile.external_executor = None;
+            }
             let definition = profile.definition.as_ref().ok_or_else(|| {
                 AgentError::Subagent("specialist refresh requires an agent definition".into())
             })?;
@@ -195,6 +229,14 @@ impl SubagentCatalog {
             .ok_or_else(|| {
                 AgentError::SubagentBlocked("original definition base role unavailable".into())
             })?;
+        if snapshot.definition_model_bound {
+            profile.external_executor = None;
+        }
+        if executor_hash(&profile) != snapshot.executor_hash {
+            return Err(AgentError::SubagentBlocked(
+                "worker executor changed since dispatch; explicit redispatch is required".into(),
+            ));
+        }
         let mut configured_model = profile
             .model
             .clone()
@@ -236,13 +278,18 @@ impl SubagentCatalog {
         }) {
             return Err(AgentError::SubagentBlocked("original provider route is unavailable; explicitly redispatch with a current binding".into()));
         }
-        if let Some(model) = &snapshot.binding.model
+        if profile.external_executor.is_none()
+            && let Some(model) = &snapshot.binding.model
             && (configured_model.as_ref() != Some(model)
                 || crate::provider::provider_model(profile.provider.as_ref()).is_some())
         {
             profile.provider = profile.provider.with_model(model)?;
         }
-        let actual = profile.provider.ledger_identity();
+        let actual = profile
+            .external_executor
+            .is_none()
+            .then(|| profile.provider.ledger_identity())
+            .flatten();
         if snapshot.provider_identity.as_ref().is_some_and(|expected| {
             actual.as_ref().map(|identity| &identity.provider) != Some(expected)
         }) || actual.as_ref().is_some_and(|identity| {

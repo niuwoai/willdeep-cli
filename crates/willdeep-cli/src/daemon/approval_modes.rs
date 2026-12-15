@@ -52,6 +52,22 @@ impl LiveApprovalModes {
         }
     }
 
+    pub(super) fn revoke_task_grants(&self, session_id: uuid::Uuid) -> anyhow::Result<usize> {
+        let tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("approval registry unavailable"))?;
+        let mut running = 0;
+        for task in tasks
+            .values()
+            .filter(|task| task.session_id == Some(session_id))
+        {
+            task.handle.revoke_task_grants();
+            running += 1;
+        }
+        Ok(running)
+    }
+
     /// 把会话里正在跑的任务切到新档位，返回改动的任务数。每个任务仍受自己
     /// 工作区策略的上限约束。
     pub(super) fn update_session(&self, session_id: uuid::Uuid, mode: WorkspaceAccess) -> usize {
@@ -102,6 +118,31 @@ mod tests {
         assert_eq!(mine.get(), ApprovalMode::FullAccess);
         assert_eq!(capped.get(), ApprovalMode::ReadOnly);
         assert_eq!(theirs.get(), ApprovalMode::Smart);
+    }
+
+    #[test]
+    fn revoking_live_grants_is_session_local_and_preserves_modes() {
+        let live = LiveApprovalModes::default();
+        let session = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let id = uuid::Uuid::new_v4();
+        let mine = live.register(
+            id,
+            Some(session),
+            WorkspaceAccess::Smart,
+            WorkspaceAccess::Smart,
+        );
+        let theirs = live.register(
+            uuid::Uuid::new_v4(),
+            Some(other),
+            WorkspaceAccess::ReadOnly,
+            WorkspaceAccess::ReadOnly,
+        );
+        assert_eq!(live.revoke_task_grants(session).unwrap(), 1);
+        assert_eq!(mine.get(), ApprovalMode::Smart);
+        assert_eq!(theirs.get(), ApprovalMode::ReadOnly);
+        live.remove(id);
+        assert_eq!(live.revoke_task_grants(session).unwrap(), 0);
     }
 
     #[test]

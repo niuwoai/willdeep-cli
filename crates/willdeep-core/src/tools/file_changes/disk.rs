@@ -285,7 +285,7 @@ pub(super) fn read(path: &Path, identity: &DirectoryIdentity, cap: usize) -> io:
 }
 
 #[cfg(unix)]
-pub(super) fn read_under(root: &Path, path: &Path, cap: usize) -> io::Result<Snapshot> {
+fn read_pinned(root: &Path, path: &Path, cap: usize, unique: bool) -> io::Result<Snapshot> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut directory = Directory {
         path: root.to_path_buf(),
@@ -300,11 +300,18 @@ pub(super) fn read_under(root: &Path, path: &Path, cap: usize) -> io::Result<Sna
             directory = directory.open_child_directory(part.as_os_str())?;
         }
     }
-    read_bounded(directory.open_file(filename(path)?, false)?, path, cap)
+    let file = directory.open_file(filename(path)?, false)?;
+    if unique {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() != 1 {
+            return Err(io::Error::other("linked delivery file"));
+        }
+    }
+    read_bounded(file, path, cap)
 }
 
 #[cfg(not(unix))]
-pub(super) fn read_under(_root: &Path, path: &Path, cap: usize) -> io::Result<Snapshot> {
+fn read_pinned(_root: &Path, path: &Path, cap: usize, _unique: bool) -> io::Result<Snapshot> {
     if path.canonicalize()? != path {
         return Err(io::Error::other("file path is no longer canonical"));
     }
@@ -317,9 +324,32 @@ pub(super) fn read_under(_root: &Path, path: &Path, cap: usize) -> io::Result<Sn
     if final_windows_path(&file)? != path {
         return Err(io::Error::other("file handle is outside its expected path"));
     }
+    #[cfg(windows)]
+    if _unique {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns a live handle and info is writable until return.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err(io::Error::other("linked delivery file"));
+        }
+    }
     let snapshot = read_bounded(file, path, cap)?;
     identity.check(path)?;
     Ok(snapshot)
+}
+
+pub(super) fn read_under(root: &Path, path: &Path, cap: usize) -> io::Result<Snapshot> {
+    read_pinned(root, path, cap, false)
+}
+
+pub(super) fn read_artifact_under(root: &Path, path: &Path, cap: usize) -> io::Result<Vec<u8>> {
+    Ok(read_pinned(root, path, cap, true)?.bytes)
 }
 
 #[cfg(windows)]

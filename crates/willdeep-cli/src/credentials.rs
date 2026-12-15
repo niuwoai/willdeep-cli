@@ -117,10 +117,44 @@ pub(crate) async fn lookup(home: &Path, service: &str, origin: &str) -> Result<O
     blocking(move || store::lookup(&scope)).await
 }
 
+/// Synchronous worker and compressor constructors cannot await. Keep this
+/// path read-only and allow Tokio to hand off its worker during OS access.
+pub(crate) fn lookup_binding(home: &Path, service: &str, origin: &str) -> Result<Option<Secret>> {
+    let scope = Scope::new(home, service, origin)?;
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(|| store::lookup(&scope))
+    } else {
+        store::lookup(&scope)
+    }
+}
+
 pub(crate) async fn save(home: &Path, service: &str, origin: &str, value: String) -> Result<()> {
     let secret = Secret::new(value)?;
     let scope = Scope::new(home, service, origin)?;
     blocking(move || store::save(&scope, &secret)).await
+}
+
+pub(crate) async fn install_new(
+    home: &Path,
+    service: &str,
+    origin: &str,
+    secret: Secret,
+) -> Result<()> {
+    let scope = Scope::new(home, service, origin)?;
+    blocking(move || {
+        if !store::configured(&scope)? {
+            store::add(&scope, &secret)?;
+        }
+        let saved = store::lookup(&scope)?;
+        ensure!(
+            saved.is_some_and(|value| value.expose() == secret.expose()),
+            "An existing key differs. Review it in Credentials before continuing."
+        );
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn delete(home: &Path, service: &str, origin: &str) -> Result<()> {

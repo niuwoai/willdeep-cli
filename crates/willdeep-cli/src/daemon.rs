@@ -120,12 +120,13 @@ pub(crate) use tui_bridge::{
     remote_active_turn, remote_agent_detail, remote_latest_turn, remote_rewind_points,
     remote_session_states, remote_task_diagnostics, remote_turn_session, rename_remote_session,
     resolve_remote_approval, retry_remote_agent, retry_remote_agent_with_model,
-    rewind_remote_session, runtime_event_head, runtime_events, runtime_snapshot,
-    search_remote_session_results, set_remote_session_archived, spawn_remote_agent,
-    start_runtime_event_follower, steer_remote_turn, stop_remote_agent, stop_remote_turn,
-    submit_runtime_turn, submit_runtime_turn_with_id, submit_runtime_turn_with_options,
-    update_remote_session_approval_mode, update_remote_session_model,
-    update_remote_session_provider, update_remote_session_reasoning_level,
+    revoke_remote_task_grants, rewind_remote_session, runtime_event_head, runtime_events,
+    runtime_snapshot, search_remote_session_results, set_remote_session_archived,
+    spawn_remote_agent, start_runtime_event_follower, steer_remote_turn, stop_remote_agent,
+    stop_remote_turn, submit_runtime_turn, submit_runtime_turn_with_id,
+    submit_runtime_turn_with_options, update_remote_session_approval_mode,
+    update_remote_session_model, update_remote_session_provider,
+    update_remote_session_reasoning_level,
 };
 pub(crate) use workspace_store::WorkspaceAccess;
 pub(crate) use workspace_store::project_catalog::{RuntimeProject, SaveProject};
@@ -2115,7 +2116,7 @@ async fn run_daemon_services(
         .route("/v1/tasks/{id}/stop", post(stop_task_handler))
         .route(
             "/v1/internal/tasks/{id}/agent-commands",
-            get(agent_control::agent_commands_handler),
+            get(agent_control::agent_commands_handler).post(agent_control::announce_profiles),
         )
         .route(
             "/v1/internal/tasks/{task_id}/agent-commands/{command_id}/resolve",

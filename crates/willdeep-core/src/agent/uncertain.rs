@@ -2,7 +2,7 @@ use super::*;
 use crate::types::Role;
 use std::collections::BTreeSet;
 
-const UNKNOWN_RESULT: &str = "[willdeep-unknown-tool-effect]";
+pub(super) const UNKNOWN_RESULT: &str = "[willdeep-unknown-tool-effect]";
 
 pub(super) fn has_unknown_effect(messages: &[Message]) -> bool {
     messages
@@ -17,8 +17,9 @@ fn key(call: &ToolCall) -> String {
         && let Ok(wrapped) = call.parsed_arguments()
         && let Some(name) = wrapped.get("name").and_then(|n| n.as_str())
         && name.starts_with("mcp__")
-        && let Some(args) = wrapped.get("arguments")
+        && let Some(mut args) = wrapped.get("arguments").cloned()
     {
+        args.sort_all_objects();
         return serde_json::json!([name, args.to_string()]).to_string();
     }
     let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
@@ -46,6 +47,7 @@ fn key(call: &ToolCall) -> String {
                     _ => {}
                 }
             }
+            value.sort_all_objects();
             value.to_string()
         })
         .unwrap_or_else(|_| call.arguments.clone());
@@ -119,41 +121,47 @@ impl UncertainCalls {
     }
 
     pub(super) fn needs_approval(&self, call: &ToolCall) -> bool {
-        let post = call.name == "web_fetch"
-            && call.parsed_arguments().ok().is_some_and(|args| {
-                args.get("method")
-                    .and_then(|m| m.as_str())
-                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("POST"))
-            });
-        (post
-            || call.name.starts_with("plugin__")
-            || call.name.starts_with("mcp__")
-            || matches!(
-                call.name.as_str(),
-                "run_command"
-                    | "monitor"
-                    | "create_file"
-                    | "edit_file"
-                    | "file_changes"
-                    | "lsp"
-                    | "ast_grep"
-                    | "browser"
-                    | "create_worktree"
-                    | "call_mcp_tool"
-                    | "configuration_write"
-                    | "spawn_agent"
-                    | "send_session_message"
-                    | "start_session"
-                    | "continue_session"
-                    | "retry_session_task"
-                    | "workflow_control"
-                    | "agent_library_manage"
-                    | "send_agent_message"
-                    | "stop_agent"
-                    | "kill_job"
-            ))
-            && self.0.contains(&key(call))
+        effect_key(call).is_some_and(|key| self.0.contains(&key))
     }
+}
+
+/// Compare actions independently of provider-assigned IDs. Use the same
+/// semantics for unresolved receipts and for completed steps after a retry.
+pub(super) fn effect_key(call: &ToolCall) -> Option<String> {
+    let post = call.name == "web_fetch"
+        && call.parsed_arguments().ok().is_some_and(|args| {
+            args.get("method")
+                .and_then(|m| m.as_str())
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("POST"))
+        });
+    (post
+        || call.name.starts_with("plugin__")
+        || call.name.starts_with("mcp__")
+        || matches!(
+            call.name.as_str(),
+            "run_command"
+                | "monitor"
+                | "create_file"
+                | "edit_file"
+                | "file_changes"
+                | "lsp"
+                | "ast_grep"
+                | "browser"
+                | "create_worktree"
+                | "call_mcp_tool"
+                | "configuration_write"
+                | "spawn_agent"
+                | "send_session_message"
+                | "start_session"
+                | "continue_session"
+                | "retry_session_task"
+                | "workflow_control"
+                | "agent_library_manage"
+                | "send_agent_message"
+                | "stop_agent"
+                | "kill_job"
+        ))
+    .then(|| key(call))
 }
 
 #[cfg(test)]

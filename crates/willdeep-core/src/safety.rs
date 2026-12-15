@@ -6,7 +6,7 @@
 //!
 //! 1. `CommandSafety::AlwaysSafe` — read-only or bounded workspace-create.
 //!    Run it, no card, no round trip.
-//! 2. `CommandSafety::AlwaysDangerous` — destructive shape. Never
+//! 2. `CommandSafety::AlwaysDangerous` — destructive or sensitive shape. Never
 //!    auto-approved, never sent to the AI judge; the user decides.
 //! 3. `CommandSafety::NeedsJudgment` — unknown. Hand it to the AI judge
 //!    (see [`crate::judge`]); if the judge is unavailable or says no, the
@@ -111,7 +111,6 @@ static ALWAYS_SAFE_HEADS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "which",
         "whereis",
         "type",
-        "printenv",
         "getent",
         "uname",
         "who",
@@ -179,6 +178,8 @@ static SAFE_WORKSPACE_CREATE_HEADS: LazyLock<HashSet<&'static str>> =
 /// executable such as `'rm'` retains its command semantics.
 static DANGEROUS_TOKENS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
+        // Even a named lookup may display secrets or call a local wrapper.
+        "printenv",
         // removal
         "rm",
         "rmdir",
@@ -546,6 +547,9 @@ fn classify_tokens(tokens: Vec<Token>) -> CommandSafety {
     if DANGEROUS_TOKENS.contains(head.as_str()) || head == "dd" || head.starts_with("mkfs.") {
         return CommandSafety::AlwaysDangerous;
     }
+    if head == "set" && tokens.len() == 1 {
+        return CommandSafety::AlwaysDangerous;
+    }
     if matches!(head.as_str(), "xargs" | "env" | "nohup" | "timeout") {
         let mut index = 1;
         while index < tokens.len() {
@@ -573,6 +577,9 @@ fn classify_tokens(tokens: Vec<Token>) -> CommandSafety {
         }
         return if index < tokens.len() {
             classify_tokens(tokens.into_iter().skip(index).collect())
+        } else if head == "env" {
+            // No payload means the environment itself is the output.
+            CommandSafety::AlwaysDangerous
         } else {
             CommandSafety::NeedsJudgment
         };
@@ -1262,6 +1269,22 @@ mod tests {
             CommandSafety::NeedsJudgment,
             "expected judgment: {command}"
         );
+    }
+
+    #[test]
+    fn environment_dumps_do_not_bypass_human_review() {
+        for command in [
+            "printenv TERM",
+            "/usr/bin/printenv",
+            "env | sort",
+            "env -0",
+            "set",
+            "command printenv FOO",
+        ] {
+            dangerous(command);
+        }
+        safe("env LANG=C git status");
+        safe("echo printenv");
     }
 
     #[test]

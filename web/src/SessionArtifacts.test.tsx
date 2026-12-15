@@ -114,3 +114,55 @@ it("removes stale thumbnails on a failed refresh", async () => {
   expect(screen.queryByRole("img")).toBeNull();
   expect(screen.queryByRole("link")).toBeNull();
 });
+
+const taskId = "458789aa-f3e3-44bf-af62-26a958592be9";
+const activeHtml = "<script>alert(1)</script><img src=/private>";
+const taskFile = {
+  id: "009f95d8-5ba1-4ead-950d-1731f1158975", kind: "file", task: taskId,
+  name: "报告.html", created: image.created, size: activeHtml.length,
+  intermediate: false, version: 2, preview: "text",
+};
+
+it("groups explicit deliveries by task and renders HTML as inert text on demand", async () => {
+  const materials = { ...taskFile, id: imageId, intermediate: true, name: "voice.srt", version: 1 };
+  const archive = { ...taskFile, id: filmId, task: filmId, name: "project.zip", preview: "download" };
+  const fetcher = vi.fn().mockResolvedValueOnce(page([taskFile, materials, archive]))
+    .mockResolvedValueOnce(new Response(activeHtml));
+  vi.stubGlobal("fetch", fetcher);
+  open();
+  const task = within(await screen.findByRole("region", { name: "任务 · 458789aa" }));
+  expect(task.getByText(/^交付文件 · v2/)).toBeTruthy();
+  expect(task.getByText(/^中间产物 · v1/)).toBeTruthy();
+  expect(task.getByRole("link", { name: /^下载本任务全部文件/ }).getAttribute("href"))
+    .toBe("/api/sessions/one/artifacts/tasks/" + taskId + "/archive");
+  expect(task.queryByText("project.zip")).toBeNull();
+  expect(screen.queryByRole("button", { name: /project.zip/ })).toBeNull();
+  const url = "/api/sessions/one/artifacts/files/" + taskFile.id;
+  expect(task.getByRole("link", { name: "下载 · 报告.html" }).getAttribute("href")).toBe(url);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(task.getByRole("button", { name: "预览 · 报告.html" }));
+  const dialog = screen.getByRole("dialog");
+  expect(await within(dialog).findByText(activeHtml)).toBeTruthy();
+  expect(dialog.querySelector("iframe, script, img, embed, object")).toBeNull();
+  expect(fetcher.mock.calls[1][0]).toBe(url);
+});
+
+it.each([
+  { name: "a/b.html" }, { name: "x.exe", preview: "download" }, { task: "../foo" },
+  { version: 0 }, { id: "javascript:alert(1)" }, { preview: "image" },
+])("rejects invalid task files before building any links %j", async (override) => {
+  vi.stubGlobal("fetch", vi.fn(async () => page([{ ...taskFile, ...override }])));
+  open();
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("shows a preview error if a file is revoked, keeping the user in the panel", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(page([taskFile]))
+    .mockResolvedValueOnce(new Response("", { status: 404 })));
+  open("en");
+  fireEvent.click(await screen.findByRole("button", { name: "Preview · 报告.html" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Preview unavailable");
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

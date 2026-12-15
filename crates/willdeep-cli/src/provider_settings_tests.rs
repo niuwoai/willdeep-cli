@@ -181,3 +181,80 @@ fn generic_base_preserves_existing_anthropic_key_inference() {
     let config = env.resolve(None, Some(&foreground())).unwrap();
     assert_eq!(config.dialect, ApiDialect::AnthropicMessages);
 }
+
+#[test]
+fn explicit_service_endpoints_never_borrow_provider_alias_keys() {
+    for (kind, alias) in [
+        ("openai-compatible", "OPENAI_API_KEY"),
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("some-im", "SOMEIM_API_KEY"),
+    ] {
+        let env = environment(&[
+            (alias, "unrelated-key"),
+            ("CUSTOM_BASE", "https://worker.invalid/v1"),
+            ("CUSTOM_KEY", "assigned-key"),
+        ]);
+        for base in [
+            "api_base='https://worker.invalid/v1'",
+            "api_base_env='CUSTOM_BASE'",
+        ] {
+            let mut profile = profile(&format!("provider='{kind}'\n{base}\nmodel='fixture'"));
+            assert!(env.resolve(Some(&profile), None).is_err());
+            assert!(env.for_host_adapter(&profile).unwrap().api_key.is_empty());
+            profile.api_key_env = Some("MISSING_CUSTOM_KEY".into());
+            assert!(env.for_host_adapter(&profile).is_err());
+            profile.api_key_env = Some("CUSTOM_KEY".into());
+            assert_eq!(
+                env.for_host_adapter(&profile).unwrap().api_key,
+                "assigned-key"
+            );
+            let mut cli = foreground();
+            cli.api_key = Some("explicit-cli-key".into());
+            assert_eq!(
+                env.resolve(Some(&profile), Some(&cli)).unwrap().api_key,
+                "explicit-cli-key"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn bound_workers_use_only_a_saved_key_for_their_exact_destination() {
+    let home = std::env::temp_dir().join(format!("binding-{}", uuid::Uuid::new_v4()));
+    crate::credentials::save(
+        &home,
+        "worker",
+        "https://worker.invalid",
+        "test-worker-secret".into(),
+    )
+    .await
+    .unwrap();
+    let env = environment(&[
+        ("OPENAI_API_KEY", "unrelated-key"),
+        ("OPENAI_BASE_URL", "https://other.invalid/v1"),
+    ]);
+    let mut profile = crate::config::ProviderProfile {
+        api_base: Some("https://worker.invalid/v1".into()),
+        model: Some("fixture".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.resolve_bound(&home, "worker", &profile, None)
+            .unwrap()
+            .api_key,
+        "test-worker-secret"
+    );
+    assert_eq!(
+        env.resolve_bound(&home, "worker", &profile, Some(&foreground()))
+            .unwrap()
+            .api_key,
+        "test-worker-secret"
+    );
+    profile.api_key_env = Some("MISSING_CUSTOM_KEY".into());
+    assert!(env.resolve_bound(&home, "worker", &profile, None).is_err());
+    profile.api_key_env = None;
+    assert!(env.resolve_bound(&home, "other", &profile, None).is_err());
+    profile.api_base = Some("https://other.invalid/v1".into());
+    assert!(env.resolve_bound(&home, "worker", &profile, None).is_err());
+    assert!(crate::credentials::pending(&home).is_empty());
+}
