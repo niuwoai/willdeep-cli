@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.193.1] - 2026-12-16
+### Fixed
+- 对 `subagent::runner::run_subagent` 内的 `run_subagent_inner`、`run_once` 以及 `subagent::evaluation::run_isolated` 中的 `run_subagent` 异步边界显式 `Box::pin`，消除外部代理授权包装层与隔离评估栈帧叠加导致的默认 2 MiB 线程栈溢出（修复 `agent_rsi::tests::offline_pair_executes_real_workers_without_changing_installations_and_resumes_once` 在 Linux x86_64 与 aarch64 下的栈溢出失败）。
+
 ## [0.193.0] - 2026-12-16
 ### Added
 - 新增按任务授权外部代理（Codex 与 Antigravity / `agy`）执行子任务的能力：
