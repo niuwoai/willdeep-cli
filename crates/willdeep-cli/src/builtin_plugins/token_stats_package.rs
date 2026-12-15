@@ -75,6 +75,10 @@ pub(super) fn ensure_installed(home: &Path) -> Result<()> {
         if !installed {
             crate::plugin_cmd::install_one(home, &staging)?;
         }
+        // Never replace an explicit override's approval with the bundled one.
+        if willdeep_core::plugin::package::web_revision(&shared.join(PACKAGE.id))?.is_some() {
+            return Ok(());
+        }
         let package = load_package(
             &shared.join(PACKAGE.id).join(PACKAGE.version),
             PluginSource::Shared,

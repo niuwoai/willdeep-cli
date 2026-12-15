@@ -238,6 +238,30 @@ impl PluginHost {
         PluginRegistry::load(&PluginRegistry::default_path(&self.home))
     }
 
+    async fn connection_guard(&self, plugin_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = self
+            .connecting
+            .lock()
+            .await
+            .entry(plugin_id.to_owned())
+            .or_default()
+            .clone();
+        gate.lock_owned().await
+    }
+
+    /// 安装、覆盖或移除包后立即刷新。与建连串行，防止旧进程在刷新后写回缓存。
+    /// 只清理对应插件的连接和工具，保留用户设置；变更后的包仍需通过内容审批。
+    pub async fn refresh_after_package_change(&self, plugin_id: &str) {
+        let _connecting = self.connection_guard(plugin_id).await;
+        self.connections.lock().await.remove(plugin_id);
+        self.catalog.invalidate(plugin_id);
+        let mut catalog = self
+            .packages
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        *catalog = Self::scan_packages(&self.home);
+    }
+
     async fn update_registry<T: Send + 'static>(
         &self,
         update: impl FnOnce(&mut PluginRegistry) -> Result<T, RegistryError> + Send + 'static,
@@ -361,6 +385,17 @@ impl PluginHost {
         let listed = mcp
             .request(server, "tools/list", serde_json::json!({}))
             .await?;
+        // The response may arrive after a package refresh retired this connection.
+        let _connecting = self.connection_guard(plugin_id).await;
+        if !self
+            .connections
+            .lock()
+            .await
+            .get(plugin_id)
+            .is_some_and(|(_, current)| Arc::ptr_eq(current, &mcp))
+        {
+            return Err(HostError::PluginChanged(plugin_id.to_owned()));
+        }
         self.catalog.record(plugin_id, server, &listed);
         Ok(listed)
     }
@@ -601,14 +636,7 @@ impl PluginHost {
         package: Arc<PluginPackage>,
     ) -> Result<Arc<McpRegistry>, HostError> {
         let plugin_id = package.id.as_str();
-        let gate = self
-            .connecting
-            .lock()
-            .await
-            .entry(plugin_id.to_owned())
-            .or_default()
-            .clone();
-        let _connecting = gate.lock().await;
+        let _connecting = self.connection_guard(plugin_id).await;
         // Another process can change the package or registry while we queue.
         let current_package = self.package(plugin_id)?;
         if !package.same_snapshot(&current_package) {
@@ -1164,6 +1192,53 @@ mod tests {
             &root.join("ui/index.html"),
             "<html><body>page</body></html>",
         );
+    }
+
+    #[tokio::test]
+    async fn package_change_refreshes_both_host_modes_without_losing_user_settings() {
+        for live in [false, true] {
+            let home = scratch("package-refresh");
+            let host = PluginHost::discover_with_refresh(&home, live).unwrap();
+            install(&home, "demo", "[]");
+            host.refresh_after_package_change("demo").await;
+            host.approve("demo", 1).await.unwrap();
+            host.set_enabled("demo", true).await.unwrap().unwrap();
+            host.set_setting("demo", "theme", Some("dark"))
+                .await
+                .unwrap();
+            host.mcp("demo").await.unwrap();
+            assert!(host.connections.lock().await.contains_key("demo"));
+            for id in ["demo", "other"] {
+                host.catalog
+                    .record(id, "srv", &serde_json::json!({"tools": []}));
+            }
+
+            // Replacing the same version must retire the old connection immediately.
+            install(&home, "demo", r#"["workspace.read"]"#);
+            host.refresh_after_package_change("demo").await;
+            assert!(!host.connections.lock().await.contains_key("demo"));
+            let tools = host.catalog.load();
+            assert!(!tools.contains_key("plugin:demo:srv"));
+            assert!(tools.contains_key("plugin:other:srv"));
+            assert!(host.is_enabled("demo").await);
+            assert_eq!(host.setting("demo", "theme").await.as_deref(), Some("dark"));
+            assert!(matches!(
+                host.approval_gap("demo").await.unwrap(),
+                Some(ApprovalGap::NewPermissions(_))
+            ));
+            assert!(matches!(
+                host.mcp("demo").await,
+                Err(HostError::PluginChanged(_))
+            ));
+
+            fs::remove_dir_all(PluginHost::shared_root(&home).join("demo")).unwrap();
+            host.refresh_after_package_change("demo").await;
+            assert!(matches!(
+                host.package("demo"),
+                Err(HostError::UnknownPlugin(_))
+            ));
+            fs::remove_dir_all(&home).unwrap();
+        }
     }
 
     #[tokio::test]

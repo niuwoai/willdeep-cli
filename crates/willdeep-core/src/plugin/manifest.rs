@@ -552,24 +552,39 @@ impl CodexManifest {
     }
 }
 
-/// 版本号：`MAJOR.MINOR.PATCH` 加可选预发布标识。
+/// 版本号会直接用于安装目录名。限制长度并逐段校验，确保整个版本是单个路径分量。
 pub(crate) fn is_semver(value: &str) -> bool {
-    let core = value.split_once('-').map_or(
-        value,
-        |(head, tail)| {
-            if tail.is_empty() { "" } else { head }
-        },
-    );
-    if core.is_empty() {
+    // 与版本排序使用相同的 u64 范围。预发布的纯数字段不能有前导零，
+    // 构建元数据则允许，例如 1.2.3-rc.1+build.004。
+    let numeric = |part: &str| part.bytes().all(|c| c.is_ascii_digit());
+    let identifiers = |suffix: &str, prerelease: bool| {
+        suffix.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && !(prerelease && part.len() > 1 && part.starts_with('0') && numeric(part))
+        })
+    };
+    if value.len() > 160 {
         return false;
     }
+    let release = match value.split_once('+') {
+        Some((release, build)) if identifiers(build, false) => release,
+        Some(_) => return false,
+        None => value,
+    };
+    let core = match release.split_once('-') {
+        Some((core, prerelease)) if identifiers(prerelease, true) => core,
+        Some(_) => return false,
+        None => release,
+    };
     let mut parts = core.split('.');
-    let ok = (0..3).all(|_| {
-        parts
-            .next()
-            .is_some_and(|item| !item.is_empty() && item.chars().all(|c| c.is_ascii_digit()))
-    });
-    ok && parts.next().is_none()
+    (0..3).all(|_| {
+        parts.next().is_some_and(|part| {
+            numeric(part)
+                && (part.len() == 1 || !part.starts_with('0'))
+                && part.parse::<u64>().is_ok()
+        })
+    }) && parts.next().is_none()
 }
 
 /// `.willdeep-plugin/plugin.json`：只声明宿主贡献，不含 ID 与版本。
@@ -1606,6 +1621,45 @@ mod tests {
         let mut english = BTreeMap::new();
         english.insert("destination.demo".to_owned(), "Demo".to_owned());
         assert!(manifest.validate_localization(&english).is_ok());
+    }
+
+    #[test]
+    fn plugin_versions_allow_build_metadata_and_reject_unsafe_directory_names() {
+        for version in [
+            "0.0.0",
+            "1.2.3-rc10",
+            "1.2.3+build.004",
+            "1.2.3-rc.2+arm-64",
+        ] {
+            assert!(is_semver(version), "{version}");
+        }
+        for version in [
+            "1.2",
+            "1.2.3.4",
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-rc..1",
+            "1.2.3+build+more",
+            "1.2.3-rc/../file",
+            r"1.2.3-rc\file",
+            "1.2.3+../x",
+            "1.2.3-rc:other",
+            "1.2.3-rc\n",
+            "01.2.3",
+            "1.2.3-01",
+            "18446744073709551616.0.0",
+        ] {
+            let source = json!({"name": "demo", "version": version}).to_string();
+            assert!(
+                matches!(
+                    CodexManifest::parse(&source),
+                    Err(ManifestError::InvalidVersion(_))
+                ),
+                "{version}"
+            );
+        }
+        assert!(is_semver(&format!("1.2.3-{}", "a".repeat(154))));
+        assert!(!is_semver(&format!("1.2.3-{}", "a".repeat(155))));
     }
 
     #[test]
