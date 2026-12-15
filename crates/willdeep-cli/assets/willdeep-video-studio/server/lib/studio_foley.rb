@@ -65,6 +65,13 @@ class StudioFoley
     kinds.take(3).map { |kind| { "kind" => kind } }
   end
 
+  # Each voice's noise stream depends on its ordinal within the kind.
+  # Ruby may reorder equal keys, so preserve input order for simultaneous
+  # cues even when the exported recipe is validated more than once.
+  def self.time_order(events)
+    events.sort_by.with_index { |event, index| [event.fetch("atMs"), index] }
+  end
+
   def self.timeline(arrays, durations)
     unless arrays.is_a?(Array) && durations.is_a?(Array) && arrays.size == durations.size && arrays.size <= 80 &&
            durations.all? { |ms| ms.is_a?(Integer) && ms.positive? } && durations.sum <= 600_000
@@ -85,7 +92,7 @@ class StudioFoley
     end
     # A rain bed running over consecutive cuts is one continuous performance.
     tails = {}
-    events.sort_by { |e| e["atMs"] }.each_with_object([]) do |e, result|
+    time_order(events).each_with_object([]) do |e, result|
       key = [e["kind"], e["gainDb"]]
       tail = tails[key]
       if tail && tail["atMs"] + tail["durationMs"] == e["atMs"]
@@ -163,7 +170,8 @@ class StudioFoley
   def self.normalize_events(events, ms)
     raise ArgumentError, INVALID unless events.is_a?(Array) && events.length.between?(1, 240)
     active = []
-    events.map { |event| check(event, true) }.sort_by { |e| e["atMs"] }.map do |e|
+    checked = events.map { |event| check(event, true) }
+    time_order(checked).map do |e|
       at = e.fetch("atMs")
       remaining = ms - at
       raise ArgumentError, "音效起点必须在片中，并留出至少 50 毫秒。" if remaining < 50

@@ -186,6 +186,7 @@ ruby scripts/standalone_pipeline_test.rb build/ci/standalone_report.md build/ci/
 
 - 普通视频把上述数组写入 `plan.shots[i].effects`。总开关和总增益使用 `plan.effectsEnabled` 和 `plan.effectsGainDb`。私有工程 ZIP 中的 `effects.wav` 为独立干声，`effects.json` 是可以直接传给 `studio.foley` 的配方。重新打开工程从可编辑分镜重建，不会叠加第二遍。对外成片不会自动包含干声文件。
 - 短剧调用 `episode.save_compose_settings` 写入 `settings.effects`，包括 `mode`（`auto`、`manual` 或 `off`）、`gainDb` 和按镜头 ID 索引的 `shotEffects`。空数组表示该镜不加本地音效，删除对应覆盖可恢复自动选择。旧项目未规划音效时默认沿用原混音。
+- 叠加音频可以逐段选择用途。旁白（`audioClips[i].role = "voice"`）会让分镜音效和开启自动降音的配乐让位，音效（`"effect"`）不触发降音。自动模式省略 `role`，沿用主音轨或原声。没有主音轨、原声和指定旁白时，才使用第一段普通叠加音频触发降音。本地配乐和本地音效素材不会被自动当成旁白。
 - 单独生成 WAV 用 `studio.foley`，如 `{"durationSec":4,"seed":12,"events":[{"kind":"rain","atMs":0},{"kind":"knock","atMs":1250}]}`。每个事件都必须填相对音轨的绝对 `atMs`，起点为零时也要填写。音轨长 0.1 至 300 秒，最多 240 项，最多同时响 6 项。只需要逐镜音效时直接使用分镜字段即可。
 - 开启有权限的听音审片后，模型必须实际听到声音遮挡并给出问题时段，才能降低该时段关联的音效。每轮每条最多降低 4 dB。纯画面识别或文本转录不能触发这个动作。
 

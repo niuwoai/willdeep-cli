@@ -18,7 +18,8 @@ module StudioTracks
       required: %w[from to], properties: { from: { type: "string" }, to: { type: "string" } } } },
     audioClips: { type: "array", maxItems: 12, items: { type: "object", additionalProperties: false,
       required: %w[assetId atMs inMs durationMs gainDb], properties: { assetId: { type: "string" },
-      atMs: { type: "integer" }, inMs: { type: "integer" }, durationMs: { type: "integer" }, gainDb: GAIN } } },
+      atMs: { type: "integer" }, inMs: { type: "integer" }, durationMs: { type: "integer" }, gainDb: GAIN,
+      role: { type: "string", enum: %w[voice effect] } } } },
     musicId: { type: "string" }, musicTheme: StudioMusicCues::THEME, musicGainDb: GAIN, sourceGainDb: GAIN,
     keepSourceAudio: { type: "boolean" }, duckMusic: { type: "boolean" },
     effectsEnabled: { type: "boolean" }, effectsGainDb: StudioFoley::GAIN,
@@ -69,7 +70,8 @@ module StudioTracks
     raise ArgumentError, "最多叠加 12 段配音或音效。" unless items.is_a?(Array) && items.size <= 12
     items.each_with_index do |clip, i|
       error = "第 #{i + 1} 段叠加音频无效，请检查素材、时间和增益。"
-      raise ArgumentError, error unless clip.is_a?(Hash) && clip.keys.sort == %w[assetId atMs durationMs gainDb inMs]
+      raise ArgumentError, error unless clip.is_a?(Hash) && (clip.keys - ["role"]).sort == %w[assetId atMs durationMs gainDb inMs]
+      raise ArgumentError, error if clip.key?("role") && !%w[voice effect].include?(clip["role"])
       id, at, offset, length, db = clip.values_at("assetId", "atMs", "inMs", "durationMs", "gainDb")
       src = assets[id]
       unless src && (src["kind"] == "audio" || src["hasAudio"]) &&
