@@ -440,7 +440,7 @@ impl ToolRegistry {
                 // Other destructive shapes never reach the AI judge.
                 escalate(
                     self,
-                    "static rule: destructive shape, judge bypassed".to_owned(),
+                    "static rule: destructive or sensitive command, judge bypassed".to_owned(),
                 );
                 return self
                     .require_approval(&format!("run command: {description}"), false)

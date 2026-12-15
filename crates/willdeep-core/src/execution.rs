@@ -133,7 +133,9 @@ impl CaptureState {
         } else {
             format!("[{} earlier bytes omitted]\n", self.omitted)
         };
-        format!("{prefix}{}", String::from_utf8_lossy(&self.snapshot()))
+        let snapshot = self.snapshot();
+        let text = String::from_utf8_lossy(&snapshot);
+        format!("{prefix}{}", crate::judge::redact_shell_output(&text))
     }
 }
 
@@ -480,6 +482,17 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::sandbox::SandboxPolicy;
+
+    #[test]
+    fn command_results_redact_keys_split_across_capture_chunks() {
+        let mut state = CaptureState::new(1024, None);
+        state.push(b"ready\nSERVICE_API_").unwrap();
+        state.push(b"KEY=example value\nfinished").unwrap();
+        assert_eq!(
+            state.describe(),
+            "ready\nSERVICE_API_KEY=[REDACTED]\nfinished"
+        );
+    }
 
     #[tokio::test]
     async fn capture_drains_large_stream_and_retains_tail() {

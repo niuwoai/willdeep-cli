@@ -529,14 +529,12 @@ fn read_tail(path: &Path, limit: usize) -> String {
     if file.take(limit as u64).read_to_end(&mut bytes).is_err() {
         return String::new();
     }
+    let text = String::from_utf8_lossy(&bytes);
+    let safe = crate::judge::redact_shell_output(&text);
     if start == 0 {
-        return String::from_utf8_lossy(&bytes).into_owned();
+        return safe.into_owned();
     }
-    format!(
-        "…[{} bytes omitted]…\n{}",
-        start,
-        String::from_utf8_lossy(&bytes)
-    )
+    format!("…[{start} bytes omitted]…\n{safe}")
 }
 
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
