@@ -86,7 +86,7 @@ async fn api(path: &str, cwd: Option<&Path>) -> Result<Value> {
         cwd,
     ))
     .await?;
-    Ok(serde_json::from_str(&raw).context("Invalid GitHub response")?)
+    serde_json::from_str(&raw).context("Invalid GitHub response")
 }
 
 fn check_pr(value: &Value, repo: &str, number: u64, head: &str, require_merge: bool) -> Result<()> {

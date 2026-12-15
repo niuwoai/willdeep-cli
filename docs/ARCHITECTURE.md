@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-15 | 当前版本：v0.191.2
+> 最后更新：2026-12-15 | 当前版本：v0.192.0
+
+0.192.0 将内置 `willdeep-video-studio` 资产与宿主路由升级至 `0.62.0-rc1`（补齐媒体寻址、插件设置与聊天路由、仅发布已验收导出、零外部音乐预算本地配乐放行及本地音效路由）；插件中心扩展 ZIP 与 GitHub 包安装及内置插件恢复路径；运行时进一步收紧凭据来源绑定、环境变量转储审查与 Shell 输出凭据脱敏。
 
 0.191.2 对 `Agent::execute_tool`、`execute_recovery_tool`、`SubagentCatalog::resume_foreground_agent` 与 `run_with_id` 中的嵌套子代理 Future 显式 `Box::pin`，消除默认 2 MiB 线程栈下的状态机叠加溢出。
 
