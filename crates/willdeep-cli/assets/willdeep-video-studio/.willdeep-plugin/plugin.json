@@ -21,6 +21,16 @@
       "entryPath": "ui/dist/index.html"
     }],
     "commands": [
+      {"id":"studio.list","titleKey":"command.studio.list","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.list"}},
+      {"id":"studio.upload","titleKey":"command.studio.upload","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.upload"}},
+      {"id":"studio.remove","titleKey":"command.studio.remove","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.remove"}},
+      {"id":"studio.analyze","titleKey":"command.studio.analyze","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.analyze"}},
+      {"id":"studio.plan","titleKey":"command.studio.plan","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.plan"}},
+      {"id":"studio.generate","titleKey":"command.studio.generate","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.generate"}},
+      {"id":"studio.save","titleKey":"command.studio.save","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.save"}},
+      {"id":"studio.render","titleKey":"command.studio.render","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.render"}},
+      {"id":"studio.status","titleKey":"command.studio.status","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.status"}},
+      {"id":"studio.cancel","titleKey":"command.studio.cancel","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.cancel"}},
       {"id":"production.start","titleKey":"command.production.start","handler":{"type":"mcpTool","server":"video-studio","tool":"production.start"}},
       {"id":"production.list","titleKey":"command.production.list","handler":{"type":"mcpTool","server":"video-studio","tool":"production.list"}},
       {"id":"production.inspect","titleKey":"command.production.inspect","handler":{"type":"mcpTool","server":"video-studio","tool":"production.inspect"}},
@@ -230,6 +240,50 @@
         "titleKey": "setting.outputDirectory",
         "descriptionKey": "setting.outputDirectory.description",
         "defaultValue": "~/Movies/WillDeep Video Studio"
+      },
+      {
+        "id": "visionApiBase",
+        "type": "string",
+        "titleKey": "setting.visionApiBase",
+        "descriptionKey": "setting.visionApiBase.description"
+      },
+      {
+        "id": "visionApiKey",
+        "type": "secret",
+        "titleKey": "setting.visionApiKey",
+        "descriptionKey": "setting.visionApiKey.description"
+      },
+      {
+        "id": "visionModel",
+        "type": "string",
+        "titleKey": "setting.visionModel",
+        "descriptionKey": "setting.visionModel.description"
+      },
+      {
+        "id": "audioUnderstandingMode",
+        "type": "enum",
+        "titleKey": "setting.audioUnderstandingMode",
+        "descriptionKey": "setting.audioUnderstandingMode.description",
+        "options": ["chat", "transcriptions"],
+        "defaultValue": "chat"
+      },
+      {
+        "id": "audioUnderstandingApiBase",
+        "type": "string",
+        "titleKey": "setting.audioUnderstandingApiBase",
+        "descriptionKey": "setting.audioUnderstandingApiBase.description"
+      },
+      {
+        "id": "audioUnderstandingApiKey",
+        "type": "secret",
+        "titleKey": "setting.audioUnderstandingApiKey",
+        "descriptionKey": "setting.audioUnderstandingApiKey.description"
+      },
+      {
+        "id": "audioUnderstandingModel",
+        "type": "string",
+        "titleKey": "setting.audioUnderstandingModel",
+        "descriptionKey": "setting.audioUnderstandingModel.description"
       },
       {
         "id": "ttsProvider",

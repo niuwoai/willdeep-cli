@@ -55,6 +55,8 @@ export function PluginSettings({ plugin, messages, onChanged }: Props) {
         {plugin.settings.map((setting) => {
           const original = setting.type === "secret" ? "" : setting.value ?? "";
           const value = drafts[setting.id] ?? original;
+          const choices = setting.option_values;
+          const selected = drafts[setting.id] ?? setting.value ?? setting.default_value ?? "";
           return (
             <div key={setting.id} className="plugin-setting-row">
               <div className="plugin-setting-label">
@@ -68,6 +70,18 @@ export function PluginSettings({ plugin, messages, onChanged }: Props) {
                   checked={(drafts[setting.id] ?? setting.value ?? setting.default_value) === "true"}
                   onChange={(event) => edit(setting.id, String(event.target.checked), setting.value ?? setting.default_value ?? "false")}
                 />
+              ) : setting.type === "enum" && choices?.length ? (
+                <select
+                  id={`${plugin.id}-${setting.id}`}
+                  className="plugin-setting-input"
+                  value={selected}
+                  onChange={(event) => edit(setting.id, event.target.value, setting.value ?? setting.default_value ?? "")}
+                >
+                  {!choices.includes(selected) && <option value={selected}>{selected || "—"}</option>}
+                  {choices.map((key, index) => (
+                    <option key={key} value={key}>{setting.options[index] || key}</option>
+                  ))}
+                </select>
               ) : (
                 <input
                   id={`${plugin.id}-${setting.id}`}

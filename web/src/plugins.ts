@@ -41,6 +41,7 @@ export type PluginSettingView = {
   description: string | null;
   default_value: string | null;
   options: string[];
+  option_values?: string[];
   value: string | null;
   configured: boolean;
 };

@@ -18,6 +18,16 @@ module ToolI18n
   LOCALE = "zh-Hans"
 
   TITLES = {
+    "studio.list" => "查看短片素材与项目",
+    "studio.upload" => "导入短片素材",
+    "studio.remove" => "移除本地素材副本",
+    "studio.analyze" => "分析短片画面与声音",
+    "studio.plan" => "策划 MV 或商业拆解",
+    "studio.generate" => "生成短片配图、配乐或旁白",
+    "studio.save" => "保存短片分镜",
+    "studio.render" => "合成短片",
+    "studio.status" => "查看短片任务",
+    "studio.cancel" => "取消短片任务",
     "production.configuration" => "检查自动创作配置", "production.delivery" => "复核成片定稿", "production.file" => "读取定稿文件信息",
     "production.start" => "启动整部自动创作", "production.list" => "列出自动创作任务", "production.inspect" => "查看整部制作进度",
     "production.cancel" => "取消后续制作", "production.resume" => "继续自动制作", "production.budget" => "追加制作总额度", "production.step" => "推进自动制作阶段",
@@ -60,6 +70,23 @@ module ToolI18n
   }.freeze
 
   ARGUMENTS = {
+    "imageRetryPolicy" => "图片重试策略", "retryUnknownImageRequests" => "已授权重试的未知图片请求",
+    "uploadId" => "上传编号",
+    "offset" => "写入位置",
+    "totalBytes" => "文件大小",
+    "data" => "素材分块",
+    "assetId" => "素材",
+    "confirm" => "确认",
+    "vision" => "分析画面",
+    "audio" => "分析声音",
+    "confirmExternal" => "已确认发送至服务商",
+    "assetIds" => "选用素材",
+    "audioId" => "主音轨",
+    "durationSec" => "片长（秒）",
+    "ai" => "使用策划模型",
+    "providerID" => "策划服务商",
+    "voice" => "音色",
+    "voiceConsent" => "已确认音色授权",
     "inputDigest" => "阶段输入指纹", "input" => "阶段材料", "episodeCount" => "集数", "episodeSeconds" => "每集时长（秒）",
     "limits" => "累计资源额度", "expected" => "原资源额度", "sourceScreenplayID" => "已验收剧本任务",
     "maxModelCallsPerEpisode" => "单集模型调用上限", "historicalUsageHold" => "历史用量暂留",

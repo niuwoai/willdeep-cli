@@ -520,3 +520,174 @@ async fn reference_images_are_still_synthesized_and_kept() {
     assert!(fixture.calls().is_empty(), "参照图不进 MCP 服务");
     assert!(path.is_file(), "参照图就是选择结果，后续工具还要读，不删");
 }
+
+#[tokio::test]
+async fn studio_media_supports_seeking_and_sandbox_downloads_without_a_listener() {
+    let home = scratch_home("studio-media");
+    crate::video_studio_plugin::ensure_installed(&home)
+        .await
+        .unwrap();
+    let host = Arc::new(PluginHost::discover(&home).unwrap());
+    let state = Arc::new(PluginWebState::new(
+        host,
+        home.join("config.toml"),
+        home.clone(),
+        Arc::default(),
+    ));
+    let media = crate::plugin_capabilities::plugin_media_directory(&home, PLUGIN)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let data: Vec<u8> = (0..192 * 1024).map(|i| (i % 251) as u8).collect();
+    std::fs::write(media.join("sample.mp4"), &data).unwrap();
+    let request = |name: &str, range: Option<&str>, download: bool| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "null".parse().unwrap());
+        if let Some(range) = range {
+            headers.insert(header::RANGE, range.parse().unwrap());
+        }
+        serve_plugin_media(
+            State(state.clone()),
+            Path((PLUGIN.to_owned(), name.to_owned())),
+            Query(MediaOptions { download }),
+            headers,
+        )
+    };
+    let clip = request("sample.mp4", Some("bytes=65530-65545"), false)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(clip.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        clip.headers()[header::CONTENT_RANGE],
+        "bytes 65530-65545/196608"
+    );
+    assert_eq!(clip.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(clip.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "null");
+    assert_eq!(
+        axum::body::to_bytes(clip.into_body(), 16)
+            .await
+            .unwrap()
+            .as_ref(),
+        &data[65530..=65545]
+    );
+    let invalid = request("sample.mp4", Some("bytes=999999-"), false)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    let download = request("sample.mp4", None, true)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(
+        download.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename*=UTF-8''sample.mp4"
+    );
+    assert_eq!(
+        axum::body::to_bytes(download.into_body(), data.len())
+            .await
+            .unwrap()
+            .as_ref(),
+        data
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(media.join("sample.mp4"), media.join("other.mp4")).unwrap();
+        assert!(request("other.mp4", None, false).await.is_err());
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn bundled_studio_receives_settings_and_chunked_uploads_over_stdio() {
+    let home = scratch_home("studio-bridge");
+    crate::video_studio_plugin::ensure_installed(&home)
+        .await
+        .unwrap();
+    let mcp = PluginHost::shared_root(&home)
+        .join(PLUGIN)
+        .join(crate::video_studio_plugin::VERSION)
+        .join("mcp.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&mcp).unwrap()).unwrap();
+    // The original Ruby plugin defaults to the desktop user's Library folder.
+    // Isolate this fixture and only run the bundled stdio transport.
+    let env = &mut config["mcpServers"]["video-studio"]["env"];
+    env["VIDEO_STUDIO_DATA_DIR"] = json!(home.join("fixture"));
+    env["VIDEO_STUDIO_STORE"] = json!(home.join("fixture/jobs.json"));
+    env["VIDEO_STUDIO_MCP_HTTP_ENABLED"] = json!("0");
+    std::fs::write(mcp, serde_json::to_vec(&config).unwrap()).unwrap();
+    let host = Arc::new(PluginHost::discover(&home).unwrap());
+    host.approve(PLUGIN, 1).await.unwrap();
+    host.set_enabled(PLUGIN, true).await.unwrap().unwrap();
+    for (key, value) in [
+        ("audioUnderstandingMode", "transcriptions"),
+        ("audioUnderstandingApiBase", "https://audio.invalid"),
+        ("audioUnderstandingApiKey", "stub-audio-secret"),
+        ("audioUnderstandingModel", "audio-fixture"),
+        ("visionApiBase", "https://vision.invalid"),
+        ("visionApiKey", "stub-vision-secret"),
+        ("visionModel", "vision-fixture"),
+    ] {
+        host.set_setting(PLUGIN, key, Some(value)).await.unwrap();
+    }
+    let snapshot = plugin_views(
+        &host,
+        LocaleQuery {
+            locale: Some("zh-Hans".into()),
+            review: false,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let settings = &snapshot
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == PLUGIN)
+        .unwrap()
+        .settings;
+    let mode = settings
+        .iter()
+        .find(|item| item.id == "audioUnderstandingMode")
+        .unwrap();
+    assert_eq!(mode.option_values, ["chat", "transcriptions"]);
+    assert!(
+        !serde_json::to_string(&settings)
+            .unwrap()
+            .contains("-secret")
+    );
+    let state = Arc::new(PluginWebState::new(
+        host,
+        home.join("config.toml"),
+        home.clone(),
+        Arc::default(),
+    ));
+    let command = |name: &str, arguments: Value| {
+        execute_command(
+            State(state.clone()),
+            Path((PLUGIN.to_owned(), name.to_owned())),
+            Json(CommandRequest { arguments }),
+        )
+    };
+    let listing = command("studio.list", json!({}))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let view = serde_json::to_value(listing.0).unwrap();
+    let payload = tool_payload(&view);
+    assert!(!view.to_string().contains("-secret"));
+    assert_eq!(payload["configuration"]["audio"]["mode"], "transcriptions");
+    assert_eq!(
+        payload["configuration"]["vision"]["model"],
+        "vision-fixture"
+    );
+    // The first 192 KiB chunk fits the Web API limit and never invokes a native picker.
+    let upload = command(
+        "studio.upload",
+        json!({
+            "name":"随拍.mp4", "offset":0, "data":"A".repeat(256 * 1024), "totalBytes":384 * 1024,
+        }),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e}"));
+    let payload = tool_payload(&serde_json::to_value(upload.0).unwrap());
+    assert_eq!(payload["offset"], 192 * 1024);
+    assert!(payload["asset"].is_null());
+    drop(state);
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -1,4 +1,4 @@
-//! Bundled short-drama studio. Installation never grants plugin permissions.
+//! Bundled video studio. Installation never grants plugin permissions.
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -6,7 +6,7 @@ use rust_embed::RustEmbed;
 use willdeep_core::plugin::{PluginHost, installed_versions};
 
 pub(crate) const ID: &str = "willdeep-video-studio";
-pub(crate) const VERSION: &str = "0.53.0-rc27";
+pub(crate) const VERSION: &str = "0.54.0-rc1";
 
 #[derive(RustEmbed)]
 #[folder = "assets/willdeep-video-studio"]
@@ -67,17 +67,65 @@ mod tests {
                 .join("server/lib/production_remote.rb")
                 .is_file()
         );
-        assert!(
-            package
-                .manifest
-                .as_ref()
-                .unwrap()
-                .commands
-                .iter()
-                .any(|command| command.id == "production.start")
-        );
+        for module in [
+            "studio_service",
+            "studio_generation",
+            "studio_assets",
+            "studio_planner",
+            "studio_understanding",
+            "studio_renderer",
+        ] {
+            assert!(
+                package
+                    .root
+                    .join(format!("server/lib/{module}.rb"))
+                    .is_file()
+            );
+        }
+        let manifest = package.manifest.as_ref().unwrap();
+        for command in [
+            "production.start",
+            "studio.list",
+            "studio.upload",
+            "studio.remove",
+            "studio.analyze",
+            "studio.plan",
+            "studio.generate",
+            "studio.save",
+            "studio.cancel",
+            "studio.render",
+            "studio.status",
+        ] {
+            assert!(manifest.command(command).is_some(), "missing {command}");
+        }
+        for key in ["visionApiKey", "audioUnderstandingApiKey"] {
+            assert!(
+                manifest.settings.iter().any(|setting| {
+                    setting.id == key
+                        && setting.setting_type == willdeep_core::plugin::SettingType::Secret
+                }),
+                "missing secret {key}"
+            );
+        }
         assert!(!host.is_enabled(ID).await);
         assert!(host.approval_gap(ID).await.unwrap().is_some());
+        assert!(
+            crate::plugin_production::routing_guidance(&home, true)
+                .await
+                .is_none()
+        );
+        host.approve(ID, 1).await.unwrap();
+        host.set_enabled(ID, true).await.unwrap().unwrap();
+        let guidance = crate::plugin_production::routing_guidance(&home, true)
+            .await
+            .unwrap();
+        assert!(guidance.contains("studio.plan"));
+        assert!(guidance.contains("production.start"));
+        assert!(
+            crate::plugin_production::routing_guidance(&home, false)
+                .await
+                .is_none()
+        );
         let marker = package.root.join("preserved.txt");
         std::fs::write(&marker, "existing package").unwrap();
         ensure_installed(&home).await.unwrap();

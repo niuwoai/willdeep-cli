@@ -28,6 +28,7 @@ require_relative "lib/review_runner"
 require_relative "lib/script_creation"
 require_relative "lib/screenplay_service"
 require_relative "lib/screenplay_control"
+require_relative "lib/studio_service"
 require_relative "lib/production_service"
 require_relative "lib/production_control"
 require_relative "lib/production_preflight"
@@ -59,7 +60,7 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.53.0-rc27"
+SERVER_VERSION = "0.54.0-rc1"
 
 # 宿主按 pluginID 给每个插件分一个目录，本插件的 pluginID 是
 # willdeep-video-studio，生成的图片也由宿主写进这个目录。任务存档早先落在
@@ -315,6 +316,9 @@ PRODUCTION = ProductionService.new(store: DramaStore.new(drama_store_path), host
 PRODUCTION_CONTROL = ProductionControl.new(host: HOST, service: PRODUCTION)
 PRODUCTION_CONFIGURATION = ProductionConfiguration.new(audio: -> { ProductionAudioBackend.configuration(media_root: DRAMA_SERVICE.media_root) },
   voices: PRODUCTION_VOICES, compose: -> { EPISODE_COMPOSER.capabilities }, video: -> { SERVICE.status })
+studio_data = [ENV["VIDEO_STUDIO_DATA_DIR"], ENV["WILLDEEP_PLUGIN_DATA"]].find { |path| !path.to_s.strip.empty? }
+STUDIO = StudioService.new(root: File.join(studio_data || plugin_data_directory, "studio"), media_host: MEDIA_HOST,
+                           host: HOST, output: video_output_directory, settings: -> { STORE.settings })
 BACKGROUND = BackgroundTools.new(runner: JOB_RUNNER, batch: EPISODE_BATCH, images: IMAGE_GENERATION, voices: VOICE_GENERATION,
                                  reviews: REVIEW_RUNNER, videos: SERVICE, remediator: VIDEO_REMEDIATION, image_qa: IMAGE_QA, script_creation: SCRIPT_CREATION)
 DRAMA_SERVICE.shot_lifecycle_activity = -> { JOB_RUNNER.store.jobs + STORE.jobs + COMPOSE_STORE.jobs }
@@ -1134,7 +1138,7 @@ TOOLS = [
     inputSchema: { type: "object", properties: { workflowID: { type: "string" }, taskID: { type: "string" }, grant: { type: "string" }, step: { type: "string", enum: ScreenplayRules::STEPS }, brief: { type: "string" }, expectedBasis: { type: "string" }, episodeOrder: { type: "integer" } }, required: %w[workflowID taskID grant step] } },
   { name: "screenplay.status", description: "Read screenplay-only domain progress, unresolved issues and final export without media production prerequisites.", annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: { workflowID: { type: "string" } }, required: ["workflowID"] } }
-]).concat(ScreenplayControl::TOOLS).concat(ProductionControl::TOOLS).concat([
+]).concat(StudioService::TOOLS).concat(ScreenplayControl::TOOLS).concat(ProductionControl::TOOLS).concat([
   { name: "production.configuration", description: "Read sanitized production setup checks, including audio review configuration, usable stock voices and music health. No model probes or generation; does not return credentials, URLs or voice IDs. Configuration is not proof of model capability.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", additionalProperties: false } },
   { name: "production.step", description: "Execute one host-authorized production node. Runtime grants, frozen inputs, domain revisions, reviews and metering are required; does not launch a second scheduler.",
     inputSchema: { type: "object", properties: { workflowID: { type: "string" }, taskID: { type: "string" }, grant: { type: "string" }, inputDigest: { type: "string" }, input: { type: "object" } }, required: %w[workflowID taskID grant inputDigest input] } }
@@ -1154,6 +1158,16 @@ end
 
 def dispatch_tool(name, arguments, transport)
   case name
+  when "studio.list" then STUDIO.call("list", arguments)
+  when "studio.upload" then STUDIO.call("upload", arguments)
+  when "studio.remove" then STUDIO.call("remove", arguments)
+  when "studio.analyze" then STUDIO.call("analyze", arguments)
+  when "studio.plan" then STUDIO.call("plan", arguments)
+  when "studio.generate" then STUDIO.call("generate", arguments)
+  when "studio.save" then STUDIO.call("save", arguments)
+  when "studio.render" then STUDIO.call("render", arguments)
+  when "studio.status" then STUDIO.call("status", arguments)
+  when "studio.cancel" then STUDIO.call("cancel", arguments)
   when "production.start" then PRODUCTION_CONTROL.call("start", arguments)
   when "production.configuration" then PRODUCTION_CONFIGURATION.call
   when "production.list" then PRODUCTION_CONTROL.call("list", arguments)

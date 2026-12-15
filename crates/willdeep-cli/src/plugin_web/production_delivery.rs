@@ -1,13 +1,12 @@
 //! Verified production exports are streamed from an opened, hashed file handle.
 //! No arbitrary paths, whole-video JSON buffers or cached acceptance bypasses.
+use super::file_stream::CHUNK_BYTES;
 use super::*;
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek, SeekFrom};
-use tokio::io::AsyncReadExt;
+use std::io::Read;
 use uuid::Uuid;
 
 const PLUGIN: &str = "willdeep-video-studio";
-const CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize, Default)]
 pub(super) struct Options {
@@ -154,71 +153,21 @@ pub(super) async fn serve(
 }
 
 fn stream_file(
-    mut file: std::fs::File,
+    file: std::fs::File,
     proof: FileProof,
     download: bool,
     headers: &HeaderMap,
 ) -> Result<Response, PluginWebError> {
-    let range = match byte_range(
-        headers
-            .get(header::RANGE)
-            .and_then(|value| value.to_str().ok()),
-        proof.bytes,
-    ) {
-        Some(range) => range,
-        None => {
-            return Ok((
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                [(header::CONTENT_RANGE, format!("bytes */{}", proof.bytes))],
-            )
-                .into_response());
-        }
-    };
-    file.seek(SeekFrom::Start(range.0)).map_err(|_| invalid())?;
-    let length = range.1 - range.0 + 1;
-    let stream = futures_util::stream::try_unfold(
-        (tokio::fs::File::from_std(file), length),
-        |(mut file, remaining)| async move {
-            if remaining == 0 {
-                return Ok::<_, std::io::Error>(None);
-            }
-            let mut chunk = vec![0; remaining.min(CHUNK_BYTES as u64) as usize];
-            let read = file.read(&mut chunk).await?;
-            if read == 0 {
-                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
-            }
-            chunk.truncate(read);
-            Ok(Some((chunk, (file, remaining - read as u64))))
-        },
-    );
     let disposition = if download { "attachment" } else { "inline" };
-    let mut response = Response::builder()
-        .status(if headers.contains_key(header::RANGE) {
-            StatusCode::PARTIAL_CONTENT
-        } else {
-            StatusCode::OK
-        })
+    let builder = Response::builder()
         .header(header::CONTENT_TYPE, proof.mime_type)
-        .header(header::CONTENT_LENGTH, length)
-        .header(header::ACCEPT_RANGES, "bytes")
         .header(
             header::CONTENT_DISPOSITION,
             format!("{disposition}; filename=\"{}\"", proof.filename),
         )
         .header(header::ETAG, format!("\"{}\"", proof.sha256))
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    if headers.contains_key(header::RANGE) {
-        response = response.header(
-            header::CONTENT_RANGE,
-            format!("bytes {}-{}/{}", range.0, range.1, proof.bytes),
-        );
-    }
-    let mut response = response
-        .body(Body::from_stream(stream))
-        .map_err(|_| invalid())?;
-    apply_sandbox_cors(&mut response, headers);
-    Ok(response)
+        .header(header::CACHE_CONTROL, "no-store");
+    file_stream::stream(file, proof.bytes, headers, builder)
 }
 
 fn verified_file(
@@ -259,33 +208,13 @@ fn verified_file(
     Ok((file, proof))
 }
 
-fn byte_range(value: Option<&str>, bytes: u64) -> Option<(u64, u64)> {
-    if bytes == 0 {
-        return None;
-    }
-    let Some(value) = value else {
-        return Some((0, bytes - 1));
-    };
-    let (first, last) = value.strip_prefix("bytes=")?.split_once('-')?;
-    if first.is_empty() {
-        let suffix = last.parse::<u64>().ok()?;
-        return (suffix > 0).then(|| (bytes.saturating_sub(suffix), bytes - 1));
-    }
-    let first = first.parse::<u64>().ok()?;
-    let last = if last.is_empty() {
-        bytes - 1
-    } else {
-        last.parse::<u64>().ok()?.min(bytes - 1)
-    };
-    (first <= last && first < bytes).then_some((first, last))
-}
-
 #[cfg(test)]
 #[path = "production_delivery_browser_fixture.rs"]
 mod browser_fixture;
 
 #[cfg(test)]
 mod tests {
+    use super::super::file_stream::byte_range;
     use super::*;
     #[test]
     fn ranges_support_playback_and_reject_ambiguous_or_invalid_requests() {
