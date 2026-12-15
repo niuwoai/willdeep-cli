@@ -7,23 +7,30 @@
 
 import { useState } from "react";
 import { Box, Button, Flex, Heading, Text } from "@chakra-ui/react";
-import type { Messages } from "./i18n";
+import type { Language, Messages } from "./i18n";
+import { pluginInstallMessages } from "./pluginInstallMessages";
 import {
   approvePlugin,
+  installPlugin,
+  pluginRevision,
   PluginRequestError,
   setPluginEnabled,
   setPluginRail,
   shownInRail,
   uninstallPlugin,
   type PluginFailureView,
+  type PluginInstallResult,
   type PluginView,
 } from "./plugins";
+import { PluginInstaller } from "./PluginInstaller";
 import { PluginSettings } from "./PluginSettings";
 
 type Props = {
   plugins: PluginView[];
   failures: PluginFailureView[];
   messages: Messages;
+  language: Language;
+  installAvailable: boolean;
   reviewAvailable: boolean;
   reviewFetching: boolean;
   onChanged: () => Promise<void>;
@@ -61,13 +68,30 @@ function gapLabel(messages: Messages, reason: string): string {
   return table[reason] ?? reason;
 }
 
-export function PluginCenter({ plugins, failures, messages, reviewAvailable, reviewFetching, onChanged }: Props) {
-  const [busy, setBusy] = useState<string | null>(null);
+export function PluginCenter({ plugins, failures, messages, language, installAvailable, reviewAvailable, reviewFetching, onChanged }: Props) {
+  const copy = pluginInstallMessages[language];
+  const [busy, setBusy] = useState<"install" | "action" | null>(null);
+  const [result, setResult] = useState<PluginInstallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
-  const act = async (pluginId: string, work: () => Promise<unknown>) => {
-    setBusy(pluginId);
+  const install = async (source: File | string) => {
+    setBusy("install");
+    setConfirmRemove(null);
+    setResult(null);
+    setError(null);
+    try {
+      const receipt = await installPlugin(source);
+      setResult(receipt);
+      await onChanged();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const act = async (work: () => Promise<unknown>) => {
+    setBusy("action");
+    setResult(null);
     setError(null);
     try {
       await work();
@@ -82,7 +106,7 @@ export function PluginCenter({ plugins, failures, messages, reviewAvailable, rev
   const approve = (plugin: PluginView) => {
     const { id, version, source, digest } = plugin;
     if (busy || !reviewAvailable || !digest) return;
-    void act(id, async () => {
+    void act(async () => {
       try {
         await approvePlugin(id, { version, source, digest });
       } catch (reason) {
@@ -98,6 +122,16 @@ export function PluginCenter({ plugins, failures, messages, reviewAvailable, rev
         {messages.pluginCenter}
       </Heading>
       <Text className="plugin-center-hint">{messages.pluginCenterHint}</Text>
+      {installAvailable ? (
+        <PluginInstaller
+          copy={copy}
+          disabled={busy !== null || (!reviewAvailable && !reviewFetching)}
+          pending={busy === "install"}
+          result={result}
+          installed={plugins.find((plugin) => plugin.id === result?.id)}
+          onInstall={install}
+        />
+      ) : reviewAvailable && <Text className="plugin-center-hint">{copy.localOnly}</Text>}
       {error && (
         <Text className="plugin-error" role="alert">
           {error}
@@ -105,29 +139,36 @@ export function PluginCenter({ plugins, failures, messages, reviewAvailable, rev
       )}
 
       {!reviewFetching && !reviewAvailable && (
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void onChanged()}>
-          {messages.pluginRefreshReview}
-        </Button>
+        <Flex align="center" gap="2" wrap="wrap" mb="3">
+          <Text className="plugin-gap" role="status">{copy.listFailed}</Text>
+          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void onChanged()}>
+            {messages.pluginRefreshReview}
+          </Button>
+        </Flex>
       )}
 
       {reviewAvailable && plugins.length === 0 && (
         <Box className="plugin-card">
           <Text color="var(--text-dim)">{messages.pluginNoneInstalled}</Text>
-          <code className="plugin-code">willdeep plugin import</code>
         </Box>
       )}
 
       {plugins.map((plugin) => {
         const permissions = plugin.permissions.length ? plugin.permissions : plugin.inferred_permissions;
-        const isBusy = busy === plugin.id;
+        const restoring = plugin.overrides_builtin === true;
+        const isBusy = busy !== null;
+        const canRemove = installAvailable && (restoring || (plugin.source === "shared" && !plugin.builtin));
         return (
-          <Box key={plugin.id} className="plugin-card">
+          <Box key={pluginRevision(plugin)} id={"plugin-card-" + plugin.id} tabIndex={-1} className="plugin-card">
             <Flex justify="space-between" align="flex-start" gap="3" wrap="wrap">
-              <Box flex="1" minW="240px">
-                <Flex align="baseline" gap="2">
+              <Box flex="1" minW="min(240px, 100%)">
+                <Flex align="baseline" gap="2" wrap="wrap">
                   <Text className="plugin-card-name">{plugin.name}</Text>
                   <Text className="plugin-card-version">{plugin.version}</Text>
                   <Text className="plugin-card-source">{plugin.source}</Text>
+                  {(restoring || plugin.builtin) && (
+                    <span className="plugin-chip">{restoring ? copy.override : copy.builtin}</span>
+                  )}
                 </Flex>
                 {plugin.description && <Text className="plugin-card-about">{plugin.description}</Text>}
                 <Flex className="plugin-chip-row" wrap="wrap">
@@ -162,7 +203,7 @@ export function PluginCenter({ plugins, failures, messages, reviewAvailable, rev
                 )}
               </Box>
 
-              <Flex direction="column" gap="2" align="stretch" minW="180px">
+              <Flex direction="column" gap="2" align="stretch" minW="min(180px, 100%)" maxW="100%">
                 {plugin.approval_gap ? (
                   <>
                     <Text className="plugin-gap">
@@ -190,7 +231,7 @@ export function PluginCenter({ plugins, failures, messages, reviewAvailable, rev
                     borderColor="var(--border-strong)"
                     color="var(--text)"
                     disabled={isBusy}
-                    onClick={() => void act(plugin.id, () => setPluginEnabled(plugin.id, !plugin.enabled))}
+                    onClick={() => void act(() => setPluginEnabled(plugin.id, !plugin.enabled))}
                   >
                     {plugin.enabled ? messages.pluginDisable : messages.pluginEnable}
                   </Button>
@@ -203,41 +244,42 @@ export function PluginCenter({ plugins, failures, messages, reviewAvailable, rev
                     color="var(--text)"
                     disabled={isBusy}
                     aria-pressed={plugin.destinations.some(shownInRail)}
-                    onClick={() => void act(plugin.id, () => setPluginRail(plugin.id, !plugin.destinations.some(shownInRail)))}
+                    onClick={() => void act(() => setPluginRail(plugin.id, !plugin.destinations.some(shownInRail)))}
                   >
                     {plugin.destinations.some(shownInRail) ? messages.pluginRailShown : messages.pluginRailHidden}
                   </Button>
                 )}
-                {plugin.source === "shared" &&
-                  (confirmRemove === plugin.id ? (
-                    <Flex gap="1">
+                {canRemove &&
+                  (confirmRemove === pluginRevision(plugin) ? (
+                    <Flex gap="1" wrap="wrap">
+                      {restoring && <Text className="plugin-gap" flexBasis="100%" maxW="28ch">{copy.restoreHint}</Text>}
                       <Button size="xs" variant="ghost" onClick={() => setConfirmRemove(null)}>
                         {messages.cancel}
                       </Button>
                       <Button
                         size="xs"
                         colorPalette="red"
-                        disabled={isBusy}
+                        disabled={isBusy || !reviewAvailable}
                         onClick={() =>
-                          void act(plugin.id, async () => {
+                          void act(async () => {
                             await uninstallPlugin(plugin.id);
                             setConfirmRemove(null);
                           })
                         }
                       >
-                        {messages.pluginRemoveConfirm}
+                        {restoring ? copy.restoreConfirm : messages.pluginRemoveConfirm}
                       </Button>
                     </Flex>
                   ) : (
-                    <Button size="xs" variant="ghost" color="var(--text-dim)" onClick={() => setConfirmRemove(plugin.id)}>
-                      {messages.pluginRemove}
+                    <Button size="xs" variant="ghost" color="var(--text-dim)" disabled={isBusy || !reviewAvailable} onClick={() => setConfirmRemove(pluginRevision(plugin))}>
+                      {restoring ? copy.restore : messages.pluginRemove}
                     </Button>
                   ))}
               </Flex>
             </Flex>
 
             {plugin.settings.length > 0 && (
-              <PluginSettings plugin={plugin} messages={messages} onChanged={onChanged} />
+              <PluginSettings plugin={plugin} messages={messages} onChanged={onChanged} disabled={isBusy} />
             )}
           </Box>
         );

@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 use willdeep_core::plugin::{
-    ApprovalGap, CommandOutcome, HostError, PluginHost, PluginPermission, PluginSource,
-    qualified_destination, registry::PluginApprovalReview,
+    ApprovalGap, CommandOutcome, HostError, PluginHost, PluginPermission, qualified_destination,
+    registry::PluginApprovalReview,
 };
 use willdeep_core::{Message, build_provider};
 
@@ -45,6 +45,7 @@ const MAX_AI_OUTPUT_TOKENS: u32 = 4_096;
 const BRIDGE_SCRIPT: &str = include_str!("plugin_bridge.js");
 
 pub(crate) mod desktop_assets;
+mod installer;
 
 pub(crate) struct PluginWebState {
     desktop_assets: Option<desktop_assets::DesktopAssets>,
@@ -58,6 +59,8 @@ pub(crate) struct PluginWebState {
     /// `window.willdeep.fs.*` 与 `process.run` 的边界就是它。
     pub workspaces: Arc<std::sync::RwLock<Vec<PathBuf>>>,
     storage_lock: Mutex<()>,
+    local_management: bool,
+    package_change: Mutex<()>,
     /// 在跑的 `ai.complete`，按页面给的 streamID 索引。没传 streamID 的
     /// 请求停不了——页面手上没有别的把手，这一点与 macOS 宿主一致。
     ai_streams: Mutex<BTreeMap<String, tokio::sync::oneshot::Sender<()>>>,
@@ -81,7 +84,7 @@ impl PluginWebState {
     ) -> Self {
         let cell = OnceCell::new();
         let _ = cell.set(host);
-        Self::with_host_cell(cell, config_path, home, workspaces, false)
+        Self::with_host_cell(cell, config_path, home, workspaces, false, true)
     }
 
     #[cfg(test)]
@@ -97,8 +100,16 @@ impl PluginWebState {
         home: PathBuf,
         workspaces: Arc<std::sync::RwLock<Vec<PathBuf>>>,
         desktop_mode: bool,
+        local_management: bool,
     ) -> Self {
-        Self::with_host_cell(OnceCell::new(), config_path, home, workspaces, desktop_mode)
+        Self::with_host_cell(
+            OnceCell::new(),
+            config_path,
+            home,
+            workspaces,
+            desktop_mode,
+            local_management,
+        )
     }
 
     fn with_host_cell(
@@ -107,6 +118,7 @@ impl PluginWebState {
         home: PathBuf,
         workspaces: Arc<std::sync::RwLock<Vec<PathBuf>>>,
         desktop_mode: bool,
+        local_management: bool,
     ) -> Self {
         Self {
             desktop_assets: desktop_mode.then(desktop_assets::DesktopAssets::default),
@@ -115,6 +127,8 @@ impl PluginWebState {
             home,
             workspaces,
             storage_lock: Mutex::new(()),
+            local_management,
+            package_change: Mutex::new(()),
             ai_streams: Mutex::new(BTreeMap::new()),
             gateway: OnceCell::new(),
         }
@@ -215,6 +229,11 @@ impl PluginWebState {
 pub(crate) fn router(state: Arc<PluginWebState>) -> Router {
     Router::new()
         .route("/api/plugins", get(list_plugins))
+        .route("/api/plugins/install/zip", post(installer::zip_upload))
+        .route(
+            "/api/plugins/install/github",
+            post(installer::github_install),
+        )
         .route("/api/plugins/{plugin}/approve", post(approve_plugin))
         .route("/api/plugins/{plugin}/enabled", post(set_plugin_enabled))
         .route("/api/plugins/{plugin}/pin", post(pin_plugin))
@@ -341,6 +360,8 @@ struct PluginSettingView {
 
 #[derive(Serialize)]
 struct PluginView {
+    builtin: bool,
+    overrides_builtin: bool,
     id: String,
     name: String,
     version: String,
@@ -405,6 +426,7 @@ struct PluginFailureView {
 
 #[derive(Serialize)]
 struct PluginsResponse {
+    install_available: bool,
     plugins: Vec<PluginView>,
     failures: Vec<PluginFailureView>,
 }
@@ -433,12 +455,18 @@ fn gap_view(gap: ApprovalGap) -> ApprovalGapView {
 async fn list_plugins(
     State(state): State<Arc<PluginWebState>>,
     Query(query): Query<LocaleQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<PluginsResponse>, PluginWebError> {
     let host = state.host().await?;
+    let install_available =
+        state.local_management && crate::credential_api::same_origin_loopback(&headers, false);
     tokio::task::spawn_blocking(move || plugin_views(&host, query))
         .await
         .map_err(|error| PluginWebError::Internal(format!("plugin listing failed: {error}")))?
-        .map(Json)
+        .map(|mut response| {
+            response.install_available = install_available;
+            Json(response)
+        })
 }
 
 fn plugin_views(host: &PluginHost, query: LocaleQuery) -> Result<PluginsResponse, PluginWebError> {
@@ -600,7 +628,10 @@ fn plugin_views(host: &PluginHost, query: LocaleQuery) -> Result<PluginsResponse
             })
             .unwrap_or_default();
 
+        let builtin = installer::builtin_version(&package.id).is_some();
         plugins.push(PluginView {
+            builtin,
+            overrides_builtin: builtin && installer::is_override(&package),
             id: package.id.clone(),
             name: package.display_name(),
             version: package.version.clone(),
@@ -666,6 +697,7 @@ fn plugin_views(host: &PluginHost, query: LocaleQuery) -> Result<PluginsResponse
         });
     }
     Ok(PluginsResponse {
+        install_available: false,
         plugins,
         failures: failures
             .into_iter()
@@ -698,6 +730,7 @@ async fn approve_plugin(
     let host = state.host().await?;
     host.approve_reviewed(&plugin, review, now_seconds())
         .await?;
+    state.publish_gateway().await;
     Ok(Json(json!({"approved": true})))
 }
 
@@ -779,39 +812,13 @@ async fn update_plugin_setting(
     Ok(Json(json!({"saved": true})))
 }
 
-/// 卸载：删掉该插件全部已安装版本与本机授权状态。
-/// 只允许删共享安装目录里的东西——Codex 缓存与草案不归这个宿主管。
+/// Remove a user package, or reveal the original application bundle.
 async fn uninstall_plugin(
     State(state): State<Arc<PluginWebState>>,
     Path(plugin): Path<String>,
-) -> Result<Json<Value>, PluginWebError> {
-    let host = state.host().await?;
-    let package = host.package(&plugin)?;
-    if package.source != PluginSource::Shared {
-        return Err(PluginWebError::BadRequest(format!(
-            "plugin `{plugin}` comes from {} and is not managed here",
-            package.source.as_str()
-        )));
-    }
-    let root = PluginHost::shared_root(&state.home).join(&plugin);
-    let canonical_root = root.canonicalize().map_err(|error| {
-        PluginWebError::BadRequest(format!("cannot resolve {}: {error}", root.display()))
-    })?;
-    let shared = PluginHost::shared_root(&state.home)
-        .canonicalize()
-        .map_err(|error| PluginWebError::BadRequest(error.to_string()))?;
-    // 删除前再确认一次目标确实在共享插件目录之下。一个 `..` 拼进来的
-    // plugin id 不该变成 rm -rf 用户主目录。
-    if !canonical_root.starts_with(&shared) || canonical_root == shared {
-        return Err(PluginWebError::BadRequest(
-            "refusing to remove a path outside the plugin directory".to_owned(),
-        ));
-    }
-    std::fs::remove_dir_all(&canonical_root)
-        .map_err(|error| PluginWebError::Internal(error.to_string()))?;
-    host.forget(&plugin).await?;
-    state.publish_gateway().await;
-    Ok(Json(json!({"removed": true})))
+    headers: HeaderMap,
+) -> Result<Json<Value>, installer::InstallError> {
+    installer::remove(state, plugin, headers).await
 }
 
 /// 「刷新工具」：对插件每个能运行的 MCP 服务发一次 `tools/list`（没在跑就拉起），

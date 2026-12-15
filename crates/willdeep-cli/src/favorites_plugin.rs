@@ -45,7 +45,7 @@ async fn install_package(home: &Path, enable: bool, quiet: bool) -> Result<()> {
     result
 }
 
-fn write_package(directory: &Path) -> Result<()> {
+pub(crate) fn write_package(directory: &Path) -> Result<()> {
     for name in FavoritesAssets::iter() {
         let path = directory.join(name.as_ref());
         std::fs::create_dir_all(path.parent().context("favorites asset has no parent")?)?;

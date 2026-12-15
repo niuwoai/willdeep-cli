@@ -283,6 +283,13 @@ pub(crate) fn routes() -> Router<Arc<WebState>> {
 // The ordinary Web listener has no authentication. Only accept same-origin
 // requests on a loopback-only listener. Desktop also checks its private cookie.
 pub(crate) fn local_request(headers: &HeaderMap, write: bool) -> bool {
+    headers
+        .get("x-willdeep-credentials")
+        .is_some_and(|h| h == "1")
+        && same_origin_loopback(headers, write)
+}
+
+pub(crate) fn same_origin_loopback(headers: &HeaderMap, write: bool) -> bool {
     let field = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
     let Some(host) = field("host") else {
         return false;
@@ -294,7 +301,6 @@ pub(crate) fn local_request(headers: &HeaderMap, write: bool) -> bool {
     let expected = format!("http://{host}");
     local
         && !host.contains('@')
-        && field("x-willdeep-credentials") == Some("1")
         && field("sec-fetch-site").is_none_or(|s| s == "same-origin")
         && match field("origin") {
             Some(origin) => origin == expected,

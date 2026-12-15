@@ -60,7 +60,7 @@ import { modelText } from "./modelMessages";
 import { scheduleText } from "./scheduleMessages";
 import { PluginRail, type RailSelection } from "./PluginRail";
 import { PluginSidebar } from "./PluginSidebar";
-import { fetchPlugins, isPluginRunnable, orderedDestinations, type PluginFailureView, type PluginView } from "./plugins";
+import { fetchPlugins, isPluginRunnable, orderedDestinations, pluginRevision, type PluginFailureView, type PluginView } from "./plugins";
 import { PluginCommandPalette, PluginMenuPopup } from "./PluginMenus";
 import { menuEntries, usePluginCommandRunner, type MenuEntry } from "./pluginMenuModel";
 import { appendSelectionQuote, CHAT_SELECTION_ACTIONS, composerCommandText, useChatSelection } from "./useChatSelection";
@@ -2407,6 +2407,8 @@ export function App() {
         plugins={pluginReviewQuery.data?.plugins ?? plugins}
         failures={pluginReviewQuery.data?.failures ?? pluginFailures}
         messages={t}
+        language={language}
+        installAvailable={(pluginReviewQuery.data ?? pluginsQuery.data)?.install_available === true}
         reviewAvailable={pluginReviewQuery.isSuccess && !pluginReviewQuery.isFetching}
         reviewFetching={pluginReviewQuery.isFetching}
         onChanged={async () => {
@@ -2422,13 +2424,13 @@ export function App() {
     const { plugin, destination } = activePlugin;
     return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">
       {railNav}
-      {destination.sidebar?.mode === "declarative" && <PluginSidebar plugin={plugin} destination={destination} locale={language} messages={t} reloadToken={pluginReloadToken} onNavigate={navigateToDestination} onSelectItem={setPluginSelectedItem} selectedItemId={pluginSelectedItem} onRowContextMenu={(event, componentId, commands) => {
+      {destination.sidebar?.mode === "declarative" && <PluginSidebar key={"sidebar-" + pluginRevision(plugin)} plugin={plugin} destination={destination} locale={language} messages={t} reloadToken={pluginReloadToken} onNavigate={navigateToDestination} onSelectItem={setPluginSelectedItem} selectedItemId={pluginSelectedItem} onRowContextMenu={(event, componentId, commands) => {
         const entries = menuEntries(plugins, "plugin.sidebar.row.context").filter((entry) => entry.pluginId === plugin.id && (!commands.length || commands.includes(entry.commandId)));
         if (!entries.length) return;
         event.preventDefault();
         setPopup({ entries, x: event.clientX, y: event.clientY, args: { item: componentId } });
       }} />}
-      <PluginPage plugin={plugin} destination={destination} messages={t} locale={language} colorScheme={colorScheme} workspace={workspace || null} sessionId={sessionId || null} selectedItemId={pluginSelectedItem} onSelectItem={setPluginSelectedItem} onNavigate={navigateToDestination} onOpenPluginCenter={() => setRail({ kind: "center" })} busy={busy} onChatText={(text, sendNow) => {
+      <PluginPage key={pluginRevision(plugin)} plugin={plugin} destination={destination} messages={t} locale={language} colorScheme={colorScheme} workspace={workspace || null} sessionId={sessionId || null} selectedItemId={pluginSelectedItem} onSelectItem={setPluginSelectedItem} onNavigate={navigateToDestination} onOpenPluginCenter={() => setRail({ kind: "center" })} busy={busy} onChatText={(text, sendNow) => {
         setRail({ kind: "conversation" });
         if (sendNow) void send(text, "plugin"); else setPrompt(text);
       }} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} onOpenAttentionSession={openAttentionSession} />

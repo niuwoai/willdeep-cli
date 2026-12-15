@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { messages } from "./i18n";
 import { PluginCommandPalette } from "./PluginMenus";
+import { pluginInstallMessages } from "./pluginInstallMessages";
 import { menuEntries, type MenuLocation } from "./pluginMenuModel";
 import type { PluginCommandView, PluginView } from "./plugins";
 
@@ -102,6 +103,14 @@ it("unmounts an open plugin on upgrade and restores its entry after approval in 
   expect(await screen.findByText("Fixture sidebar")).toBeTruthy();
   expect(screen.getByRole("button", { name: command.title })).toBeTruthy();
 
+  // Another window may have already approved an override at the same
+  // version. Its iframe must still be recreated for the new package bytes.
+  const originalFrame = container.querySelector("iframe");
+  current = { ...plugin, digest: "sha256:other-approved-bytes" };
+  await act(async () => { await client.invalidateQueries({ queryKey: ["plugins", "en"] }); });
+  await waitFor(() => expect(container.querySelector("iframe")).not.toBe(originalFrame));
+  expect(container.querySelector("iframe")?.title).toBe(destination.title);
+
   current = upgraded;
   await act(async () => { await client.invalidateQueries({ queryKey: ["plugins", "en"] }); });
   await waitFor(() => expect(window.location.hash).toBe(""));
@@ -179,4 +188,37 @@ it.each([false, true])("requires another click after a stale approval (refresh f
   expect(submissions.map((body) => JSON.parse(body))).toEqual(
     [upgraded, replacement].map(({ version, source, digest }) => ({ version, source, digest })),
   );
+});
+
+it("refreshes both plugin queries after installing, without auto-approving or running the new package", async () => {
+  const copy = pluginInstallMessages.en;
+  localStorage.setItem("willdeep.language", "en");
+  window.history.replaceState(null, "", "/#plugins");
+  let installed = false;
+  const refreshes = new Set<string>();
+  const writes: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/plugins/install/github" && init?.method === "POST") {
+      installed = true;
+      return Response.json({ id: upgraded.id, version: upgraded.version, previous_version: null, action: "installed", builtin: false });
+    }
+    if (path.startsWith("/api/plugins/") && init?.method === "POST") writes.push(path);
+    if (path.startsWith("/api/plugins?")) {
+      if (installed) refreshes.add(path);
+      return Response.json({ plugins: installed ? [upgraded] : [], failures: [], install_available: true });
+    }
+    if (path === "/api/setup") return Response.json({ ready: true });
+    if (path === "/api/workspaces") return Response.json([]);
+    return Response.json({}, { status: 404 });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ChakraProvider value={defaultSystem}><App /></ChakraProvider></QueryClientProvider>);
+  await screen.findByText(messagesEn.pluginNoneInstalled);
+  fireEvent.change(screen.getByRole("textbox", { name: copy.github }), { target: { value: "org/plugin" } });
+  fireEvent.click(screen.getByRole("button", { name: copy.submit }));
+  await screen.findByText(copy.review);
+  expect(screen.getByRole("button", { name: messagesEn.pluginApprove })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: destination.title })).toBeNull();
+  expect(refreshes).toEqual(new Set(["/api/plugins?locale=en", "/api/plugins?locale=en&review=true"]));
+  expect(writes).toEqual([]);
 });
