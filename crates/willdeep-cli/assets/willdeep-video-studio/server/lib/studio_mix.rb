@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "studio_assets"
+require_relative "studio_foley"
 
 # Assemble only the selected intervals of the optional location track. Writing
 # one bounded PCM file avoids opening all 80 clips at once or inserting AAC
@@ -69,6 +70,7 @@ class StudioMix
                  "volume=#{clip['gainDb']}dB,adelay=#{clip['atMs']}:all=1,apad=whole_len=#{samples},atrim=end_sample=#{samples}[#{name}]"
       tracks << name
     end
+    has_dialogue = !tracks.empty?
     unless @music.empty?
       add.call("music", [*StudioAssets::INPUT_OPTIONS, "-stream_loop", "-1", "-i", @assets.path(@music)], @plan.fetch("musicGainDb", -14))
       if tracks.length > 1 && @plan.fetch("duckMusic", true)
@@ -77,6 +79,17 @@ class StudioMix
         filters << "[#{tracks.first}]asplit=2[voice][trigger]"
         filters << "[music][trigger]sidechaincompress=threshold=0.025:ratio=6:attack=15:release=280[ducked]"
         tracks[0], tracks[-1] = "voice", "ducked"
+      end
+    end
+    stem = StudioFoley.stem(@plan, @dir, @fps)
+    if stem
+      add.call("foley", ["-i", stem], @plan.fetch("effectsGainDb", 0))
+      # Feed the pre-music speech signal to both compressors independently.
+      # A knock must never duck the score or another dialogue track.
+      if has_dialogue
+        filters << "[#{tracks.first}]asplit=2[spoken][fxkey]"
+        filters << "[foley][fxkey]sidechaincompress=threshold=0.035:ratio=4:attack=8:release=180[fxmix]"
+        tracks[0], tracks[-1] = "spoken", "fxmix"
       end
     end
     return false if tracks.empty?

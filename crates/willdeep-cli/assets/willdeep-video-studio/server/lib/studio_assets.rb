@@ -87,7 +87,7 @@ class StudioAssets
     locked do
       id = SecureRandom.hex(16)
       FileUtils.mv(path, local(id, "part"))
-      origin = credit["provider"] == "studio-score" ? "generated" : "stock"
+      origin = %w[studio-score studio-foley].include?(credit["provider"]) ? "generated" : "stock"
       finalize(id, name, kind, total, origin, credit)
     end
   end

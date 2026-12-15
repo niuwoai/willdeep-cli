@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "studio_music_cues"
+require_relative "studio_foley"
 
 # All times refer to the complete edit, not the current shot. An explicit
 # empty subtitle array opts out of using timestamps found on the master.
@@ -20,11 +21,28 @@ module StudioTracks
       atMs: { type: "integer" }, inMs: { type: "integer" }, durationMs: { type: "integer" }, gainDb: GAIN } } },
     musicId: { type: "string" }, musicTheme: StudioMusicCues::THEME, musicGainDb: GAIN, sourceGainDb: GAIN,
     keepSourceAudio: { type: "boolean" }, duckMusic: { type: "boolean" },
+    effectsEnabled: { type: "boolean" }, effectsGainDb: StudioFoley::GAIN,
     subtitles: { type: "array", maxItems: MAX_CUES, items: CUE }
   }.freeze
 
+  def self.validate_effects!(raw)
+    if raw.key?("effectsEnabled") && ![true, false].include?(raw["effectsEnabled"])
+      raise ArgumentError, "请检查音效开关。"
+    end
+    StudioFoley.gain!(raw["effectsGainDb"]) if raw.key?("effectsGainDb")
+  end
+
+  def self.effect_defaults!(plan)
+    if plan.fetch("shots").any? { |shot| !Array(shot["effects"]).empty? }
+      plan["effectsEnabled"] = true unless plan.key?("effectsEnabled")
+      plan["effectsGainDb"] = 0 unless plan.key?("effectsGainDb")
+    end
+    plan
+  end
+
   def self.validate(raw, assets, total)
     result = raw.slice(*SCHEMA.keys.map(&:to_s))
+    validate_effects!(result)
     result["musicTheme"] = StudioMusicCues.theme!(result["musicTheme"]) if result.key?("musicTheme")
     id = result.fetch("musicId", "")
     unless id.is_a?(String) && (id.empty? || (id != raw["audioId"] && (assets.dig(id, "kind") == "audio" || assets.dig(id, "hasAudio") == true)))

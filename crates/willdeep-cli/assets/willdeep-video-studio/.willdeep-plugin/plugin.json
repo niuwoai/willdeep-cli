@@ -31,6 +31,7 @@
       {"id":"studio.lipsync","titleKey":"command.studio.lipsync","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.lipsync"}},
       {"id":"studio.plan","titleKey":"command.studio.plan","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.plan"}},
       {"id":"studio.generate","titleKey":"command.studio.generate","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.generate"}},
+      {"id":"studio.foley","titleKey":"command.studio.foley","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.foley"}},
       {"id":"studio.score","titleKey":"command.studio.score","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.score"}},
       {"id":"studio.fill","titleKey":"command.studio.fill","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.fill"}},
       {"id":"studio.restore","titleKey":"command.studio.restore","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.restore"}},

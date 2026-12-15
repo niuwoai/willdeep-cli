@@ -5,6 +5,7 @@ require "json"
 require "securerandom"
 require "time"
 require_relative "episode_score"
+require_relative "episode_effects"
 
 # 分集成片的存档：每集的合成设置与合成任务（设计稿 docs/design/episode-compose.md 第 2 节）。
 #
@@ -157,7 +158,7 @@ class ComposeStore
     end
     overrides = raw["shotVoiceSource"].is_a?(Hash) ? raw["shotVoiceSource"].select { |_, value| VOICE_SOURCES.include?(value) } : {}
     pacing_overrides = raw["shotPacing"].is_a?(Hash) ? raw["shotPacing"].select { |_, value| PACINGS.include?(value) } : {}
-    {
+    settings = {
       "voiceSource" => VOICE_SOURCES.include?(raw["voiceSource"]) ? raw["voiceSource"] : DEFAULT_SETTINGS["voiceSource"],
       "shotVoiceSource" => overrides,
       "originalVolume" => clamp(raw["originalVolume"], DEFAULT_ORIGINAL_VOLUME),
@@ -167,6 +168,8 @@ class ComposeStore
       "pacingSilentMaxSeconds" => clamp_range(raw["pacingSilentMaxSeconds"], DEFAULT_PACING_SILENT_MAX_SECONDS, PACING_SILENT_MAX_RANGE),
       "bgm" => bgm
     }
+    settings["effects"] = EpisodeEffects.validate(raw["effects"]) if raw.key?("effects")
+    settings
   end
 
   # 页面能改的字段：voiceSource、shotVoiceSource（值为 null / "" 表示跟随本集）、
@@ -182,6 +185,9 @@ class ComposeStore
     merged["pacingTailSeconds"] = clamp_range(changes["pacingTailSeconds"], merged["pacingTailSeconds"], PACING_TAIL_RANGE) if changes.key?("pacingTailSeconds")
     if changes.key?("pacingSilentMaxSeconds")
       merged["pacingSilentMaxSeconds"] = clamp_range(changes["pacingSilentMaxSeconds"], merged["pacingSilentMaxSeconds"], PACING_SILENT_MAX_RANGE)
+    end
+    if changes.key?("effects")
+      merged["effects"] = EpisodeEffects.validate(changes["effects"], current.fetch("effects", {}))
     end
     if changes["bgm"].is_a?(Hash)
       bgm = changes["bgm"]

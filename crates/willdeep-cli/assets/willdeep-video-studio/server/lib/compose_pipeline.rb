@@ -65,6 +65,8 @@ class ComposePipeline
 
     @job = job
     @warnings = []
+    @effect_count = 0
+    @main_signal = false
     @strict_context = nil
     @bgm = job["production"] ? job["production"].dig("plan", "settings", "bgm") : @store.settings(job["dramaID"], job["episodeID"])["bgm"]
     if job["musicSource"] && @bgm["source"] != job["musicSource"]
@@ -96,30 +98,37 @@ class ComposePipeline
       joined = File.join(work, "joined.mp4")
       progress("concat", 85, "拼接 #{clips.length} 个镜头")
       concat(clips, joined, work)
-      if @local
+      cues = plan["shots"].map { |shot| shot.fetch("effects", []) }
+      has_effects = cues.any? { |entries| !entries.empty? }
+      if @local || has_effects
         durations = clips.map do |path|
           info = FFmpegTool.probe(path, env: @env)
           raise Failed.new("score_missing_shot", "读取合成镜头时长失败。") unless info && info["durationMs"]
           info["durationMs"]
         end
-        bgm = local_music(drama, episode, durations, 86, 89)
+        bgm = local_music(drama, episode, durations, 86, 88) if @local
+        effects = local_effects(episode, cues, durations, work) if has_effects
       end
       final = joined
-      if bgm
-        progress("mix", 90, "混入背景音乐")
+      if bgm || effects
+        progress("mix", 90, effects ? "混入音效并为对白让位" : "混入背景音乐")
         final = File.join(work, "final.mp4")
-        mix_music(joined, bgm, final)
+        mix_tracks(joined, bgm, effects, plan.dig("settings", "effects", "gainDb"), final)
       end
-      progress("mix", 93, "统一响度")
-      normalized = File.join(work, "normalized.mp4")
-      final = normalized if normalize_loudness(final, normalized)
+      # Preserve intentional quiet and the user's gain when foley is the
+      # sole sound. Normalizing isolated rain to dialogue level would undo it.
+      unless effects && !@main_signal && (!bgm || @bgm["volume"].to_f.zero?)
+        progress("mix", 93, "统一响度")
+        normalized = File.join(work, "normalized.mp4")
+        final = normalized if normalize_loudness(final, normalized)
+      end
       if @strict_context
         info = FFmpegTool.probe(final, env: @env)
         raise Failed.new("production_compose_output_invalid", "本地合成未产出约定时长的完整音视频。") unless info && info["hasVideo"] && info["hasAudio"] && (info["durationMs"].to_i - @strict_context["expectedDurationMs"]).abs <= 500
         raise Failed.new("production_compose_warning", "本地合成有未完成项，保留日志并停止交付。") unless @warnings.empty?
       end
       progress("publish", 95, "写出成片")
-      finish(publish(drama, episode, final))
+      finish(publish(drama, episode, final).merge("effectCount" => @effect_count))
     end
   end
 
@@ -148,7 +157,11 @@ class ComposePipeline
     raise Failed.new("episode_not_found", "这一集已经不存在了。") unless episode
 
     settings = @store.settings(@job["dramaID"], @job["episodeID"])
-    plan = EpisodePlan.build(drama: drama, episode: episode, jobs: @video_jobs.call, settings: settings, media_root: @dramas.media_root)
+    # Editing effects in another tab while dubbing should affect the next cut.
+    settings["effects"] = @job["effectsSettings"] if @job["effectsSettings"]
+    settings = EpisodeEffects.resolve(settings, episode)
+    plan = EpisodePlan.build(drama: drama, episode: episode, jobs: @video_jobs.call, settings: settings,
+      media_root: @dramas.media_root, effects_preview: false, env: @env)
     [drama, episode, plan.merge("settings" => settings)]
   end
 
@@ -260,6 +273,33 @@ class ComposePipeline
     result["filePath"]
   rescue ArgumentError, WavTools::Error => error
     raise Failed.new("local_music_failed", error.message)
+  end
+
+  def local_effects(episode, cues, durations, work)
+    if durations.sum > 600_000 || durations.size > 80
+      raise Failed.new("effects_too_long", "音效时间轴最多支持 80 镜和 600 秒，请拆分本集或关闭音效。")
+    end
+    events = StudioFoley.timeline(cues, durations)
+    return nil if events.empty?
+
+    @effect_count = events.size
+    progress("effects", 89, "按成片剪辑合成 #{@effect_count} 个音效")
+    path = File.join(work, "effects.wav")
+    seed = Digest::SHA256.hexdigest(episode["id"].to_s)[0, 8].to_i(16) % 1_000_000
+    next_update = 10
+    StudioFoley.write(path, events, durations.sum, seed: seed) do |percent|
+      if percent >= next_update
+        progress("effects", 89, "本地音效合成 #{percent}%")
+        next_update = percent + 10
+      end
+    end
+    info = FFmpegTool.probe(path, env: @env)
+    unless info && info["hasAudio"] && (info["durationMs"].to_i - durations.sum).abs <= 1
+      raise Failed.new("effects_failed", "本地音效文件的时长校验失败。")
+    end
+    path
+  rescue ArgumentError, SystemCallError, IOError => error
+    raise Failed.new("effects_failed", "本地音效合成失败：#{error.message}")
   end
 
   def music_seconds
@@ -378,6 +418,7 @@ class ComposePipeline
                       else
                         1.0
                       end
+    @main_signal ||= !lines.empty? || (info["hasAudio"] && original_volume.positive?)
     base = info["hasAudio"] ? "[0:a]" : "[1:a]"
     filters << "#{base}aresample=#{AUDIO_RATE},aformat=channel_layouts=stereo,volume=#{original_volume},apad[orig]"
     mix_inputs = ["[orig]"]
@@ -402,29 +443,42 @@ class ComposePipeline
                      "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", "-movflags", "+faststart", output])
   end
 
-  # 第 5 步：背景音乐循环或截断到整集长度，有台词 / 原声时自动压低，首尾淡入淡出。
-  def mix_music(input, music, output)
+  # Keep separate sidechains. The original voice/clip signal may lower
+  # either bed, but a door knock must never make the score pump.
+  def mix_tracks(input, music, effects, effect_gain, output)
     info = FFmpegTool.probe(input, env: @env) || {}
     total = info["durationMs"].to_f / 1000
     raise Failed.new("concat_failed", "拼接后的成片读不出时长。") unless total.positive?
 
-    volume = @bgm["volume"].to_f
-    fade_out_start = format("%.3f", [total - BGM_FADE_OUT_SECONDS, 0].max)
     duration = format("%.3f", total)
-    # A score follows each shot. Never repeat its first note because AAC
-    # priming put the concatenated stream a few milliseconds past the score.
-    repeat = @local || @bgm["source"] == "local" ? [] : ["-stream_loop", "-1"]
-    filters = [
-      "[1:a]aresample=#{AUDIO_RATE},aformat=channel_layouts=stereo,volume=#{volume},apad,atrim=0:#{duration},asetpts=N/SR/TB," \
-        "afade=t=in:st=0:d=#{BGM_FADE_IN_SECONDS},afade=t=out:st=#{fade_out_start}:d=#{BGM_FADE_OUT_SECONDS}[bg]",
-      "[0:a]asplit=2[main][side]",
-      "[bg][side]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=500[ducked]",
-      "[main][ducked]amix=inputs=2:normalize=0:duration=first[a]"
-    ]
-    FFmpegTool.run!([FFmpegTool.find("ffmpeg", env: @env), "-nostdin", "-y", "-loglevel", "error", "-i", input,
-                     *repeat, "-i", music, "-filter_complex", filters.join(";"),
-                     "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", AUDIO_RATE.to_s,
-                     "-t", duration, "-movflags", "+faststart", output])
+    command = [FFmpegTool.find("ffmpeg", env: @env), "-nostdin", "-y", "-loglevel", "error", "-i", input]
+    filters = []
+    outputs = ["[main]"]
+    sidechains = ["[main]"]
+    if music
+      # Never repeat a local score for an AAC padding tail.
+      command += ["-stream_loop", "-1"] unless @bgm["source"] == "local"
+      command += ["-i", music]
+      fade_out = format("%.3f", [total - BGM_FADE_OUT_SECONDS, 0].max)
+      filters << "[1:a]aresample=#{AUDIO_RATE},aformat=channel_layouts=stereo,volume=#{@bgm['volume'].to_f},apad,atrim=0:#{duration},asetpts=N/SR/TB," \
+                 "afade=t=in:st=0:d=#{BGM_FADE_IN_SECONDS},afade=t=out:st=#{fade_out}:d=#{BGM_FADE_OUT_SECONDS}[bg]"
+      filters << "[bg][side_music]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=500[ducked_music]"
+      sidechains << "[side_music]"
+      outputs << "[ducked_music]"
+    end
+    if effects
+      command += ["-i", effects]
+      gain = format("%.4f", StudioFoley.gain!(effect_gain || 0))
+      filters << "[#{music ? 2 : 1}:a]aresample=#{AUDIO_RATE},aformat=channel_layouts=stereo,volume=#{gain}dB,apad,atrim=0:#{duration},asetpts=N/SR/TB[sfx]"
+      filters << "[sfx][side_sfx]sidechaincompress=threshold=0.018:ratio=8:attack=5:release=260[ducked_sfx]"
+      sidechains << "[side_sfx]"
+      outputs << "[ducked_sfx]"
+    end
+    filters.unshift("[0:a]asplit=#{sidechains.length}#{sidechains.join}")
+    limiter = effects ? ",alimiter=limit=0.82:attack=5:release=70:level=0:latency=1" : ""
+    filters << "#{outputs.join}amix=inputs=#{outputs.length}:normalize=0:duration=first#{limiter}[a]"
+    FFmpegTool.run!(command + ["-filter_complex", filters.join(";"), "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+      "-c:a", "aac", "-b:a", "192k", "-ar", AUDIO_RATE.to_s, "-t", duration, "-movflags", "+faststart", output])
   end
 
   # 第 5.5 步：两遍 loudnorm 把整集拉到目标响度（线性增益，不压动态，ducking 形成的台词/音乐比例不变）。

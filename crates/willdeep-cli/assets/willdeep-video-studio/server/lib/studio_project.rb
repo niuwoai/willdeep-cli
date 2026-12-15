@@ -5,6 +5,8 @@ require "digest"
 require "base64"
 require_relative "studio_assets"
 require_relative "studio_score"
+require_relative "studio_foley"
+require_relative "studio_tracks"
 
 # Read only entries written by StudioDelivery.archive (stored, ordinary ZIP).
 # Never extract paths supplied by the archive or accept archived permissions,
@@ -74,7 +76,12 @@ class StudioProject
       raise ArgumentError, INVALID unless plan.is_a?(Hash) && plan["fps"] == 30 &&
         plan["sources"].is_a?(Hash) && plan["sources"].size <= 40 && plan["shots"].is_a?(Array) &&
         plan["shots"].size.between?(1, 80) && plan["shots"].all? { |s| s.is_a?(Hash) }
-      # Reject a malformed series or character theme before importing any source bytes.
+      # effects.wav and effects.json are exports, not additional audio inputs.
+      # Only the editable shot cues and validated track controls drive a recut.
+      StudioTracks.validate_effects!(plan)
+      plan["shots"].each do |shot|
+        shot["effects"] = StudioFoley.validate(shot["effects"]) if shot.key?("effects")
+      end
       [plan, *plan["shots"]].each do |item|
         item["musicTheme"] = StudioMusicCues.theme!(item["musicTheme"]) if item.key?("musicTheme")
       end
@@ -84,6 +91,7 @@ class StudioProject
         name = entry.fetch("file")
         raise ArgumentError, INVALID unless name.is_a?(String) && SOURCE.match?(name)
         kind = StudioAssets::KINDS.fetch(File.extname(name))
+        metadata = credit(entry["credit"], kind)
         file = files.delete(name)
         raise ArgumentError, INVALID unless file
         digest = Digest::SHA256.new
@@ -106,7 +114,7 @@ class StudioProject
           if prior && Digest::SHA256.file(prior) == digest
             ids[old] = old
           else
-            asset = @assets.import_project(copy, File.basename(name), credit(entry["credit"], kind))
+            asset = @assets.import_project(copy, File.basename(name), metadata)
             ids[old] = asset["id"]
             created << asset["id"]
           end
@@ -145,6 +153,9 @@ class StudioProject
     return nil unless value
     raise ArgumentError, INVALID unless value.is_a?(Hash) && value["kind"] == kind
     if kind == "audio"
+      if value["provider"] == "studio-foley"
+        return StudioFoley.validate_request(value).merge("provider" => "studio-foley", "kind" => "audio")
+      end
       raise ArgumentError, INVALID unless value["provider"] == "studio-score" && value["preset"].is_a?(String) &&
         value["bpm"].is_a?(Numeric) && value.fetch("seed", 0).is_a?(Integer)
       return StudioScore.validate(value).merge("provider" => "studio-score", "kind" => "audio")

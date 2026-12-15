@@ -41,6 +41,7 @@
   "command.studio.analyze": "Analyze media",
   "command.studio.plan": "Plan a music video or tutorial",
   "command.studio.generate": "Generate artwork, music or narration",
+  "command.studio.foley": "Create local sound effects",
   "command.studio.score": "Compose local background music",
   "command.studio.fill": "Generate missing or replacement shots",
   "command.studio.restore": "Import private Studio project",

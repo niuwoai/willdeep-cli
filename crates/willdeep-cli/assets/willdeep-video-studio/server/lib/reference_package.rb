@@ -3,6 +3,7 @@
 require_relative "media_ref"
 require_relative "h3_prompt"
 require_relative "studio_music_cues"
+require_relative "studio_foley"
 require_relative "wav_tools"
 require_relative "qa_remediation"
 require_relative "identity_text"
@@ -327,6 +328,17 @@ module ReferencePackage
 
   # ---- 提示词材料 ----
 
+  # Only suppress native ambience when a local cue can actually play.
+  # An empty list, legacy shot, or cue beyond the cut needs its soundscape.
+  def local_effects?(shot)
+    cues = shot["effects"]
+    return false unless cues.is_a?(Array) && !cues.empty?
+    last_start = shot["duration"].to_i * 1000 - 50
+    StudioFoley.validate(cues).any? { |cue| cue.fetch("offsetMs", 0) <= last_start }
+  rescue ArgumentError
+    false
+  end
+
   # 提示词要用的结构化材料。H3Prompt 按任务渲染；出图侧用 image_prompt_ir。
   def build_ir(drama, shot, package, subjects, scene, props, assets)
     speaker_ids = {}
@@ -343,12 +355,20 @@ module ReferencePackage
     # Score markers direct the local arrangement. They must never request a
     # second soundtrack from the video provider, even when the clip has audio.
     music = shot["music"].to_s.strip
-    music = H3Prompt::DEFAULT_MUSIC if music.empty? || StudioMusicCues::ROLES.include?(music.downcase)
+    local_effects = local_effects?(shot)
+    music = H3Prompt::DEFAULT_MUSIC if local_effects || music.empty? || StudioMusicCues::ROLES.include?(music.downcase)
+    soundscape = if local_effects
+                   dialogue.empty? ? "Silent picture. No music or sound effects." : "Dialogue only. No background sounds, music or effects."
+                 elsif shot["soundscape"].to_s.strip.empty?
+                   H3Prompt::DEFAULT_SOUNDSCAPE
+                 else
+                   H3Prompt.plain(shot["soundscape"])
+                 end
     {
       "style" => style_line(look), "visualStyle" => look, "styleSource" => source, "subjects" => subjects, "scene" => scene, "props" => props,
       "summary" => shot["summary"].to_s, "actionStart" => shot["actionStart"].to_s, "actionEnd" => shot["actionEnd"].to_s,
       "cameraIntent" => shot["cameraIntent"].to_s, "dialogue" => dialogue,
-      "soundscape" => shot["soundscape"].to_s.strip.empty? ? H3Prompt::DEFAULT_SOUNDSCAPE : H3Prompt.plain(shot["soundscape"]),
+      "soundscape" => soundscape,
       "music" => H3Prompt.plain(music),
       "audioRetention" => retention, "videos" => [], "duration" => shot["duration"].to_i
     }

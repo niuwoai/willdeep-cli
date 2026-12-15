@@ -66,7 +66,7 @@ class ProductionComposition
         files << ProductionSnapshot.proof(source["filePath"])
       end
     end
-    settings = @store.settings(drama["id"], episode["id"])
+    settings = EpisodeEffects.resolve(@store.settings(drama["id"], episode["id"]), episode)
     settings.merge!("voiceSource" => "tts", "pacing" => "picture", "shotPacing" => {}, "originalVolume" => 0.0,
       "shotVoiceSource" => shots.select { |shot| shot["dialogue"].empty? }.to_h { |shot| [shot["id"], "video"] })
     bgm = settings["bgm"]
@@ -89,7 +89,7 @@ class ProductionComposition
     # Keep these transient fields out of the audited dialogue and its digest
     # when the final auditor rechecks the same snapshot in a single step.
     planned_episode = JSON.parse(JSON.generate(episode))
-    plan = EpisodePlan.build(drama: drama, episode: planned_episode, jobs: @videos.jobs_with_media, settings: settings, media_root: @dramas.media_root)
+    plan = EpisodePlan.build(drama: drama, episode: planned_episode, jobs: @videos.jobs_with_media, settings: settings, media_root: @dramas.media_root, effects_preview: false)
     require!(plan["blocking"].empty? && plan["shots"].all? { |shot| !shot["dialogueStale"] && !shot["qaOverride"] }, "production_composition_plan_blocked")
     plan["shots"].each do |shot|
       require!(shot["voiceSource"] != "tts" || shot["dialogueTrack"] || shot["lines"].all? { |line| line["audio"] == "ready" }, "production_composition_audio_missing")

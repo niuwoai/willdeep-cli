@@ -16,6 +16,7 @@ require_relative "studio_renderer"
 require_relative "studio_understanding"
 require_relative "studio_review"
 require_relative "studio_score"
+require_relative "studio_foley"
 require_relative "studio_tracks"
 require_relative "studio_fill"
 require_relative "studio_coverage"
@@ -44,7 +45,8 @@ class StudioService
   PLAN = { type: "object", properties: PLAN_INPUT.merge(StudioCoverage::PROPERTIES).merge(
     revision: { type: "string", maxLength: 48 }, gainDb: { type: "number", minimum: -24, maximum: 24 },
     shots: { type: "array", minItems: 1, maxItems: 80, items: {
-      type: "object", properties: { musicCue: StudioMusicCues::ROLE, musicTheme: StudioMusicCues::THEME, transition: { type: "string", enum: StudioDirection::CUTS }, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
+      type: "object", properties: { effects: StudioFoley::SCHEMA, musicCue: StudioMusicCues::ROLE, musicTheme: StudioMusicCues::THEME,
+        transition: { type: "string", enum: StudioDirection::CUTS }, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
         durationSec: { type: "number", minimum: 0.5 }, assetId: STRING, startSec: { type: "number", minimum: 0 } },
       required: %w[durationSec]
     } }
@@ -82,13 +84,15 @@ class StudioService
          { assetId: STRING, confirm: BOOLEAN }, %w[assetId confirm]),
     tool("analyze", "Queue vision and/or audio analysis of one asset. Only with user consent to send sampled media and optional brief to the configured endpoints. Poll studio.status.",
          REQUEST.merge(assetId: STRING, vision: BOOLEAN, audio: BOOLEAN, brief: STRING, confirmExternal: BOOLEAN), %w[assetId confirmExternal]),
-    tool("plan", "Queue an editable music video (mv) or tutorial (business, legacy ID). Select assets by ID and one optional audioId. If the user chose a series theme, pass musicTheme to keep its name locally. ai=true sends the brief and asset summaries to the host model. Poll studio.status.",
+    tool("plan", "Queue an editable music video (mv) or tutorial (business, legacy ID). Select assets by ID and one optional audioId. If the user chose a series theme, pass musicTheme to keep its name locally. ai=true sends the brief and asset summaries to the host model. The same response can suggest local sound effects. Each shot accepts up to three effects at shot-relative offsetMs. Use [] for silence, effectsEnabled=false to mute the effects track, or effectsGainDb to adjust it. Poll studio.status.",
          PLAN_INPUT.merge(REQUEST).merge(ai: BOOLEAN, providerID: STRING, model: STRING), %w[brief]),
     tool("generate", "Queue one AI image, explicitly authorized ACE-Step track (10–300 s) or narration asset. Use studio.score for background music by default. Requires explicit external consent and, for speech, an authorized voice and voiceConsent. Poll studio.status.",
          REQUEST.merge(kind: { type: "string", enum: %w[image speech music] }, durationSec: { type: "number", minimum: 10, maximum: 300 }, text: STRING, aspectRatio: ASPECT, voice: STRING,
                        model: STRING, confirmExternal: BOOLEAN, voiceConsent: BOOLEAN), %w[kind text confirmExternal]),
     tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. For story scoring, set cues[i].startMs to cumulative edit time starting at zero and cues[i].role to shot.musicCue (suspense, narration, steady, build, impact or resolve). Omit cues for a uniform arrangement. Use only names chosen by the user. Copy plan.musicTheme to optional theme for a recurring series motif. Copy a shot.musicTheme to cues[i].theme for a character override. Omit the override to inherit the series theme. Change seed for a variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
          REQUEST.merge(StudioScore::PROPERTIES), %w[durationSec]),
+    tool("foley", "Synthesize a local WAV sound effects asset. Supply durationSec (0.1 to 300), optional seed and 1 to 240 events. Each event uses kind (footsteps, knock, rain, heartbeat, whoosh or roomtone), atMs relative to the WAV start and optional durationMs and gainDb. Poll studio.status, add asset.id to plan.assetIds and place it in audioClips. For effects tied to shot edits, use shots[i].effects directly and skip creating a duplicate WAV asset.",
+         REQUEST.merge(StudioFoley::PROPERTIES), %w[durationSec events]),
     tool("fill", "Generate paid shot candidates, check video quality locally and place the best usable takes. Omit shotNumbers for empty slots only. Optional semantic ranking sends candidate frames and visual directions to vision, requiring separate confirmVision and maxVisionCalls equal to maxVideos. Requires explicit consent and an exact approved maxVideos = shots × candidates. Reuse requestID after interruption. Never publishes.",
          REQUEST.merge(StudioFill::PROPERTIES).merge(plan: PLAN), %w[plan requestID confirmExternal confirmPaid maxVideos]),
     tool("resume", "Resume an interrupted Studio fill or review using the original job, inputs and approved limits. Only when the job is resumable. Poll studio.status with the returned jobID.",
@@ -120,7 +124,7 @@ class StudioService
     @planner = StudioPlanner.new(assets: @assets, host: host)
     @runner = JobRunner.new(store: BackgroundJobStore.new(File.join(root, "projects.json")), workers: 1, max_queued: 12)
     @lock = Mutex.new
-    %w[plan generate score fill analyze save render lipsync download inspect review].each do |name|
+    %w[plan generate score foley fill analyze save render lipsync download inspect review].each do |name|
       @runner.register("studio.#{name}") do |args, context|
         run_with_recovery(name, args, context)
       end
@@ -286,6 +290,9 @@ class StudioService
     end
     if name == "score"
       input = StudioScore.validate(input)
+    elsif name == "foley"
+      raise ArgumentError, "音效参数无效。" unless (input.keys - StudioFoley::PROPERTIES.keys.map(&:to_s)).empty?
+      input = StudioFoley.validate_request(input)
     elsif name == "fill"
       input = StudioFill.validate(args.merge("plan" => validate_plan(args["plan"])), @videos)
       StudioCasting.new(assets: @assets).signature if input["confirmVision"]
@@ -308,6 +315,7 @@ class StudioService
     elsif name == "plan"
       input = { "assetIds" => [], "mode" => "auto", "aspectRatio" => "9:16" }.merge(input)
       input["musicTheme"] = StudioMusicCues.theme!(input["musicTheme"]) if input.key?("musicTheme")
+      StudioTracks.validate_effects!(input)
       if input.key?("branding")
         raise ArgumentError, "请选择头像素材。" unless input["assetIds"].is_a?(Array) && input["assetIds"].size <= 40
         input["branding"] = branding(input["branding"], input["assetIds"].map { |id| [id, @assets.fetch(id)] }.to_h)
@@ -326,7 +334,8 @@ class StudioService
       config = @understanding.configuration
       raise ArgumentError, "请先配置图片理解服务。" unless config.dig("vision", "configured")
       plan = input["plan"] || {}
-      if (!Array(plan["audioClips"]).empty? || plan["keepSourceAudio"] || %w[audioId musicId].any? { |key| !plan[key].to_s.empty? }) && !config.dig("audio", "configured")
+      audio = !Array(plan["audioClips"]).empty? || plan["keepSourceAudio"] || %w[audioId musicId].any? { |key| !plan[key].to_s.empty? }
+      if (audio || (input["plan"] && StudioFoley.active?(plan))) && !config.dig("audio", "configured")
         raise ArgumentError, "请先配置音频理解服务。"
       end
       if input["review"]["maxRetakes"].positive? && !(@videos && @videos.status["apiConfigured"])
@@ -410,6 +419,7 @@ class StudioService
   def execute(name, input, context)
     case name
     when "score" then StudioScore.new(input).generate(@assets, context)
+    when "foley" then StudioFoley.new(input).generate(@assets, context)
     when "fill" then StudioFill.new(videos: @videos, generation: @generation, assets: @assets, root: @root).run(input, context)
     when "download" then @stock.download(input["token"], context)
     when "lipsync" then { "asset" => @lipsync.generate(input) }
@@ -660,6 +670,7 @@ class StudioService
         item["musicCue"] = shot["musicCue"]
       end
       item["musicTheme"] = StudioMusicCues.theme!(shot["musicTheme"]) if shot.key?("musicTheme")
+      item["effects"] = StudioFoley.validate(shot["effects"]) if shot.key?("effects")
       transition = shot.fetch("transition", "cut")
       raise ArgumentError, "请选择有效的转场。" unless StudioDirection::CUTS.include?(transition)
       item["transition"] = transition unless transition == "cut"
@@ -676,6 +687,6 @@ class StudioService
     info = branding(raw["branding"], assets)
     plan["branding"] = info if info
     plan["audioOnly"] = true if raw["audioOnly"] == true && !audio.empty?
-    plan
+    StudioTracks.effect_defaults!(plan)
   end
 end
