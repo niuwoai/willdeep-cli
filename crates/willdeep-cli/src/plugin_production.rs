@@ -21,23 +21,37 @@ pub(crate) async fn routing_guidance(home: &Path, allowed: bool) -> Option<Strin
         return None;
     }
     let host = willdeep_core::plugin::PluginHost::discover(home).ok()?;
-    let package = host.package("willdeep-video-studio").ok()?;
-    if !host.is_enabled("willdeep-video-studio").await
-        || host
-            .approval_gap_preview("willdeep-video-studio")
-            .await
-            .ok()?
-            .is_some()
-        || !package
-            .manifest
-            .as_ref()?
-            .commands
-            .iter()
-            .any(|command| command.id == "production.start")
-    {
+    let id = crate::video_studio_plugin::ID;
+    let package = host.package(id).ok()?;
+    if !host.is_enabled(id).await || host.approval_gap_preview(id).await.ok()?.is_some() {
         return None;
     }
-    Some("\n\n# Complete-film automatic production\nFor a rough-topic request to produce a complete series including 图片、配音、音乐、视频、审核、修订、成片, use list_mcp_tools query production and the exact discovered production.start tool. Preserve the requested episode count (commonly 20-80); the visible default is 40, never silently substitute the three-episode screenplay pilot. Keep the rough topic as brief; the workflow decides missing creative details. Require a human-approved cumulative media budget or an existing approved preset; an old screenplay token allowance does not authorize new media purchases. Ask only for missing run conditions, not an outline. Generate one UUID requestID and reuse it unchanged on transport retries. Use production.inspect/list for progress, not another start. Report real IDs, status, pauses and usage honestly. A script or one clip is not a completed film. Do not inspect repository source, write helper loops or substitute manual per-episode tools for the durable workflow. Screenplay-only requests must not purchase media.\n".into())
+    let manifest = package.manifest.as_ref()?;
+    let mut guidance = String::new();
+    if [
+        "studio.list",
+        "studio.plan",
+        "studio.render",
+        "studio.status",
+    ]
+    .iter()
+    .all(|command| manifest.command(command).is_some())
+    {
+        guidance.push_str(
+            "\n\n# Music videos and tutorials\n\
+             For an MV, 音乐视频 or 教程视频, use list_mcp_tools with query __studio_ and the exact discovered tool names. \
+             Use studio.list to find user-selected local media. Keep the brief and select mode mv or business (tutorials including business explainers). \
+             Use studio.plan locally by default. Get consent before sending any material or description to AI services. \
+             If available, use studio.search for requested stock footage or photos with just the approved keywords. Check attribution and rights before studio.download. \
+             Assign the downloaded asset ID to the shot. Never pass external URLs as paths. Brand, presenter, cropped avatar, watermark and audio-driven animation are optional. \
+             Only invoke studio.lipsync with explicit authorization for sending the source face and voice. Use studio.status to retrieve each job result. Render the chosen plan with studio.render for a requested MP4. \
+             Report the actual output only after completion.\n",
+        );
+    }
+    if manifest.command("production.start").is_some() {
+        guidance.push_str("\n\n# Complete-film automatic production\nFor a rough-topic request to produce a complete series including 图片、配音、音乐、视频、审核、修订、成片, use list_mcp_tools query production and the exact discovered production.start tool. Preserve the requested episode count (commonly 20-80); the visible default is 40, never silently substitute the three-episode screenplay pilot. Keep the rough topic as brief; the workflow decides missing creative details. Require a human-approved cumulative media budget or an existing approved preset; an old screenplay token allowance does not authorize new media purchases. Ask only for missing run conditions, not an outline. Generate one UUID requestID and reuse it unchanged on transport retries. Use production.inspect/list for progress, not another start. Report real IDs, status, pauses and usage honestly. A script or one clip is not a completed film. Do not inspect repository source, write helper loops or substitute manual per-episode tools for the durable workflow. Screenplay-only requests must not purchase media.\n");
+    }
+    (!guidance.is_empty()).then_some(guidance)
 }
 
 fn roots(paths: &[PathBuf]) -> Vec<PathBuf> {

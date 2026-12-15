@@ -331,6 +331,9 @@ struct PluginSettingView {
     description: Option<String>,
     default_value: Option<String>,
     options: Vec<String>,
+    /// Localized labels are for display only. The MCP server expects manifest keys.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    option_values: Vec<String>,
     /// secret 类型永远不回显当前值，只说有没有设过。
     value: Option<String>,
     configured: bool,
@@ -587,6 +590,7 @@ fn plugin_views(host: &PluginHost, query: LocaleQuery) -> Result<PluginsResponse
                                 .iter()
                                 .map(|key| package.localized(key, locale))
                                 .collect(),
+                            option_values: setting.options.clone(),
                             configured: stored.is_some(),
                             // secret 不回显：一个能被 GET 回来的密钥等于没存过。
                             value: if is_secret { None } else { stored },
@@ -1937,35 +1941,60 @@ async fn receive_upload(
     result
 }
 
-/// 插件媒体目录的只读出口：生成图与上传件。文件名只认本目录里的一层，
-/// 不接受任何分隔符，所以走不出这个目录。
+#[derive(Deserialize)]
+struct MediaOptions {
+    #[serde(default)]
+    download: bool,
+}
+
+/// 单文件媒体出口。视频按需读取，支持播放器拖动进度条。
 async fn serve_plugin_media(
     State(state): State<Arc<PluginWebState>>,
     Path((plugin, file)): Path<(String, String)>,
+    Query(options): Query<MediaOptions>,
     headers: HeaderMap,
 ) -> Result<Response, PluginWebError> {
     let host = state.host().await?;
     host.package(&plugin)?;
-    if file.contains('/') || file.contains('\\') || file.contains("..") {
+    if file.contains(['/', '\\', ':']) || file.contains("..") {
         return Err(PluginWebError::BadRequest("invalidPath".to_owned()));
     }
     let directory = crate::plugin_capabilities::plugin_media_directory(&state.home, &plugin)?;
     let path = directory.join(&file);
-    let bytes = std::fs::read(&path).map_err(|_| {
+    let missing = || {
         PluginWebError::Host(HostError::UnknownContribution {
             plugin: plugin.clone(),
             kind: "media",
             id: file.clone(),
         })
-    })?;
-    let mut response = (
-        [(header::CONTENT_TYPE, mime_for(&file))],
-        [(header::CACHE_CONTROL, "private, max-age=0, must-revalidate")],
-        bytes,
-    )
-        .into_response();
-    apply_sandbox_cors(&mut response, &headers);
-    Ok(response)
+    };
+    if !tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|meta| meta.is_file())
+    {
+        return Err(missing());
+    }
+    let mut open = tokio::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let handle = open.open(&path).await.map_err(|_| missing())?;
+    let metadata = handle.metadata().await.map_err(|_| missing())?;
+    if !metadata.is_file() {
+        return Err(missing());
+    }
+    let mut response = Response::builder()
+        .header(header::CONTENT_TYPE, mime_for(&file))
+        .header(header::CACHE_CONTROL, "private, max-age=0, must-revalidate");
+    if options.download {
+        // The sandboxed frame is cross-origin. Browsers require attachment
+        // disposition even when the link has a download attribute.
+        response = response.header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename*=UTF-8''{}", urlencoding(&file)),
+        );
+    }
+    file_stream::stream(handle.into_std().await, metadata.len(), &headers, response)
 }
 
 // ---------------------------------------------------------------- 页面服务
@@ -2183,6 +2212,10 @@ fn mime_for(path: &str) -> &'static str {
         "otf" => "font/otf",
         "wasm" => "application/wasm",
         "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
         "ogg" => "audio/ogg",
         "wav" => "audio/wav",
         "txt" | "md" => "text/plain; charset=utf-8",
@@ -2611,6 +2644,10 @@ console.log(JSON.stringify({ values: style.values, colorScheme: style.colorSchem
         assert_eq!(mime_for("ui/dist/index.html"), "text/html");
         assert_eq!(mime_for("a/b/c.js"), "text/javascript; charset=utf-8");
         assert_eq!(mime_for("icons/tag.svg"), "image/svg+xml");
+        assert_eq!(mime_for("voice.M4A"), "audio/mp4");
+        assert_eq!(mime_for("recording.MOV"), "video/quicktime");
+        assert_eq!(mime_for("clip.mp4"), "video/mp4");
+        assert_eq!(mime_for("clip.webm"), "video/webm");
         assert_eq!(mime_for("weird.xyz"), "application/octet-stream");
         assert_eq!(mime_for("noextension"), "application/octet-stream");
     }
@@ -2716,4 +2753,5 @@ console.log(JSON.stringify({ values: style.values, colorScheme: style.colorSchem
 #[cfg(test)]
 mod file_picker_tests;
 
+mod file_stream;
 mod production_delivery;

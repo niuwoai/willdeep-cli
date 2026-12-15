@@ -1,14 +1,14 @@
 {
   "name": "willdeep-video-studio",
-  "version": "0.53.0-rc27",
-  "description": "Turn ideas and reference frames into locally tracked asynchronous AI video jobs, with an optional WillDeep chat model acting as the creative director.",
+  "version": "0.55.0-rc1",
+  "description": "Create dramas, music videos and tutorials from a brief, images, audio and video clips.",
   "author": {
     "name": "WillDeep Contributors"
   },
   "interface": {
     "displayName": "Video Studio",
-    "shortDescription": "AI 视频工坊：用聊天模型策划镜头，再通过可替换的视频 Provider 异步生成、跟踪并下载视频。",
-    "longDescription": "Use WillDeep chat and multimodal review models to plan, generate and review short-drama video shots. Track asynchronous jobs locally, inspect timestamped frame sheets, and block episode composition when a selected shot fails visual review.",
+    "shortDescription": "导入音乐、图片和视频，制作短剧、音乐 MV 和教程视频。",
+    "longDescription": "Edit music videos and tutorials with optional media analysis and local MP4 export. Use WillDeep chat and multimodal review models to plan, generate and review short-drama video shots. Track asynchronous jobs locally, inspect timestamped frame sheets, and block episode composition when a selected shot fails visual review.",
     "developerName": "WillDeep Contributors",
     "category": "Creativity",
     "capabilities": [
@@ -19,8 +19,8 @@
       "Episode composition review gate"
     ],
     "defaultPrompt": [
-      "把这个创意整理成镜头并生成短视频",
-      "使用一张首帧参考图生成视频",
+      "用这首歌和这些照片剪一支竖屏 MV",
+      "根据我的录屏做一条带品牌和主讲人头像的教程视频",
       "查看正在生成的视频任务"
     ]
   }

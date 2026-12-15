@@ -21,6 +21,20 @@
       "entryPath": "ui/dist/index.html"
     }],
     "commands": [
+      {"id":"studio.list","titleKey":"command.studio.list","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.list"}},
+      {"id":"studio.upload","titleKey":"command.studio.upload","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.upload"}},
+      {"id":"studio.remove","titleKey":"command.studio.remove","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.remove"}},
+      {"id":"studio.analyze","titleKey":"command.studio.analyze","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.analyze"}},
+      {"id":"studio.search","titleKey":"command.studio.search","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.search"}},
+      {"id":"studio.preview","titleKey":"command.studio.preview","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.preview"}},
+      {"id":"studio.download","titleKey":"command.studio.download","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.download"}},
+      {"id":"studio.lipsync","titleKey":"command.studio.lipsync","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.lipsync"}},
+      {"id":"studio.plan","titleKey":"command.studio.plan","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.plan"}},
+      {"id":"studio.generate","titleKey":"command.studio.generate","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.generate"}},
+      {"id":"studio.save","titleKey":"command.studio.save","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.save"}},
+      {"id":"studio.render","titleKey":"command.studio.render","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.render"}},
+      {"id":"studio.status","titleKey":"command.studio.status","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.status"}},
+      {"id":"studio.cancel","titleKey":"command.studio.cancel","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.cancel"}},
       {"id":"production.start","titleKey":"command.production.start","handler":{"type":"mcpTool","server":"video-studio","tool":"production.start"}},
       {"id":"production.list","titleKey":"command.production.list","handler":{"type":"mcpTool","server":"video-studio","tool":"production.list"}},
       {"id":"production.inspect","titleKey":"command.production.inspect","handler":{"type":"mcpTool","server":"video-studio","tool":"production.inspect"}},
@@ -230,6 +244,92 @@
         "titleKey": "setting.outputDirectory",
         "descriptionKey": "setting.outputDirectory.description",
         "defaultValue": "~/Movies/WillDeep Video Studio"
+      },
+      {
+        "id": "pexelsApiKey",
+        "type": "secret",
+        "titleKey": "setting.pexelsApiKey",
+        "descriptionKey": "setting.pexelsApiKey.description"
+      },
+      {
+        "id": "pixabayApiKey",
+        "type": "secret",
+        "titleKey": "setting.pixabayApiKey",
+        "descriptionKey": "setting.pixabayApiKey.description"
+      },
+      {
+        "id": "lipsyncProvider",
+        "type": "enum",
+        "titleKey": "setting.lipsyncProvider",
+        "descriptionKey": "setting.lipsyncProvider.description",
+        "options": [
+          "none",
+          "ref2va",
+          "multipart"
+        ],
+        "defaultValue": "none"
+      },
+      {
+        "id": "lipsyncApiBase",
+        "type": "string",
+        "titleKey": "setting.lipsyncApiBase",
+        "descriptionKey": "setting.lipsyncApiBase.description"
+      },
+      {
+        "id": "lipsyncApiKey",
+        "type": "secret",
+        "titleKey": "setting.lipsyncApiKey",
+        "descriptionKey": "setting.lipsyncApiKey.description"
+      },
+      {
+        "id": "lipsyncModel",
+        "type": "string",
+        "titleKey": "setting.lipsyncModel",
+        "descriptionKey": "setting.lipsyncModel.description"
+      },
+      {
+        "id": "visionApiBase",
+        "type": "string",
+        "titleKey": "setting.visionApiBase",
+        "descriptionKey": "setting.visionApiBase.description"
+      },
+      {
+        "id": "visionApiKey",
+        "type": "secret",
+        "titleKey": "setting.visionApiKey",
+        "descriptionKey": "setting.visionApiKey.description"
+      },
+      {
+        "id": "visionModel",
+        "type": "string",
+        "titleKey": "setting.visionModel",
+        "descriptionKey": "setting.visionModel.description"
+      },
+      {
+        "id": "audioUnderstandingMode",
+        "type": "enum",
+        "titleKey": "setting.audioUnderstandingMode",
+        "descriptionKey": "setting.audioUnderstandingMode.description",
+        "options": ["chat", "transcriptions"],
+        "defaultValue": "chat"
+      },
+      {
+        "id": "audioUnderstandingApiBase",
+        "type": "string",
+        "titleKey": "setting.audioUnderstandingApiBase",
+        "descriptionKey": "setting.audioUnderstandingApiBase.description"
+      },
+      {
+        "id": "audioUnderstandingApiKey",
+        "type": "secret",
+        "titleKey": "setting.audioUnderstandingApiKey",
+        "descriptionKey": "setting.audioUnderstandingApiKey.description"
+      },
+      {
+        "id": "audioUnderstandingModel",
+        "type": "string",
+        "titleKey": "setting.audioUnderstandingModel",
+        "descriptionKey": "setting.audioUnderstandingModel.description"
       },
       {
         "id": "ttsProvider",
