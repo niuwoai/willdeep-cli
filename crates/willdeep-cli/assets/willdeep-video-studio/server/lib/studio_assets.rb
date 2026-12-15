@@ -31,7 +31,9 @@ class StudioAssets
     @host = media_host
   end
 
-  def upload(args)
+  # Origin is set by the importer, never read from the client payload. Bind it
+  # to the entire upload so chunks cannot change an asset's provenance.
+  def upload(args, origin = "upload")
     name, total, offset = args.values_at("name", "totalBytes", "offset")
     kind = KINDS.fetch(extension(name))
     limit = LIMIT_MIB.fetch(kind)
@@ -42,6 +44,7 @@ class StudioAssets
     locked do
       id = args["uploadId"]
       session = { "name" => name, "totalBytes" => total }
+      session["origin"] = origin unless origin == "upload"
       if id.nil? || id == ""
         raise ArgumentError, "首个分块必须从 0 开始。" unless offset.zero?
         expire_uploads
@@ -57,7 +60,7 @@ class StudioAssets
         raise ArgumentError, "分块顺序错误，请重新上传。" unless file.stat.file? && file.stat.nlink == 1 && file.size == offset
         offset += file.binmode.write(chunk)
       end
-      asset = finalize(id, name, kind, total) if offset == total
+      asset = finalize(id, name, kind, total, origin) if offset == total
       { "uploadId" => id, "offset" => offset, "asset" => asset }
     end
   end
@@ -73,7 +76,8 @@ class StudioAssets
     locked do
       id = SecureRandom.hex(16)
       FileUtils.mv(path, local(id, "part"))
-      finalize(id, name, kind, total, credit)
+      origin = credit["provider"] == "studio-score" ? "generated" : "stock"
+      finalize(id, name, kind, total, origin, credit)
     end
   end
 
@@ -100,6 +104,9 @@ class StudioAssets
     locked do
       metadata = local(id, "json")
       record = read_json(metadata)
+      # A new transcript may be untimed. Do not reuse cues from a previous
+      # audio analysis, including when the caller switched providers.
+      record.fetch("analysis").delete("subtitles") if hash.key?("audio")
       record["analysis"] = record.fetch("analysis").merge(hash)
       raise ArgumentError, "理解结果过长。" if JSON.generate(record["analysis"]).bytesize > 64 * 1024
       result = present(record)
@@ -235,14 +242,14 @@ class StudioAssets
     end
   end
 
-  def finalize(id, name, kind, bytes, credit = nil)
+  def finalize(id, name, kind, bytes, origin, credit = nil)
     part = local(id, "part")
     thumbnail = local(id, "thumb.jpg")
     metadata = probe(part, extension(name), kind)
     decode_sample(part, kind, thumbnail)
     raise ArgumentError, "媒体目录不能是符号链接。" if File.symlink?(@host.desktop_root)
     FileUtils.mkdir_p(@host.desktop_root)
-    record = metadata.merge("id" => id, "name" => name, "kind" => kind, "bytes" => bytes,
+    record = metadata.merge("id" => id, "name" => name, "kind" => kind, "bytes" => bytes, "origin" => origin,
                             "createdAt" => Time.now.utc.iso8601(6), "analysis" => {})
     record["credit"] = credit.merge(metadata.slice("width", "height", "durationSec").compact) if credit
     FileUtils.mv(part, source(record))

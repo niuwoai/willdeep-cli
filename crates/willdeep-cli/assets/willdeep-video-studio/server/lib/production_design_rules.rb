@@ -2,6 +2,7 @@
 
 require_relative "production_text_rules"
 require_relative "production_text_contracts"
+require_relative "reference_package"
 
 # Code owns durations, dialogue and identities. Models may propose only creative fields.
 module ProductionDesignRules
@@ -11,6 +12,27 @@ module ProductionDesignRules
              "startPrompt" => 8_000, "endPrompt" => 8_000 }.freeze
   KEY = /\A[a-z][a-z0-9_-]{0,63}\z/
   BATCH = 6
+  OFFSCREEN_DIALOGUE = "当前视频模型不能用对白音轨生成口型。带对白的镜头请安排过肩、背影、听者反应或手部动作，避免拍到说话人的嘴；cameraIntent 和画面描述都要体现这个安排。"
+
+  OFFSCREEN_CAMERA = /过肩|背影|背向|背面|背对|背后|听者|听众|反应|手部|画外|背拍|反打|over.the.shoulder|from behind|reaction|off.screen|hands/i
+  SYNC_REQUIREMENT = /对口型|(?:唇形|嘴型|口型)(?:必须|要求|要|需|精确|准确|严格|真实|完全|精准|与对白|与声音)*?(?:一致|对齐|同步|匹配)|(?:真实|精准|严格|必须|准确|清晰可见)(?:的)?(?:唇形|嘴型|口型)|lip[- ]?sync/i
+
+  def post_dub?(capabilities)
+    capabilities && !(Array(capabilities["tasks"]).include?("ref2va") &&
+      Array(capabilities.dig("ref2va", "combos")).include?("image_audio"))
+  end
+
+  # The same camera rule is enforced at video submission. Check the proposed
+  # storyboard first, while the director can still correct it without buying media.
+  def check_cameras!(shots, capabilities)
+    return unless post_dub?(capabilities)
+    shots.each do |shot|
+      next if Array(shot["dialogueIDs"] || shot["dialogue"]).empty?
+      camera = shot["cameraIntent"].to_s
+      require!(camera.match?(OFFSCREEN_CAMERA) && !camera.match?(ReferencePackage::CLOSE_UP_WORDS) && !camera.match?(SYNC_REQUIREMENT),
+        "production_video_lip_sync_unsupported: shot #{shot['order']} #{OFFSCREEN_DIALOGUE}")
+    end
+  end
 
   class CastInvalid < ProductionTextRules::Invalid
     attr_reader :repair_material

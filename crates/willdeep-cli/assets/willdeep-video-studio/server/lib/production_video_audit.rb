@@ -50,15 +50,26 @@ class ProductionVideoAudit
     return record["result"] if record["result"]
     text = shot["dialogue"].map { |line| line["text"] }.join
     unless record["visual"]
-      visual = @visual.review_source(drama: drama, path: generation["filePath"], context: shot.slice("summary", "dialogue", "actionStart", "actionEnd", "cameraIntent", "soundscape", "music"),
+      context = shot.slice("summary", "dialogue", "actionStart", "actionEnd", "cameraIntent", "soundscape", "music")
+      context["offscreenDialogue"] = true if generation["postDub"] && !text.empty?
+      visual = @visual.review_source(drama: drama, path: generation["filePath"], context: context,
         identity: "video:#{shot['id']}:#{job['id']}", character_ids: Array(shot.dig("package", "cast")).map { |cast| cast["characterID"] }, update: update)
       return visual if visual["pending"]
       record["visual"] = visual
       update.call { |current| (current["production"]["videoAudits"] ||= {})[key] = record }
       return { "pending" => true, "step" => "audio" }
     end
-    audio = @audio.review_source(drama: drama, path: generation["filePath"], context: { "expectedText" => text, "instrumental" => false, "forbidSpeech" => text.empty? },
-      kind: "video", identity: "video:#{shot['id']}:#{job['id']}", meter: meter, update: update)
+    # When the provider cannot ingest the recorded dialogue, the composer
+    # mutes the camera track. Verify the exact TTS takes that will replace it.
+    # The mixed episode still requires a separate full soundtrack audit.
+    audio = if generation["postDub"] && !text.empty?
+              require!(shot["dialogue"].all? { |line| @audio.accepted_line?(drama, line) }, "production_composition_dialogue_not_accepted")
+              { "source" => "approved_dialogue", "heardAudio" => false, "issues" => [], "coverage" => [],
+                "lineIDs" => shot["dialogue"].map { |line| line["id"] } }
+            else
+              @audio.review_source(drama: drama, path: generation["filePath"], context: { "expectedText" => text, "instrumental" => false, "forbidSpeech" => text.empty? },
+                kind: "video", identity: "video:#{shot['id']}:#{job['id']}", meter: meter, update: update)
+            end
     return audio if audio["pending"]
     require!(inputs_digest(drama, item) == digest && valid_artifact?(generation), "production_video_audit_stale")
     issues = record["visual"]["issues"] + audio["issues"]

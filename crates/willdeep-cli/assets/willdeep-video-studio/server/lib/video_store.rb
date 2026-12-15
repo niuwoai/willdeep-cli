@@ -150,9 +150,28 @@ class VideoStore
   end
 
   def add_job(attributes)
+    reserve_job(attributes).first
+  end
+
+  # Reserve the request ID and convert a draft under the same file lock. A
+  # second worker must see the first submission before either makes a paid POST.
+  def reserve_job(attributes, draft_id: nil, deduplicate: false)
     with_lock do
       current = data
+      request_id = attributes["requestID"]
+      if deduplicate && !request_id.to_s.empty?
+        existing = current["jobs"].find { |job| job["requestID"] == request_id }
+        next [existing, false] if existing
+      end
       now = Time.now.utc.iso8601
+      if draft_id
+        draft = current["jobs"].find { |job| job["id"] == draft_id && job["state"] == "draft" }
+        if draft
+          draft.merge!(attributes).merge!("updatedAt" => now)
+          write(current)
+          next [draft, true]
+        end
+      end
       job = {
         "id" => SecureRandom.uuid,
         "remoteID" => nil,
@@ -170,7 +189,7 @@ class VideoStore
       current["jobs"].unshift(job)
       current["jobs"] = self.class.trim(current["jobs"])
       write(current)
-      job
+      [job, true]
     end
   end
 

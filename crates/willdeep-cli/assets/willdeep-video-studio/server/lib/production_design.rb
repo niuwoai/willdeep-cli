@@ -6,8 +6,8 @@ require_relative "drama_service"
 class ProductionDesign
   STAGES = %w[storyboard review_storyboard design_assets].freeze
 
-  def initialize(text:, voices: nil)
-    @text, @voices = text, voices
+  def initialize(text:, voices: nil, video: nil)
+    @text, @voices, @video = text, voices, video
   end
 
   def execute(drama, input)
@@ -78,6 +78,8 @@ class ProductionDesign
     unless expected.empty?
       instruction = '把已定稿剧本拍成连续分镜。输出 {shots:[{order,sceneID,duration,dialogueIDs,title,summary,actionStart,actionEnd,cameraIntent,soundscape,music,startPrompt,endPrompt,sceneKey,cast:[{name,appearanceKey}],propKeys:[]}]}。每项严格复制expectedSlots的order/sceneID/duration/dialogueIDs，不增删、换序或改写任何台词；动作只来自对应场次。所有文字字段完整非空；无需音乐写music="N/A"。首尾帧提示词描述静止构图、人物年龄外形衣着、动作起止、空间光照，不含字幕。场景、服装、道具key为小写英文语义标识，优先复用catalog相同设定；不同角色服装不能共用key。重要道具不得遗漏。'
       instruction += 'cast只使用allowedCharacters中的完整姓名，禁止为匿名顾客等背景人物新建角色。每镜cast必须包含requiredSpeakers中该镜的所有说话人，以绑定既有身份和声音；门外、画外或电话声音保留原文的画外关系，不因cast绑定把角色移进画面。'
+      capabilities = @video&.call
+      instruction += ProductionDesignRules::OFFSCREEN_DIALOGUE if ProductionDesignRules.post_dub?(capabilities)
       wanted = expected.flat_map { |slot| slot["dialogueIDs"] }
       dialogue = ProductionDesignRules.lines(candidate).select { |line| wanted.include?(line["sourceID"]) }
       names = drama["characters"].map { |entry| entry["name"] }
@@ -89,6 +91,7 @@ class ProductionDesign
         "previousShots" => shot_briefs(board["candidate"].last(2)),
         "catalog" => catalog_index(series), "revisionNotes" => input["previousAttempts"] }, writing: true) do |value|
         ProductionDesignRules.shots!(value, expected, candidate, names)
+        ProductionDesignRules.check_cameras!(value["shots"], capabilities)
       end
       board["candidate"].concat(output["shots"])
     end
@@ -122,6 +125,7 @@ class ProductionDesign
     series, episode, candidate, board = context(drama, input)
     shots = board.fetch("candidate")
     require!(board["acceptedBasis"] == ScreenplayRules.digest(shots), "production_storyboard_not_accepted")
+    ProductionDesignRules.check_cameras!(shots, @video&.call)
     catalog = series["assetCatalog"] ||= {}
     definitions = ProductionDesignRules.definitions(shots)
     require!(definitions.group_by { |entry| entry["key"] }.values.all? { |group| group.length == 1 }, "production_asset_key_collision")

@@ -7,6 +7,7 @@ require "net/http"
 require "openssl"
 require "securerandom"
 require "uri"
+require_relative "../lib/ffmpeg_tool"
 
 class VideoProviderError < StandardError
   attr_reader :http_status, :code, :retry_after, :ambiguous_submission
@@ -89,6 +90,13 @@ class OpenAIVideosAsyncAdapter
     !@api_key.empty?
   end
 
+  def validate_preview(request)
+    multipart_fields(request)
+    true
+  rescue VideoProviderError => error
+    raise VideoProviderError.new(error.message, code: "invalid_video_request")
+  end
+
   def create(request)
     raise VideoProviderError, "Video API key is not configured." unless configured?
 
@@ -122,8 +130,9 @@ class OpenAIVideosAsyncAdapter
     FileUtils.mkdir_p(output_directory)
     filename = "#{safe_filename(remote_id)}.mp4"
     destination = unique_path(File.join(output_directory, filename))
-    temporary = "#{destination}.part"
+    temporary = "#{destination}.#{SecureRandom.hex(8)}.part"
     stream_download(uri, temporary, 0)
+    validate_download(temporary)
     File.rename(temporary, destination)
     temporary = nil
     destination
@@ -354,7 +363,7 @@ class OpenAIVideosAsyncAdapter
     when "queued", "created", "pending", "submitted" then "queued"
     when "in_progress", "running", "processing", "generating" then "in_progress"
     when "completed", "complete", "succeeded", "success", "done" then "completed"
-    when "failed", "failure", "error" then "failed"
+    when "failed", "failure", "error", "expired", "canceled", "cancelled" then "failed"
     else "queued"
     end
   end
@@ -389,10 +398,26 @@ class OpenAIVideosAsyncAdapter
     raise VideoProviderError, "Output URL is invalid."
   end
 
+  # A signed URL can serve an expired-link HTML page with HTTP 200. Verify
+  # before promoting the temporary file or handing it to automatic delivery.
+  def validate_download(path)
+    unless File.binread(path, 12).byteslice(4, 4) == "ftyp"
+      raise VideoProviderError.new("The download is not an MP4 file.", code: "invalid_video")
+    end
+    unless FFmpegTool.find("ffprobe")
+      raise VideoProviderError.new("Install ffprobe and retry the download to verify the video.", code: "ffprobe_missing")
+    end
+    info = FFmpegTool.probe(path)
+    unless info && info["hasVideo"] && info["width"].to_i.positive? && info["height"].to_i.positive? && info["durationMs"].to_i.positive?
+      raise VideoProviderError.new("Downloaded MP4 has no readable video track or duration.", code: "invalid_video")
+    end
+  end
+
   def stream_download(uri, destination, redirects)
     raise VideoProviderError, "Too many output download redirects." if redirects > 4
     redirect = nil
     request = Net::HTTP::Get.new(uri)
+    request["Accept-Encoding"] = "identity"
     Net::HTTP.start(
       uri.host,
       uri.port,
@@ -408,6 +433,9 @@ class OpenAIVideosAsyncAdapter
           next
         end
         handle_http_error(response) unless response.is_a?(Net::HTTPSuccess)
+        unless response.code == "200"
+          raise VideoProviderError.new("Video download did not return a full file.", code: "incomplete_download")
+        end
         expected = response["Content-Length"].to_i
         raise VideoProviderError, "Output video is larger than 1 GiB." if expected > MAX_DOWNLOAD_BYTES
         written = 0
@@ -417,6 +445,9 @@ class OpenAIVideosAsyncAdapter
             raise VideoProviderError, "Output video exceeded the 1 GiB limit." if written > MAX_DOWNLOAD_BYTES
             file.write(chunk)
           end
+        end
+        if written.zero? || (response["Content-Length"] && written != expected)
+          raise VideoProviderError.new("Video download was empty or incomplete.", code: "incomplete_download")
         end
       end
     end

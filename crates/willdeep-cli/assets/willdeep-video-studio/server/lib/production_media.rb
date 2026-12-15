@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "production_backends"
+require_relative "production_design_rules"
 require_relative "image_generation"
 require_relative "voice_generation"
 require_relative "image_qa"
@@ -51,7 +52,11 @@ class ProductionMedia
   def pipeline_capabilities
     wired = [@remote, @audio, @video_audit, @composition, @film, @series, @delivery].all?
     { "ready" => wired, "audioReview" => !!(@audio && @audio.available?),
-      "filmReview" => !!(@film && @series && @video_audit), "delivery" => !@delivery.nil? }
+      "filmReview" => !!(@film && @series && @video_audit), "delivery" => !@delivery.nil?, "video" => video_capabilities }
+  end
+
+  def video_capabilities
+    @remote.video_capabilities if @remote.respond_to?(:video_capabilities)
   end
 
   def step(drama, arguments, basis:, authorize:)
@@ -86,6 +91,9 @@ class ProductionMedia
     record = drama["production"]["mediaSteps"][key]
     episode = drama["episodes"].find { |entry| entry["order"] == input["episodeOrder"] }
     require!(%w[review_series deliver].include?(input["stage"]) || episode && !episode["shots"].empty?, "production_storyboard_not_adopted")
+    if %w[generate_assets generate_frames generate_dialogue generate_music].include?(input["stage"]) && !receipt
+      ProductionDesignRules.check_cameras!(episode["shots"], video_capabilities)
+    end
     image_policy = input["imageRetryPolicy"] == "per_material_v1" && %w[generate_assets review_assets generate_frames review_frames].include?(input["stage"])
     meter = ProductionMeter.new(host: @host, task_id: arguments["taskID"], grant: arguments["grant"], input_digest: arguments["inputDigest"], attempt: input["attempt"], image_policy: image_policy)
     items = case input["stage"]

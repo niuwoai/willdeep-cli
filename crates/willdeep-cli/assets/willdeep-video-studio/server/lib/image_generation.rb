@@ -88,13 +88,21 @@ class ImageGeneration
     count = arguments.key?("countPerModel") ? arguments["countPerModel"].to_i : DEFAULT_COUNT
     return failure("invalid_count", "countPerModel must be one of #{COUNTS.join(', ')}.") unless COUNTS.include?(count)
 
+    # Resolve before counting jobs: selecting two model aliases must not buy
+    # two identical batches from a provider with only one configured model.
+    backend = arguments["dryRun"] == true ? nil : @backend_selector.call
+    fixed = backend.respond_to?(:fixed_model) ? backend.fixed_model : ImageBackend.tsingfly_model
+    if fixed
+      models = [fixed]
+    elsif models.include?(ImageBackend::TSINGFLY_MODEL)
+      return failure("invalid_image_model", "Configure Tsingfly media to use #{ImageBackend::TSINGFLY_MODEL}.")
+    end
     total = models.length * count
     if total > MAX_IMAGES_PER_CALL
       return failure("too_many_images", "One call generates at most #{MAX_IMAGES_PER_CALL} images (#{models.length} models x #{count} = #{total}). Split it into several calls.")
     end
 
     # 后端不可用时在读剧之前就报出来：dryRun 不需要后端，照常往下走。
-    backend = arguments["dryRun"] == true ? nil : @backend_selector.call
     if backend.nil? && arguments["dryRun"] != true
       return failure("host_image_unsupported", "No image backend is available. Inside WillDeep, update the host to 1.378.0 or later; elsewhere set VIDEO_STUDIO_IMAGE_API_BASE and VIDEO_STUDIO_IMAGE_API_KEY.")
     end
@@ -108,7 +116,7 @@ class ImageGeneration
       frame = @dramas.frame(drama)
       size = frame["image"]
       # 模型出不了这一档就拒绝，不静默换模型：换了模型用户会以为出的是自己选的那家。
-      rejected = models - frame["imageModels"]
+      rejected = models - frame["imageModels"] - [ImageBackend::TSINGFLY_MODEL]
       unless rejected.empty?
         return failure("image_model_aspect_unsupported",
                        "#{rejected.join(', ')} cannot draw #{frame['aspect']} (#{size}) frames or scene images for this drama; " \

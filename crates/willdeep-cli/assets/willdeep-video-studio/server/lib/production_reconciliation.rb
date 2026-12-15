@@ -21,7 +21,7 @@ class ProductionReconciliation
         next
       end
       key, record = match
-      require!(record["endpointDigest"] == @endpoint.call(music), "production_provider_configuration_changed")
+      require!(record["endpointDigest"] == @endpoint.call(music, record["provider"]), "production_provider_configuration_changed")
       known, record = known_job(receipt, record, music)
       if !known
         unresolved << receipt["request_id"]

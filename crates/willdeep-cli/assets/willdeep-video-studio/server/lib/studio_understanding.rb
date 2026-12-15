@@ -7,6 +7,7 @@ require "openssl"
 require "tmpdir"
 require "uri"
 require_relative "studio_assets"
+require_relative "studio_tracks"
 
 # Opt-in analysis of an imported asset. No file paths or provider settings are
 # accepted from the tool caller. Extracts and responses are bounded, and raw
@@ -70,8 +71,11 @@ class StudioUnderstanding
         saved_vision = true
       end
       if audio
-        summary = audio_summary(configs["audio"], audio, brief, asset["durationSec"].to_f)
-        asset = @assets.update_analysis(id, "audio" => summary)
+        analysis = {}
+        summary = audio_summary(configs["audio"], audio, brief, asset["durationSec"].to_f) do |cues|
+          analysis["subtitles"] = cues unless cues.empty?
+        end
+        asset = @assets.update_analysis(id, analysis.merge("audio" => summary))
       end
     end
     asset
@@ -161,13 +165,20 @@ class StudioUnderstanding
     chat(config, VISION + evidence, brief, parts)
   end
 
-  def audio_summary(config, file, brief, duration)
+  def audio_summary(config, file, brief, duration, &timestamps)
     limit = AUDIO_SECONDS.fetch(config[:mode])
     text = if config[:mode] == "transcriptions"
              File.open(file, "rb") do |input|
-               post(config) do |request|
-                 request.set_form([["model", config[:model]], ["file", input, { filename: "clip.wav", content_type: "audio/wav" }]],
-                   "multipart/form-data")
+               capture = lambda do |segments, words|
+                 cues = StudioTracks.transcript(segments, ([duration, 300].min * 1000).round, words)
+                 raise Error, "转录时间轴包含凭据，已拒绝保存。" if cues.any? { |cue| cue["text"].include?(config[:key]) }
+                 timestamps.call(cues) if JSON.generate(cues).bytesize <= 36 * 1024
+               end
+               post(config, segments: timestamps && capture) do |request|
+                 fields = [["model", config[:model]], ["file", input, { filename: "clip.wav", content_type: "audio/wav" }]]
+                 # Keep text-only transcribers and the review route compatible.
+                 fields << ["response_format", "verbose_json"] if timestamps && config[:model].split("/").last == "whisper-1"
+                 request.set_form(fields, "multipart/form-data")
                end
              end
            else
@@ -196,7 +207,7 @@ class StudioUnderstanding
     text.size > MAX_TEXT ? text[0, MAX_TEXT - 5] + "…（截断）" : text
   end
 
-  def post(config)
+  def post(config, segments: nil)
     uri = config[:endpoint]
     http = Net::HTTP.new(uri.hostname, uri.port, LOCAL.include?(uri.hostname) ? nil : :ENV)
     http.use_ssl = uri.scheme == "https"
@@ -221,6 +232,7 @@ class StudioUnderstanding
     text = config[:mode] == "chat" ? response.dig("choices", 0, "message", "content") : response["text"]
     raise Error, "分析服务没有返回可用文字，请检查模型是否支持该素材。" unless text.is_a?(String) && !text.strip.empty?
     raise Error, "分析结果包含凭据，已拒绝保存。" if text.include?(config[:key])
+    segments.call(response["segments"], response["words"]) if segments
     bounded(text.strip)
   rescue Error
     raise

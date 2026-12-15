@@ -27,6 +27,7 @@ const TOOLS: &[&str] = &[
     "production.pause",
     "production.music",
     "production.delivery",
+    "production.publish",
     "production.file",
     "production.configuration",
 ];

@@ -83,7 +83,7 @@
 
 ## 安装与配置
 
-1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.57.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
+1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.58.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
 2. 审核插件声明的进程、网络、凭据、AI 聊天、图片生成、Provider 读取和技能读取权限后安装。
 3. 如需调用视频生成，在插件设置中填写 `Video API Key`。该字段为 `secret`，由宿主安全存储，不写入任务文件或页面。
 4. 默认 API Base 为 `https://hub.tsingfly.com`，默认视频模型为 `MiniMax-H3`，默认输出目录为 `~/Movies/WillDeep Video Studio`。
@@ -139,18 +139,43 @@ ruby scripts/standalone_pipeline_test.rb build/ci/standalone_report.md build/ci/
 - 参考图限制为 PNG/JPEG/WebP 且不超过 32 MiB；单个视频下载上限 1 GiB。
 - 输出下载地址必须使用 HTTPS；本地集成测试只放行 localhost HTTP。
 - 插件不会创建后台定时任务。轮询只发生在页面打开、停在生成队列页、窗口可见且确实有活动任务时；任务跑完轮询自己停，用户也可以直接关掉。
-- 页面播放成片走宿主放行的本地媒体入口：macOS 宿主是 `willdeep-plugin://bundle/__media__/`（指向插件数据目录下的 `generated-images/`），willdeep-rs 的 Web 宿主是同源的 `/plugin-media/willdeep-video-studio/`（指向 `~/.willdeep/plugin-media/willdeep-video-studio/`，插件按需硬链接过去，跨卷退化为拷贝）。插件在 `generated-images/` 里为成片建一个同名硬链接并抽一张首帧 PNG，成片原件仍在用户的输出目录，不上传、不外发。
+- 页面播放成片走宿主放行的本地媒体入口：macOS 宿主是 `willdeep-plugin://bundle/__media__/`（指向插件数据目录下的 `generated-images/`），willdeep-rs 的 Web 宿主是同源的 `/plugin-media/willdeep-video-studio/`（指向 `~/.willdeep/plugin-media/willdeep-video-studio/`，插件按需硬链接过去，跨卷退化为拷贝）。插件在 `generated-images/` 里为成片建一个同名硬链接并抽一张首帧 PNG，成片原件保留在用户的输出目录。默认不上传，按下面的 OSS 设置交付。
 - 服务端按 MCP `initialize` 的 `clientInfo.name` 认宿主（willdeep-rs 发 `willdeep`），据此决定媒体根、页面 URL 前缀和递给宿主的绝对路径；认不出来时按 macOS 宿主的老行为。`VIDEO_STUDIO_HOST_MODE=web|desktop`、`VIDEO_STUDIO_HOST_MEDIA_ROOT` 可手动覆盖。
 
-### 成片、素材包与云服务（0.56）
+### 本地配乐与混音
 
-MV 和教程通过 studio.render 导出。studio.status 完成后返回 outputPath、archivePath 和可用的下载地址。ZIP 包含 film.mp4、按帧对齐的 subtitles.srt、storyboard.json、每镜的无声合成片段与透明文字层，以及本次使用的源文件。使用音频或视频片段时，包内会包含整份源文件。字幕来自分镜文案，未自动转录原声。无文案时字幕可能为空。ZIP 用于二次剪辑，暂不支持一键导回。
+在 MV 或教程的分镜编辑区选择「本地配乐」，按片长生成 3 至 300 秒的 WAV。无需云端密钥、采样包或 Node.js，速度可选 70 至 160 BPM。「换一版」会改编同风格的乐句，保留先前的素材。记下风格、BPM 和版本号可以重新生成相同的编排。
+
+| 风格 | preset | 默认 BPM | 编排 |
+| --- | --- | ---: | --- |
+| 教程同款 | tutorial | 120 | 和弦铺底、拨弦、低音与电子鼓 |
+| 舒缓 | calm | 84 | 稀疏拨弦与柔和低音 |
+| 动感 | pulse | 132 | 四拍底鼓与切分低音 |
+| 爵士摇摆 | jazz | 108 | 摇摆节奏、电钢琴和行走低音 |
+| Lo-fi | lofi | 78 | 音高轻微浮动的琴音与后置鼓点 |
+| 国风 | guofeng | 92 | 五声音阶与滑音拨弦 |
+| 悬疑 | suspense | 88 | 半音张力与低频脉冲 |
+| 电影感 | cinematic | 96 | 合成弦乐渐强与回声 |
+
+调用 studio.score 并传入 `{"preset":"tutorial","bpm":120,"seed":0,"durationSec":24}` 可复现示例教程的原始编排。用 studio.status 取 asset，把其 id 加入 plan.assetIds 并设为 musicId。主音轨 audioId 保持不变。musicGainDb、sourceGainDb 分别调节配乐与镜头原声，keepSourceAudio 可按各镜入点保留原声。duckMusic 默认开启，主音轨响起时压低配乐，无主音轨时使用镜头原声控制。配乐不足会循环。
+
+字幕和口播按成片时间轴编辑。可导入 SRT，或在字幕数组 subtitles 填写 `{"startMs":100,"endMs":2100,"text":"欢迎","translation":"Welcome"}`。译文可选。主音轨已授权转录且带时间戳时，策划会尝试导入匹配的时间轴，缺少时间戳时按镜头文案分配。显式传空数组保留分镜字幕。
+
+### 补镜、恢复和交付
+
+- studio.fill 要求 plan、稳定的 requestID、confirmExternal、confirmPaid 和 maxVideos。默认仅补空镜。shotNumbers 从 1 开始，显式指定可替换已有镜头。candidates 为 1 至 3，maxVideos 须等于镜头数乘以候选数。单镜至多 15 秒。先检查全部请求，再购买。择优依据解码、黑屏、冻结、画幅及分辨率，叙事与人物仍需内容审片。
+- 正式成片可指定 plan.visualRequirement。auto 使用明确的画面要求，cards 允许图文卡片，media 要求每镜有图片或视频，video 要求每镜有视频，recording 要求每镜绑定用户上传的视频。上传来源不能证明素材内容真实，旧工程若缺来源记录可重新导入。
+- 在最近项目中选「继续」，或对 job.resumable 为真的任务调用 studio.resume 并传 jobID。原任务号、费用和已完成的审片批次会保留。相同请求重复调用请复用 requestID。不要为同一个待核账请求另起任务。模型请求中途断开时按已消耗预算计算，继续时可能要再次调用未取得结果的批次。
+- studio.render 不带 review 时仅在本地预览。通过审片后，deliveryPath 是面向分享的 ZIP，只含定稿、封面及适用的 SRT、VTT。archivePath 是私有工程包，包含原始音视频全文件、分镜、透明文字层和审片记录。即使仅引用了几秒，也请勿将私有包直接公开。可从审片版本恢复可编辑的分镜，暂不支持直接导入 ZIP。
+- 整剧交付 ZIP 仅收录验收通过的分集 MP4。OSS 上传失败保留本地定稿。在短片详情重试上传或调用 studio.publish 并传 jobID 和 confirm=true，服务会重新校验定稿摘要，重传不会触发生成。整剧使用 production.publish。
+
+### 云服务
 
 在插件设置中选择服务，更新后重启插件。独立运行的环境变量对应关系见 mcp.json。
 
 - 视频任务 video.generate 使用 wan 或 seedance 时单独填写对应密钥。Wan 默认 wan3.0-video，按工作空间填写 https://工作空间ID.cn-beijing.maas.aliyuncs.com 等实际地址。Seedance 默认 doubao-seedance-2-0-260128，可配置模型或接入点 ID。当前适配文生视频和首帧图生视频，720p、4–15 秒。先用 dryRun 查看请求。等待已提交任务结束再切换服务。
 - 清飞视频选择 tsingfly 并填写视频密钥。MV 和教程的清飞图片、配音只需填写清飞图片与配音密钥，使用 Qwen-Image-2.1 和 Qwen3-TTS-12Hz-1.7B-CustomVoice，音色可填 uncle_fu 或 vivian。可与其他视频服务同时使用。
-- OSS 默认关闭。填写地域、Bucket、前缀、AccessKey ID 和 Secret，可选 STS token 与 CDN 域名。建议专用 RAM 凭证仅允许指定前缀的 PutObject。选择仅 MP4 或 MP4 + ZIP 后，后续 MV/教程渲染完成或 video.generate 单条视频下载到本地时上传（单条只上传 MP4），失败保留本地文件。链接不带签名，不修改 ACL，私有桶需自行配置访问。使用单次 PUT，不支持分片续传。
+- OSS 默认关闭。填写地域、Bucket、前缀、AccessKey ID 和 Secret，可选 STS token 与 CDN 域名。建议专用 RAM 凭证仅允许指定前缀的 PutObject。选择仅 MP4 或 MP4 + ZIP 后，MV 和教程按所选审片模式通过后上传。独立 video.generate 下载完成后默认会按配置上传 MP4，需审片时务必在创建任务时传 deferUpload=true。链接不带签名，不修改 ACL，私有桶需自行配置访问。使用单次 PUT，不支持分片续传。
 
 ### 自主审片与返修（0.57）
 
@@ -158,7 +183,7 @@ MV 与教程在分镜底部选择「成片审查与返修」。也能在空项�
 
 | 模式 | 最多返修 | 核验范围 |
 | --- | ---: | --- |
-| 快速导出 | 0 | 保留原导出行为 |
+| 快速导出 | 0 | 仅本地预览，不上传 |
 | 本地技术检查 | 2 | 解码、黑屏、静止、持续静音、峰值、字幕阅读密度和可用素材长度 |
 | 标准 | 2 | 增加每秒 2 帧的拼图审查、1 处局部密集抽帧、分段听音或转录、逐项验收 |
 | 精细 | 5 | 最多复查 4 处 |
@@ -167,12 +192,12 @@ MV 与教程在分镜底部选择「成片审查与返修」。也能在空项�
 
 图片理解和音频理解沿用插件设置。转录模式只能检查转录文字，无法据此确认混音或口型。音轨按 60 秒分段；可填写原稿辅助逐句检查。独立终审可选择将分镜、需求与审片证据交给宿主模型，默认使用图片理解服务的新会话。模型检查是抽样，报告列出覆盖、检查依据、未通过项和各版 SHA-256。检查未完成或必须解决的问题未清零时保留本地文件并暂停自动上传。本地模式的通过只代表技术检查通过。
 
-自动修复包括调早素材入点、调整主音轨增益、从裁切恢复完整构图。付费重拍默认关闭，单独开启后可用文字生成替换不超过 15 秒的分镜，保留时间轴与主音轨，不保证复刻原画面。最多 40 份素材。重拍不自动发送原片或人物参考。当前不自动重写旁白、音乐和字幕。优先选择未通过项较少的版本，同等结果保留旧版。连续两轮没有改进时停止。支持点击时间定位，下载任意版本的 MP4；ZIP 为保留版本的工程，附 review.json。
+自动修复包括调早素材入点、调整主音轨增益、从裁切恢复完整构图。付费重拍默认关闭，单独开启后可用文字生成替换不超过 15 秒的分镜，保留时间轴与主音轨，不保证复刻原画面。最多 40 份素材。重拍不自动发送原片或人物参考。当前不自动重写旁白、音乐和字幕。保护已满足的验收项，优先选择未通过项较少的版本，同等结果保留旧版。连续两轮没有改进时停止。支持点击时间定位，下载任意版本的 MP4；ZIP 为保留版本的工程，附 review.json。
 
-审片调用上限、付费重拍上限和时间独立生效。金额预算按填写的单价估算，不能代替供应商硬限额。下一次调用前预扣，预算不足就停止，不自动重试状态不明的付费操作。每次视频生成算一次重拍，查询进度不算重拍。不能中途打断已在运行的外部请求。版本、抽帧、报告和原素材存储在本地，可能包含敏感信息。开启 ZIP 上传时会一并上传报告和实际使用的完整源素材。
+审片调用上限、付费重拍上限和时间独立生效。金额预算按填写的单价估算，不能代替供应商硬限额。下一次调用前预扣，预算不足就停止，不自动重试状态不明的付费操作。每次视频生成算一次重拍，查询进度不算重拍。不能中途打断已在运行的外部请求。版本、抽帧、报告和原素材存储在本地，可能包含敏感信息。开启 ZIP 上传只发布单独制作的交付包。
 
 MCP 调用示例（将 plan 设为 studio.plan 已返回的可编辑对象）：
 
-- studio.render 可传 review 对象。默认不传时保留旧行为。本地检查传 `{"mode":"local"}`。授权后可用 `{"mode":"director","confirmExternal":true,"maxRounds":4,"maxCalls":40,"requirements":["结尾展示扫码配对成功"],"maxRetakes":0}`。
-- 普通视频可用 video.generate 设置 deferUpload=true，再把任务 id 作为 videoID 交给 studio.review。支持等待生成完成，最多等待一小时。原文生视频可以单独授权整段文生重拍。已有 renderID 或 assetId 可复查，但不触发上传。
+- studio.render 可传 review 对象。不传时只在本地预览。本地检查传 `{"mode":"local"}`。授权后可用 `{"mode":"director","confirmExternal":true,"maxRounds":4,"maxCalls":40,"requirements":["结尾展示扫码配对成功"],"maxRetakes":0}`。
+- 普通视频可用 video.generate 设置 deferUpload=true，再把任务 id 作为 videoID 交给 studio.review。支持等待生成完成，单个远端任务每次最多等待一小时，遇临时故障可续查。原文生视频可以单独授权整段文生重拍。已有 renderID 或 assetId 可复查，但不触发上传。
 - studio.inspect 接收 renderID（可选 version）、videoID 或 assetId 三者之一，支持 firstMs、lastMs、frameCount、audio、sheets。区间抽帧及 WAV 最长 60 秒，一次最多 24 帧；拼图与技术检查针对全片。所有任务以 studio.status 查询，studio.cancel 协作取消。

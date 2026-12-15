@@ -242,8 +242,8 @@ class StudioLipsync
         offset = file.pos
         chunk = file.read(StudioAssets::CHUNK_BYTES)
         raise IOError unless chunk
-        result = @assets.upload("name" => name, "uploadId" => result["uploadId"], "offset" => offset,
-          "totalBytes" => size, "data" => Base64.strict_encode64(chunk))
+        result = @assets.upload({ "name" => name, "uploadId" => result["uploadId"], "offset" => offset,
+          "totalBytes" => size, "data" => Base64.strict_encode64(chunk) }, "lipsync")
       end
     end
     result.fetch("asset")

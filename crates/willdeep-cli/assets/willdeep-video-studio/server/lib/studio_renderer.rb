@@ -6,6 +6,7 @@ require_relative "caption_overlay"
 require_relative "ffmpeg_tool"
 require_relative "studio_assets"
 require_relative "studio_branding"
+require_relative "studio_mix"
 
 # The shot files carry only picture. Encode the *whole* master track once, after
 # joining the pictures, so the cuts never insert AAC padding or restart the song.
@@ -36,6 +37,8 @@ class StudioRenderer
       # proportions. Downsample the static layer only once, before looping.
       layout_h = [branding.content_height, 1080].max
       layout_w = (width * layout_h.fdiv(branding.content_height)).round
+      mix = StudioMix.new(plan, @assets, dir, FPS)
+      timed = TimedCaptions.new(plan["subtitles"], dir, width, branding)
       cursor = 0
       elapsed = 0.0
       files = shots.each_with_index.map do |shot, index|
@@ -49,9 +52,10 @@ class StudioRenderer
         # Keep a cache only during one review run. Every input to the layer
         # and encoder participates, including time offsets for live presenters.
         clip = File.join(dir, part)
+        cues = timed.within(cursor, finish)
         if @cache
           key = Digest::SHA256.hexdigest(JSON.generate([plan.slice("mode", "title", "aspectRatio", "branding", "durationSec", "audioId"),
-            shot, index, shots.size, cursor, finish]))
+            shot, index, shots.size, cursor, finish, cues]))
           pair = %w[mp4 png].map { |ext| File.join(@cache, "#{key}.#{ext}") }
         end
         if pair && pair.all? { |file| File.size?(file) }
@@ -61,12 +65,13 @@ class StudioRenderer
         else
           Titles.new(layout_w, layout_h).write(plan, index, artwork)
           encode(shot, plan["mode"], width, height, cursor, finish - cursor, index, index == shots.size - 1,
-                 audio, artwork, clip, branding)
+                 audio, artwork, clip, branding, timed, cues)
           if pair
             File.link(clip, pair.first)
             File.link(artwork, pair.last)
           end
         end
+        mix.source(shot, cursor, finish)
         @parts << pair if pair
         cursor = finish
         yield (90 * elapsed / plan.fetch("durationSec").to_f).round if block_given?
@@ -75,9 +80,9 @@ class StudioRenderer
       list = File.join(dir, "sequence.txt")
       File.write(list, files.join("\n") + "\n")
       result = File.join(dir, "film.mp4")
-      mux(list, audio, cursor.fdiv(FPS), result, plan["gainDb"].to_f)
+      has_audio = mux(list, mix, cursor.fdiv(FPS), result)
       info = FFmpegTool.probe(result)
-      unless info && info["width"] == width && info["height"] == height && info["hasAudio"] == !!audio &&
+      unless info && info["width"] == width && info["height"] == height && info["hasAudio"] == has_audio &&
              (info["durationMs"].to_i - cursor * 1000.fdiv(FPS)).abs < 100
         raise "成片的画幅、时长或主音轨校验失败"
       end
@@ -101,7 +106,7 @@ class StudioRenderer
     FFmpegTool.run!([FFmpegTool.find("ffmpeg"), "-nostdin", "-y", "-v", "error", "-filter_complex_threads", "2", *args])
   end
 
-  def encode(shot, mode, width, height, cursor, frames, index, last, audio, artwork, output, branding)
+  def encode(shot, mode, width, height, cursor, frames, index, last, audio, artwork, output, branding, timed, cues)
     inputs = ["-framerate", FPS.to_s, "-i", artwork]
     filters = []
     if shot["assetId"].to_s.empty?
@@ -118,7 +123,7 @@ class StudioRenderer
     film += ",fade=in:n=#{fade}" if index.zero? && fade.positive?
     film += ",fade=out:s=#{frames - fade}:n=#{fade}" if last && fade.positive?
     # Branding must survive chapter cuts and the opening / closing fades.
-    filters << "#{film}[#{branding.enabled? ? 'scene' : 'film'}]"
+    filters << "#{timed.overlay(film, inputs, filters, cues)}[#{branding.enabled? ? 'scene' : 'film'}]"
     branding.overlay(inputs, filters, cursor, FPS) if branding.enabled?
     ffmpeg(*inputs, "-filter_complex", filters.join(";"), "-map", "[film]", "-an", "-frames:v", frames.to_s,
            "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "18", "-map_metadata", "-1", output)
@@ -192,15 +197,63 @@ class StudioRenderer
     filters << "[art][wave]overlay=(W-w)/2:#{branding.content_y}+(#{branding.content_height}-h)/2:eof_action=pass[base]"
   end
 
-  def mux(list, audio, duration, output, gain)
+  def mux(list, mix, duration, output)
     args = ["-f", "concat", "-safe", "1", "-i", list]
-    if audio
-      fade = [duration / 6, 0.4].min
-      args.concat([*StudioAssets::INPUT_OPTIONS, "-i", audio, "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                   "-af", "asetpts=PTS-STARTPTS,volume=#{gain.clamp(-24, 24)}dB,apad,afade=in:d=0.03,afade=out:st=#{duration - fade}:d=#{fade}"])
-    end
+    has_audio = mix.append(args, duration)
     ffmpeg(*args, "-map", "0:v:0", "-c:v", "copy", "-t", format("%.6f", duration),
            "-map_metadata", "-1", "-movflags", "+faststart", output)
+    has_audio
+  end
+
+  # One sparse PNG stream per shot, with transparent gaps. Shares a single
+  # 30 fps clock with picture edits, even when a cue crosses a cut. The concat
+  # demuxer only receives internally generated numeric names and durations.
+  class TimedCaptions
+    def initialize(cues, dir, width, branding)
+      @dir, @width = dir, width
+      @height = [(branding.content_height * 0.15).round * 2, 380].min
+      @y = branding.content_y + (branding.content_height * 0.84).round - @height
+      @timings = Array(cues).map do |cue|
+        [(cue["startMs"] * FPS / 1000.0).round, (cue["endMs"] * FPS / 1000.0).round, cue]
+      end
+    end
+
+    def within(first, last)
+      return nil if @timings.empty?
+      cursor = first
+      layers = []
+      @timings.each do |start, finish, cue|
+        next if finish <= first || start >= last
+        layers << [start - cursor, nil] if start > cursor
+        cursor = [finish, last].min
+        layers << [cursor - [first, start].max, cue]
+      end
+      layers << [last - cursor, nil] if cursor < last
+      layers
+    end
+
+    def overlay(film, inputs, filters, cues)
+      return film if !cues || cues.none?(&:last)
+
+      frames = cues.map do |count, cue|
+        name = "caption-#{Digest::SHA256.hexdigest(JSON.generate(cue))}.png"
+        path = File.join(@dir, name)
+        unless File.file?(path)
+          layer = Titles.new(@width, @height)
+          layer.subtitle(cue) if cue
+          layer.save_layer(path)
+        end
+        "file '#{name}'\noption framerate #{FPS}\nduration #{format('%.6f', count.fdiv(FPS))}\n"
+      end
+      list = File.join(@dir, "captions.txt")
+      File.write(list, frames.join)
+      index = inputs.count("-i")
+      # option framerate requires safe=0. No user text, paths or filenames
+      # enter this file, and protocols are restricted to local PNG files.
+      inputs.concat(["-f", "concat", "-safe", "0", "-protocol_whitelist", "file", "-i", list])
+      filters << "#{film}[picture]"
+      "[picture][#{index}:v]overlay=0:#{@y}:eof_action=repeat"
+    end
   end
 
   # Homebrew's ffmpeg does not provide drawtext. Render the typography to a
@@ -223,11 +276,29 @@ class StudioRenderer
       @title = clean(plan["title"])
       @label = clean(shot["label"])
       @highlight = clean(shot["highlight"])
-      @caption = clean(shot["caption"])
-      @caption = @title if @caption.empty? && !@footage && !@music
+      @timed = !Array(plan["subtitles"]).empty?
+      @caption = @timed ? "" : clean(shot["caption"])
+      @caption = @title if !@timed && @caption.empty? && !@footage && !@music
       @n = format("%02d", index + 1)
       @music ? music(index) : business(index, plan["shots"].length)
       save_layer(output)
+    end
+
+    def subtitle(cue)
+      translated = clean(cue["translation"])
+      width = @w - 192
+      head = lines(clean(cue["text"]), 54, @h * (translated.empty? ? 0.85 : 0.45), width)
+      blocks = [[*head, WHITE]]
+      blocks << [*lines(translated, 38, @h * 0.4, width), GOLD] unless translated.empty?
+      height = blocks.sum { |rows, _, pitch, _| rows.size * pitch }
+      top = @h - height - 12
+      rect(0, top - 12, @w, height + 24, INK, 0.79)
+      blocks.each do |rows, size, pitch, color|
+        rows.each do |row|
+          text(row, @w / 2, top + pitch / 2, size, color, "center", width)
+          top += pitch
+        end
+      end
     end
 
     def save_layer(output)
@@ -307,7 +378,7 @@ class StudioRenderer
         rect(0, top - 12, @w, rows.size * pitch + 24, INK, 0.6) if @footage && !@title.empty?
         rows.each_with_index { |s, i| text(s, middle, top + (i + 0.5) * pitch, size, WHITE, "center") }
       end
-      return if @caption.empty? && @label.empty?
+      return if @timed || (@caption.empty? && @label.empty?)
 
       center = @h * 0.77
       if @caption.empty?
@@ -341,6 +412,7 @@ class StudioRenderer
         rect(0, center - size * 0.8, @w, size * 1.6, INK, 0.78) if @footage
         text(@highlight, 92, center, size, MINT)
       end
+      return if @timed
       rows, size, pitch = lines(@caption, @footage ? 54 : 78, @h * (@footage ? 0.28 : (@highlight.empty? ? 0.39 : 0.30)), @w - 224)
       first = @footage ? @h * 0.845 - rows.size * pitch : @h * 0.60 - rows.size * pitch / 2
       first = [first, @h * 0.41 + 96].max if !@highlight.empty? && !@footage

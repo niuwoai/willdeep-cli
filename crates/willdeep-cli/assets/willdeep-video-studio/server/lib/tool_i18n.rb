@@ -28,6 +28,12 @@ module ToolI18n
     "studio.analyze" => "分析短片画面与声音",
     "studio.plan" => "策划 MV 或教程视频",
     "studio.generate" => "生成短片配图、配乐或旁白",
+    "studio.inspect" => "提取审片素材", "studio.review" => "审查成片",
+    "studio.score" => "生成本地背景音乐",
+    "studio.fill" => "生成并补齐分镜视频",
+    "studio.resume" => "继续短片制作",
+    "studio.publish" => "重新上传定稿",
+    "production.publish" => "上传已验收的剧集",
     "studio.save" => "保存短片分镜",
     "studio.render" => "合成短片",
     "studio.status" => "查看短片任务",
@@ -74,6 +80,11 @@ module ToolI18n
   }.freeze
 
   ARGUMENTS = {
+    "deferUpload" => "等审片通过后再上传", "musicId" => "背景音乐", "musicGainDb" => "配乐增益", "sourceGainDb" => "原声增益",
+    "keepSourceAudio" => "保留镜头原声", "duckMusic" => "自动压低背景音乐", "subtitles" => "定时字幕", "preset" => "音乐风格",
+    "bpm" => "每分钟节拍数", "shotNumbers" => "补拍镜号", "candidates" => "每镜候选数", "maxVideos" => "授权生成条数",
+    "confirmPaid" => "确认付费生成", "renderID" => "合成任务", "version" => "版本", "firstMs" => "开始毫秒", "lastMs" => "结束毫秒",
+    "frameCount" => "抽帧数", "sheets" => "审片拼图", "expectedTarget" => "已核准的发布目的地",
     "imageRetryPolicy" => "图片重试策略", "retryUnknownImageRequests" => "已授权重试的未知图片请求",
     "uploadId" => "上传编号",
     "offset" => "写入位置",

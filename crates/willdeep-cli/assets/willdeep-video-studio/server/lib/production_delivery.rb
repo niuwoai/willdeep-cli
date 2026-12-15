@@ -3,14 +3,17 @@
 require_relative "production_film_audit"
 require_relative "production_text_rules"
 require_relative "production_meter"
+require_relative "production_publication"
+require "securerandom"
 
 class ProductionDelivery
-  def initialize(film:, export_root:)
-    @film, @root = film, export_root
+  def initialize(film:, export_root:, publication: ProductionPublication.new)
+    @film, @root, @publication = film, export_root, publication
   end
 
   def step(drama:, arguments:, permission:, update:)
-    require!(permission["allSettled"] == true && permission.dig("usage", "unknown_requests") == [], "production_delivery_unsettled")
+    require!(permission["settlementOnly"] != true && permission["allSettled"] == true && permission.dig("usage", "unknown_requests") == [] &&
+      permission.dig("usage", "reserved").to_h.values.all? { |amount| amount == 0 }, "production_delivery_unsettled")
     if permission["conversationUsage"].is_a?(Hash) && !drama["production"].key?("conversationUsage")
       update.call { |current| current["production"]["conversationUsage"] = permission["conversationUsage"] }
       return { "pending" => true, "accountingSnapshotSaved" => true }
@@ -33,10 +36,13 @@ class ProductionDelivery
       return { "pending" => true, "exportedEpisodes" => draft["episodes"].length, "totalEpisodes" => files.length }
     end
     require!(draft["episodes"].map { |file| file["episodeOrder"] } == (1..drama["episodeCount"]).to_a, "production_delivery_coverage_invalid")
-    draft["episodes"].each do |artifact|
-      path = File.join(directory, artifact["filename"])
-      require!(File.file?(path) && File.size(path) == artifact["bytes"] && Digest::SHA256.file(path).hexdigest == artifact["sha256"], "production_delivery_file_changed")
+    draft["episodes"].zip(files).each do |artifact, film|
+      require!(artifact.slice("sha256", "bytes", "durationMs", "sourceDigest") == film.slice("sha256", "bytes", "durationMs", "sourceDigest") &&
+        artifact["filename"] == format("episode-%03d-%s.mp4", film["episodeOrder"], film["sha256"][0, 16]), "production_delivery_file_changed")
+      checked_file(directory, artifact["filename"], artifact["sha256"], artifact["bytes"], "video/mp4")
     end
+    previous = drama["production"]["delivery"]
+    archive = public_archive(directory, draft["episodes"], previous && previous["basis"] == basis && previous["archive"])
     records = JSON.pretty_generate(dossier(drama, permission["usage"])) + "\n"
     records_sha = Digest::SHA256.hexdigest(records)
     records_name = "records-#{records_sha[0, 24]}.json"
@@ -49,6 +55,7 @@ class ProductionDelivery
         "boundaryCount" => files.length - 1, "seriesReviewDigest" => ScreenplayRules.digest(drama["production"]["seriesReviews"]["all"]) },
       "records" => records_file.merge("preserved" => true, "dramaID" => drama["id"], "sourceScreenplay" => drama["production"]["sourceFrozen"]&.slice("workflowID", "basis", "sha256"),
         "reviewDigest" => ScreenplayRules.digest(drama["production"].slice("issues", "audioAudits", "visualAudits", "videoAudits", "filmAudits", "boundaryAudits", "seriesReviews"))) }
+    manifest["archive"] = archive if archive
     manifest["conversationUsage"] = drama["production"]["conversationUsage"] if drama["production"].key?("conversationUsage")
     bytes = JSON.pretty_generate(manifest) + "\n"
     sha = Digest::SHA256.hexdigest(bytes)
@@ -56,24 +63,31 @@ class ProductionDelivery
     path = File.join(directory, name)
     atomic_write(path, bytes) unless File.file?(path) && Digest::SHA256.file(path).hexdigest == sha
     output = { "basis" => basis, "manifestSHA256" => sha, "manifestBytes" => bytes.bytesize, "manifestFilename" => name, "episodes" => draft["episodes"], "records" => records_file }
+    archive ? output["archive"] = archive : output["archiveFailed"] = true
+    # Only the Runtime may trigger automatic publication after committing a
+    # completed workflow. Neither generation nor cancellation reconciliation
+    # can perform a PUT.
+    output["publicationTarget"] = @publication.target if @publication.target
     update.call { |current| current["production"]["delivery"] = output }
     { "delivery" => output }
   end
 
   # Never accept a caller's path. Recheck Runtime completion, current domain
   # acceptance and the frozen export before returning any file descriptor.
-  def read(drama:, workflow:, selector: nil)
-    require!(workflow["id"] == drama.dig("production", "workflowID") && workflow["status"] == "completed" &&
+  def read(drama:, workflow:, selector: nil, publish: false, expected_target: nil)
+    require!(workflow["id"] == drama.dig("production", "workflowID") && workflow["status"] == "completed" && !workflow["cancelRequested"] &&
       workflow.dig("usage", "unknown_requests") == [] && workflow.dig("usage", "reserved").to_h.values.all? { |amount| amount == 0 }, "production_delivery_not_completed")
     output = drama.dig("production", "delivery")
     require!(output && workflow.dig("domain", "delivery") == output, "production_delivery_runtime_mismatch")
+    require!(!publish || !selector && @publication.target && (!expected_target ||
+      expected_target == output["publicationTarget"] && expected_target == @publication.target), "production_publication_target_changed")
     films = verified_films(drama)
     require!(output["episodes"].map { |file| file.slice("episodeOrder", "sha256", "bytes", "durationMs", "sourceDigest") } ==
       films.map { |file| file.slice("episodeOrder", "sha256", "bytes", "durationMs", "sourceDigest") }, "production_delivery_source_changed")
     directory = directory_for(workflow["id"])
     manifest = checked_file(directory, output["manifestFilename"], output["manifestSHA256"], output["manifestBytes"], "application/json")
     contents = JSON.parse(File.binread(manifest["filePath"]))
-    require!(contents["workflowID"] == workflow["id"] && contents["basis"] == output["basis"] && contents["episodes"] == output["episodes"] &&
+    require!(contents["workflowID"] == workflow["id"] && contents["basis"] == output["basis"] && contents["episodes"] == output["episodes"] && contents["archive"] == output["archive"] &&
       contents["usage"] == workflow["usage"] && contents.dig("acceptance", "seriesReviewDigest") == ScreenplayRules.digest(drama["production"]["seriesReviews"]["all"]) &&
       contents.dig("records", "reviewDigest") == ScreenplayRules.digest(drama["production"].slice("issues", "audioAudits", "visualAudits", "videoAudits", "filmAudits", "boundaryAudits", "seriesReviews")), "production_delivery_manifest_stale")
     records = output.fetch("records")
@@ -83,6 +97,7 @@ class ProductionDelivery
     if selector
       return manifest if selector == "manifest"
       return records_file if selector == "records"
+      return checked_archive(directory, output["archive"]) if selector == "archive" && output["archive"]
       file = output["episodes"].find { |entry| "episode-#{entry['episodeOrder']}" == selector }
       require!(file, "production_delivery_selector_invalid")
       return checked_file(directory, file["filename"], file["sha256"], file["bytes"], "video/mp4").merge("episodeOrder" => file["episodeOrder"])
@@ -91,8 +106,17 @@ class ProductionDelivery
       checked_file(directory, file["filename"], file["sha256"], file["bytes"], "video/mp4").reject { |key, _| key == "filePath" }
         .merge(file.slice("episodeOrder", "durationMs"), "selector" => "episode-#{file['episodeOrder']}")
     end
-    { "manifest" => manifest.reject { |key, _| key == "filePath" }.merge("selector" => "manifest"),
+    result = { "manifest" => manifest.reject { |key, _| key == "filePath" }.merge("selector" => "manifest"),
       "records" => records_file.reject { |key, _| key == "filePath" }.merge("selector" => "records"), "episodes" => episodes }
+    if output["archive"]
+      result["archive"] = checked_archive(directory, output["archive"]).reject { |key, _| key == "filePath" }.merge("selector" => "archive")
+    elsif output["archiveFailed"]
+      result["archiveFailed"] = true
+    end
+    result["publication"] = @publication.report(directory, manifest, episodes + [result["archive"]].compact, publish: publish) do |path, bytes|
+      atomic_write(path, bytes)
+    end
+    result
   end
 
   def verified_films(drama)
@@ -144,8 +168,34 @@ class ProductionDelivery
     end
   end
 
+  def public_archive(directory, episodes, previous)
+    if previous
+      checked_archive(directory, previous)
+      return previous
+    end
+    # The export directory also contains private files. Pass only an explicit
+    # allowlist of accepted MP4 basenames. -X omits host-specific metadata.
+    temporary = File.join(directory, "public-#{SecureRandom.hex(12)}.zip")
+    names = episodes.map { |file| file.fetch("filename") }
+    return nil unless system({ "ZIP" => nil, "ZIPOPT" => nil }, "/usr/bin/zip", "-q", "-X", "-0", temporary, *names, chdir: directory)
+    sha = Digest::SHA256.file(temporary).hexdigest
+    name = "series-#{sha[0, 24]}.zip"
+    bytes = File.size(temporary)
+    File.rename(temporary, File.join(directory, name))
+    { "filename" => name, "sha256" => sha, "bytes" => bytes }
+  rescue SystemCallError, IOError
+    nil
+  ensure
+    File.unlink(temporary) if temporary && File.file?(temporary)
+  end
+
+  def checked_archive(directory, archive)
+    require!(archive["filename"] == "series-#{archive.fetch('sha256')[0, 24]}.zip", "production_delivery_filename_invalid")
+    checked_file(directory, archive["filename"], archive["sha256"], archive["bytes"], "application/zip")
+  end
+
   def checked_file(directory, name, sha, bytes, mime)
-    require!(name.is_a?(String) && name.match?(/\A(?:episode-\d{3}-[0-9a-f]{16}\.mp4|(?:manifest|records)-[0-9a-f]{24}\.json)\z/), "production_delivery_filename_invalid")
+    require!(name.is_a?(String) && name.match?(/\A(?:episode-\d{3}-[0-9a-f]{16}\.mp4|(?:manifest|records)-[0-9a-f]{24}\.json|series-[0-9a-f]{24}\.zip)\z/), "production_delivery_filename_invalid")
     path = File.join(directory, name)
     require!(!File.symlink?(path) && File.file?(path) && File.realpath(path).start_with?(File.realpath(directory) + File::SEPARATOR) &&
       File.size(path) == bytes && Digest::SHA256.file(path).hexdigest == sha, "production_delivery_file_changed")

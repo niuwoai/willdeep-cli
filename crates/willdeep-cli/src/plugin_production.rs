@@ -48,6 +48,17 @@ pub(crate) async fn routing_guidance(home: &Path, allowed: bool) -> Option<Strin
              Report the actual output only after completion.\n",
         );
     }
+    if manifest.command("studio.score").is_some() {
+        guidance.push_str(
+            "\n# Short film delivery\n\
+             Turn the brief into a testable checklist of audience, opening, required visuals, exact facts and ending. \
+             For background music use studio.score locally with durationSec, preset and a repeatable seed. Mix its asset as musicId alongside the master audioId. \
+             Silence, graphic backgrounds and still images are not footage. Use visualRequirement for media, video or user recordings. \
+             Use studio.fill for missing shots only with explicit external and paid approval for the exact candidate count. Reuse requestID and resume interrupted jobs with studio.resume. \
+             For final studio.render provide review mode local by default, or a consented content review with separate requirements. Paid retakes require explicit authorization. \
+             Check review.accepted, stop, checks, unresolved issues and uploadFailed. Local technical checks cannot verify the story. Return deliveryPath for sharing and label archivePath private because it contains entire source files.\n",
+        );
+    }
     if manifest.command("production.start").is_some() {
         guidance.push_str("\n\n# Complete-film automatic production\nFor a rough-topic request to produce a complete series including 图片、配音、音乐、视频、审核、修订、成片, use list_mcp_tools query production and the exact discovered production.start tool. Preserve the requested episode count (commonly 20-80); the visible default is 40, never silently substitute the three-episode screenplay pilot. Keep the rough topic as brief; the workflow decides missing creative details. Require a human-approved cumulative media budget or an existing approved preset; an old screenplay token allowance does not authorize new media purchases. Ask only for missing run conditions, not an outline. Generate one UUID requestID and reuse it unchanged on transport retries. Use production.inspect/list for progress, not another start. Report real IDs, status, pauses and usage honestly. A script or one clip is not a completed film. Do not inspect repository source, write helper loops or substitute manual per-episode tools for the durable workflow. Screenplay-only requests must not purchase media.\n");
     }

@@ -24,7 +24,7 @@ class ProductionService
     @store, @host, @preflight, @source_service, @media = store, host, preflight, source_service, media
     @text = ProductionText.new(host: host, settings: settings, skills: skills)
     @source = ProductionSource.new(text: @text)
-    @design = ProductionDesign.new(text: @text, voices: voices)
+    @design = ProductionDesign.new(text: @text, voices: voices, video: media.respond_to?(:video_capabilities) ? media.method(:video_capabilities) : nil)
     @delivery = delivery
   end
 
@@ -37,7 +37,7 @@ class ProductionService
       return normalize(arguments, @media.reconcile(arguments, permission.fetch("receipts")))
     end
     if input["stage"] == "preflight"
-      capabilities = @preflight.call(input["spec"])
+      capabilities = @preflight.call(input["spec"].merge("brief" => input["brief"]))
       return { "ok" => false, "error" => { "code" => "production_dependencies_unavailable", "checks" => capabilities } } unless capabilities.is_a?(Hash) && capabilities["ok"] == true
       return normalize(arguments, "capabilities" => capabilities)
     end
@@ -116,11 +116,11 @@ class ProductionService
         series.fetch("storyboards", {}).values.sum { |node| node.fetch("history", []).length } }
   end
 
-  def delivery(workflow, selector: nil)
+  def delivery(workflow, selector: nil, publish: false, expected_target: nil)
     drama = @store.find_by_request_id("production:#{workflow['id']}")
     ProductionTextRules.require!(drama && @delivery, "production_delivery_unavailable")
     ensure_drafts_preserved!(drama)
-    { "ok" => true }.merge(@delivery.read(drama: drama, workflow: workflow, selector: selector))
+    { "ok" => true }.merge(@delivery.read(drama: drama, workflow: workflow, selector: selector, publish: publish, expected_target: expected_target))
   rescue ProductionTextRules::Invalid, IOError, SystemCallError, JSON::ParserError, KeyError => error
     failure("production_delivery_invalid", error.message)
   end
