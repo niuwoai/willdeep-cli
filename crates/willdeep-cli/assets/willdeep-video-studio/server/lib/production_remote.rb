@@ -126,9 +126,15 @@ class ProductionRemote
   # No model reservation or settlement is needed for local synthesis.
   # The subsequent review_music still hears the actual PCM recording.
   def local_score(drama, episode, key, bgm, chosen, update, authorize)
-    options = EpisodeScore.production_options(drama, episode, bgm, chosen)
-    require!(options["durationSec"] == drama.dig("production", "spec", "episode_seconds"), "production_music_duration_mismatch")
     stored = drama.dig("production", "localScores", key)
+    # An unrendered pre-upgrade reservation has no theme. Finish that exact
+    # recipe unless an operator explicitly changed the theme settings.
+    recipe = bgm
+    if stored && !stored["recipe"].key?("theme") && (chosen & EpisodeScore::THEME_FIELDS).empty? && !bgm["generatedFor"]
+      recipe = bgm.merge("themeMode" => "off")
+    end
+    options = EpisodeScore.production_options(drama, episode, recipe, chosen)
+    require!(options["durationSec"] == drama.dig("production", "spec", "episode_seconds"), "production_music_duration_mismatch")
     if stored
       require!(options == stored["recipe"] || EpisodeScore.fingerprint(options) == stored["input"], "production_music_settings_changed")
       options = stored.fetch("recipe")
@@ -150,7 +156,7 @@ class ProductionRemote
         next_check = (percent / 10 + 1) * 10
       end
     end
-    result.slice("fileName", "filePath", "durationMs", "generatedFor", "scoreSHA256", "preset", "bpm", "seed", "scoreCues").merge("provider" => "local")
+    result.slice("fileName", "filePath", "durationMs", "generatedFor", "scoreSHA256", "preset", "bpm", "seed", "scoreCues", "scoreTheme", "themeMode").merge("provider" => "local")
   end
 
   def endpoint(music, provider = nil)

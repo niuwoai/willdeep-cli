@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "studio_music_cues"
+
 # All times refer to the complete edit, not the current shot. An explicit
 # empty subtitle array opts out of using timestamps found on the master.
 module StudioTracks
@@ -16,13 +18,14 @@ module StudioTracks
     audioClips: { type: "array", maxItems: 12, items: { type: "object", additionalProperties: false,
       required: %w[assetId atMs inMs durationMs gainDb], properties: { assetId: { type: "string" },
       atMs: { type: "integer" }, inMs: { type: "integer" }, durationMs: { type: "integer" }, gainDb: GAIN } } },
-    musicId: { type: "string" }, musicGainDb: GAIN, sourceGainDb: GAIN,
+    musicId: { type: "string" }, musicTheme: StudioMusicCues::THEME, musicGainDb: GAIN, sourceGainDb: GAIN,
     keepSourceAudio: { type: "boolean" }, duckMusic: { type: "boolean" },
     subtitles: { type: "array", maxItems: MAX_CUES, items: CUE }
   }.freeze
 
   def self.validate(raw, assets, total)
     result = raw.slice(*SCHEMA.keys.map(&:to_s))
+    result["musicTheme"] = StudioMusicCues.theme!(result["musicTheme"]) if result.key?("musicTheme")
     id = result.fetch("musicId", "")
     unless id.is_a?(String) && (id.empty? || (id != raw["audioId"] && (assets.dig(id, "kind") == "audio" || assets.dig(id, "hasAudio") == true)))
       raise ArgumentError, "请另选一条已导入的有声素材作为背景音乐。"

@@ -74,6 +74,10 @@ class StudioProject
       raise ArgumentError, INVALID unless plan.is_a?(Hash) && plan["fps"] == 30 &&
         plan["sources"].is_a?(Hash) && plan["sources"].size <= 40 && plan["shots"].is_a?(Array) &&
         plan["shots"].size.between?(1, 80) && plan["shots"].all? { |s| s.is_a?(Hash) }
+      # Reject a malformed series or character theme before importing any source bytes.
+      [plan, *plan["shots"]].each do |item|
+        item["musicTheme"] = StudioMusicCues.theme!(item["musicTheme"]) if item.key?("musicTheme")
+      end
       ids = {}
       plan.fetch("sources").each do |old, entry|
         raise ArgumentError, INVALID unless StudioAssets::ID.match?(old) && entry.is_a?(Hash)

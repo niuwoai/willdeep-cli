@@ -44,7 +44,7 @@ class StudioService
   PLAN = { type: "object", properties: PLAN_INPUT.merge(StudioCoverage::PROPERTIES).merge(
     revision: { type: "string", maxLength: 48 }, gainDb: { type: "number", minimum: -24, maximum: 24 },
     shots: { type: "array", minItems: 1, maxItems: 80, items: {
-      type: "object", properties: { musicCue: StudioMusicCues::ROLE, transition: { type: "string", enum: StudioDirection::CUTS }, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
+      type: "object", properties: { musicCue: StudioMusicCues::ROLE, musicTheme: StudioMusicCues::THEME, transition: { type: "string", enum: StudioDirection::CUTS }, label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
         durationSec: { type: "number", minimum: 0.5 }, assetId: STRING, startSec: { type: "number", minimum: 0 } },
       required: %w[durationSec]
     } }
@@ -82,12 +82,12 @@ class StudioService
          { assetId: STRING, confirm: BOOLEAN }, %w[assetId confirm]),
     tool("analyze", "Queue vision and/or audio analysis of one asset. Only with user consent to send sampled media and optional brief to the configured endpoints. Poll studio.status.",
          REQUEST.merge(assetId: STRING, vision: BOOLEAN, audio: BOOLEAN, brief: STRING, confirmExternal: BOOLEAN), %w[assetId confirmExternal]),
-    tool("plan", "Queue an editable music video (mv) or tutorial (business, legacy ID). Select assets by ID and one optional audioId. ai=true sends the brief and asset summaries to the host model. Poll studio.status.",
+    tool("plan", "Queue an editable music video (mv) or tutorial (business, legacy ID). Select assets by ID and one optional audioId. If the user chose a series theme, pass musicTheme to keep its name locally. ai=true sends the brief and asset summaries to the host model. Poll studio.status.",
          PLAN_INPUT.merge(REQUEST).merge(ai: BOOLEAN, providerID: STRING, model: STRING), %w[brief]),
     tool("generate", "Queue one AI image, explicitly authorized ACE-Step track (10–300 s) or narration asset. Use studio.score for background music by default. Requires explicit external consent and, for speech, an authorized voice and voiceConsent. Poll studio.status.",
          REQUEST.merge(kind: { type: "string", enum: %w[image speech music] }, durationSec: { type: "number", minimum: 10, maximum: 300 }, text: STRING, aspectRatio: ASPECT, voice: STRING,
                        model: STRING, confirmExternal: BOOLEAN, voiceConsent: BOOLEAN), %w[kind text confirmExternal]),
-    tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. For story scoring use cues [{startMs:0,role:suspense}, ...] at cumulative edit times, not source in-points. Map each shot musicCue to suspense, narration, steady, build, impact or resolve. Omit cues for a uniform arrangement. Use a different seed for each variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
+    tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. For story scoring, set cues[i].startMs to cumulative edit time starting at zero and cues[i].role to shot.musicCue (suspense, narration, steady, build, impact or resolve). Omit cues for a uniform arrangement. Use only names chosen by the user. Copy plan.musicTheme to optional theme for a recurring series motif. Copy a shot.musicTheme to cues[i].theme for a character override. Omit the override to inherit the series theme. Change seed for a variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
          REQUEST.merge(StudioScore::PROPERTIES), %w[durationSec]),
     tool("fill", "Generate paid shot candidates, check video quality locally and place the best usable takes. Omit shotNumbers for empty slots only. Optional semantic ranking sends candidate frames and visual directions to vision, requiring separate confirmVision and maxVisionCalls equal to maxVideos. Requires explicit consent and an exact approved maxVideos = shots × candidates. Reuse requestID after interruption. Never publishes.",
          REQUEST.merge(StudioFill::PROPERTIES).merge(plan: PLAN), %w[plan requestID confirmExternal confirmPaid maxVideos]),
@@ -95,7 +95,7 @@ class StudioService
          { jobID: STRING }, %w[jobID]),
     tool("publish", "With explicit consent, upload a previously accepted render again to configured OSS. Never uploads the private project, buys media or re-renders.",
          { jobID: STRING, confirm: BOOLEAN }, %w[jobID confirm]),
-    tool("save", "Save an edited studio plan locally without rendering. Poll studio.status.", REQUEST.merge(plan: PLAN), %w[plan]),
+    tool("save", "Save an edited studio plan locally without rendering. Preserve plan.musicTheme and optional shots[i].musicTheme overrides when recutting. Use studio.score to regenerate audio after edits. Poll studio.status.", REQUEST.merge(plan: PLAN), %w[plan]),
     tool("render", "Omit review only for a local preview. Use review mode local for technical checks or an authorized model for content checks. Generate a private project ZIP and a separate delivery ZIP. Review checks the actual film, repairs and compares versions before OSS. Local uses no model. Other modes require consent to send frames, audio and brief. Paid text-to-video replacements need explicit confirmRetakes and maxRetakes. Poll studio.status.",
          REQUEST.merge(plan: PLAN, review: StudioReviewBudget::SCHEMA), %w[plan]),
     tool("inspect", "Inspect actual media locally using exactly one assetId, downloaded videoID or renderID (optional version). Return technical checks, optional contact sheets, frames and WAV for an interval of up to 60s. Poll studio.status.",
@@ -307,6 +307,7 @@ class StudioService
       end
     elsif name == "plan"
       input = { "assetIds" => [], "mode" => "auto", "aspectRatio" => "9:16" }.merge(input)
+      input["musicTheme"] = StudioMusicCues.theme!(input["musicTheme"]) if input.key?("musicTheme")
       if input.key?("branding")
         raise ArgumentError, "请选择头像素材。" unless input["assetIds"].is_a?(Array) && input["assetIds"].size <= 40
         input["branding"] = branding(input["branding"], input["assetIds"].map { |id| [id, @assets.fetch(id)] }.to_h)
@@ -658,6 +659,7 @@ class StudioService
         raise ArgumentError, "请选择有效的镜头配乐段落。" unless StudioMusicCues::ROLES.include?(shot["musicCue"])
         item["musicCue"] = shot["musicCue"]
       end
+      item["musicTheme"] = StudioMusicCues.theme!(shot["musicTheme"]) if shot.key?("musicTheme")
       transition = shot.fetch("transition", "cut")
       raise ArgumentError, "请选择有效的转场。" unless StudioDirection::CUTS.include?(transition)
       item["transition"] = transition unless transition == "cut"

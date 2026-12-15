@@ -5,21 +5,33 @@
 module StudioMusicCues
   ROLES = %w[suspense narration steady build impact resolve].freeze
   ROLE = { type: "string", enum: ROLES }.freeze
+  THEME = { type: "string", minLength: 1, maxLength: 48 }.freeze
   SCHEMA = { type: "array", minItems: 1, maxItems: 80, items: {
     type: "object", additionalProperties: false, required: %w[startMs role],
-    properties: { startMs: { type: "integer", minimum: 0, maximum: 299_900 }, role: ROLE }
+    properties: { startMs: { type: "integer", minimum: 0, maximum: 299_900 }, role: ROLE, theme: THEME }
   } }.freeze
+
+  # Themes are local musical identifiers. Keep URLs, control characters and
+  # file paths out of the recipe, including the portable project archive.
+  def self.theme!(value)
+    unless value.is_a?(String) && value.valid_encoding? && value.match?(/\A[\p{L}\p{N}\p{M} _-]{1,48}\z/u) && !value.strip.empty?
+      raise ArgumentError, "主题名限 1 至 48 个字，可用文字、数字、空格、下划线和短横线。"
+    end
+    value.strip
+  end
 
   def self.validate(cues, duration_ms)
     raise ArgumentError, "剧情配乐需要 1 至 80 段。" unless cues.is_a?(Array) && cues.length.between?(1, 80)
     previous = -100
     cues.map.with_index do |cue, i|
-      valid = cue.is_a?(Hash) && cue.size == 2 && ROLES.include?(cue["role"]) &&
+      valid = cue.is_a?(Hash) && (cue.keys - %w[startMs role theme]).empty? && ROLES.include?(cue["role"]) &&
               cue["startMs"].is_a?(Integer) && cue["startMs"].between?(previous + 100, duration_ms - 100) &&
               (i.positive? || cue["startMs"].zero?)
       raise ArgumentError, "请检查第 #{i + 1} 段配乐。首段从 0 毫秒开始，每段至少 100 毫秒，需按时间排序且位于片内。" unless valid
       previous = cue["startMs"]
-      cue.slice("startMs", "role")
+      result = cue.slice("startMs", "role")
+      result["theme"] = theme!(cue["theme"]) if cue.key?("theme")
+      result
     end
   end
 

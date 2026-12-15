@@ -44,7 +44,7 @@ class ProductionAudioAudit
       return local_failure("music_missing", "没有本集已结算的音乐文件。") unless generated && File.file?(generated["filePath"].to_s)
       context = { "expectedText" => "", "instrumental" => true }
       if generated["provider"] == "local"
-        context["storyScore"] = generated.slice("preset", "bpm", "scoreCues")
+        context["storyScore"] = score_context(generated)
       else
         context["musicPrompt"] = drama["production"]["storyboards"][episode["order"].to_s]["musicPrompt"]
       end
@@ -116,6 +116,24 @@ class ProductionAudioAudit
   end
 
   private
+
+  # The reviewer needs to know when a motif returns, never the user-entered
+  # theme name or a stable project/character identifier.
+  def score_context(generated)
+    score = generated.slice("preset", "bpm", "scoreCues", "themeMode")
+    labels = {}
+    if generated["scoreTheme"]
+      score["scoreTheme"] = labels[generated["scoreTheme"]] = "series"
+    end
+    if score["scoreCues"]
+      score["scoreCues"] = score["scoreCues"].map do |cue|
+        next cue unless cue["theme"]
+        label = labels[cue["theme"]] ||= "motif-#{labels.size + 1}"
+        cue.merge("theme" => label)
+      end
+    end
+    score
+  end
 
   def require!(condition, code)
     ProductionTextRules.require!(condition, code)

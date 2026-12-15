@@ -99,7 +99,7 @@ AI 策划和内容审片接收导演要求与经验。补镜、重拍和候选�
 
 ## 安装与配置
 
-1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.60.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
+1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.61.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
 2. 审核插件声明的进程、网络、凭据、AI 聊天、图片生成、Provider 读取和技能读取权限后安装。
 3. 如需调用视频生成，在插件设置中填写 `Video API Key`。该字段为 `secret`，由宿主安全存储，不写入任务文件或页面。
 4. 默认 API Base 为 `https://hub.tsingfly.com`，默认视频模型为 `MiniMax-H3`，默认输出目录为 `~/Movies/WillDeep Video Studio`。
@@ -157,6 +157,34 @@ ruby scripts/standalone_pipeline_test.rb build/ci/standalone_report.md build/ci/
 - 插件不会创建后台定时任务。轮询只发生在页面打开、停在生成队列页、窗口可见且确实有活动任务时；任务跑完轮询自己停，用户也可以直接关掉。
 - 页面播放成片走宿主放行的本地媒体入口：macOS 宿主是 `willdeep-plugin://bundle/__media__/`（指向插件数据目录下的 `generated-images/`），willdeep-rs 的 Web 宿主是同源的 `/plugin-media/willdeep-video-studio/`（指向 `~/.willdeep/plugin-media/willdeep-video-studio/`，插件按需硬链接过去，跨卷退化为拷贝）。插件在 `generated-images/` 里为成片建一个同名硬链接并抽一张首帧 PNG，成片原件保留在用户的输出目录。默认不上传，按下面的 OSS 设置交付。
 - 服务端按 MCP `initialize` 的 `clientInfo.name` 认宿主（willdeep-rs 发 `willdeep`），据此决定媒体根、页面 URL 前缀和递给宿主的绝对路径；认不出来时按 macOS 宿主的老行为。`VIDEO_STUDIO_HOST_MODE=web|desktop`、`VIDEO_STUDIO_HOST_MEDIA_ROOT` 可手动覆盖。
+
+### 让主题旋律跨集回归
+
+在「分集成片 → 背景音乐 → 本地剧情配乐」中，选择主题模式。
+
+- **自动**适合连续短剧。同一部剧的单人镜头跟随角色，群像、无明确角色的镜头及收尾回到系列主题。逐镜填写的名称优先。角色改名后，只要角色 ID 不变，自动主题就能保留。
+- **全剧统一**使用相同的系列主题。留空时按剧目 ID 推导，跨项目时填写同一个自定义名称。沿用另一集的主题设置时，不会覆盖本集的镜头、音量与速度。
+- **关闭**保留原有的本地编曲。升级前已生成的配乐默认按原配方使用。
+
+普通视频在「本地配乐与混音」填写系列主题，也可在每一镜旁填写角色主题再按剧情编曲。名称区分大小写，限 1 至 48 个字，可用文字、数字、空格、下划线或短横线。清空逐镜名称可恢复继承。更换变奏编号可更换伴奏；切换风格会改变音色与调式，保留核心旋律的音级走向及节奏。私有工程包保存所填名称和配乐参数，分享工程前请核对内容。
+
+本地合成器将同名主题映射为固定的五音乐句。悬念段降低八度，旁白段减少音量与出现频率，反转先给鼓点让位，结尾回到主音。相邻同主题同情绪的镜头共用一个乐句，不会因剪切而重复起音。它不采样用户录音、不请求音乐模型，也不依赖单独的主题数据库。
+
+`studio.score` 的输入示例
+
+```json
+{
+  "theme": "面馆", "preset": "cinematic", "seed": 24, "durationSec": 16,
+  "cues": [
+    {"startMs": 0, "role": "steady"},
+    {"startMs": 4000, "role": "suspense", "theme": "父亲"},
+    {"startMs": 8000, "role": "impact", "theme": "小禾"},
+    {"startMs": 12000, "role": "resolve"}
+  ]
+}
+```
+
+分镜工程使用 `plan.musicTheme` 和 `shots[i].musicTheme`。短剧使用 `settings.bgm.themeMode`（`auto`、`series` 或 `off`）、`theme` 和按镜头 ID 索引的 `shotThemes`。传入空字符串和空对象可分别清除自定义系列名和逐镜覆盖。需要连续角色主题时优先保留角色绑定。独立听音审核只接收替代代号来识别主题复现。
 
 ### 按剧情编曲
 

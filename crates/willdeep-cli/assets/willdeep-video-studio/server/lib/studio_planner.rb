@@ -393,8 +393,9 @@ class StudioPlanner
       约 #{count} 个镜头，段落名最多 8 字，字幕每镜尽量少于 30 字，画面提示控制在 40 字内。
       只允许从给定图片或视频选 assetId，充分利用选中素材，找不到匹配的可留 null。主音轨和各镜头时间由本地安排。
     PROMPT
-    # 品牌与头像由渲染器处理，聊天服务只接收获选的内容素材。
-    payload = spec.reject { |key, _| key == "branding" }.merge("assetIds" => chosen.map { |a| a["id"] }, "assets" => material)
+    # 品牌、头像及用户给配乐起的主题名仅在本地使用。模型只能建议每镜的配乐段落。
+    payload = spec.slice("mode", "title", "brief", "aspectRatio", "durationSec", "audioId", "audioOnly", "direction")
+    payload.merge!("assetIds" => chosen.map { |a| a["id"] }, "assets" => material)
     payload.delete("audioId") unless payload["assetIds"].include?(payload["audioId"])
     request = { "system" => system, "max_output_tokens" => 4096,
                 "messages" => [{ "role" => "user", "content" => JSON.generate(payload) }] }

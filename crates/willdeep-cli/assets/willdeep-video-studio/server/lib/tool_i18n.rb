@@ -85,6 +85,8 @@ module ToolI18n
     "historyLimit" => "历史记录条数", "direction" => "导演方案", "captionPosition" => "字幕位置",
     "corrections" => "字幕纠错表", "audioClips" => "配音和音效片段", "confirmVision" => "同意发送候选抽帧和画面设定",
     "maxVisionCalls" => "候选内容评分调用上限",
+    "musicTheme" => "系列或角色主题", "theme" => "配乐主题",
+    "bgm" => "背景音乐", "themeMode" => "主题旋律模式", "shotThemes" => "逐镜主题旋律", "shotCues" => "逐镜配乐角色",
     "deferUpload" => "等审片通过后再上传", "musicId" => "背景音乐", "musicGainDb" => "配乐增益", "sourceGainDb" => "原声增益",
     "keepSourceAudio" => "保留镜头原声", "duckMusic" => "自动压低背景音乐", "subtitles" => "定时字幕", "preset" => "音乐风格",
     "expectedSource" => "所选配乐来源", "cues" => "剧情配乐时间轴", "bpm" => "每分钟节拍数", "shotNumbers" => "补拍镜号", "candidates" => "每镜候选数", "maxVideos" => "授权生成条数",
