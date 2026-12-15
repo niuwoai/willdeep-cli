@@ -46,6 +46,10 @@ module TTSBackend
   PROVIDERS = [PROVIDER_DASHSCOPE, PROVIDER_OPENAI].freeze
 
   def self.select(host: nil, env: ENV, media_root:)
+    key = env["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip
+    unless key.empty?
+      return DirectSpeechBackend.new(base_url: "https://hub.tsingfly.com", api_key: key, media_root: media_root, model: "Qwen3-TTS-12Hz-1.7B-CustomVoice")
+    end
     return HostSpeechBackend.new(host) if host && host.supports?(HostBridge::TTS_GENERATE)
 
     base = env["VIDEO_STUDIO_TTS_API_BASE"].to_s.strip

@@ -62,7 +62,7 @@ module FFmpegTool
   end
 
   # 跑一条命令，失败抛 Failed（带 stderr 末尾几行）。超时先 TERM 再 KILL。
-  def run!(command, timeout: DEFAULT_TIMEOUT_SECONDS, code: "ffmpeg_failed")
+  def run!(command, timeout: DEFAULT_TIMEOUT_SECONDS, code: "ffmpeg_failed", return_log: false)
     stderr_text = +""
     status = nil
     Open3.popen3(*command) do |stdin, stdout, stderr, thread|
@@ -79,7 +79,7 @@ module FFmpegTool
       readers.each(&:join)
       status = thread.value
     end
-    return true if status && status.success?
+    return (return_log ? stderr_text : true) if status && status.success?
 
     tail = stderr_text.to_s.encode("UTF-8", invalid: :replace, undef: :replace).lines.last(STDERR_TAIL_LINES).join.strip
     raise Failed.new(code, "#{File.basename(command.first)} exited #{status && status.exitstatus}: #{tail}")

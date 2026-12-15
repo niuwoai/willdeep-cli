@@ -3,6 +3,7 @@
 require "open3"
 require "digest"
 require_relative "media_mirror"
+require_relative "studio_delivery"
 require_relative "review_record"
 require_relative "reference_package"
 require_relative "h3_prompt"
@@ -42,7 +43,7 @@ class VideoService
     adapter = @adapter_factory.call
     {
       "ok" => true,
-      "provider" => "openai-videos-async",
+      "provider" => adapter.respond_to?(:capabilities) ? adapter.capabilities["provider"] : "openai-videos-async",
       "apiBase" => adapter.base_url,
       "apiConfigured" => adapter.configured?,
       "outputDirectory" => adapter.output_directory,
@@ -56,6 +57,9 @@ class VideoService
 
   def create_draft(arguments)
     prompt = clipped(arguments["text"] || arguments["prompt"], MAX_PROMPT_BYTES)
+    if defined?(CloudVideo) && CloudVideo::MODELS.key?(ENV["VIDEO_STUDIO_PROVIDER"]) && request["task"] == "ref2va"
+      return failure("unsupported_task", "Wan and Seedance support text or a first frame in this version.")
+    end
     return failure("empty_prompt", "A video idea is required.") if prompt.empty?
     title = clipped(arguments["title"], MAX_TITLE_BYTES)
     title = prompt[0, 72] if title.empty?
@@ -137,7 +141,7 @@ class VideoService
   # 不再靠参考图路径反查。prompt 没给时用编译出来的 PromptIR。
   # dryRun: true 只返回将要发的请求与展开结果，不建任务、不花钱。
   # requestID：同一个 ID 的重复提交返回上一次建的任务。
-  def generate(arguments, production: nil)
+  def generate(arguments, production: nil, review_only: false)
     request_id = optional_string(arguments["requestID"])
     if request_id
       existing = @store.jobs.find { |job| job["requestID"] == request_id }
@@ -177,6 +181,7 @@ class VideoService
 
     extra = linkage.select { |key, _| %w[dramaID episodeID shotID generationMode combo referenceSnapshot syntheticVoice directives dialogueAudio].include?(key) }
     extra["requestID"] = request_id if request_id
+    extra["reviewOnly"] = true if review_only || arguments["deferUpload"] == true
     # 自动补救提交的重拍（lib/video_remediation.rb）：记下是哪条成片的第几次重做、因为什么。
     extra["remediation"] = arguments["remediation"] if linkage["mode"] && arguments["remediation"].is_a?(Hash)
     job = prepare_job(arguments["draftID"], request, extra)
@@ -397,6 +402,11 @@ class VideoService
     dimensions = default_dimensions(arguments, settings)
     reference = optional_string(arguments["referenceImagePath"])
     requested_model = clipped(arguments["model"], 160)
+    provider = ENV["VIDEO_STUDIO_PROVIDER"]
+    if defined?(CloudVideo) && CloudVideo::MODELS.key?(provider) && ["", "MiniMax-H3"].include?(requested_model)
+      requested_model = provider == "seedance" ? ENV["VIDEO_STUDIO_SEEDANCE_MODEL"].to_s.strip : ""
+      requested_model = CloudVideo::MODELS.fetch(provider) if requested_model.empty?
+    end
     task = optional_string(arguments["task"])
     task = (reference ? "fl2va" : "t2va") if task.nil?
     {
@@ -663,7 +673,10 @@ class VideoService
       @store.update_job(job["id"], "outputURL" => fresh["outputURL"])
       adapter.download(fresh["outputURL"], job["remoteID"] || job["id"])
     end
-    @store.update_job(job["id"], "outputPath" => path, "downloadError" => nil)
+    local = @store.update_job(job["id"], "outputPath" => path, "downloadError" => nil)
+    return local if job["reviewOnly"]
+    delivery = StudioOSS.new.publish("mp4" => path)
+    delivery.empty? ? local : @store.update_job(job["id"], delivery)
   rescue VideoProviderError => error
     @store.update_job(job["id"], "downloadError" => error.as_json)
   rescue StandardError => error

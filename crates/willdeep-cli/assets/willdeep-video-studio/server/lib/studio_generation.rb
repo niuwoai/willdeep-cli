@@ -35,9 +35,9 @@ class StudioGeneration
     case kind
     when "image"
       aspect = args.fetch("aspectRatio", AspectRatios::DEFAULT_ID)
-      model = args.fetch("model", "nano-banana-2")
+      model = args.fetch("model", @env["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip.empty? ? "nano-banana-2" : "Qwen-Image-2.1")
       raise ArgumentError, "不支持该画幅。" unless ASPECTS.include?(aspect)
-      raise ArgumentError, "当前出图模型不支持该画幅。" unless AspectRatios.supports?(aspect, model)
+      raise ArgumentError, "当前出图模型不支持该画幅。" unless model == "Qwen-Image-2.1" || AspectRatios.supports?(aspect, model)
 
       generate_asset(kind) do |provider|
         provider.generate(prompt: text.strip, model: model, size: AspectRatios.image_size(aspect), reference_paths: [])
@@ -55,6 +55,11 @@ class StudioGeneration
     else
       raise ArgumentError, "仅支持生成图片、配乐或解说音频。"
     end
+  end
+
+  def import_retake(path)
+    raise ArgumentError, "重拍文件异常。" unless File.size(path).between?(1, StudioAssets::LIMIT_MIB["video"] * 1024 * 1024)
+    File.open(path, "rb") { |file| upload(file, "retake.mp4", file.size) }
   end
 
   private

@@ -125,6 +125,7 @@ module ImageBackend
   # unknown_parameter。宿主桥接那条只传 size，比例由宿主换算。
   def self.request_fields(model:, prompt:, size:)
     fields = { "model" => model, "prompt" => prompt, "size" => size, "n" => 1, "response_format" => "b64_json" }
+    return fields.slice("model", "prompt", "size") if model == "Qwen-Image-2.1"
     ratio = openai_image_family?(model) ? nil : aspect_ratio_for(size)
     fields["aspect_ratio"] = ratio if ratio
     fields
@@ -155,6 +156,10 @@ module ImageBackend
 
   # 宿主宣告了就用宿主，否则有直连配置用直连，都没有返回 nil。
   def self.select(host:, env: ENV, media_root:)
+    key = env["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip
+    unless key.empty?
+      return DirectImageBackend.new(base_url: "https://hub.tsingfly.com", api_key: key, media_root: media_root, fixed_model: "Qwen-Image-2.1")
+    end
     return HostImageBackend.new(host) if host && host.supports?(HostBridge::IMAGE_GENERATE)
 
     base = env["VIDEO_STUDIO_IMAGE_API_BASE"].to_s.strip
@@ -194,7 +199,8 @@ module ImageBackend
   end
 
   class DirectImageBackend
-    def initialize(base_url:, api_key:, media_root:, open_timeout: 20, read_timeout: 180)
+    def initialize(base_url:, api_key:, media_root:, open_timeout: 20, read_timeout: 180, fixed_model: nil)
+      @fixed_model = fixed_model
       @base_url = normalize_base_url(base_url)
       @api_key = api_key.to_s.strip
       @media_root = File.expand_path(media_root.to_s)
@@ -210,7 +216,7 @@ module ImageBackend
 
     def generate(prompt:, model:, size:, reference_paths:)
       references = Array(reference_paths).first(MAX_REFERENCES).map { |path| validate_reference(path) }
-      fields = ImageBackend.request_fields(model: model, prompt: prompt, size: size)
+      fields = ImageBackend.request_fields(model: @fixed_model || model, prompt: prompt, size: size)
       payload = references.empty? ? post_json("/v1/images/generations", fields) : post_multipart("/v1/images/edits", fields, references)
       entry = Array(payload["data"]).first
       raise Error.new("invalid_image_response", "The image API returned no image.") unless entry.is_a?(Hash)
