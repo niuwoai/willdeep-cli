@@ -964,7 +964,7 @@ async fn run_once(
                 )
             })?;
         verify_policy()?;
-        let (report, mut facts) = super::external_agy::run_external_subagent(
+        let (report, mut facts) = Box::pin(super::external_agy::run_external_subagent(
             &binary,
             stage.path(),
             tools.workspace(),
@@ -984,7 +984,7 @@ async fn run_once(
                 execution_metrics,
                 goal,
             }),
-        )
+        ))
         .await?;
         verify_policy()?;
         if execution_deadline.is_some_and(|limit| limit <= tokio::time::Instant::now()) {

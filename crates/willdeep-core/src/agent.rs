@@ -1153,15 +1153,18 @@ impl Agent {
                 && sink.is_none_or(|sink| sink.is_new_input());
             let intent =
                 operator.then(|| crate::subagent::DelegationIntent::parse(&user_message.content));
+            // Box the unhooked future once so nested `task_local` scopes only
+            // wrap a pointer instead of duplicating `run_checkpointed_unhooked`
+            // across stack frames in debug builds.
             crate::subagent::with_external_intent(
                 intent,
                 self.tools
-                    .with_task_approvals(self.run_checkpointed_unhooked(
+                    .with_task_approvals(Box::pin(self.run_checkpointed_unhooked(
                         messages,
                         user_message,
                         sink,
                         summary,
-                    )),
+                    ))),
             )
             .await
         };
