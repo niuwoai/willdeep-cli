@@ -165,3 +165,52 @@ async fn a_worker_check_uses_the_actual_exit_and_retry_budget_and_survives_reloa
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn failed_inspection_promotes_only_one_identical_fresh_auto_dispatch() {
+    let (catalog, _, provider, root) = fixture(false, 1);
+    let catalog = bind(catalog, &provider).with_auto_worker_routing(true);
+    let role = catalog.profile(Some("scout")).unwrap();
+    let original = packet(&["file"], None);
+    let key = automatic::retry_key(&original, &role, None);
+    assert!(key.is_some());
+    let failure = Err(AgentError::ContextCapacity {
+        estimated: 42000,
+        capacity: 32000,
+    });
+    record_profile_result(&catalog.failures, &role.id, &failure, key);
+    assert_eq!(
+        catalog
+            .select_worker_tier(&packet(&["other"], None), &role, None)
+            .0,
+        None
+    );
+    assert_eq!(
+        catalog.select_worker_tier(&original, &role, None),
+        (
+            Some(WorkerTier::Advanced),
+            Some(WorkerRouteReason::RetryAfterFailure)
+        )
+    );
+    assert_eq!(catalog.select_worker_tier(&original, &role, None).0, None);
+    record_profile_result(&catalog.failures, &role.id, &failure, key);
+    assert_eq!(catalog.select_worker_tier(&original, &role, None).0, None);
+    record_profile_result(&catalog.failures, &role.id, &Ok("complete".into()), None);
+    record_profile_result(
+        &catalog.failures,
+        &role.id,
+        &Err(AgentError::TeamBudgetBlocked("blocked".into())),
+        key,
+    );
+    assert_eq!(catalog.select_worker_tier(&original, &role, None).0, None);
+    assert!(automatic::retry_key(&packet(&["file"], Some("cargo test")), &role, None).is_none());
+    assert!(
+        automatic::retry_key(
+            &original,
+            &catalog.profile(Some("implementer")).unwrap(),
+            None
+        )
+        .is_none()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -87,3 +87,13 @@ Hermes 导入支持 `model.context_length` 和 `agent.max_turns`，在确认面�
 本轮实现对话宿主、共享安装事务、稳定 profile 读取与目录快照更新，覆盖 CLI/Web/对话写入及旧安装记录读取。Rust workspace 测试与 Web 测试已执行通过；相关测试位于 `agent_registry/management_tests.rs`、`harness/agent_library/tests.rs`、core `agent_definition/store/`、`subagent/catalog/snapshot_tests.rs`、`tools/host_tools/` 和 Web `AgentLibrary.manage.test.tsx`。
 
 原生测试覆盖创建竞争、正文/绑定/启停 CAS、同 request 异参、账号切换、local/private 同名同修订遮蔽、官方先 fork、保存成功但刷新失败的安全重试。Ruby `scripts/verify_workflow_runtime.rb` 使用隔离 WILLDEEP_HOME、临时工作区和本机假模型，实际完成“对话创建→同轮新派工→更新/绑定→新旧 Worker 使用各自快照”，并验证工作流崩溃后显式恢复仍使用旧定义与模型，普通新派工使用新目录。报告输出 JSON + Markdown；完整命令、结果及平台边界见 [验收报告](verification/0.141.0-rc1.md)。
+
+## 在运行中的任务里加人
+
+Web 和 Desktop 在会话顶栏打开「多 Agent 团队」。父任务运行时，选择只读角色，输入独立调查任务，点击「创建」。这里也能查看模型、当前工具、轮次、排队情况和团队用量，点「详情」再打开运行历史可查看报告与验收信息。任务完成后，使用「继续此 Agent」可沿用历史和原权限。重试会重新执行子任务，重新执行前先确认之前的结果。
+
+在 TUI 中，先用 `/agent profiles` 查看当前父任务可用的角色，再执行例如 `/agent spawn reviewer 检查当前 diff 中缺少的测试`。也可以指定当前已启用的 `user/` 或 `official/` 只读角色。已在本机为某个角色配置 agy 时，且执行端能通过绝对 PATH 目录找到 agy，可用角色中会标注 agy。外部只读派工固定使用 agy 的 plan 和 sandbox 模式。这个入口不接收任意可执行文件、独立 Provider、额外工具或写权限。写任务和命令任务继续交给父 Agent 审批。
+
+角色列表来自正在运行的父任务，随其配置刷新。列表只传递角色 ID、模型名和是否绑定 agy，授权在实际派发时重新校验。只读操作不开放写工具、命令行、MCP 或团队黑板。父任务结束后不再接收新派工。
+
+若启用了自动路由，且已为 `[worker_tiers.advanced]` 指定模型，父 Agent 用 `worker_tier="auto"` 派发的纯只读调查在首次上下文容量不足或 HTTP 413、503 时，可在五分钟内重新派发相同的任务。运行时只为这一次新的派发升级模型。此机制不主动重放请求，不改变已入队任务的模型，不适用于流程节点、外部执行器、固定绑定、命令、MCP、验收脚本和写入任务。

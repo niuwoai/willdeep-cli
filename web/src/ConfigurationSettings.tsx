@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Box, Button, Flex, Heading, Input, NativeSelect, Text } from "@chakra-ui/react";
 import { ModelRoutingSettings } from "./ModelRoutingSettings";
 import type { Language, Messages } from "./i18n";
@@ -7,15 +7,26 @@ import { reasoningDraft, reasoningProfile, type ReasoningDraft, type ReasoningPr
 import { reasoningText } from "./reasoningMessages";
 
 type Provider = { id: string; provider: string; api: string; api_base: string; model: string; api_key_configured: boolean; reasoning?: ReasoningProfile | null };
-export type ProviderSettingsSnapshot = { revision: string; default_provider: string | null; providers: Provider[]; config_path: string };
-type Draft = { id: string; provider: string; api: string; api_base: string; api_key: string; model: string; set_default: boolean; reasoning: ReasoningDraft };
+export type ProviderSettingsSnapshot = { persistent_credentials?: boolean; revision: string; default_provider: string | null; providers: Provider[]; config_path: string };
+type Draft = { id: string; provider: string; api: string; api_base: string; model: string; set_default: boolean; reasoning: ReasoningDraft };
 
-const emptyDraft = (): Draft => ({ id: "default", provider: "openai-compatible", api: "chat-completions", api_base: "https://api.openai.com/v1", api_key: "", model: "", set_default: true, reasoning: reasoningDraft() });
+const emptyDraft = (): Draft => ({ id: "default", provider: "openai-compatible", api: "chat-completions", api_base: "https://api.openai.com/v1", model: "", set_default: true, reasoning: reasoningDraft() });
 
 const control = { color: "var(--text)", bg: "var(--bg-raised)", borderColor: "var(--border-strong)" };
 
 export function ConfigurationSettings({ messages: t, language, compact = false, reasoningOnly = false, onDone }: { messages: Messages; language: Language; compact?: boolean; reasoningOnly?: boolean; onDone?: () => void }) {
   const reasoning = reasoningText(language);
+  const secret = useRef<HTMLInputElement>(null);
+  const keyHint = {
+    "zh-CN": "密钥仅存入本机钥匙串。已有密钥请在「服务密钥」中管理。",
+    en: "Keys are saved in the local Keychain. Manage existing keys in Service credentials.",
+    ja: "キーはローカルキーチェーンに保存します。既存のキーはサービスの認証情報から管理できます。",
+  }[language];
+  const unsupported = {
+    "zh-CN": "本机无法保存密钥，请通过终端 willdeep provider add 配置 --api-key-env。",
+    en: "Use willdeep provider add with --api-key-env on this device.",
+    ja: "この端末では willdeep provider add の --api-key-env を利用してください。",
+  }[language];
   const [snapshot, setProviderSettingsSnapshot] = useState<ProviderSettingsSnapshot | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [loading, setLoading] = useState(false);
@@ -37,7 +48,7 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
         if (!value.providers.length) setDraft(emptyDraft());
         else {
           const provider = value.providers.find(item => item.id === value.default_provider) || value.providers[0];
-          setDraft({ id: provider.id, provider: provider.provider, api: provider.api, api_base: provider.api_base, api_key: "", model: provider.model, set_default: provider.id === value.default_provider, reasoning: reasoningDraft(provider.reasoning) });
+          setDraft({ id: provider.id, provider: provider.provider, api: provider.api, api_base: provider.api_base, model: provider.model, set_default: provider.id === value.default_provider, reasoning: reasoningDraft(provider.reasoning) });
         }
       } catch (reason) {
         if (!cancelled) setError(`${t.configLoadFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
@@ -49,18 +60,20 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!snapshot) return;
+    if (!snapshot || saving || window.self !== window.top) return;
     setSaving(true); setError(""); setSaved(false);
     try {
-      const response = await fetch("/api/settings/providers", {
-        method: "PUT", headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+      const body = JSON.stringify({
           id: draft.id, provider: draft.provider, api: draft.api, api_base: draft.api_base,
-          api_key: draft.api_key, model: draft.model, set_default: draft.set_default,
+          api_key: secret.current?.value ?? "", model: draft.model, set_default: draft.set_default,
           revision: snapshot.revision,
           ...(reasoningOnly ? { reasoning_only: true } : {}),
           ...((!compact || reasoningOnly) ? { reasoning: reasoningProfile(draft.reasoning, reasoning) } : {}),
-        }),
+      });
+      if (secret.current) secret.current.value = "";
+      const response = await fetch("/api/settings/providers", {
+        method: "PUT", headers: { "content-type": "application/json", "X-WillDeep-Credentials": "1" },
+        mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer", body,
       });
       const value = await response.json() as ProviderSettingsSnapshot & { error?: string };
       if (!response.ok) {
@@ -68,18 +81,18 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
         throw new Error(value.error || response.statusText);
       }
       setProviderSettingsSnapshot(value);
-      setDraft({ ...draft, api_key: "", reasoning: reasoningDraft(value.providers.find((provider) => provider.id === draft.id)?.reasoning) });
+      setDraft({ ...draft, reasoning: reasoningDraft(value.providers.find((provider) => provider.id === draft.id)?.reasoning) });
       setSaved(true);
       if (onDone && value.providers.some(provider => provider.id === value.default_provider && provider.model.trim())) onDone();
     } catch (reason) {
       setError(`${t.configSaveFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
-    } finally { setSaving(false); }
+    } finally { if (secret.current) secret.current.value = ""; setSaving(false); }
   }
 
   function selectProvider(id: string) {
     const provider = snapshot?.providers.find(item => item.id === id);
     if (!provider) return;
-    setDraft({ id: provider.id, provider: provider.provider, api: provider.api, api_base: provider.api_base, api_key: "", model: provider.model, set_default: id === snapshot?.default_provider, reasoning: reasoningDraft(provider.reasoning) });
+    setDraft({ id: provider.id, provider: provider.provider, api: provider.api, api_base: provider.api_base, model: provider.model, set_default: id === snapshot?.default_provider, reasoning: reasoningDraft(provider.reasoning) });
     setSaved(false);
   }
 
@@ -102,7 +115,15 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
         <option value="chat-completions">{t.configChatCompletions}</option><option value="anthropic-messages">{t.configAnthropicMessages}</option><option value="responses">{t.configResponses}</option>
       </NativeSelect.Field><NativeSelect.Indicator /></NativeSelect.Root></label>
       <label><span>{t.configApiBase}</span><Input required type="url" value={draft.api_base} onChange={event => { setDraft({ ...draft, api_base: event.target.value }); setSaved(false); }} {...control} /></label>
-      <label><span>{t.configApiKey}{draft.api_key === "" && snapshot?.providers.find(provider => provider.id === draft.id)?.api_key_configured ? ` · ${t.configKeySaved}` : ""}</span><Input type="password" autoComplete="new-password" value={draft.api_key} placeholder={t.configApiKeyPlaceholder} onChange={event => { setDraft({ ...draft, api_key: event.target.value }); setSaved(false); }} {...control} /></label>
+      <label><span>{t.configApiKey}{snapshot?.providers.find(provider => provider.id === draft.id)?.api_key_configured ? ` · ${t.configKeySaved}` : ""}</span>
+        <Input key={JSON.stringify([draft.id, draft.provider, draft.api_base])} type="password" autoComplete="off"
+          ref={secret} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={4096}
+          disabled={saving || snapshot?.persistent_credentials === false}
+          onPaste={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+          onChange={event => { event.stopPropagation(); setSaved(false); }}
+          placeholder={t.configApiKeyPlaceholder} {...control} />
+        <Text as="small" color="var(--text-dim)">{snapshot?.persistent_credentials === false ? unsupported : keyHint}</Text>
+      </label>
       <label><span>{t.configModel}</span><Input required value={draft.model} onChange={event => { setDraft({ ...draft, model: event.target.value }); setSaved(false); }} {...control} /></label>
       </>}
       {(!compact || reasoningOnly) && <section className="configuration-reasoning">

@@ -61,6 +61,16 @@ impl ProviderEnvironment {
             || self.someim_key.is_some()
     }
 
+    /// A provider alias cannot override an explicit profile URL. Its API key
+    /// must neither accompany requests to that URL nor mask its Keychain entry.
+    /// WILLDEEP_API_BASE and WILLDEEP_API_KEY are explicit process overrides.
+    pub(crate) fn allows_saved_key(&self, profile: &ProviderProfile) -> bool {
+        profile.api_key_env.is_none()
+            && self.base.is_none()
+            && self.key.is_none()
+            && (profile.api_base.is_some() || !self.has_connection_overrides())
+    }
+
     pub fn has_overrides(&self) -> bool {
         self.has_connection_overrides() || self.model.is_some()
     }
@@ -165,6 +175,11 @@ impl ProviderEnvironment {
                 profile.and_then(|p| nonempty(p.api_key.as_deref()))
             };
         }
+        if profile.is_some_and(|p| p.api_base.is_some() || p.api_base_env.is_some()) {
+            return key.context(
+                "API key is required for this endpoint; configure Credentials or api_key_env",
+            );
+        }
         let fallback = match kind {
             ProviderKind::Anthropic => self.anthropic_key.clone(),
             ProviderKind::OpenAiCompatible => self.openai_key.clone(),
@@ -180,6 +195,44 @@ impl ProviderEnvironment {
         cli: Option<&Cli>,
     ) -> Result<ProviderConfig> {
         self.resolve_inner(profile, cli, false)
+    }
+
+    /// Synchronous provider constructors for named workers, compression and
+    /// scheduled jobs. Only an unmodified, explicitly configured HTTPS base
+    /// can redeem a saved key. Never open the interactive credential dialog.
+    pub(crate) fn resolve_bound(
+        &self,
+        home: &std::path::Path,
+        name: &str,
+        profile: &ProviderProfile,
+        cli: Option<&Cli>,
+    ) -> Result<ProviderConfig> {
+        let eligible = name != crate::magpie_integration::PROFILE_ID
+            && profile.api_key_env.is_none()
+            && profile.api_base_env.is_none()
+            && profile.api_base.is_some()
+            && cli.is_none_or(|cli| {
+                cli.api_base.is_none()
+                    && cli.provider.is_none()
+                    && cli.api.is_none()
+                    && self.allows_saved_key(profile)
+            });
+        let mut config = self.resolve_inner(Some(profile), cli, eligible)?;
+        if config.api_key.is_empty() {
+            let base = profile
+                .api_base
+                .as_deref()
+                .context("API base is required")?;
+            anyhow::ensure!(
+                eligible && base.trim() == config.base_url,
+                "credential target mismatch"
+            );
+            let origin = crate::credential_api::origin(&config.base_url)?;
+            let key = crate::credentials::lookup_binding(home, name, &origin)?
+                .context("API key is required for this provider profile")?;
+            config.api_key = key.expose().to_owned();
+        }
+        Ok(config)
     }
 
     /// Resolve the endpoint and model before asking the user. An empty key
@@ -226,7 +279,9 @@ impl ProviderEnvironment {
             cli.is_some(),
         ) {
             Ok(key) => key,
-            Err(_) if allow_pending_key => String::new(),
+            Err(_) if allow_pending_key && profile.is_some_and(|p| p.api_key_env.is_none()) => {
+                String::new()
+            }
             Err(error) => return Err(error),
         };
         let model = cli

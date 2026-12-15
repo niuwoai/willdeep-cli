@@ -42,6 +42,7 @@ pub enum ApprovalSource {
     Approver(ApprovalDecision),
     ParentOnce,
     TaskGrant,
+    TaskGrantsRevoked,
     WorkspaceWrite,
     /// No approval is required by design; the trace is the audit record.
     NotRequired,
@@ -68,6 +69,7 @@ impl ApprovalSource {
             Self::Approver(ApprovalDecision::AllowTask) => "allow_task",
             Self::Approver(ApprovalDecision::AllowOnce) | Self::ParentOnce => "allow_once",
             Self::ModeChange => "mode_changed",
+            Self::TaskGrantsRevoked => "revoked",
             Self::NotRequired => "not_required",
             _ => "allow",
         }
@@ -85,6 +87,7 @@ impl ApprovalSource {
             Self::Approver(_) => "approver",
             Self::ParentOnce => "parent-once",
             Self::TaskGrant => "task-grant",
+            Self::TaskGrantsRevoked => "task-grants-revoked",
             Self::WorkspaceWrite => "workspace-write",
             Self::NotRequired => "not-required",
             Self::WorkspaceAccess => "workspace-access",
@@ -209,6 +212,12 @@ impl SharedApprovalMode {
     /// Low byte is the mode. A stricter mode and back also revokes task grants.
     pub(super) fn revision(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Invalidate issued and pending task approvals without switching modes,
+    /// even if another client is changing the low byte concurrently.
+    pub fn revoke_task_grants(&self) {
+        self.0.fetch_add(0x100, Ordering::SeqCst);
     }
 
     /// 返回切换前的档位。
@@ -489,13 +498,29 @@ impl ToolRegistry {
             );
             return self.ask_for_command(command, description, cwd, None).await;
         }
-        if task.as_ref().is_some_and(|grant| grant.allowed()) {
-            self.report_approval(
-                command,
-                ApprovalSource::TaskGrant,
-                "same local check approved for this task, network disabled".into(),
-            );
-            return Ok(());
+        if let Some(grant) = task.as_deref() {
+            if grant.allowed() {
+                let mut detail =
+                    "same local check approved for this task, network disabled".to_owned();
+                if let Some(note) = grant.review_note() {
+                    detail.push_str(&format!(" · {note}"));
+                }
+                self.report_approval(command, ApprovalSource::TaskGrant, detail);
+                return Ok(());
+            }
+            // A judge that only sees "npm test" cannot approve a change
+            // to the scripts behind the user's previous task decision.
+            if !grant.can_offer() || grant.revoked() {
+                escalate(
+                    self,
+                    if grant.revoked() {
+                        "package scripts changed or became unverifiable, task grant revoked".into()
+                    } else {
+                        "package script not verified for reuse, one-time review required".into()
+                    },
+                );
+                return self.ask_for_command(command, description, cwd, task).await;
+            }
         }
         let Some(judge) = &self.safety_judge else {
             escalate(self, "no AI judge configured".to_owned());
@@ -609,7 +634,16 @@ impl ToolRegistry {
     ) -> Result<(), ToolError> {
         let review = crate::safety::classify_with_workspace_write(command, false)
             == CommandSafety::AlwaysSafe;
-        let action = format!("run command: {description}");
+        let mut action = format!("run command: {description}");
+        if let Some(grant) = task.as_deref() {
+            if let Some(note) = grant.review_note() {
+                action.push('\n');
+                action.push_str(&note);
+            }
+            if !grant.can_offer() {
+                return self.require_approval(&action, false).await;
+            }
+        }
         match scoped_command_signature(command, cwd) {
             Some(signature) => {
                 self.require_rememberable_with_review(&action, signature, review, task)

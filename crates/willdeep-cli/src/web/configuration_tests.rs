@@ -297,3 +297,61 @@ async fn managed_provider_reports_presence_and_keeps_secrets_out_of_the_legacy_f
             .api_key_configured
     );
 }
+
+#[tokio::test]
+async fn quick_setup_stores_new_provider_key_only_in_keychain() {
+    let source = "# keep\nversion = 1\n";
+    let fixture = Fixture::new(source);
+    let mut request = update(source, serde_json::Value::Null);
+    request.api_base = "https://example.invalid/v1".into();
+    request.api_key = "new-test-provider-secret".into();
+    request.reasoning_only = false;
+    request.reasoning = None;
+    save_provider(&fixture.path, &fixture.root, request)
+        .await
+        .unwrap();
+    let saved = std::fs::read_to_string(&fixture.path).unwrap();
+    assert!(saved.contains("# keep"));
+    assert!(!saved.contains("api_key"));
+    assert!(!saved.contains("new-test-provider-secret"));
+    assert_eq!(
+        crate::credentials::lookup(&fixture.root, "preview", "https://example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "new-test-provider-secret"
+    );
+    let settings = read_settings(&fixture.path, Some(&fixture.root))
+        .await
+        .unwrap();
+    assert!(settings.providers[0].api_key_configured);
+    assert!(
+        !serde_json::to_string(&settings)
+            .unwrap()
+            .contains("new-test-provider-secret")
+    );
+}
+
+#[tokio::test]
+async fn invalid_or_locked_provider_updates_preserve_configuration_and_do_not_echo() {
+    let source = "version = 1\n";
+    let fixture = Fixture::new(source);
+    for (id, base) in [
+        ("locked", "https://example.invalid"),
+        ("preview", "http://example.invalid"),
+        ("preview", "https://example.invalid/?key=a"),
+    ] {
+        let mut request = update(source, serde_json::Value::Null);
+        request.id = id.into();
+        request.api_base = base.into();
+        request.api_key = "canary-provider-key".into();
+        request.reasoning_only = false;
+        request.reasoning = None;
+        let error = save_provider(&fixture.path, &fixture.root, request)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?}").contains("canary-provider-key"));
+        assert_eq!(std::fs::read_to_string(&fixture.path).unwrap(), source);
+    }
+}

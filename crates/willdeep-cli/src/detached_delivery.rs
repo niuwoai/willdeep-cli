@@ -41,12 +41,7 @@ pub(crate) fn publish_finished_jobs_for_tui(
             Err(error) => return Err(error.into()),
         }
     };
-    let published = publish_finished_jobs(kernel, jobs, session_id);
-    let failures = willdeep_core::kernel_store::flush(kernel, kernel_store);
-    if let Some((_, error)) = failures.first() {
-        anyhow::bail!("persist background completion for {session_id}: {error}");
-    }
-    Ok(published)
+    publish_finished_jobs(kernel, jobs, kernel_store, session_id)
 }
 
 /// 把会话名下已结束、尚未投递的作业发布成内核事件，返回这次新发布了几条。
@@ -56,10 +51,22 @@ pub(crate) fn publish_finished_jobs_for_tui(
 pub(crate) fn publish_finished_jobs(
     kernel: &EventKernel,
     jobs: &DetachedJobStore,
+    kernel_store: &willdeep_core::kernel_store::KernelStore,
     session_id: uuid::Uuid,
-) -> usize {
-    let mut published = 0;
+) -> anyhow::Result<usize> {
+    use willdeep_runtime_protocol::kernel_event::DeliveryState;
+    let mut pending = Vec::new();
     for job in jobs.owned_by(&session_id.to_string()) {
+        // Limit held file descriptors and leave room in the session journal.
+        if pending.len() >= 32 {
+            break;
+        }
+        if job.id.is_empty()
+            || job.id.contains(['/', '\\'])
+            || matches!(job.id.as_str(), "." | "..")
+        {
+            continue;
+        }
         let state = jobs.state(&job);
         let kind = match state {
             JobState::Running => continue,
@@ -67,14 +74,36 @@ pub(crate) fn publish_finished_jobs(
             JobState::Finished { .. } => "job.failed",
             JobState::Vanished => "job.vanished",
         };
-        // 领取失败（磁盘错误）宁可这一秒不投，下一次轮询再试；绝不在拿不准
-        // 的时候投，否则两个前端会各讲一遍。
-        if !jobs.claim_delivery(&job).unwrap_or(false) {
+        let directory = jobs.directory().join(&job.id);
+        if !directory.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        // The preview's scheduled stop needs no follow-up turn. Its result
-        // remains available through get_job_output.
+        let marker = directory.join("delivered");
+        if marker.try_exists()? {
+            continue;
+        }
+        // A process lock is released on crash. Never stamp the durable marker
+        // until the matching event is recoverable from the session journal.
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let lock = options.open(directory.join("delivery.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        if marker.try_exists()? {
+            continue;
+        }
         if jobs.is_expected_preview_expiry(&job, state) {
+            jobs.claim_delivery(&job)?;
             continue;
         }
         let Some(notice) = jobs.notice(&job) else {
@@ -102,14 +131,28 @@ pub(crate) fn publish_finished_jobs(
             willdeep_core::kernel::NOTICE_CONTRACT_KEY.to_owned(),
             willdeep_core::kernel::NOTICE_CONTRACT_V1.to_owned(),
         );
-        if !matches!(
-            kernel.publish(event, willdeep_core::DedupPolicy::Once),
-            willdeep_core::PublishOutcome::Duplicate(_)
-        ) {
+        let id = kernel
+            .publish(event, willdeep_core::DedupPolicy::Once)
+            .event_id();
+        pending.push((job, id, lock));
+    }
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    // Save even on a deduplicated retry. A previous save may have failed,
+    // or the process may have stopped between the rename and the marker.
+    let events = kernel.session_events(session_id);
+    kernel_store.save_session(session_id, &events)?;
+    let mut published = 0;
+    for (job, id, _lock) in pending {
+        let Some(event) = events.iter().find(|event| event.event_id == id) else {
+            anyhow::bail!("Background completion was evicted before it could be saved");
+        };
+        if jobs.claim_delivery(&job)? && event.delivery.state == DeliveryState::Pending {
             published += 1;
         }
     }
-    published
+    Ok(published)
 }
 
 /// 普通后台作业需要交回退出结果。临时预览在服务就绪后即可结束前台轮次。
@@ -160,7 +203,13 @@ mod tests {
             std::fs::write(dir.join("exit"), "124").unwrap();
             let kernel = EventKernel::new();
             assert_eq!(
-                publish_finished_jobs(&kernel, &jobs, session_id),
+                publish_finished_jobs(
+                    &kernel,
+                    &jobs,
+                    &willdeep_core::kernel_store::KernelStore::new(&home),
+                    session_id
+                )
+                .unwrap(),
                 usize::from(expect_delivery),
                 "preview={preview}, status={status:?}"
             );
@@ -182,9 +231,67 @@ mod tests {
                 let output = jobs.render_output(&job, None);
                 assert!(output.contains("status: timed_out"));
             }
-            assert_eq!(publish_finished_jobs(&kernel, &jobs, session_id), 0);
+            assert_eq!(
+                publish_finished_jobs(
+                    &kernel,
+                    &jobs,
+                    &willdeep_core::kernel_store::KernelStore::new(&home),
+                    session_id
+                )
+                .unwrap(),
+                0
+            );
             std::fs::remove_dir_all(home).unwrap();
         }
+    }
+
+    #[test]
+    fn failed_persistence_can_be_retried_after_restart_without_rerunning_the_job() {
+        let session = uuid::Uuid::new_v4();
+        let home = std::env::temp_dir().join(format!("job-notice-{session}"));
+        let jobs = DetachedJobStore::new(&home);
+        let store = willdeep_core::kernel_store::KernelStore::new(&home);
+        let job = willdeep_core::DetachedJob {
+            id: format!("job_{}", uuid::Uuid::new_v4().simple()),
+            command: "fixture".into(),
+            label: "done".into(),
+            workspace: home.clone(),
+            pid: std::process::id(),
+            started_marker: None,
+            created_at: 1,
+            owner: Some(session.to_string()),
+            preview: false,
+        };
+        let dir = jobs.directory().join(&job.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+        std::fs::write(dir.join("exit"), "0").unwrap();
+        let blocked = home.join("agent-events");
+        std::fs::write(&blocked, "occupied").unwrap();
+        assert!(publish_finished_jobs(&EventKernel::new(), &jobs, &store, session).is_err());
+        assert!(!dir.join("delivered").exists());
+        std::fs::remove_file(blocked).unwrap();
+        let fresh = EventKernel::new();
+        assert_eq!(
+            publish_finished_jobs(&fresh, &jobs, &store, session).unwrap(),
+            1
+        );
+        assert_eq!(store.load_session(session).unwrap().len(), 1);
+        // Simulate a second interruption after journal persistence but before
+        // acknowledgement. Restoring the pending event must not duplicate it.
+        std::fs::remove_file(dir.join("delivered")).unwrap();
+        let restored = EventKernel::new();
+        willdeep_core::kernel_store::restore_into(&restored, &store);
+        assert_eq!(
+            publish_finished_jobs(&restored, &jobs, &store, session).unwrap(),
+            1
+        );
+        assert_eq!(
+            publish_finished_jobs(&restored, &jobs, &store, session).unwrap(),
+            0
+        );
+        assert_eq!(store.load_session(session).unwrap().len(), 1);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

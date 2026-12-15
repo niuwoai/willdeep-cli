@@ -306,3 +306,20 @@ describe("private credential requests", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
+
+it("confirms an inline key migration without fetching or resending the key", async () => {
+  const writes: unknown[] = [];
+  respond(async (_url, init) => {
+    if (!init.body) return Response.json({ persistent: true, services: [{ ...target, configured: writes.length > 0, inline: !writes.length }] });
+    writes.push(JSON.parse(String(init.body)));
+    return success();
+  });
+  render(<CredentialCenter language="en" />);
+  click("Service credentials");
+  fireEvent.click(await screen.findByRole("button", { name: "Move to Keychain" }));
+  expect(screen.queryByLabelText("API key")).toBeNull();
+  expect(writes).toEqual([]);
+  click("Move to Keychain");
+  await screen.findByText("Saved");
+  expect(writes).toEqual([{ action: "migrate", ...target }]);
+});

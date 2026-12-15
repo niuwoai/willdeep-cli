@@ -19,6 +19,7 @@ use crate::safety::CommandSafety;
 use crate::sandbox::{SandboxPolicy, SandboxSpec};
 use crate::types::{ToolCall, ToolDefinition};
 use crate::{McpRegistry, SkillCatalog};
+mod artifacts;
 mod ast_grep;
 mod browser;
 mod child_sessions;
@@ -41,7 +42,7 @@ mod plan_jobs;
 mod search;
 mod view_image;
 pub use browser::BrowserConfig;
-pub use file_changes::read_workspace_preview;
+pub use file_changes::{read_workspace_artifact, read_workspace_preview};
 pub use goal_evidence::{GoalEvidenceRecord, GoalEvidenceSource, GoalEvidenceStore};
 pub use host_tools::{
     AgentDefinitionHost, ConfigurationHost, GroupConversationHost, WorkflowHost, WorkflowNotice,
@@ -277,6 +278,7 @@ pub use output::ToolOutput;
 pub struct ToolRegistry {
     agent_definition_host: Option<Arc<dyn AgentDefinitionHost>>,
     configuration_host: Option<Arc<dyn ConfigurationHost>>,
+    artifact_sink: Option<Arc<artifacts::Sink>>,
     workflow_host: Option<Arc<dyn WorkflowHost>>,
     group_conversation_host: Option<Arc<dyn GroupConversationHost>>,
     session_collaboration: Option<Arc<dyn SessionCollaboration>>,
@@ -439,6 +441,7 @@ impl ToolRegistry {
         Ok(Self {
             agent_definition_host: None,
             configuration_host: None,
+            artifact_sink: None,
             workflow_host: None,
             group_conversation_host: None,
             session_collaboration: None,
@@ -1115,6 +1118,9 @@ impl ToolRegistry {
         }
         tools.extend(agent_control::definitions());
         tools.extend(self.host_definitions());
+        if self.artifact_sink.is_some() {
+            tools.push(artifacts::definition());
+        }
         tools.extend(self.group_conversation_definitions());
         if let Some(client) = &self.session_collaboration
             && !client.notifications_only()
@@ -1230,6 +1236,7 @@ impl ToolRegistry {
             | "workflow_control"
             | "configuration_read"
             | "configuration_write" => self.host_tool(call).await,
+            "save_artifacts" => self.save_artifacts(call).await,
             "set_group_mention_limit" => self.group_conversation_tool(call).await,
             "rename_instance"
             | "list_workspace_sessions"
@@ -2105,7 +2112,13 @@ impl ToolRegistry {
                 automatic_delay,
             ));
         }
-        let goal_attempt = self.begin_goal_verification(&evidence_command, accepted_verification);
+        // Give a foreground Goal a scoped receipt for an explicit delivery
+        // assertion. It must never stand in for an unrelated source-code test.
+        let goal_attempt = self.begin_goal_verification(
+            &evidence_command,
+            accepted_verification
+                || (coverage_at_workspace_root && verification::delivery_check(&args.command)),
+        );
         let snapshot_id = verification::capture_accepted_snapshot(
             self.verification_snapshot.as_ref(),
             accepted_verification,

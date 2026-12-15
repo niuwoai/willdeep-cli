@@ -32,6 +32,7 @@ fn manager(configured: bool, persistent: bool) -> Dialog {
                 service: "fixture".into(),
                 origin: ORIGIN.into(),
                 configured,
+                inline: false,
             }],
             pending: vec![],
         },
@@ -310,4 +311,16 @@ async fn real_host_broker_receives_one_use_or_cancellation_on_escape_interrupt_a
                 .unwrap()
         );
     }
+}
+
+#[test]
+fn inline_keys_are_migrated_only_after_explicit_confirmation() {
+    let mut dialog = manager(false, true);
+    if let Dialog::Manager { status, .. } = &mut dialog {
+        status.services[0].inline = true;
+    }
+    assert!(matches!(dialog.handle(key(KeyCode::Enter)), Step::Stay));
+    assert!(matches!(dialog, Dialog::ConfirmMigrate(_)));
+    assert!(matches!(dialog.handle(key(KeyCode::Char('y'))),
+        Step::Submit(Action::Migrate { service, origin }) if service == "fixture" && origin == ORIGIN));
 }

@@ -1409,6 +1409,11 @@ function toggleModelInput(section, key) {
 }
 
 function renderControl(sec, field, ek, id, disabled) {
+  if (window.willdeep && window.willdeep.builtinSettings && sec.groupID === 'providers' && field.key === 'api_key') {
+    return '<span class="sub">' + esc(lang === 'zh'
+      ? '保存服务后，在对话顶部的「服务密钥」中添加、迁移或更新。'
+      : 'Save the provider, then add, migrate or update its key in Service credentials above the chat.') + '</span>';
+  }
 
   const type = field.type;
   const cur = currentRaw(ek, field);

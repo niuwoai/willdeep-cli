@@ -18,6 +18,7 @@ const COMMAND_ALIAS: &str = "/permission-mode";
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PermissionCommand {
     Open,
+    Revoke,
     Switch(ApprovalMode),
     SaveDefault(ApprovalMode),
     Usage,
@@ -55,6 +56,7 @@ pub(super) fn parse(prompt: &str) -> Option<PermissionCommand> {
     let mut words = arguments.split_whitespace();
     let command = match (words.next(), words.next(), words.next()) {
         (None, _, _) => PermissionCommand::Open,
+        (Some("revoke"), None, _) => PermissionCommand::Revoke,
         (Some("default"), Some(mode), None) => selectable(mode)
             .map(PermissionCommand::SaveDefault)
             .unwrap_or(PermissionCommand::Usage),
@@ -75,9 +77,9 @@ pub(super) fn usage(language: Language) -> String {
     format!(
         "System: {}",
         language.text(
-            "用法：/permissions [strict|smart|workspace-write|full-access]，或 /permissions default <档位> 写入配置；Shift+Tab 在前三档间切换",
-            "Usage: /permissions [strict|smart|workspace-write|full-access], or /permissions default <mode> to save it; Shift+Tab cycles the first three",
-            "使用法: /permissions [strict|smart|workspace-write|full-access]、設定に保存するには /permissions default <モード>。Shift+Tab で前の 3 つを切替",
+            "/permissions [strict|smart|workspace-write|full-access] 切换档位，/permissions revoke 撤销本会话临时授权，/permissions default <档位> 写入配置",
+            "/permissions [strict|smart|workspace-write|full-access] switches mode. /permissions revoke clears this session's task grants. /permissions default <mode> saves a default.",
+            "/permissions [strict|smart|workspace-write|full-access] で切替。/permissions revoke でこのセッションの一時許可を解除。/permissions default <モード> で設定を保存。",
         )
     )
 }
@@ -349,6 +351,31 @@ pub(super) fn render_permission_picker(f: &mut ratatui::Frame<'_>, app: &mut App
     );
 }
 
+pub(super) async fn revoke(
+    app: &App,
+    session: &Session,
+    runtime: &TuiRuntime,
+    agent: &Agent,
+) -> Result<()> {
+    // Never roll back a local revocation if the Runtime is unavailable.
+    agent.approval_mode_handle().revoke_task_grants();
+    if !app.runtime_turn {
+        crate::harness::record_approval_trace(
+            &runtime.home.join("approvals.jsonl"),
+            Some(session.id),
+            &ApprovalTrace {
+                command: "/permissions revoke".into(),
+                source: ApprovalSource::TaskGrantsRevoked,
+                detail: "revoked local task grants in the TUI".into(),
+            },
+        );
+    }
+    if session.runtime_managed || app.runtime_turn {
+        crate::daemon::revoke_remote_task_grants(&runtime.home, session.id).await?;
+    }
+    Ok(())
+}
+
 /// 切档：先换进程内 Agent，再同步 Runtime 会话；同步失败就把本地换回去，
 /// 不留下「界面说换了、Runtime 还在旧档」的状态。
 pub(super) async fn apply(
@@ -453,6 +480,18 @@ mod tests {
     #[test]
     fn parses_both_spellings_and_rejects_neighbours() {
         assert_eq!(parse("/permissions"), Some(PermissionCommand::Open));
+        assert_eq!(
+            parse("/permissions revoke"),
+            Some(PermissionCommand::Revoke)
+        );
+        assert_eq!(
+            parse("/permissions revoke all"),
+            Some(PermissionCommand::Usage)
+        );
+        assert!(matches!(
+            busy_input("/permissions revoke"),
+            BusyInput::RunNow
+        ));
         assert_eq!(
             parse(" /permission-mode  full "),
             Some(PermissionCommand::Switch(ApprovalMode::FullAccess))

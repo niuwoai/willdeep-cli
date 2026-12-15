@@ -526,6 +526,7 @@ struct App {
     runtime_event_cursor: u64,
     runtime_follow_after: Option<u64>,
     workspace_status: String,
+    workspace_git_pending: bool,
     progress_log: VecDeque<String>,
     language: Language,
     transient_thought: Option<String>,

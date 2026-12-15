@@ -13,18 +13,18 @@ pub(super) fn dispatch_intent(
         .map_err(|error| AgentError::Checkpoint(error.to_string()))
 }
 
+pub(super) const READ_ONLY_TOOLS: &[&str] = &[
+    "search_files",
+    "grep_files",
+    "list_directory",
+    "read_file",
+    "view_image",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_blame",
+];
 pub(super) fn validate_external_profile(profile: &SubagentProfile) -> Result<(), AgentError> {
-    const READ_ONLY_TOOLS: &[&str] = &[
-        "search_files",
-        "grep_files",
-        "list_directory",
-        "read_file",
-        "view_image",
-        "git_status",
-        "git_diff",
-        "git_log",
-        "git_blame",
-    ];
     if profile.write_scope.writes()
         || profile
             .tool_names

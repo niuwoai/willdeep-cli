@@ -34,6 +34,7 @@ use super::types::{
 mod automatic;
 mod control;
 mod enqueue;
+mod external;
 mod model_selection;
 mod run_control;
 pub(super) mod snapshot;
@@ -85,6 +86,7 @@ pub struct SubagentCatalog {
     /// 谁也没指定的模型。
     tier_bindings: BTreeMap<crate::WorkerTier, TierBinding>,
     auto_worker_routing: bool,
+    external_read_only: bool,
     sandbox: crate::sandbox::SandboxSpec,
     /// 父会话的档位句柄；父会话在 full-access 时 Worker 跟着免审。
     parent_approval_mode: Option<crate::tools::SharedApprovalMode>,
@@ -139,7 +141,12 @@ impl SubagentCatalog {
             profiles: Arc::new(std::sync::RwLock::new(Arc::new(
                 profiles
                     .into_iter()
-                    .map(|profile| (profile.id.clone(), profile))
+                    .map(|mut profile| {
+                        if profile.definition_model_bound {
+                            profile.external_executor = None;
+                        }
+                        (profile.id.clone(), profile)
+                    })
                     .collect(),
             ))),
             definition_bindings: None,
@@ -163,6 +170,7 @@ impl SubagentCatalog {
             parent_session: None,
             tier_bindings: BTreeMap::new(),
             auto_worker_routing: false,
+            external_read_only: false,
             sandbox: crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
             parent_approval_mode: None,
             owned_background_agents: Arc::new(Mutex::new(BTreeSet::new())),
@@ -289,6 +297,14 @@ impl SubagentCatalog {
         let Some(resolved) = self.profile(Some(profile)) else {
             return DispatchModel::default();
         };
+        if let Some(crate::subagent::ExternalSubagentExecutor::Agy(config)) =
+            &resolved.external_executor
+        {
+            return DispatchModel {
+                model: config.model.clone(),
+                fallback: None,
+            };
+        }
         let own = if resolved.models.is_empty() || resolved.definition_model_bound {
             resolved
                 .model
@@ -696,9 +712,23 @@ impl SubagentCatalog {
         label: Option<String>,
         profile: Option<String>,
     ) -> Result<(), AgentError> {
+        let mut restricted = self.clone();
+        restricted.external_read_only = true;
+        restricted
+            .spawn_restricted(id, prompt, label, profile)
+            .await
+    }
+
+    async fn spawn_restricted(
+        &self,
+        id: uuid::Uuid,
+        prompt: String,
+        label: Option<String>,
+        profile: Option<String>,
+    ) -> Result<(), AgentError> {
         let profile_id = profile
             .as_deref()
-            .unwrap_or("deep")
+            .unwrap_or("reader")
             .trim()
             .to_ascii_lowercase();
         if crate::WorkerTier::parse(&profile_id).is_some_and(|tier| tier.requires_admission()) {
@@ -710,7 +740,10 @@ impl SubagentCatalog {
         let selected = self.profile(Some(&profile_id)).ok_or_else(|| {
             AgentError::Subagent(format!("subagent profile not found: {profile_id}"))
         })?;
-        enqueue::validate_external_profile(&selected)?;
+        if !Self::is_external_profile_id(&profile_id) {
+            return Err(AgentError::Subagent("unsupported read-only profile".into()));
+        }
+        external::restrict(selected)?;
         let args = SpawnAgentArgs {
             prompt,
             label,
@@ -787,6 +820,16 @@ impl SubagentCatalog {
                 AgentError::Subagent("no subagent profiles configured".to_owned())
             })?,
         };
+        // Revalidate the *actual* profile used for dispatch, even if a library
+        // edit raced the initial lookup. Preserve this restriction on continuation.
+        let restricted = self.external_read_only
+            || restored_dispatch
+                .as_ref()
+                .and_then(|record| record.execution.as_ref())
+                .is_some_and(|snapshot| snapshot.external_read_only);
+        if restricted {
+            profile = external::restrict(profile)?;
+        }
         let mut execution_tier = restored_dispatch
             .as_ref()
             .and_then(|record| record.execution.as_ref())
@@ -808,7 +851,20 @@ impl SubagentCatalog {
         } else {
             self.select_worker_tier(&args, &profile, approved_targets.as_ref())
         };
-        if let Some(tier) = requested_tier {
+        let retry_key = if auto_reason
+            == Some(willdeep_runtime_protocol::agent_team::WorkerRouteReason::RoleDefault)
+            && !recovering
+            && self
+                .tier_bindings
+                .contains_key(&crate::WorkerTier::Advanced)
+        {
+            automatic::retry_key(&args, &profile, approved_targets.as_ref())
+        } else {
+            None
+        };
+        if profile.external_executor.is_none()
+            && let Some(tier) = requested_tier
+        {
             profile.context_window = profile.context_window.max(tier.context_budget());
             if !profile.definition_model_bound
                 && let Some(binding) = self.tier_bindings.get(&tier)
@@ -830,6 +886,14 @@ impl SubagentCatalog {
             .expect("subagent model overrides")
             .get(&agent_id)
             .cloned();
+        if profile.external_executor.is_some()
+            && model_override.is_some()
+            && model_override != profile.model
+        {
+            return Err(AgentError::SubagentBlocked(
+                "an external executor has a fixed model binding".into(),
+            ));
+        }
         if let Some(model) = model_override.clone() {
             if profile.model.as_deref() != Some(model.as_str()) {
                 profile.provider = profile.provider.with_model(&model)?;
@@ -841,6 +905,7 @@ impl SubagentCatalog {
         // 跟随主模型的工种没有固定模型名：派工这一刻主模型是谁，就记谁。
         // 落盘的派工记录与事件因此记的是实际跑的模型，不是启动时的快照。
         if profile.model.is_none()
+            && profile.external_executor.is_none()
             && let Some(model) = crate::provider::provider_model(profile.provider.as_ref())
         {
             // Followers detach here so changing the parent's model cannot retarget an
@@ -1027,6 +1092,7 @@ impl SubagentCatalog {
         // Hold only dispatch acceptance, never worker execution. Selection happens
         // after authorization/workspace checks and is committed only on acceptance.
         let mut rotation = if !recovering
+            && profile.external_executor.is_none()
             && !profile.models.is_empty()
             && !profile.definition_model_bound
             && execution_tier.is_none()
@@ -1054,6 +1120,7 @@ impl SubagentCatalog {
             execution: Some({
                 let mut snapshot = snapshot::ExecutionSnapshot::capture(&profile, execution_tier);
                 snapshot.auto_reason = auto_reason;
+                snapshot.external_read_only = restricted;
                 snapshot
             }),
             workflow_owner: args.workflow_owner.clone().or_else(|| {
@@ -1139,7 +1206,8 @@ impl SubagentCatalog {
             // 兜底工种默认拿到完整网关；窄工种只有在父会话显式给了
             // `mcp_servers` 时才开一条按白名单收窄的通道。空白名单等于明确
             // 不给 MCP：连两个网关工具都不挂。
-            mcp: ((profile.id == "generalist" || args.mcp_servers.is_some())
+            mcp: (!restricted
+                && (profile.id == "generalist" || args.mcp_servers.is_some())
                 && !args
                     .mcp_servers
                     .as_ref()
@@ -1152,7 +1220,7 @@ impl SubagentCatalog {
             parent_approval_mode: self.parent_approval_mode.clone(),
             usage_ledger: self.usage_ledger.clone(),
             feedback: self.feedback.clone(),
-            board: self.board.clone(),
+            board: if restricted { None } else { self.board.clone() },
             goal: self.goal.clone(),
             execution_metrics: None,
         };
@@ -1332,6 +1400,11 @@ impl SubagentCatalog {
                                     .cloned()
                             }) {
                                 if run.profile.model.as_deref() != Some(model.as_str()) {
+                                    if run.profile.external_executor.is_some() {
+                                        return finish(Err(AgentError::SubagentBlocked(
+                                            "an external executor has a fixed model binding".into(),
+                                        )));
+                                    }
                                     run.profile.provider =
                                         match run.profile.provider.with_model(&model) {
                                             Ok(provider) => provider,
@@ -1370,7 +1443,7 @@ impl SubagentCatalog {
                                 result = Err(AgentError::TeamBudgetBlocked(error));
                             }
                             let result = attach_worktree_report(result, &prepared).await;
-                            record_profile_result(&failures, &profile_id, &result);
+                            record_profile_result(&failures, &profile_id, &result, retry_key);
                             finish(result)
                         }
                     },
@@ -1569,7 +1642,7 @@ impl SubagentCatalog {
                 observation.settle(status.into(), None, None, reason);
             }
             if !recovered_report {
-                record_profile_result(&self.failures, &profile_id, &result);
+                record_profile_result(&self.failures, &profile_id, &result, retry_key);
             }
             self.sink
                 .emit(AgentEvent::SubagentCompleted {
@@ -1807,6 +1880,7 @@ const CIRCUIT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10 
 /// 一个工种的熔断状态：连续失败次数、最后一次失败的时刻、是否有试探在跑。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CircuitState {
+    retry_key: Option<[u8; 32]>,
     count: usize,
     last_failure: std::time::Instant,
     probing: bool,
@@ -1849,6 +1923,7 @@ fn record_profile_result(
     failures: &Mutex<BTreeMap<String, CircuitState>>,
     profile: &str,
     result: &Result<String, AgentError>,
+    retry_key: Option<[u8; 32]>,
 ) {
     let Ok(mut failures) = failures.lock() else {
         return;
@@ -1858,10 +1933,23 @@ fn record_profile_result(
     } else {
         let now = std::time::Instant::now();
         let state = failures.entry(profile.to_owned()).or_insert(CircuitState {
+            retry_key: None,
             count: 0,
             last_failure: now,
             probing: false,
         });
+        let eligible_failure = match result {
+            Err(AgentError::ContextCapacity { .. }) => true,
+            Err(AgentError::Provider(crate::provider::ProviderError::Http { status, .. })) => {
+                matches!(status.as_u16(), 413 | 503)
+            }
+            _ => false,
+        };
+        state.retry_key = if eligible_failure && state.count == 0 {
+            retry_key
+        } else {
+            None
+        };
         state.count = state.count.saturating_add(1);
         state.last_failure = now;
         state.probing = false;

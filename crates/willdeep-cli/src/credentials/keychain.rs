@@ -191,6 +191,14 @@ pub(super) fn lookup(scope: &Scope) -> Result<Option<Secret>> {
 }
 
 pub(super) fn save(scope: &Scope, secret: &Secret) -> Result<()> {
+    write(scope, secret, true)
+}
+
+pub(super) fn add(scope: &Scope, secret: &Secret) -> Result<()> {
+    write(scope, secret, false)
+}
+
+fn write(scope: &Scope, secret: &Secret, replace: bool) -> Result<()> {
     let key = Identity::new(scope)?;
     let query = key.selector()?;
     let bytes = secret.expose().as_bytes();
@@ -199,7 +207,11 @@ pub(super) fn save(scope: &Scope, secret: &Secret) -> Result<()> {
     unsafe {
         let data = Owned::checked(CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize))?;
         let changes = Owned::dictionary([kSecValueData], [data.0])?;
-        match SecItemUpdate(query.0, changes.0) {
+        match if replace {
+            SecItemUpdate(query.0, changes.0)
+        } else {
+            NOT_FOUND
+        } {
             NOT_FOUND => {
                 let attributes = Owned::dictionary(
                     [kSecClass, kSecAttrService, kSecAttrAccount, kSecValueData],

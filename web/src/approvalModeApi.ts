@@ -11,11 +11,18 @@ export class ApprovalModeFailure extends Error {
 }
 
 export async function changeApprovalMode(sessionId: string, mode: WorkspaceAccess): Promise<void> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/approval-mode`, {
+  return postApprovalAction(sessionId, "approval-mode", { approval_mode: mode, confirm: isDangerousAccess(mode) });
+}
+
+export async function revokeTaskGrants(sessionId: string): Promise<void> {
+  return postApprovalAction(sessionId, "revoke-task-grants", {});
+}
+
+async function postApprovalAction(sessionId: string, action: string, payload: object): Promise<void> {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/${action}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    // 升到完全访问必须由用户显式确认；服务端也校验，前端不能替用户点头。
-    body: JSON.stringify({ approval_mode: mode, confirm: isDangerousAccess(mode) }),
+    body: JSON.stringify(payload),
   });
   if (response.ok) return;
   const body: unknown = await response.json().catch(() => null);

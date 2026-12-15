@@ -275,15 +275,22 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
         partial: Box::new(partial),
     };
     let mut repeated = completion("");
-    repeated.tool_calls.push(call);
+    repeated.tool_calls.push(call.clone());
+    let mut renamed = completion("");
+    renamed.tool_calls.push(ToolCall {
+        id: "new-id".into(),
+        arguments: r#"{ "content": "saved", "path": "once.txt" }"#.into(),
+        ..call
+    });
     let (agent, provider) = fixture.agent(
         vec![
             Ok(first),
             Err(error),
             Ok(repeated),
+            Ok(renamed),
             Ok(completion("finished")),
         ],
-        4,
+        5,
         None,
     );
     let outcome = agent.run("create once.txt and report").await.unwrap();
@@ -294,7 +301,30 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
     );
     assert!(!fixture.0.join("forbidden.txt").exists());
     let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 5);
+    // Both refused replays are recorded. The provider projection deduplicates
+    // identical host instructions, so each request receives one reminder.
+    assert_eq!(
+        outcome
+            .messages
+            .iter()
+            .filter(|m| m.content == stream_recovery::REPLAY_SKIPPED)
+            .count(),
+        2
+    );
+    assert_eq!(
+        requests[4]
+            .iter()
+            .filter(|m| m.content.contains(stream_recovery::REPLAY_SKIPPED))
+            .count(),
+        1
+    );
+    assert!(
+        !outcome
+            .messages
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some("new-id"))
+    );
     assert!(
         requests[3]
             .iter()
@@ -317,6 +347,220 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
             .messages
             .iter()
             .filter(|m| m.tool_call_id.as_deref() == Some("completed"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn stream_recovery_filters_only_receipted_effects_of_the_active_task() {
+    let call = |id: &str, name: &str, args: &str| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: args.into(),
+    };
+    let earlier = call("old", "run_command", r#"{"command":"old-task"}"#);
+    let sent = call("sent", "mcp__demo__send", r#"{"to":"Ada"}"#);
+    let published = call("done", "run_command", r#"{"command":"publish"}"#);
+    let denied = call("denied", "run_command", r#"{"command":"denied"}"#);
+    let unknown = call("unknown", "run_command", r#"{"command":"uncertain"}"#);
+    let read = call("read", "read_file", r#"{"path":"result"}"#);
+    let mut history = vec![
+        Message::user("earlier task"),
+        Message::assistant("", vec![earlier.clone()]),
+        Message::tool(&earlier, "exit_code: 0\n"),
+        Message::user("current task"),
+        Message::assistant(
+            "",
+            vec![
+                sent.clone(),
+                published.clone(),
+                denied.clone(),
+                unknown.clone(),
+                read.clone(),
+            ],
+        ),
+        Message::tool(&sent, "received"),
+        Message::tool(&published, "exit_code: 0\n"),
+        Message::tool(&denied, "tool error: denied"),
+        Message::tool(&unknown, super::uncertain::UNKNOWN_RESULT),
+        Message::tool(&read, "result"),
+        crate::checkpoint::CheckpointMetadata::default()
+            .recovery_notice()
+            .unwrap(),
+    ];
+    assert!(stream_recovery::checkpoint_resume(&history));
+    history.push(Message::user("resume"));
+    let mut proposed = vec![
+        call("one", "run_command", r#"{"command":"old-task"}"#),
+        call(
+            "two",
+            "call_mcp_tool",
+            r#"{"arguments":{"to":"Ada"},"name":"mcp__demo__send"}"#,
+        ),
+        call(
+            "three",
+            "run_command",
+            r#"{"label":"retry","command":"publish","timeout_seconds":30}"#,
+        ),
+        call("four", "run_command", r#"{"command":"denied"}"#),
+        call("five", "run_command", r#"{"command":"uncertain"}"#),
+        call("six", "read_file", r#"{"path":"result"}"#),
+        call(
+            "seven",
+            "run_command",
+            r#"{"command":"publish","cwd":"other"}"#,
+        ),
+    ];
+    assert!(stream_recovery::discard_replays(&history, &mut proposed));
+    assert_eq!(
+        proposed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        ["one", "four", "five", "six", "seven"]
+    );
+    let uncertain = super::uncertain::UncertainCalls::recover(&mut history);
+    assert!(uncertain.needs_approval(&proposed[2]));
+}
+
+#[tokio::test]
+async fn stream_recovery_checks_saved_effects_after_a_restart_and_read() {
+    use crate::checkpoint::{CheckpointSink, CheckpointStatus, RunCheckpoint};
+
+    #[derive(Default)]
+    struct Saved(Mutex<Option<RunCheckpoint>>);
+    impl CheckpointSink for Saved {
+        fn save(&self, snapshot: &RunCheckpoint) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(snapshot.clone());
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new();
+    let saved = Saved::default();
+    let mut first = completion("");
+    first.tool_calls.push(ToolCall {
+        id: "original".into(),
+        name: "create_file".into(),
+        arguments: r#"{"path":"once.txt","content":"saved"}"#.into(),
+    });
+    let mut repeated = first.clone();
+    repeated.tool_calls[0].id = "reissued".into();
+    let (agent, _) = fixture.agent(vec![Ok(first), Err(interrupted())], 2, None);
+    let result = agent
+        .run_checkpointed(vec![], Message::user("create once.txt"), Some(&saved))
+        .await;
+    assert!(matches!(
+        result,
+        Err(AgentError::Provider(
+            ProviderError::StreamInterrupted { .. }
+        ))
+    ));
+    let snapshot = saved.0.lock().unwrap().take().unwrap();
+    assert_eq!(snapshot.metadata.status, CheckpointStatus::Failed);
+    let mut history = snapshot.messages;
+    history.push(snapshot.metadata.recovery_notice().unwrap());
+    let mut read = completion("");
+    read.tool_calls.push(ToolCall {
+        id: "check".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"once.txt"}"#.into(),
+    });
+    let (resumed, _) = fixture.agent(
+        vec![Ok(read), Ok(repeated), Ok(completion("finished"))],
+        3,
+        None,
+    );
+    let outcome = resumed
+        .run_checkpointed(history, Message::user("resume"), Some(&saved))
+        .await
+        .unwrap();
+    assert!(
+        outcome
+            .messages
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some("check"))
+    );
+    assert!(
+        !outcome
+            .messages
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some("reissued"))
+    );
+    assert!(
+        outcome
+            .messages
+            .iter()
+            .any(|m| m.content == stream_recovery::REPLAY_SKIPPED)
+    );
+}
+
+#[tokio::test]
+async fn stream_recovery_handles_truncated_http_body_but_not_json_decode_errors() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for extra in [32, 0] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                header.push(socket.read_u8().await.unwrap());
+            }
+            let body = "data: saved\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len() + extra
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let response = client.get(&url).send().await.unwrap();
+    let mut delivered = String::new();
+    let error = crate::provider::sse::read_stream(
+        response,
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        |event| {
+            delivered.push_str(&event.data);
+            std::future::ready(Ok(false))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(delivered, "saved");
+    assert!(
+        matches!(&error, ProviderError::Request(e) if e.is_decode() || e.is_body()),
+        "{error:?}"
+    );
+    let interrupted = |source| ProviderError::StreamInterrupted {
+        source: Box::new(source),
+        partial: Box::new(completion(&delivered)),
+    };
+    let truncated = interrupted(error);
+    assert!(stream_recovery::can_recover(&truncated), "{truncated:?}");
+    let malformed = client
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap_err();
+    assert!(malformed.is_decode());
+    assert!(!stream_recovery::can_recover(&interrupted(
+        ProviderError::Request(malformed)
+    )));
+    server.await.unwrap();
+
+    let fixture = Fixture::new();
+    let (agent, provider) =
+        fixture.agent(vec![Err(truncated), Ok(completion("continued"))], 2, None);
+    let outcome = agent.run("answer").await.unwrap();
+    assert_eq!(outcome.final_text, "continued");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        outcome
+            .messages
+            .iter()
+            .filter(|m| m.content == "saved")
             .count(),
         1
     );

@@ -99,7 +99,7 @@ pub(crate) struct WebState {
     language: Language,
     harness_slots: Arc<Semaphore>,
     pub(crate) settings_writable: bool,
-    settings_write_lock: Mutex<()>,
+    pub(crate) settings_write_lock: Mutex<()>,
     config_tools: tokio::sync::OnceCell<Arc<willdeep_core::McpRegistry>>,
     /// 会话归属校验的缓存：会话 id →（会话文件指纹, 工作区）。
     ///
@@ -563,6 +563,10 @@ async fn serve_internal(
         .route(
             "/api/sessions/{id}/approval-mode",
             post(set_session_approval_mode),
+        )
+        .route(
+            "/api/sessions/{id}/revoke-task-grants",
+            post(revoke_session_task_grants),
         )
         .route("/api/sessions/{id}/model", post(set_session_model))
         .route(
@@ -1271,13 +1275,9 @@ fn validate_agent_spawn(
     action: WebAgentSpawnAction,
 ) -> Result<(String, String, Option<String>), WebError> {
     let profile = action.profile.trim().to_owned();
-    // 只读的两个公开职责。旧名一并接受：别人保存的流程与脚本不该因为改名断掉。
-    if !matches!(
-        profile.as_str(),
-        "generalist" | "reviewer" | "reader" | "judge"
-    ) {
+    if !willdeep_core::SubagentCatalog::is_external_profile_id(&profile) {
         return Err(WebError::bad_request(
-            "external spawn permits the public read-only generalist or reviewer trade; command and writing trades require the parent Agent safety chain",
+            "external spawn requires a read-only role from the active parent",
         ));
     }
     let prompt = action.prompt.trim().to_owned();
@@ -1680,6 +1680,23 @@ fn approval_mode_error(rejection: ApprovalModeRejection) -> WebError {
             WebError::bad_request("switching to full_access requires \"confirm\": true")
         }
     }
+}
+
+async fn revoke_session_task_grants(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<uuid::Uuid>,
+    Json(_): Json<serde_json::Value>,
+) -> Result<StatusCode, WebError> {
+    if !state.settings_writable {
+        return Err(WebError::forbidden(
+            "task grant revocation requires a loopback Web server",
+        ));
+    }
+    ensure_web_runtime_session(&state, id).await?;
+    crate::daemon::revoke_remote_task_grants(&state.home, id)
+        .await
+        .map_err(WebError::from_anyhow)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Web 里切换会话审批档位。

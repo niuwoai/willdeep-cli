@@ -31,6 +31,14 @@ pub(super) fn save(scope: &Scope, secret: &Secret) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn add(scope: &Scope, secret: &Secret) -> Result<()> {
+    ensure!(scope.service != "locked", "credential store locked");
+    let mut values = VALUES.lock().unwrap();
+    ensure!(!values.contains_key(scope), "credential exists");
+    values.insert(scope.clone(), Secret::new(secret.expose().to_owned())?);
+    Ok(())
+}
+
 pub(super) fn delete(scope: &Scope) -> Result<()> {
     VALUES.lock().unwrap().remove(scope);
     Ok(())

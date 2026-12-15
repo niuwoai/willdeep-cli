@@ -76,6 +76,7 @@ function changesParams(workspace: string, session: string) {
 function groupChanges(snapshot: NonNullable<Changes["snapshot"]>, trackedOnly: boolean) {
   const groups: Record<DiffArea | "untracked", ChangedFile[]> = { unstaged: [], staged: [], untracked: [] };
   const paths = trackedOnly || snapshot.total_files == null ? new Set<string>() : undefined;
+  const trackedPaths = new Set<string>();
   let additions = 0;
   let deletions = 0;
   for (const file of snapshot.files) {
@@ -85,6 +86,7 @@ function groupChanges(snapshot: NonNullable<Changes["snapshot"]>, trackedOnly: b
       groups.untracked.push(file);
       continue;
     }
+    trackedPaths.add(file.path);
     if (file.staged) groups.staged.push(file);
     if (file.unstaged) groups.unstaged.push(file);
     additions += file.additions;
@@ -92,6 +94,7 @@ function groupChanges(snapshot: NonNullable<Changes["snapshot"]>, trackedOnly: b
   }
   const summary = {
     trackedOnly,
+    trackedCount: trackedPaths.size,
     count: paths?.size ?? snapshot.total_files ?? 0,
     additions,
     deletions,

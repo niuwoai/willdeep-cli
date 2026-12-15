@@ -47,9 +47,18 @@ pub(super) fn team(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let family = session.parent_session_id.unwrap_or(session.id);
     let store = willdeep_core::subagent::AgentRunStore::new(state.home.join("workers"), session.id)
         .with_family(family);
-    let summary = store
+    let mut summary = store
         .team_summary(&willdeep_core::usage_ledger::ledger_dir(&state.home))
         .map_err(|error| ApiFailure::internal(anyhow::anyhow!(error)))?;
+    if let Some(turn_id) = session.active_turn_id
+        && let Some(turn) = state
+            .sessions
+            .get_turn(turn_id)
+            .map_err(ApiFailure::internal)?
+        && let Some(task_id) = turn.active_task_id
+    {
+        summary.read_only_profiles = state.agent_commands.profiles(task_id);
+    }
     json(summary)
 }
 

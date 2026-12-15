@@ -33,3 +33,19 @@ it("历史加载失败时显示错误并保留重试入口", async () => {
   fireEvent.click(screen.getByRole("button", { name: t.runHistory }));
   await screen.findByText(t.noRunHistory);
 });
+it("将宿主验收与模型报告、运行状态分开，兼容缺少验收记录的旧版本", async () => {
+  const base = { ...run, status: "completed", report: "自述已通过" };
+  const worker = { profile: "reviewer", bound_tier: "advanced", auto_reason: "broad_inspection" };
+  const check = { attempts: 2, exit_code: 1, expected_exit_code: 0, command_sha256: "cmd", output_sha256: "output" };
+  view(async () => ({ runs: [
+    { ...base, model: "test-model", worker: { ...worker, verification: { status: "failed", ...check } } },
+    { ...base, id: "legacy" },
+    { ...base, id: "rerun", worker: { ...worker, verification: { status: "passed", ...check, exit_code: 0 } } },
+    { ...base, id: "still-active", status: "running" },
+  ], next_after_sequence: null }));
+  fireEvent.click(screen.getByRole("button", { name: t.runHistory }));
+  expect(await screen.findByText("reviewer · test-model · advanced · 跨文件调查")).toBeTruthy();
+  expect(screen.getByText("验收失败 · 验收次数 2 · 退出码 1 (预期 0)")).toBeTruthy();
+  expect(screen.getByText("验收通过 · 验收次数 2 · 退出码 0 (预期 0)")).toBeTruthy();
+  expect(screen.getAllByText(t.workerUnverified)).toHaveLength(1);
+});

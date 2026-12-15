@@ -1677,7 +1677,7 @@ pub(crate) fn sensitive_path(path: &str) -> bool {
         )
 }
 
-fn sensitive_content(value: &str) -> bool {
+pub(crate) fn sensitive_content(value: &str) -> bool {
     let uppercase = value.to_ascii_uppercase();
     if uppercase.contains("-----BEGIN PRIVATE KEY-----")
         || uppercase.contains("-----BEGIN RSA PRIVATE KEY-----")

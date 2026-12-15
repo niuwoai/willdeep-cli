@@ -378,6 +378,7 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
             .map_err(|_| ApiFailure::invalid("Invalid or unavailable session configuration"))
             .and_then(json),
         "session.update_approval_mode" => session_update_approval_mode(state, &request),
+        "session.revoke_task_grants" => session_revoke_task_grants(state, &request),
         "session.fork" => session_fork(state, &request),
         "session.rewind" => session_rewind(state, &request).await,
         "session.archive" => session_archive(state, &request),
@@ -922,6 +923,7 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "session.update_reasoning_level",
     "session.configure",
     "session.update_approval_mode",
+    "session.revoke_task_grants",
     "session.fork",
     "session.rewind",
     "session.archive",
@@ -1707,6 +1709,40 @@ fn session_update_approval_mode(state: &ServerState, request: &ApiRequest) -> Ap
     json(public_session(session))
 }
 
+fn session_revoke_task_grants(state: &ServerState, request: &ApiRequest) -> ApiResult {
+    let id = params::<IdParams>(request)?.id;
+    if state
+        .sessions
+        .get(id)
+        .map_err(ApiFailure::internal)?
+        .is_none()
+    {
+        return Err(ApiFailure::not_found("Runtime Session not found"));
+    }
+    let running = state
+        .tasks
+        .approval_modes
+        .revoke_task_grants(id)
+        .map_err(ApiFailure::internal)?;
+    crate::harness::record_approval_trace(
+        &state.home.join("approvals.jsonl"),
+        Some(id),
+        &willdeep_core::tools::ApprovalTrace {
+            command: "session.revoke_task_grants".into(),
+            source: willdeep_core::tools::ApprovalSource::TaskGrantsRevoked,
+            detail: format!("revoked session task grants for {running} running tasks"),
+        },
+    );
+    state
+        .events
+        .append(
+            "session.task_grants_revoked",
+            format!("session_id={id} running_tasks={running}"),
+        )
+        .map_err(ApiFailure::internal)?;
+    json(running)
+}
+
 fn session_fork(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let params = params::<willdeep_runtime_protocol::ForkSessionParams>(request)?;
     let session = state
@@ -2157,6 +2193,14 @@ fn agent_spawn(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let task_id = turn
         .active_task_id
         .ok_or_else(|| ApiFailure::conflict("Runtime Turn has no active Task"))?;
+    if let Some(profiles) = state.agent_commands.profiles(task_id)
+        && !profiles.iter().any(|candidate| candidate.id == profile)
+        && !(profile == "judge" && profiles.iter().any(|candidate| candidate.id == "reviewer"))
+    {
+        return Err(ApiFailure::invalid(
+            "the requested read-only role is unavailable for this task",
+        ));
+    }
     let child_id = uuid::Uuid::new_v4();
     let child = state
         .agents
@@ -2194,14 +2238,11 @@ fn agent_spawn(state: &ServerState, request: &ApiRequest) -> ApiResult {
 
 fn validate_external_spawn_profile(profile: Option<&str>) -> Result<String, ApiFailure> {
     let profile = profile.unwrap_or("reader").trim().to_ascii_lowercase();
-    if matches!(
-        profile.as_str(),
-        "reader" | "judge" | "scout" | "log_inspector" | "git_detective"
-    ) {
+    if willdeep_core::SubagentCatalog::is_external_profile_id(&profile) {
         Ok(profile)
     } else {
         Err(ApiFailure::invalid(
-            "external agent.spawn permits public read-only reader or judge trades; legacy read-only profile IDs remain accepted only for saved-flow compatibility",
+            "external agent.spawn requires an available read-only role",
         ))
     }
 }

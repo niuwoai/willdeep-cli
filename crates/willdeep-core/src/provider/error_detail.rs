@@ -121,14 +121,7 @@ fn stream_event_can_retry(event: &Value, nested: Option<&Value>) -> bool {
     temporary
         || (generic_api_error
             && error_field(event, nested, "message").is_some_and(|message| {
-                let detail = safe_error_detail(message).to_ascii_lowercase();
-                is_gateway_post_eof(&detail)
-                    || matches!(
-                        detail.as_str(),
-                        "unexpected eof" | "connection reset by peer"
-                    )
-                    || detail.starts_with("connection lost mid-reply")
-                    || detail.starts_with("codex: connection lost mid-reply")
+                transient_api_message(&safe_error_detail(message).to_ascii_lowercase())
             }))
 }
 
@@ -136,20 +129,29 @@ pub(crate) fn is_transient_stream_transport(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower == "sse ended inside an event"
         || lower == "model stream ended without a completion event"
-        || lower.contains("connection lost mid-reply")
-        || lower.contains("connection reset by peer")
-        || lower.contains("unexpected eof")
+        || matches!(
+            lower.as_str(),
+            "unexpected eof" | "connection reset by peer"
+        )
+        || lower.starts_with("connection lost mid-reply")
         || lower
             .strip_prefix("provider emitted a stream error: api_error: ")
-            .is_some_and(is_gateway_post_eof)
+            .is_some_and(transient_api_message)
 }
 
-fn is_gateway_post_eof(detail: &str) -> bool {
-    const POST_EOF_502: &str = r#"post "[address]": eof (502:"#;
-    detail.starts_with(POST_EOF_502)
-        || detail
-            .split_once(": ")
-            .is_some_and(|(_, reason)| reason.starts_with(POST_EOF_502))
+fn transient_api_message(detail: &str) -> bool {
+    // Relays may prepend a short provider and transport identifier. Match
+    // specific failure shapes, never a free-standing status or "retry" hint.
+    static GATEWAY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^(?:[a-z0-9._-]{1,64}: ){0,3}(?:post "\[address\]": (?:eof|dial tcp: lookup [^:\s]{1,255}: no such host) \(502:|the socket connection was closed unexpectedly \(http 503\))"#,
+        )
+        .expect("valid stream gateway error pattern")
+    });
+    matches!(detail, "unexpected eof" | "connection reset by peer")
+        || detail.starts_with("connection lost mid-reply")
+        || detail.starts_with("codex: connection lost mid-reply")
+        || GATEWAY.is_match(detail)
 }
 
 fn error_field<'a>(event: &'a Value, nested: Option<&'a Value>, field: &str) -> Option<&'a str> {

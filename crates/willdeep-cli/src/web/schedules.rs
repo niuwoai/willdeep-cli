@@ -96,8 +96,22 @@ async fn models(
         .profile
         .filter(|profile| !profile.is_empty())
         .or_else(|| state.profile.clone());
-    let mut provider = crate::harness::resolve_parent_provider_config(&cli, &loaded, None)
-        .map_err(WebError::from_anyhow)?;
+    // A remote Web listener may use its ordinary configured profiles but
+    // never redeem an OS credential for a remote model-catalog query.
+    let mut provider = if state.settings_writable {
+        cli.config = Some(state.config_path.clone());
+        crate::magpie_integration::resolve_for_turn(&cli, &loaded, None, &state.home, false)
+            .await
+            .map_err(WebError::from_anyhow)?
+            .config
+    } else {
+        let profile = loaded
+            .select_provider(cli.profile.as_deref())
+            .map_err(WebError::from_anyhow)?;
+        crate::provider_settings::ProviderEnvironment::read()
+            .resolve(profile, Some(&cli))
+            .map_err(WebError::from_anyhow)?
+    };
     let roots = registered_web_workspaces(&state)
         .await?
         .into_iter()
@@ -124,7 +138,12 @@ async fn models(
     models.push(fallback);
     models.sort();
     models.dedup();
-    Ok(Json(serde_json::json!({"models":models,"warning":warning})))
+    let response = serde_json::json!({"models":models,"warning":warning});
+    if !provider.api_key.is_empty() {
+        crate::credential_api::reject_echo(&response, &provider.api_key)
+            .map_err(|_| WebError::bad_request("Invalid model response"))?;
+    }
+    Ok(Json(response))
 }
 
 async fn allowed(state: &WebState, id: uuid::Uuid) -> Result<ScheduledTaskView, WebError> {

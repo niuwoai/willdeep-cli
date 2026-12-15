@@ -8,6 +8,7 @@ pub mod checkpoint;
 pub mod code_map;
 pub mod context_summary;
 pub mod conversation;
+pub mod delivery;
 pub mod detached_job;
 mod execution;
 pub mod feedback;

@@ -8,8 +8,19 @@ const AGENT_PREVIEW_LIMIT = 4;
 import { RuntimeDetailPanel, type RuntimeDetailTarget } from "./RuntimeDetailPanel";
 import { agentDuration, isSidebarAgent } from "./runtimeAgents";
 
-/// 只读的两个公开职责。写入与命令类必须走父 Agent 的安全链。
-export type AgentSpawnProfile = "generalist" | "reviewer";
+// This type is descriptive only. The live parent rechecks the profile at dispatch.
+export type AgentSpawnProfile = string;
+type ReadOnlyProfile = { id: string; agy: boolean; model: string | null };
+
+function profileName(profile: ReadOnlyProfile, t: Messages) {
+  const labels = new Map([
+    ["generalist", t.agentProfileGeneralist], ["reviewer", t.agentProfileReviewer],
+    ["reader", t.agentProfileReader], ["judge", t.agentProfileJudge],
+    ["scout", t.agentProfileScout], ["git_detective", t.agentProfileGitDetective],
+    ["log_inspector", t.agentProfileLogInspector],
+  ]);
+  return [labels.get(profile.id) ?? profile.id, profile.agy ? "agy" : "", profile.model].filter(Boolean).join(" · ");
+}
 
 export type RuntimeTool = {
   id: string;
@@ -114,6 +125,17 @@ export type AgentUsageSummary = {
 };
 export type AgentRun = {
   id: string; agent_id: string; sequence: number; status: string; reason: string;
+  model?: string | null;
+  worker?: {
+    profile: string;
+    requested_tier?: string | null;
+    bound_tier?: string | null;
+    auto_reason?: string | null;
+    verification: { status: "unverified" } | {
+      status: "passed" | "failed"; attempts: number; expected_exit_code: number;
+      exit_code: number; command_sha256: string; output_sha256: string;
+    };
+  } | null;
   workflow_owner?: { workflow_run_id: string; node_instance_id: string } | null;
   queued_at_ms: number; started_at_ms: number | null; finished_at_ms: number | null;
   current_turn: number; current_tool: string | null; usage: AgentUsageSummary;
@@ -121,6 +143,7 @@ export type AgentRun = {
 };
 export type AgentRunsPage = { runs: AgentRun[]; next_after_sequence: number | null };
 export type AgentTeamSummary = {
+  read_only_profiles?: ReadOnlyProfile[];
   parent_session_id: string;
   policy: { max_concurrent: number; max_queued: number; token_budget: number | null } | null;
   running: number; queued: number; completed_runs: number;
@@ -131,6 +154,7 @@ export type AgentTeamSummary = {
 };
 
 type Props = {
+  teamOnly?: boolean;
   workflowPanel?: ReactNode;
   onLoadRuns?: (id: string, after?: number) => Promise<AgentRunsPage>;
   activity: RuntimeActivity;
@@ -170,7 +194,7 @@ function failureDomain(domain: string | null, t: Messages) {
   return t.unknownValue;
 }
 
-export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, language = "zh-CN", onOpenSession, onOpenGate, onAgentAction, canSpawnAgent, onSpawnAgent, onLoadRuns, workflowPanel }: Props) {
+export function RuntimeSidebar({ teamOnly = false, activity, events, onIgnoreEvent, messages: t, language = "zh-CN", onOpenSession, onOpenGate, onAgentAction, canSpawnAgent, onSpawnAgent, onLoadRuns, workflowPanel }: Props) {
   const attentionText = attentionMessages[language];
   const attentionSessions = activity.attention_sessions ?? [];
   const attentionCount = attentionSessions.length;
@@ -179,12 +203,20 @@ export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, l
   const focusAttention = useRef(false);
   const [attentionRequest, setAttentionRequest] = useState(0);
   const [controlBusy, setControlBusy] = useState(false);
-  const [spawnProfile, setSpawnProfile] = useState<AgentSpawnProfile>("generalist");
+  const [selection, setSelection] = useState<string | null>(null);
+  // Old hosts still accept the original reader/judge aliases. An explicitly
+  // empty roster is authoritative and must never create a fallback dispatch.
+  const choices = activity.teams?.[0]?.read_only_profiles ?? [
+    { id: "reader", agy: false, model: null }, { id: "judge", agy: false, model: null },
+  ];
+  const preferred = choices.find(row => row.id === "generalist") ?? choices[0];
+  const selected = selection === null ? preferred : choices.find(row => JSON.stringify(row) === selection);
+  const spawnProfile = selected?.id;
   const [spawnPrompt, setSpawnPrompt] = useState("");
   const [detail, setDetail] = useState<RuntimeDetailTarget | null>(null);
   // 只列还等着人的那些。已经由 Agent 读过但不需要人处理的事件不该占用户的注意力。
   const pendingEvents = events.filter((event) => event.requires_user_action && event.delivery_state !== "ignored" && event.delivery_state !== "resolved");
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(teamOnly);
   useEffect(() => {
     if (!expanded || !focusAttention.current || !attentionSection.current) return;
     focusAttention.current = false;
@@ -196,7 +228,7 @@ export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, l
     setExpanded(true);
     setAttentionRequest((request) => request + 1);
   }
-  const [spawnOpen, setSpawnOpen] = useState(false);
+  const [spawnOpen, setSpawnOpen] = useState(teamOnly);
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [showAgentHistory, setShowAgentHistory] = useState(false);
   const runningTools = activity.tools.filter((tool) => tool.status === "running").length;
@@ -212,19 +244,20 @@ export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, l
   }
   async function spawnAgent() {
     const task = spawnPrompt.trim();
-    if (!canSpawnAgent || !task || controlBusy) return;
+    if (!canSpawnAgent || !spawnProfile || !task || controlBusy) return;
     setControlBusy(true);
     try { if (await onSpawnAgent(spawnProfile, task)) setSpawnPrompt(""); } finally { setControlBusy(false); }
   }
   return <Box mt="4" p="3" border="1px solid" borderColor="var(--border-subtle)" borderRadius="md" bg="var(--bg-raised)" flexShrink="0" className="runtime-panel">
-    <div className="runtime-panel-header">
+    {!teamOnly && <div className="runtime-panel-header">
       <button type="button" className="runtime-toggle" aria-expanded={expanded} aria-label={t.runtimeActivity} onClick={() => setExpanded((current) => !current)}>
         <span className="runtime-toggle-title">{t.runtimeActivity}</span>
         <span className="runtime-toggle-hint" aria-hidden="true">{expanded ? t.collapse : t.expand}{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</span>
       </button>
       {attentionCount > 0 && <button type="button" className="runtime-toggle-badge" aria-label={`${t.needsAttention} ${attentionCount}`} aria-controls={expanded ? attentionId : undefined} onClick={openAttention}>{attentionCount}</button>}
-    </div>
+    </div>}
     {expanded && <div className="runtime-body">
+      {!teamOnly && <>
       <div className="runtime-stats">
         <div className="runtime-stat"><span className="runtime-stat-label">{t.tools}</span><span className="runtime-stat-value">{activity.tools.length}</span></div>
         <div className="runtime-stat"><span className="runtime-stat-label">{t.running}</span><span className="runtime-stat-value">{runningTools}</span></div>
@@ -282,6 +315,7 @@ export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, l
           </span>}
         </div>)}</div>
       </div>}
+      </>}
       {activity.team_statistics_unavailable && <span className="runtime-card-note">{t.teamStatisticsUnavailable}</span>}
       {activity.teams?.map((team) => <div key={team.parent_session_id} className="runtime-team">
         <p>{t.agentTeam} · {t.running} {team.running}/{team.policy?.max_concurrent ?? t.unknownValue} · {t.queued} {team.queued}/{team.policy?.max_queued ?? t.unknownValue}</p>
@@ -294,8 +328,9 @@ export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, l
         <div className="runtime-section-head"><span>{t.agents}</span><span className="runtime-section-count">{sidebarAgents.length}</span></div>
         <div className="runtime-list">{sidebarAgents.slice(0, showAllAgents ? sidebarAgents.length : AGENT_PREVIEW_LIMIT).map((agent) => <Box key={agent.id} className="runtime-agent" pl={agent.parent_id ? "3" : "0"}>
           <div className="runtime-row-main"><span className="runtime-row-title">{agent.label || agent.profile || t.agent}</span><span className="runtime-row-meta">{agent.retry_wait ? t.retryWaiting : runtimeStatus(agent.status, t)} · {t.turn} {agent.current_turn}</span><button type="button" className="runtime-link" onClick={() => setDetail({ kind: "agent", id: agent.id })}>{t.details}</button></div>
+          {agent.current_tool && <span className="runtime-card-note">{agent.current_tool}</span>}
           <span className="runtime-card-note">{agent.model || t.unknownValue} · {agent.total_tokens ?? t.unknownValue} {t.tokenUnit} · {agentDuration(agent, t)}{agent.dedicated_worktree ? ` · ${agent.worktree_branch || t.worktree}` : ""}</span>
-          {agent.background && !workflowAgents.has(agent.id) && <div className="runtime-agent-actions">
+          {agent.background && !!agent.parent_id && !workflowAgents.has(agent.id) && <div className="runtime-agent-actions">
             {agent.status === "working" && <button type="button" className="runtime-link" disabled={controlBusy} onClick={() => void runControl(() => onAgentAction(agent.id, "prompt"))}>{t.instruct}</button>}
             {["working", "queued"].includes(agent.status) && <button type="button" className="runtime-link" disabled={controlBusy} onClick={() => void runControl(() => onAgentAction(agent.id, "stop"))}>{t.stop}</button>}
             {["blocked", "failed", "done", "completed", "partial", "cancelled", "interrupted"].includes(agent.status) && <><button type="button" className="runtime-link" disabled={controlBusy} onClick={() => void runControl(() => onAgentAction(agent.id, "continue"))}>{t.continueAgent}</button><button type="button" className="runtime-link" disabled={controlBusy} onClick={() => void runControl(() => onAgentAction(agent.id, "retry"))}>{t.retry}</button><button type="button" className="runtime-link" disabled={controlBusy} onClick={() => void runControl(() => onAgentAction(agent.id, "retry_model", agent.model))}>{t.changeModel}</button></>}
@@ -311,22 +346,26 @@ export function RuntimeSidebar({ activity, events, onIgnoreEvent, messages: t, l
           {spawnOpen ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
         </button>
         {spawnOpen && <div className="runtime-spawn-form">
-          <NativeSelect.Root>
-            <NativeSelect.Field aria-label={t.agentProfile} value={spawnProfile} onChange={(event) => setSpawnProfile(event.target.value as AgentSpawnProfile)} fontSize="xs" h="8" bg="var(--bg-raised)" borderColor="var(--border-strong)" color="var(--text)">
-              <option value="generalist">{t.agentProfileGeneralist}</option>
-              <option value="reviewer">{t.agentProfileReviewer}</option>
+          <NativeSelect.Root disabled={!canSpawnAgent || !choices.length || controlBusy}>
+            <NativeSelect.Field aria-label={t.agentProfile} value={spawnProfile ?? ""}
+              onChange={(event) => {
+                const next = choices.find(profile => profile.id === event.target.value);
+                if (next) setSelection(JSON.stringify(next));
+              }} fontSize="xs" h="8" bg="var(--bg-raised)" borderColor="var(--border-strong)" color="var(--text)">
+              {!spawnProfile && <option value="" disabled>{t.agentProfile}</option>}
+              {choices.map((profile) => <option key={profile.id} value={profile.id}>{profileName(profile, t)}</option>)}
             </NativeSelect.Field>
             <NativeSelect.Indicator />
           </NativeSelect.Root>
-          <Textarea size="xs" rows={2} resize="none" value={spawnPrompt} aria-label={t.agentTask} placeholder={t.agentTaskPlaceholder} bg="var(--bg-raised)" borderColor="var(--border-strong)" color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} onChange={(event) => setSpawnPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void spawnAgent(); } }} />
+          <Textarea size="xs" rows={2} resize="none" value={spawnPrompt} aria-label={t.agentTask} placeholder={t.agentTaskPlaceholder} bg="var(--bg-raised)" borderColor="var(--border-strong)" color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} onChange={(event) => setSpawnPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void spawnAgent(); } }} />
           <div className="runtime-spawn-actions">
-            <Button size="2xs" disabled={!canSpawnAgent || !spawnPrompt.trim() || controlBusy} onClick={() => void spawnAgent()}>{t.spawnAgent}</Button>
+            <Button size="2xs" disabled={!canSpawnAgent || !spawnProfile || !spawnPrompt.trim() || controlBusy} onClick={() => void spawnAgent()}>{t.spawnAgent}</Button>
           </div>
-          {!canSpawnAgent && <span className="runtime-card-note">{t.activeSessionRequired}</span>}
+          {!canSpawnAgent && (!teamOnly || !activity.teams?.[0]?.read_only_profiles) && <span className="runtime-card-note">{t.activeSessionRequired}</span>}
         </div>}
       </div>
       {detail && <RuntimeDetailPanel key={detail.id} activity={activity} messages={t} target={detail} onLoadRuns={onLoadRuns} onClose={() => setDetail(null)} />}
-      {activity.tools[0] && <div className="runtime-footer">
+      {!teamOnly && activity.tools[0] && <div className="runtime-footer">
         {activity.tools[0].name} · {activity.tools[0].status === "running" ? t.toolRunning : activity.tools[0].status === "completed" ? t.toolDone : activity.tools[0].status === "partial" ? t.partial : t.toolFailed}
       </div>}
     </div>}

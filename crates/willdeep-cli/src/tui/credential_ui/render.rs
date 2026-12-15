@@ -44,6 +44,8 @@ fn manager(status: &Status, selected: usize, lang: Language) -> Vec<Line<'static
     for (index, service) in status.services.iter().enumerate().skip(start).take(5) {
         let state = if !status.persistent {
             ""
+        } else if service.inline {
+            lang.text("    配置文件明文", "    Inline key", "    平文キー")
         } else if service.configured {
             lang.text("    已保存", "    Saved", "    保存済み")
         } else {
@@ -63,6 +65,12 @@ fn manager(status: &Status, selected: usize, lang: Language) -> Vec<Line<'static
     let actions = if !status.persistent {
         lines.push(unavailable.into());
         lang.text("↑↓ 切换服务", "↑↓ Select service", "↑↓ サービスを選択")
+    } else if current.inline {
+        lang.text(
+            "↑↓ 切换 · Enter 迁移密钥",
+            "↑↓ Select · Enter Migrate key",
+            "↑↓ 選択 · Enter キー移行",
+        )
     } else if current.configured {
         lang.text(
             "↑↓ 切换 · Enter 更新 · D 删除",
@@ -110,6 +118,17 @@ impl Dialog {
                 .into(),
             ),
             Self::Manager { status, selected } => lines = manager(status, *selected, lang),
+            Self::ConfirmMigrate(service) => {
+                target(&mut lines, &service.service, &service.origin);
+                lines.push(
+                    lang.text(
+                        "按 Y 将明文密钥迁入钥匙串，并从当前配置移除",
+                        "Press Y to move the inline key from this file to Keychain",
+                        "Y で平文キーを設定からキーチェーンへ移動",
+                    )
+                    .into(),
+                );
+            }
             Self::ConfirmDelete(service) => {
                 target(&mut lines, &service.service, &service.origin);
                 lines.push(

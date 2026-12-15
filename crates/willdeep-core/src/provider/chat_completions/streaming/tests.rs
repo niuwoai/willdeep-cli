@@ -86,6 +86,26 @@ fn chat_stream_error_checks_structured_fields_before_the_message() {
             true,
         ),
         (
+            json!({"error":{"type":"api_error","message":"Gateway: Post \"https://provider.invalid/request\": dial tcp: lookup relay.invalid: no such host (502: you can retry your request)"}}),
+            true,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"Gateway: client: ECONNRESET: The socket connection was closed unexpectedly (HTTP 503)"}}),
+            true,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"A prior error mentioned the socket connection was closed unexpectedly (HTTP 503)"}}),
+            false,
+        ),
+        (
+            json!({"error":{"code":"invalid_request_error","type":"api_error","message":"Gateway: client: ECONNRESET: The socket connection was closed unexpectedly (HTTP 503)"}}),
+            false,
+        ),
+        (
+            json!({"error":{"type":"api_error","message":"Post \"https://provider.invalid/request\": dial tcp: lookup relay.invalid: no such host (402: payment required)"}}),
+            false,
+        ),
+        (
             json!({"error":{"code":"insufficient_balance_error","type":"server_error","message":"unexpected EOF"}}),
             false,
         ),

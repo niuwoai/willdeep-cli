@@ -5,6 +5,7 @@ import type { Language } from "./i18n";
 import "./CredentialCenter.css";
 
 const zh = {
+  migrate: "迁移到钥匙串", inline: "配置文件明文", migration: "验证钥匙串写入后，将从当前配置移除明文密钥。已有备份保持不变。",
   title: "服务密钥", request: "授权使用密钥", key: "密钥", cancel: "取消", close: "关闭", retry: "重试",
   intro: "密钥按服务和地址分别保存。已保存的内容不会回显。",
   private: "请核对目标地址。密钥不会写入聊天记录。",
@@ -19,6 +20,7 @@ const zh = {
   error: "操作未完成，请重试。", loadError: "无法读取服务列表。", required: "请输入密钥。",
 };
 const en: typeof zh = {
+  migrate: "Move to Keychain", inline: "Inline key", migration: "After verifying the Keychain entry, WillDeep will remove the key from this configuration. Existing backups are unchanged.",
   title: "Service credentials", request: "Authorize credential use", key: "API key", cancel: "Cancel", close: "Close", retry: "Retry",
   intro: "Keys are saved separately for each service and origin. Saved values are never displayed.",
   private: "Check the destination. Your key stays out of chat history.",
@@ -33,6 +35,7 @@ const en: typeof zh = {
   error: "Action failed. Please try again.", loadError: "Could not load services.", required: "Enter a key.",
 };
 const ja: typeof zh = {
+  migrate: "キーチェーンへ移行", inline: "平文キー", migration: "キーチェーンへの保存を確認してから現在の設定から平文キーを削除します。既存のバックアップは変更しません。",
   title: "サービスの認証情報", request: "キーの使用を許可", key: "API キー", cancel: "キャンセル", close: "閉じる", retry: "再試行",
   intro: "キーはサービスと接続先ごとに保存されます。保存済みの値は表示されません。",
   private: "接続先を確認してください。キーはチャット履歴に残りません。",
@@ -50,14 +53,14 @@ const copy = { "zh-CN": zh, en, ja };
 
 type Props = { language: Language };
 type Target = { service: string; origin: string };
-type Service = Target & { configured: boolean };
+type Service = Target & { configured: boolean; inline: boolean };
 type Pending = Target & { id: string; purpose: string; canRemember: boolean };
 type Action =
   | { action: "provide"; id: string; value: string; remember: boolean }
   | { action: "cancel"; id: string }
   | ({ action: "save"; value: string } & Target)
-  | ({ action: "delete" } & Target);
-type Edit = { kind: "request"; item: Pending } | { kind: "save" | "delete"; item: Service };
+  | ({ action: "migrate" | "delete" } & Target);
+type Edit = { kind: "request"; item: Pending } | { kind: "save" | "migrate" | "delete"; item: Service };
 
 const endpoint = "/api/credentials";
 const header = { "X-WillDeep-Credentials": "1" };
@@ -96,7 +99,7 @@ async function readStatus(pendingOnly: boolean, signal: AbortSignal) {
       const canRemember = persistent && (!("can_remember" in item) || item.can_remember === true);
       pending.push({ service, origin, id: item.id, purpose: item.purpose, canRemember });
     } else if (!pendingOnly && "configured" in item && typeof item.configured === "boolean") {
-      services.push({ service, origin, configured: item.configured });
+      services.push({ service, origin, configured: item.configured, inline: "inline" in item && item.inline === true });
     } else throw new Error();
   }
   return { persistent, services, pending };
@@ -161,10 +164,11 @@ function CredentialDialog({ language, edit, persistent, onDone }: Props & {
   const [failure, setFailure] = useState<"error" | "local" | "required" | "cancelError" | null>(null);
   const { service, origin } = edit.item;
   const removing = edit.kind === "delete";
+  const migrating = edit.kind === "migrate";
   const update = edit.kind === "save" && edit.item.configured;
   const save = persistent && remember;
-  const title = edit.kind === "request" ? t.request : removing ? t.removeTitle : update ? t.updateTitle : t.addTitle;
-  const action = edit.kind === "request" ? (save ? t.rememberUse : t.once) : removing ? t.confirmRemove : update ? t.replace : t.save;
+  const title = migrating ? t.migrate : edit.kind === "request" ? t.request : removing ? t.removeTitle : update ? t.updateTitle : t.addTitle;
+  const action = migrating ? t.migrate : edit.kind === "request" ? (save ? t.rememberUse : t.once) : removing ? t.confirmRemove : update ? t.replace : t.save;
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -190,7 +194,7 @@ function CredentialDialog({ language, edit, persistent, onDone }: Props & {
     const data: Action = edit.kind === "request" ? (cancel
       ? { action: "cancel", id: edit.item.id }
       : { action: "provide", id: edit.item.id, value: field!.value, remember: save })
-      : removing ? { action: "delete", service, origin } : { action: "save", service, origin, value: field!.value };
+      : migrating ? { action: "migrate", service, origin } : removing ? { action: "delete", service, origin } : { action: "save", service, origin, value: field!.value };
     if (field) field.value = "";
     void post(data, controller.signal).then(response => {
       if (response.status !== 204) throw response.status;
@@ -215,7 +219,7 @@ function CredentialDialog({ language, edit, persistent, onDone }: Props & {
     <form autoComplete="off" onSubmit={event => { event.preventDefault(); event.stopPropagation(); submit(false); }}>
       <Destination item={edit.item} />
       {edit.kind === "request" && <p className="credential-purpose"><bdi>{edit.item.purpose}</bdi></p>}
-      {removing ? <p>{t.confirm}</p> : <>
+      {migrating ? <p>{t.migration}</p> : removing ? <p>{t.confirm}</p> : <>
         <label className="credential-field">{t.key}
           <input ref={input} type="password" autoComplete="off" autoCapitalize="none" autoCorrect="off"
             data-1p-ignore="true" data-lpignore="true" spellCheck={false} disabled={busy} aria-invalid={failure === "required"} />
@@ -272,8 +276,8 @@ export function CredentialCenter({ language }: Props) {
             {data.services.map(item => <div key={JSON.stringify([item.service, item.origin])} className="credential-row" role="group" aria-label={item.service + " · " + item.origin}>
               <Destination item={item} />
               {data.persistent && <>
-                <span>{item.configured ? t.saved : t.missing}</span>
-                <button type="button" onClick={() => setEdit({ kind: "save", item })}>{item.configured ? t.update : t.add}</button>
+                <span>{item.inline ? t.inline : item.configured ? t.saved : t.missing}</span>
+                <button type="button" onClick={() => setEdit({ kind: item.inline ? "migrate" : "save", item })}>{item.inline ? t.migrate : item.configured ? t.update : t.add}</button>
                 {item.configured && <button type="button" className="credential-remove" aria-label={t.remove} title={t.remove}
                   onClick={() => setEdit({ kind: "delete", item })}><Trash2 size={15} aria-hidden="true" /></button>}
               </>}

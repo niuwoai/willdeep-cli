@@ -510,9 +510,9 @@ pub(super) fn render(f: &mut ratatui::Frame<'_>, app: &mut App) {
                 } else if view.task_allow_available {
                     app.language
                         .text(
-                            "会运行项目代码 · T 仅本任务在同目录断网重跑原命令",
-                            "Runs project code · T allows offline repeats here for this task",
-                            "コードを実行 · T このタスク中だけ同じ場所で同じコマンドをオフライン実行",
+                            "会运行项目代码 · T 本任务同目录断网重跑原命令，包脚本变更需重审",
+                            "Runs project code · T repeats offline here this task · Changed package scripts need review",
+                            "コードを実行 · T このタスク中だけ同じ場所で同じコマンドをオフライン実行。スクリプト変更時は再確認",
                         )
                         .to_owned()
                 } else {

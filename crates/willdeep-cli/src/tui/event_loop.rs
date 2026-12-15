@@ -1,5 +1,7 @@
 use super::*;
 
+mod responsiveness;
+
 /// `/mcp` 面板的选择：OAuth 服务交给后台登录，其他行只解释为什么不需要授权。
 fn apply_mcp_picker_action(
     app: &mut App,
@@ -687,7 +689,8 @@ pub(super) async fn event_loop(
     // exit cancels pending discovery instead of detaching a task with stdio children.
     let mut startup_tasks = tokio::task::JoinSet::new();
     startup_tasks.spawn(async move { mcp.ensure_connected().await });
-    spawn_workspace_git_refresh(session.workspace.clone(), language, runtime.tx.clone());
+    let mut git_refresh = responsiveness::GitRefresh::default();
+    app.workspace_git_pending = true;
     if reasoning_commands::should_sync_on_startup(session, store)
         && let Err(error) = reasoning_commands::sync_session(session, runtime, &agent).await
     {
@@ -720,6 +723,8 @@ pub(super) async fn event_loop(
     let mut terminal_input = terminal_input::TerminalInput::default();
     let mut credentials = credential_ui::Controller::new(runtime);
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut deferred_ui = None;
     // Status sweep refresh only; deliberately separate from `refresh`, whose tick
     // performs Runtime snapshots, disk writes and notification work.
     let mut animation = tokio::time::interval(status_shimmer::FRAME_PERIOD);
@@ -736,13 +741,12 @@ pub(super) async fn event_loop(
         Result<Vec<willdeep_runtime_protocol::RuntimeTurn>, String>,
     )>();
     let snapshot_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (runtime_event_tx, mut runtime_event_rx) =
-        mpsc::unbounded_channel::<Vec<crate::daemon::RemoteRuntimeEvent>>();
+    let (runtime_event_tx, mut runtime_event_rx) = responsiveness::RuntimeEvents::channel();
     let mut _runtime_event_follower = crate::daemon::start_runtime_event_follower(
         runtime.home.clone(),
         app.runtime_event_cursor,
         runtime.runtime_submit.workspace.clone(),
-        runtime_event_tx.clone(),
+        runtime_event_tx,
     );
     // 桌面通知靠这份登记判断「这个会话有没有 TUI 在看」。拿不到锁只是少一次
     // 去重，响铃本身不依赖它。会话在三种切换里都会换，响铃之前更新一次。
@@ -781,12 +785,11 @@ pub(super) async fn event_loop(
             ));
         }
         if let Some(after) = app.runtime_follow_after.take() {
-            while runtime_event_rx.try_recv().is_ok() {}
             _runtime_event_follower = crate::daemon::start_runtime_event_follower(
                 runtime.home.clone(),
                 after,
                 runtime.runtime_submit.workspace.clone(),
-                runtime_event_tx.clone(),
+                runtime_event_rx.reconnect(),
             );
         }
         update_notice::show_when_idle(&mut app, &runtime.home);
@@ -805,12 +808,11 @@ pub(super) async fn event_loop(
                 Ok(message) => {
                     app.append_transcript(format!("System: {message}"));
                     if runtime.runtime_submit.workspace != previous_workspace {
-                        while runtime_event_rx.try_recv().is_ok() {}
                         _runtime_event_follower = crate::daemon::start_runtime_event_follower(
                             runtime.home.clone(),
                             app.runtime_event_cursor,
                             runtime.runtime_submit.workspace.clone(),
-                            runtime_event_tx.clone(),
+                            runtime_event_rx.reconnect(),
                         );
                     }
                 }
@@ -1099,6 +1101,9 @@ pub(super) async fn event_loop(
             references.splice(0..0, peers);
             app.references = Some(references);
         }
+        if std::mem::take(&mut app.workspace_git_pending) && git_refresh.begin(&session.workspace) {
+            spawn_workspace_git_refresh(session.workspace.clone(), language, runtime.tx.clone());
+        }
         load_attention_diagnostics(&mut app, runtime);
         terminal_input.redraw(term, &mut app, &runtime.skills, session)?;
         let queue_feedback_deadline = app.queue_feedback_deadline();
@@ -1261,12 +1266,7 @@ pub(super) async fn event_loop(
                     execute!(term.backend_mut(),crossterm::style::Print("\x07"))?;
                 }
             },
-            Some(mut events)=runtime_event_rx.recv()=>{
-                const RUNTIME_EVENT_BATCH_LIMIT: usize = 1024;
-                while events.len() < RUNTIME_EVENT_BATCH_LIMIT {
-                    let Ok(mut next) = runtime_event_rx.try_recv() else { break; };
-                    events.append(&mut next);
-                }
+            Some(events)=runtime_event_rx.recv()=>{
                 let failures: Vec<uuid::Uuid> = events.iter().filter(|event| event.sequence > app.runtime_event_cursor && event.visible && event.session_id == Some(session.id) && event.kind == "task.failed")
                     .filter_map(|event| event.message.split_whitespace().find_map(|part| part.strip_prefix("task_id=")).and_then(|id| id.parse().ok())).collect();
                 let refresh_proposals = events.iter().any(|event| {
@@ -2251,6 +2251,10 @@ pub(super) async fn event_loop(
                             if let Some(command)=permission_commands::parse(&prompt) {
                                 match command {
                                     PermissionCommand::Open=>app.open_permission_picker(false),
+                                    PermissionCommand::Revoke=>match permission_commands::revoke(&app,session,runtime,&agent).await {
+                                        Ok(())=>app.append_transcript(language.text("本会话的任务级授权已撤销，审批档位和永久规则保持不变。","Task grants cleared for this session. Approval mode and saved rules are unchanged.","このセッションの一時許可を解除しました。承認モードと保存済みルールは変わりません。").to_owned()),
+                                        Err(error)=>app.append_transcript(format!("{} {error:#}",language.text("本地授权已撤销，Runtime 撤销失败。","Local task grants cleared. Runtime revocation failed.","ローカルの一時許可を解除しました。Runtime での解除に失敗しました。"))),
+                                    },
                                     PermissionCommand::Switch(willdeep_core::ApprovalMode::FullAccess)=>app.open_permission_picker(true),
                                     PermissionCommand::Switch(mode)=>match permission_commands::apply(mode,&mut app,session,runtime,&agent).await {
                                         Ok(message)=>app.append_transcript(message),
@@ -2317,12 +2321,11 @@ pub(super) async fn event_loop(
                             match handle_workspace_command(&prompt,&mut app,session,store,runtime).await {
                                 Ok(true)=>{
                                     if runtime.runtime_submit.workspace!=previous_workspace {
-                                        while runtime_event_rx.try_recv().is_ok() {}
                                         _runtime_event_follower=crate::daemon::start_runtime_event_follower(
                                             runtime.home.clone(),
                                             app.runtime_event_cursor,
                                             runtime.runtime_submit.workspace.clone(),
-                                            runtime_event_tx.clone(),
+                                            runtime_event_rx.reconnect(),
                                         );
                                     }
                                     continue;
@@ -2473,7 +2476,7 @@ pub(super) async fn event_loop(
                 Event::Resize(_, _) if app.native_selection_mode => app.exit_selection_mode(),
                 _=>{}
             }},
-            Some(message)=runtime.rx.recv()=>match message {
+            Some(message)=responsiveness::next_local(&mut runtime.rx, &mut deferred_ui)=>match message {
                 #[cfg(unix)]
                 UiMessage::Gallery(request)=>handle_gallery(&mut app, request, &mut io::stdout()),
                 #[cfg(unix)]
@@ -2520,7 +2523,7 @@ pub(super) async fn event_loop(
                     if !is_error && call.name=="update_plan" {append_plan_result(&mut app.transcript, &output);}
                     if !is_error && call.name=="workflow_control" && let Ok(value)=serde_json::from_str::<serde_json::Value>(&output) && let Some(run)=value.get("workflow").and_then(|run|serde_json::from_value(run.clone()).ok()) {workflow_ui::update(&mut app.transcript,run,false);}
                     if !is_error && call.name=="run_command" && let Some(seconds)=willdeep_core::tools::command_wait::notice_wait_seconds(&output){app.note_delayed_command(seconds);}app.record_progress(format!("{} {}",if is_error{language.text("失败","Failed","失敗")}else{language.text("已完成","Finished","完了")},call.name));app.tools.completed(&call.name,is_error);if call.name=="ask_user" && let Some(ask_user)=willdeep_core::conversation::ask_user_completion(&call.arguments,&output,is_error){app.note_ask_user_completed(Some(&call.id),&ask_user);}else{app.note_tool_call_completed(Some(&call.id),&call.name,crate::tool_detail(&call.name,&call.arguments).as_deref(),willdeep_core::conversation::tool_expansion(&call.name,&call.arguments),is_error,tool_visuals::receipt(&call.name,&output,is_error).as_ref());}
-                    if matches!(call.name.as_str(),"create_file"|"edit_file"|"file_changes"|"lsp"|"run_command"|"create_worktree"){app.workspace_status=workspace_status(&session.workspace,language);app.workspace_attention=workspace_attention(&session.workspace);}},
+                    if matches!(call.name.as_str(),"create_file"|"edit_file"|"file_changes"|"lsp"|"run_command"|"create_worktree"){app.workspace_git_pending=true;}},
                 UiMessage::Agent(AgentEvent::Usage { usage: v, .. })=>{app.last_progress_at=Some(Instant::now());app.context_tokens=v.input_tokens.unwrap_or(app.context_tokens);app.record_turn_usage(&v);app.latest_usage=v;},
                 UiMessage::Agent(AgentEvent::CompressionStarted{estimated_tokens})=>{app.context_tokens=estimated_tokens;app.record_progress(language.text("正在压缩上下文","Compressing context","コンテキストを圧縮中").to_owned());app.note_compression_started();},
                 UiMessage::Agent(AgentEvent::CompressionCompleted{estimated_tokens,dropped_messages})=>{app.context_tokens=estimated_tokens;let compressed=language.text("上下文已压缩","Context compressed","コンテキストを圧縮しました");app.record_progress(if dropped_messages>0{language.pick(format!("{compressed} · 本轮请求丢弃 {dropped_messages} 条最旧消息（存档不受影响）"),format!("{compressed} · dropped {dropped_messages} oldest message(s) from this request (the archive is untouched)"),format!("{compressed} · 今回のリクエストから最も古い {dropped_messages} 件を破棄（アーカイブは無変更）"))}else{compressed.to_owned()});app.note_compression_completed();},
@@ -2570,7 +2573,9 @@ pub(super) async fn event_loop(
                     }
                 },
                 UiMessage::WorkspaceGitLoaded{workspace,status,attention}=>{
+                    let dirty = git_refresh.finish(&workspace);
                     if app.workspace.as_deref()==Some(workspace.as_path()){
+                        app.workspace_git_pending |= dirty;
                         app.workspace_status=status;
                         app.workspace_attention=attention;
                     }

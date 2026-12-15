@@ -1,4 +1,5 @@
 use super::*;
+use willdeep_runtime_protocol::agent_team::ReadOnlyAgentProfile;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -240,6 +241,30 @@ pub(super) async fn agent_commands_handler(
     Ok(Json(commands).into_response())
 }
 
+/// Refresh the live roster while polling. No instructions, filesystem locations,
+/// provider configuration or credentials are included or persisted.
+pub(super) async fn announce_profiles(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    AxumPath(task_id): AxumPath<uuid::Uuid>,
+    Json(profiles): Json<Vec<ReadOnlyAgentProfile>>,
+) -> Result<Response, StatusCode> {
+    authorize_internal(&state, &headers)?;
+    if state.tasks.get(task_id).await.is_none() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if profiles.iter().any(|p| {
+        !willdeep_core::SubagentCatalog::is_external_profile_id(&p.id)
+            || p.model
+                .as_deref()
+                .is_some_and(|m| m.len() > 256 || m.chars().any(char::is_control))
+    }) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state.agent_commands.publish_profiles(task_id, profiles);
+    agent_commands_handler(State(state), headers, AxumPath(task_id)).await
+}
+
 pub(super) async fn resolve_agent_command_handler(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
@@ -336,14 +361,22 @@ pub(crate) fn start_agent_command_watcher(
     )?;
     let task = tokio::spawn(async move {
         let mut resolved = HashMap::<uuid::Uuid, ResolveAgentCommand>::new();
+        let path = format!("/v1/internal/tasks/{}/agent-commands", connection.task_id);
+        let mut next_update = tokio::time::Instant::now();
         loop {
-            let commands = tokio::time::timeout(
-                Duration::from_secs(3),
-                client.get::<Vec<AgentCommand>>(&format!(
-                    "/v1/internal/tasks/{}/agent-commands",
-                    connection.task_id
-                )),
-            )
+            let commands = tokio::time::timeout(Duration::from_secs(3), async {
+                if tokio::time::Instant::now() >= next_update {
+                    next_update = tokio::time::Instant::now() + Duration::from_secs(3);
+                    let profiles = subagents.read_only_profiles();
+                    if let Ok(commands) =
+                        client.post::<_, Vec<AgentCommand>>(&path, &profiles).await
+                    {
+                        return Ok(commands);
+                    }
+                }
+                // Compatibility with a daemon that predates roster announcements.
+                client.get::<Vec<AgentCommand>>(&path).await
+            })
             .await;
             if let Ok(Ok(commands)) = commands {
                 for command in commands {
@@ -447,13 +480,31 @@ async fn apply_command(
     }
 }
 
+type LiveRoster = (std::time::Instant, Vec<ReadOnlyAgentProfile>);
+const ROSTER_TTL: Duration = Duration::from_secs(15);
 pub(super) struct AgentCommandStore {
+    rosters: Mutex<HashMap<uuid::Uuid, LiveRoster>>,
     path: PathBuf,
     commands: Mutex<HashMap<uuid::Uuid, AgentCommand>>,
     recovered_after_restart: Mutex<Vec<AgentCommand>>,
 }
 
 impl AgentCommandStore {
+    fn publish_profiles(&self, id: uuid::Uuid, profiles: Vec<ReadOnlyAgentProfile>) {
+        let mut live = self.rosters.lock().unwrap_or_else(|e| e.into_inner());
+        live.retain(|_, (updated, _)| updated.elapsed() < ROSTER_TTL);
+        live.insert(id, (std::time::Instant::now(), profiles));
+    }
+
+    pub(super) fn profiles(&self, id: uuid::Uuid) -> Option<Vec<ReadOnlyAgentProfile>> {
+        self.rosters
+            .lock()
+            .ok()?
+            .get(&id)
+            .filter(|(updated, _)| updated.elapsed() < ROSTER_TTL)
+            .map(|(_, profiles)| profiles.clone())
+    }
+
     pub fn enqueue_continuation(
         &self,
         task_id: uuid::Uuid,
@@ -506,6 +557,7 @@ impl AgentCommandStore {
         Ok(Self {
             path,
             commands: Mutex::new(commands),
+            rosters: Mutex::default(),
             recovered_after_restart: Mutex::new(recovered_after_restart),
         })
     }
@@ -656,6 +708,32 @@ fn persist_commands(path: &Path, commands: &HashMap<uuid::Uuid, AgentCommand>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_roster_is_task_local_expiring_and_never_persisted() {
+        let path = std::env::temp_dir().join(format!("roster-{}.json", uuid::Uuid::new_v4()));
+        let store = AgentCommandStore::open(path.clone()).unwrap();
+        let task = uuid::Uuid::new_v4();
+        let profiles = vec![ReadOnlyAgentProfile {
+            id: "user/check".into(),
+            model: Some("local-review".into()),
+            agy: false,
+        }];
+        store.publish_profiles(task, profiles.clone());
+        assert_eq!(store.profiles(task), Some(profiles.clone()));
+        assert!(store.profiles(uuid::Uuid::new_v4()).is_none());
+        assert!(
+            AgentCommandStore::open(path.clone())
+                .unwrap()
+                .profiles(task)
+                .is_none()
+        );
+        store.rosters.lock().unwrap().get_mut(&task).unwrap().0 -= ROSTER_TTL;
+        assert!(store.profiles(task).is_none());
+        store.publish_profiles(uuid::Uuid::new_v4(), vec![]);
+        assert!(!store.rosters.lock().unwrap().contains_key(&task));
+        assert!(!path.exists());
+    }
 
     #[test]
     fn persists_deduplicates_and_resolves_commands() {

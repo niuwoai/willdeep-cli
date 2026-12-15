@@ -1,5 +1,6 @@
 //! A host-only interaction, separate from ask_user, conversation events and
 //! the durable interaction log. A caller can satisfy a request, never read it.
+pub(crate) mod provider;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
@@ -22,6 +23,7 @@ pub(crate) struct Service {
     pub service: String,
     pub origin: String,
     pub configured: bool,
+    pub inline: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -47,6 +49,10 @@ pub(crate) enum Action {
         service: String,
         origin: String,
         value: String,
+    },
+    Migrate {
+        service: String,
+        origin: String,
     },
     Delete {
         service: String,
@@ -94,6 +100,7 @@ fn services(config: &Path) -> Result<Vec<Service>> {
                 service: id.clone(),
                 origin,
                 configured: false,
+                inline: profile.api_key.is_some(),
             });
         }
     }
@@ -102,6 +109,7 @@ fn services(config: &Path) -> Result<Vec<Service>> {
             service: "some-im".into(),
             origin: "https://some.im".into(),
             configured: false,
+            inline: false,
         });
     }
     Ok(entries)
@@ -115,6 +123,16 @@ pub(crate) async fn profile_key(
     profile: &crate::config::ProviderProfile,
     base: &str,
 ) -> Result<credentials::Secret> {
+    profile_key_for_turn(home, service, profile, base, false).await
+}
+
+pub(crate) async fn profile_key_for_turn(
+    home: &Path,
+    service: &str,
+    profile: &crate::config::ProviderProfile,
+    base: &str,
+    interactive: bool,
+) -> Result<credentials::Secret> {
     ensure!(
         service != crate::magpie_integration::PROFILE_ID,
         "integration credentials are managed separately"
@@ -122,6 +140,9 @@ pub(crate) async fn profile_key(
     let registered = crate::provider_settings::ProviderEnvironment::read().profile_base(profile)?;
     let target = origin(base)?;
     ensure!(target == origin(&registered)?, "credential target mismatch");
+    if interactive && profile.api_key_env.is_none() {
+        return credentials::request(home, service, &target, "WillDeep · Chat / 主模型对话").await;
+    }
     credentials::lookup(home, service, &target).await?
         .ok_or_else(|| anyhow::anyhow!("API key is required for {service}. Configure this service in Credentials or api_key_env."))
 }
@@ -234,6 +255,10 @@ pub(crate) async fn submit(home: &Path, config_path: &Path, action: Action) -> R
             validate_target(config_path, &service, &origin)?;
             credentials::save(home, &service, &origin, std::mem::take(&mut *value)).await
         }
+        Action::Migrate { service, origin } => {
+            validate_target(config_path, &service, &origin)?;
+            provider::migrate(home, config_path, &service, &origin).await
+        }
         Action::Delete { service, origin } => {
             validate_target(config_path, &service, &origin)?;
             credentials::delete(home, &service, &origin).await
@@ -257,7 +282,7 @@ pub(crate) fn routes() -> Router<Arc<WebState>> {
 
 // The ordinary Web listener has no authentication. Only accept same-origin
 // requests on a loopback-only listener. Desktop also checks its private cookie.
-fn local_request(headers: &HeaderMap, write: bool) -> bool {
+pub(crate) fn local_request(headers: &HeaderMap, write: bool) -> bool {
     let field = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
     let Some(host) = field("host") else {
         return false;
@@ -324,6 +349,14 @@ async fn respond(state: &WebState, request: Request) -> Result<Response, StatusC
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let action = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let _guard = if matches!(
+        &action,
+        Action::Migrate { .. } | Action::Save { .. } | Action::Delete { .. }
+    ) {
+        Some(state.settings_write_lock.lock().await)
+    } else {
+        None
+    };
     submit(&state.home, &state.config_path, action)
         .await
         .map_err(|_| StatusCode::CONFLICT)?;

@@ -386,7 +386,9 @@ impl ToolRegistry {
             .collect();
         for record in evidence {
             if record.status == VerificationStatus::Passed
-                && live_failures.contains(&record.command)
+                // Remote branch tips, releases and installed binaries can change
+                // without changing the checkout. Recheck on resume.
+                && (live_failures.contains(&record.command) || delivery_check(&record.command))
             {
                 continue;
             }
@@ -1014,6 +1016,17 @@ fn executes_checks(words: &[String]) -> bool {
     true
 }
 
+pub(super) fn delivery_check(command: &str) -> bool {
+    command.len() <= REQUIRED_COMMAND_BYTES
+        && command.trim_start().starts_with("willdeep ")
+        && !contains_sensitive_command(command)
+        && verification_words(command).is_some_and(|words| {
+            matches!(words.as_slice(), [bin, verb, args @ ..]
+                if bin == "willdeep" && verb == "verify-delivery"
+                && crate::delivery::DeliveryCheck::parse(args).is_some())
+        })
+}
+
 fn is_project_test_entry(command: &str) -> bool {
     let Some(words) = verification_words(command) else {
         return false;
@@ -1022,6 +1035,9 @@ fn is_project_test_entry(command: &str) -> bool {
         return false;
     }
     match words.as_slice() {
+        [bin, verb, ..] if bin == "willdeep" && verb == "verify-delivery" => {
+            delivery_check(command)
+        }
         [interpreter, script, ..] if python_interpreter(interpreter).is_some() => {
             script.ends_with(".py") && !script.starts_with('-')
         }
@@ -1622,6 +1638,64 @@ mod tests {
         );
         assert!(tools.completion_has_current_evidence(Some("current")));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn delivery_checks_are_independent_and_remote_success_expires_on_resume() {
+        let root = std::env::temp_dir();
+        let release = "willdeep verify-delivery release org/repo v1.0 app.zip";
+        let merge = format!(
+            "willdeep verify-delivery merge org/repo 12 {}",
+            "a".repeat(40)
+        );
+        let setup = || {
+            ToolRegistry::new(&root, ApprovalMode::ReadOnly)
+                .unwrap()
+                .with_verification_snapshot(|| Some("current".into()))
+        };
+        let tools = setup();
+        assert!(delivery_check(release));
+        assert!(!tools.accepts_verification(release));
+        for bogus in [
+            format!("{release} || true"),
+            format!("{release} --help"),
+            "willdeep verify-delivery merge org/repo 12 HEAD".into(),
+        ] {
+            assert!(!delivery_check(&bogus));
+            assert!(ToolRegistry::validate_required_verifications(&[bogus]).is_err());
+        }
+        let checks = [merge.clone(), release.to_owned(), "cargo test".to_owned()];
+        tools.require_verifications(&checks).unwrap();
+        for check in [&merge[..], release, "cargo test"] {
+            assert!(tools.accepts_verification(check));
+            assert!(!tools.completion_has_current_evidence(Some("current")));
+            // The foreground runner uses the accepted path for both
+            // configured assertions and ordinary test commands.
+            report_accepted_verification(
+                tools.verification_reporter.as_ref(),
+                check,
+                Some(0),
+                VerificationStatus::Passed,
+                "verified",
+                (Some("current".into()), None),
+                None,
+            );
+        }
+        assert!(tools.completion_has_current_evidence(Some("current")));
+        let resumed = setup();
+        resumed.require_verifications(&checks).unwrap();
+        resumed.restore_verification_evidence(tools.verification_evidence());
+        let feedback = resumed
+            .completion_verification_feedback(Some("current"))
+            .unwrap();
+        assert!(feedback.contains("verify-delivery release"));
+        assert!(feedback.contains("verify-delivery merge"));
+        assert!(
+            resumed
+                .verification_evidence()
+                .iter()
+                .any(|r| r.command == "cargo test")
+        );
     }
 
     #[test]

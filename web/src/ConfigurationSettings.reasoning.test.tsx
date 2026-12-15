@@ -98,3 +98,23 @@ it("rejects a duplicate logical level without sending a partial mapping", async 
   expect((await screen.findByRole("alert")).textContent).toContain(reasoning.duplicateLevel);
   expect(updates).toEqual([]);
 });
+
+it("keeps the quick setup key out of controlled state and clears it on origin change and submission", async () => {
+  const updates = mount({ default_level: "deep", parameter: null, levels: { deep: "high" } }, true);
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>("textbox", { name: t.configModel }).value).toBe("test-model"));
+  const input = () => screen.getByPlaceholderText<HTMLInputElement>(t.configApiKeyPlaceholder);
+  expect(input().type).toBe("password");
+  expect(input().autocomplete).toBe("off");
+  fireEvent.change(input(), { target: { value: "canary-provider-key" } });
+  expect(input().getAttribute("value")).not.toBe("canary-provider-key");
+  fireEvent.change(screen.getByRole("textbox", { name: t.configApiBase }), { target: { value: "https://next.example/v1" } });
+  expect(input().value).toBe("");
+  fireEvent.change(input(), { target: { value: "key-for-next" } });
+  fireEvent.click(screen.getByRole("button", { name: t.setupDone }));
+  expect(input().value).toBe("");
+  await screen.findByRole("status");
+  expect(updates[0].api_key).toBe("key-for-next");
+  const [, init] = vi.mocked(fetch).mock.calls.at(-1)!;
+  expect(init?.redirect).toBe("error");
+  expect(new Headers(init?.headers).get("X-WillDeep-Credentials")).toBe("1");
+});

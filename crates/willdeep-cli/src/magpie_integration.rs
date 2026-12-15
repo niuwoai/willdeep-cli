@@ -434,6 +434,47 @@ pub async fn resolve(
     loaded: &LoadedConfig,
     resumed: Option<&willdeep_core::Session>,
 ) -> Result<Selection> {
+    resolve_for_turn(
+        cli,
+        loaded,
+        resumed,
+        &crate::config::willdeep_home()?,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn resolve_for_turn(
+    cli: &crate::Cli,
+    loaded: &LoadedConfig,
+    resumed: Option<&willdeep_core::Session>,
+    home: &Path,
+    interactive: bool,
+) -> Result<Selection> {
+    let mut selection = resolve_route(cli, loaded, resumed).await?;
+    if selection.config.api_key.is_empty() {
+        let service = selection.name.as_deref().context("API key is required")?;
+        let profile = selection.profile.as_ref().context("API key is required")?;
+        let key = crate::credential_api::profile_key_for_turn(
+            home,
+            service,
+            profile,
+            &selection.config.base_url,
+            interactive,
+        )
+        .await?;
+        selection.config.api_key = key.expose().to_owned();
+    }
+    Ok(selection)
+}
+
+/// Web session creation only pins metadata. The daemon resolves the actual
+/// key once, when executing the foreground turn, via its local-only bridge.
+pub(crate) async fn resolve_route(
+    cli: &crate::Cli,
+    loaded: &LoadedConfig,
+    resumed: Option<&willdeep_core::Session>,
+) -> Result<Selection> {
     let environment = crate::provider_settings::ProviderEnvironment::read();
     let requested = cli
         .profile
@@ -447,20 +488,7 @@ pub async fn resolve(
     } else {
         Ok(None)
     };
-    let mut selection = select_route(cli, loaded, resumed, &environment, state, true)?;
-    if selection.config.api_key.is_empty() {
-        let service = selection.name.as_deref().context("API key is required")?;
-        let profile = selection.profile.as_ref().context("API key is required")?;
-        let key = crate::credential_api::profile_key(
-            &crate::config::willdeep_home()?,
-            service,
-            profile,
-            &selection.config.base_url,
-        )
-        .await?;
-        selection.config.api_key = key.expose().to_owned();
-    }
-    Ok(selection)
+    select_route(cli, loaded, resumed, &environment, state, true)
 }
 
 #[cfg(test)]
@@ -537,12 +565,13 @@ fn select_route(
         )?
     } else {
         let allow_saved_key = allow_saved_key
-            && profile.is_some()
+            && profile
+                .as_ref()
+                .is_some_and(|p| environment.allows_saved_key(p))
             && name.as_deref() != Some(PROFILE_ID)
             && cli.api_base.is_none()
             && cli.provider.is_none()
-            && cli.api.is_none()
-            && !environment.has_connection_overrides();
+            && cli.api.is_none();
         let mut config = environment.resolve_inner(profile.as_ref(), Some(cli), allow_saved_key)?;
         if let Some(model) = model {
             config.model = model.to_owned();

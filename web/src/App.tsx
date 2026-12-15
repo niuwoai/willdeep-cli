@@ -8,6 +8,7 @@ import { detectLanguage, messages, type Language, type Messages } from "./i18n";
 import { loadIdentity, renameIdentity, type IdentityView } from "./identityApi";
 import { GateSync, notifyGates, observeGates } from "./gateSync";
 import type { RuntimeActivity } from "./RuntimeSidebar";
+import { SessionAgentTeam, SessionAgentTeamToggle } from "./SessionAgentTeam";
 import { attentionMessages } from "./attentionMessages";
 import { Markdown } from "./Markdown";
 import { StreamingMarkdown } from "./StreamingMarkdown";
@@ -44,6 +45,7 @@ import type { ChildLink, ChildProposal } from "./childSessionsApi";
 import { childProposalText } from "./childProposalMessages";
 import { childSessionsText } from "./childSessionsMessages";
 import { PermissionsPanel } from "./PermissionsPanel";
+import { SmartApprovalTip } from "./SmartApprovalTip";
 import { WorkspaceApprovalGuide } from "./WorkspaceApprovalGuide";
 import { needsWorkspaceApproval, useWorkspaceApproval, type WorkspaceEntry } from "./useWorkspaceApproval";
 import type { WorkspaceSummary as Workspace } from "./workspaceApprovalApi";
@@ -339,7 +341,7 @@ export function App() {
   const [language, setLanguage] = useState<Language>(detectLanguage); const t = messages[language];
   const desktop = desktopText(language);
   const [projectsHidden, setProjectsHidden] = useState(false);
-  const [sidePanel, setSidePanel] = useState<"changes" | "artifacts" | null>(null);
+  const [sidePanel, setSidePanel] = useState<"changes" | "artifacts" | "team" | null>(null);
   const changesOpen = sidePanel === "changes";
   const [theme, setTheme] = useState<ThemeMode>(storedThemeMode);
   // 主题写在根元素上，样式表按 data-theme 取变量；跟随系统那档不写属性，交给
@@ -424,6 +426,7 @@ export function App() {
   const [workspacePolicy, setWorkspacePolicy] = useState<WorkspaceAccess>("smart");
   // 审批面板由 App 持有开合状态：`/permissions` 命令也要能把面板摊开。
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [smartPreviewFor, setSmartPreviewFor] = useState<string | null>(null);
   // 会话当前模型（`None` 表示跟随 Provider 默认）与 `/model` 选择器的开合。
   const [sessionModel, setSessionModel] = useState<string | null>(null);
   const [sessionModelProviderId, setSessionModelProviderId] = useState<string | null>(null);
@@ -2773,6 +2776,9 @@ export function App() {
       }}>
         {t.needsAttention} <span>{runtimeActivity.attention_count}</span>
       </button>}
+      {sessionId && workspace && !childReadOnly && <SessionAgentTeamToggle title={t.agentTeam} open={sidePanel === "team"}
+        count={runtimeActivity.teams?.find(team => team.parent_session_id === sessionId)?.running ?? 0}
+        onToggle={() => setSidePanel(open => open === "team" ? null : "team")} />}
       {sessionId && <SessionArtifactsToggle language={language} open={sidePanel === "artifacts"}
         onToggle={() => setSidePanel((open) => open === "artifacts" ? null : "artifacts")} />}
       {workspace && <DesktopChangesToggle language={language} summary={desktopChanges.data?.snapshot?.summary}
@@ -2842,6 +2848,12 @@ export function App() {
       {selectionNotice && <Text className="selection-notice" role="status">{selectionNotice}</Text>}
       {submissionNotice?.sessionId === sessionId && <Text className="selection-notice" role="status">{submissionNotice.text}</Text>}
       <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} />
+      <SmartApprovalTip language={language}
+        visible={Boolean(sessionId && chat.length && projectsWritable && !loadingSessionId && !childReadOnly
+          && !selectedSession?.archived && !selectedSession?.active && !busy && !visibleHumanGates.length
+          && !hasComposerDraft && !readingFiles && !permissionsOpen && !modelOpen && !selectionNotice && !error
+          && workspacePolicy !== "read_only" && (approvalMode ?? workspacePolicy) === "strict")}
+        onReview={() => { setSmartPreviewFor(sessionId); setPermissionsOpen(true); }} />
       <Box className="composer-shell">
         {references.query && <ComposerReferences entries={references.entries} selected={references.selected} loading={references.loading} messages={t} choose={chooseReference} />}
         {busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking) && <Flex className="thinking-strip"><Box className="thinking-pulse" /><Text title={activity}>{activity || t.thinking}</Text></Flex>}
@@ -2908,7 +2920,13 @@ export function App() {
           {/* 还没建会话也要能选：这两个面板在没有会话时只存草稿，跟着第一条消息一起交出去。 */}
           <ModelPicker key={`model-${sessionId || "draft"}`} sessionId={sessionId || null} language={language} current={sessionId ? sessionModel : draftModel?.model ?? null} currentProviderId={sessionId ? sessionModelProviderId : draftModel?.providerId ?? null} open={modelOpen} onOpenChange={setModelOpen} onPicked={(model, providerId) => { setSessionModel(model); if (sessionId) setSessionModelProviderId(providerId); else setDraftModel({ model, providerId }); }} onApplied={showSelectionNotice} />
           <ReasoningPicker key={`reasoning-${sessionId || "draft"}`} sessionId={sessionId || null} language={language} current={sessionId ? sessionReasoningLevel : null} currentProviderId={sessionId ? sessionModelProviderId : draftModel?.providerId ?? null} onChanged={setSessionReasoningLevel} onApplied={showSelectionNotice} />
-          <PermissionsPanel key={`permissions-${sessionId || "draft"}`} sessionId={sessionId || null} language={language} messages={t} override={approvalMode} workspaceAccess={workspacePolicy} open={permissionsOpen} onOpenChange={(open) => { setPermissionsOpen(open); if (open && sessionId) void refreshApprovalMode(sessionId); }} onSaved={setApprovalMode} onApplied={showSelectionNotice} />
+          <PermissionsPanel key={`permissions-${sessionId || "draft"}`} sessionId={sessionId || null} language={language} messages={t} override={approvalMode} workspaceAccess={workspacePolicy} open={permissionsOpen}
+            reviewSmart={smartPreviewFor === sessionId}
+            onOpenChange={(open) => {
+              setPermissionsOpen(open);
+              if (!open) setSmartPreviewFor(null);
+              if (open && sessionId) void refreshApprovalMode(sessionId);
+            }} onSaved={setApprovalMode} onApplied={showSelectionNotice} />
         </div>
       </div>
       <QuickSettings messages={t} language={language} onLanguageChange={setLanguage} theme={theme} onThemeChange={setTheme} />
@@ -2916,6 +2934,9 @@ export function App() {
     </Flex>
     {workspace && changesOpen && <DesktopChangesPanel key={desktopDraftId(workspace, sessionId)}
       workspace={workspace} session={sessionId} language={language} query={desktopChanges} onClose={() => setSidePanel(null)} />}
+    {sessionId && workspace && !childReadOnly && sidePanel === "team" &&
+      <SessionAgentTeam key={sessionId} session={sessionId} workspace={workspace} activity={runtimeActivity}
+        language={language} messages={t} onRefresh={refreshRuntimeActivity} onClose={() => setSidePanel(null)} />}
     {sessionId && sidePanel === "artifacts" && <SessionArtifactsPanel session={sessionId} language={language}
       busy={busy || !!selectedSession?.active} onClose={() => setSidePanel(null)} />}
     {pluginOverlays}
