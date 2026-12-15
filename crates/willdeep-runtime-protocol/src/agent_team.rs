@@ -67,6 +67,9 @@ pub enum WorkerVerification {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerExecution {
+    /// Stable CLI identifier, never an executable path or launch arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
     pub profile: String,
     /// The selected model is AgentRun.model. An absent tier uses the role's own binding or pool.
     pub requested_tier: Option<String>,
@@ -168,6 +171,8 @@ pub struct ReadOnlyAgentProfile {
     pub model: Option<String>,
     #[serde(default)]
     pub agy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

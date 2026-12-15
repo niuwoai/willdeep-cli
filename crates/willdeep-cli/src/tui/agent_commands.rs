@@ -154,7 +154,12 @@ pub(super) async fn handle_agent_command(
         } else {
             let mut rows = vec![];
             for profile in profiles {
-                let name = if profile.agy { "agy · " } else { "" };
+                let name = match profile.executor.as_deref() {
+                    Some("codex") => "codex · ",
+                    Some("agy") => "agy · ",
+                    _ if profile.agy => "agy · ",
+                    _ => "",
+                };
                 let model = profile.model.as_deref().unwrap_or("auto");
                 rows.push(format!("/agent spawn {} …    {name}{model}", profile.id));
             }

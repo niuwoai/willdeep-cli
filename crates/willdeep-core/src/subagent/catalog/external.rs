@@ -1,7 +1,7 @@
 //! A view of the running parent's catalog. Never expose instructions, provider
 //! endpoints or credentials, and grant no authority from this projection.
 use super::*;
-use crate::subagent::{ExternalSubagentExecutor, SubagentShell};
+use crate::subagent::{DelegationMode, SubagentShell};
 use std::borrow::Cow;
 use willdeep_runtime_protocol::agent_team::ReadOnlyAgentProfile;
 
@@ -26,20 +26,23 @@ impl SubagentCatalog {
 
     pub fn read_only_profiles(&self) -> Vec<ReadOnlyAgentProfile> {
         let profiles = self.profile_snapshot();
-        let available = std::cell::OnceCell::new();
+        let mut available = BTreeMap::new();
         profiles
             .values()
             .filter(|p| Self::is_external_profile_id(&p.id))
             .filter_map(|p| {
                 let profile = project(Cow::Borrowed(p)).ok()?;
-                let agy = profile.external_executor.is_some();
-                if agy
-                    && !*available.get_or_init(|| crate::subagent::resolve_agy_binary().is_some())
+                let executor = profile.external_executor.as_ref();
+                if let Some(cli) = executor
+                    && (self.external_agents.mode(cli.name()) == DelegationMode::Off
+                        || !*available
+                            .entry(cli.name())
+                            .or_insert_with(|| cli.resolve_binary().is_some()))
                 {
                     return None;
                 }
-                let model = match &profile.external_executor {
-                    Some(ExternalSubagentExecutor::Agy(config)) => config.model.clone(),
+                let model = match executor {
+                    Some(cli) => cli.model().map(str::to_owned),
                     None if !profile.models.is_empty() && !profile.definition_model_bound => None,
                     None => profile
                         .model
@@ -49,7 +52,8 @@ impl SubagentCatalog {
                 Some(ReadOnlyAgentProfile {
                     id: profile.id.clone(),
                     model,
-                    agy,
+                    agy: executor.is_some_and(|cli| cli.name() == "agy"),
+                    executor: executor.map(|cli| cli.name().to_owned()),
                 })
             })
             .collect()
@@ -58,10 +62,13 @@ impl SubagentCatalog {
 
 pub(super) fn restrict(profile: SubagentProfile) -> Result<SubagentProfile, AgentError> {
     let profile = project(Cow::Owned(profile))?.into_owned();
-    if profile.external_executor.is_some() && crate::subagent::resolve_agy_binary().is_none() {
-        return Err(AgentError::SubagentBlocked(
-            "agy is unavailable on this host".into(),
-        ));
+    if let Some(cli) = &profile.external_executor
+        && cli.resolve_binary().is_none()
+    {
+        return Err(AgentError::SubagentBlocked(format!(
+            "{} is unavailable on this host",
+            cli.name()
+        )));
     }
     Ok(profile)
 }

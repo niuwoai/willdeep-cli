@@ -729,6 +729,13 @@ impl Agent {
     /// 容量核算必须用同一份，否则每轮都漏算一份 schema。
     fn request_definitions(&self) -> Vec<crate::types::ToolDefinition> {
         let mut definitions = self.tools.definitions();
+        if let Some(catalog) = &self.subagents
+            && let Some(spawn) = definitions
+                .iter_mut()
+                .find(|tool| tool.name == "spawn_agent")
+        {
+            catalog.expose_executors(spawn);
+        }
         if self.tools.allows_agent_tool("update_plan") {
             definitions.push(crate::tools::update_plan_definition());
         }
@@ -1140,14 +1147,23 @@ impl Agent {
         let result = if let Some(message) = before.message() {
             Err(AgentError::Tool(ToolError::HookDenied(message)))
         } else {
-            self.tools
-                .with_task_approvals(self.run_checkpointed_unhooked(
-                    messages,
-                    user_message,
-                    sink,
-                    summary,
-                ))
-                .await
+            // Parse only fresh operator input. A worker brief, checkpoint,
+            // tool report or injected recovery notice cannot grant permission.
+            let operator = user_message.source == Some(crate::types::MessageSource::OperatorInput)
+                && sink.is_none_or(|sink| sink.is_new_input());
+            let intent =
+                operator.then(|| crate::subagent::DelegationIntent::parse(&user_message.content));
+            crate::subagent::with_external_intent(
+                intent,
+                self.tools
+                    .with_task_approvals(self.run_checkpointed_unhooked(
+                        messages,
+                        user_message,
+                        sink,
+                        summary,
+                    )),
+            )
+            .await
         };
         let outcome = if before.is_denied() {
             "blocked"
@@ -1402,6 +1418,7 @@ impl Agent {
         messages.push(user_message);
         messages.extend(route_context);
         let mut definitions = self.request_definitions();
+        let mut exposed_intent = crate::subagent::current_external_intent();
         let previous_plan = checkpoint.restore_plan()?.or_else(|| {
             crate::conversation::project(&messages, None)
                 .into_iter()
@@ -1530,6 +1547,22 @@ impl Agent {
                 self.append_queued_operator_input(&mut messages, &mut |candidate| {
                     checkpoint.record(candidate, turn, input_tokens, output_tokens)
                 })?;
+            }
+            // A new operator instruction can authorize or revoke one CLI.
+            // Only refresh the schema if spawn_agent is still admitted.
+            let current = crate::subagent::current_external_intent();
+            if current != exposed_intent {
+                exposed_intent = current;
+                if let Some(slot) = definitions
+                    .iter_mut()
+                    .find(|tool| tool.name == "spawn_agent")
+                    && let Some(updated) = self
+                        .request_definitions()
+                        .into_iter()
+                        .find(|tool| tool.name == "spawn_agent")
+                {
+                    *slot = updated;
+                }
             }
             let workflow_reports = self.append_workflow_reports(&mut messages)?;
             if let Some(preparation) = preparation.as_mut() {
@@ -2448,7 +2481,10 @@ impl Agent {
             match instruction {
                 AgentInstruction::Parent(text) => parent.push(text),
                 // 用户插话以用户身份进对话：模型按用户说的办，回放时也是 `You:`。
-                AgentInstruction::Operator(text) => messages.push(Message::user(text)),
+                AgentInstruction::Operator(text) => {
+                    crate::subagent::steer_external_workers(&text);
+                    messages.push(Message::user(text));
+                }
             }
         }
         if !parent.is_empty() {

@@ -210,7 +210,7 @@ impl SharedApprovalMode {
     }
 
     /// Low byte is the mode. A stricter mode and back also revokes task grants.
-    pub(super) fn revision(&self) -> u64 {
+    pub(crate) fn revision(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
     }
 

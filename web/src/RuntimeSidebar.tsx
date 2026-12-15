@@ -10,7 +10,7 @@ import { agentDuration, isSidebarAgent } from "./runtimeAgents";
 
 // This type is descriptive only. The live parent rechecks the profile at dispatch.
 export type AgentSpawnProfile = string;
-type ReadOnlyProfile = { id: string; agy: boolean; model: string | null };
+type ReadOnlyProfile = { id: string; agy: boolean; executor?: "codex" | "agy"; model: string | null };
 
 function profileName(profile: ReadOnlyProfile, t: Messages) {
   const labels = new Map([
@@ -19,7 +19,7 @@ function profileName(profile: ReadOnlyProfile, t: Messages) {
     ["scout", t.agentProfileScout], ["git_detective", t.agentProfileGitDetective],
     ["log_inspector", t.agentProfileLogInspector],
   ]);
-  return [labels.get(profile.id) ?? profile.id, profile.agy ? "agy" : "", profile.model].filter(Boolean).join(" · ");
+  return [labels.get(profile.id) ?? profile.id, profile.executor ?? (profile.agy ? "agy" : ""), profile.model].filter(Boolean).join(" · ");
 }
 
 export type RuntimeTool = {
@@ -128,6 +128,7 @@ export type AgentRun = {
   model?: string | null;
   worker?: {
     profile: string;
+    executor?: "codex" | "agy";
     requested_tier?: string | null;
     bound_tier?: string | null;
     auto_reason?: string | null;

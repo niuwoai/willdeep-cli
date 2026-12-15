@@ -208,6 +208,12 @@ pub fn save(
         Some(update.max_deep_calls_per_harness.to_string()),
     );
     for profile in &update.profiles {
+        // External CLI bindings are edited separately in the subagent settings.
+        if crate::config::subagent_settings(&current.file, &profile.id)
+            .is_some_and(|role| role.external_executor.is_some())
+        {
+            continue;
+        }
         let section = format!(
             "subagents.{}",
             configured_section_id(&current.file, &profile.id)

@@ -1,25 +1,20 @@
-//! External Antigravity (`agy`) CLI backend for WillDeep subagents.
-//!
-//! Invokes `agy --print --sandbox --disable-slash-commands --output-format text`
-//! with strict read-only (`--mode plan`) enforcement for non-writing roles,
-//! bounded output, credential redaction and process-group termination on timeout.
+//! Bounded external worker execution in a host-prepared task directory.
+//! Only a complete, successful final answer is eligible for verification.
 
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
-
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use serde_json::Value;
 use tokio::process::Command;
 
 use crate::agent::{AgentError, AgentEvent, EventSink};
+use crate::types::Usage;
 
 use super::runner::WorkerFacts;
 
+// JSONL may include substantial tool output. Never surface that transcript.
+const MAX_TRANSCRIPT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_TIMEOUT_SECONDS: u64 = 300;
 
@@ -34,9 +29,38 @@ pub struct AgySubagentConfig {
     pub agent: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodexSubagentConfig {
+    pub model: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalSubagentExecutor {
     Agy(AgySubagentConfig),
+    Codex(CodexSubagentConfig),
+}
+
+impl ExternalSubagentExecutor {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Agy(_) => "agy",
+            Self::Codex(_) => "codex",
+        }
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Agy(cfg) => cfg.model.as_deref(),
+            Self::Codex(cfg) => cfg.model.as_deref(),
+        }
+    }
+
+    pub fn resolve_binary(&self) -> Option<PathBuf> {
+        match self {
+            Self::Agy(_) => resolve_agy_binary(),
+            Self::Codex(_) => resolve_codex_binary(),
+        }
+    }
 }
 
 pub fn validate_agy_mode(mode: &str) -> Result<(), String> {
@@ -61,15 +85,20 @@ pub fn validate_agy_effort(effort: &str) -> Result<(), String> {
     }
 }
 
-/// Locate `agy` only in absolute `PATH` directories so a workspace cannot supply `./agy`.
 pub fn resolve_agy_binary() -> Option<PathBuf> {
-    resolve_agy_binary_in(std::env::var_os("PATH").as_deref())
+    resolve_binary_in("agy", std::env::var_os("PATH").as_deref())
 }
 
-fn resolve_agy_binary_in(path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+pub fn resolve_codex_binary() -> Option<PathBuf> {
+    resolve_binary_in("codex", std::env::var_os("PATH").as_deref())
+}
+
+// Never run a relative PATH entry or a shell shim on Windows.
+fn resolve_binary_in(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(path_env?)
         .filter(|dir| dir.is_absolute())
-        .filter_map(|dir| dir.join("agy").canonicalize().ok())
+        .filter_map(|dir| dir.join(&executable).canonicalize().ok())
         .find(|path| path.is_file() && executable_permissions(path))
 }
 
@@ -91,21 +120,39 @@ pub(crate) fn build_agy_args(
     allow_writes: bool,
     timeout_seconds: Option<u64>,
 ) -> Vec<String> {
-    // Non-writing subagent roles must always stay in `plan` mode so an external
-    // executor cannot widen the role's read-only capability boundary.
-    let effective_mode = if !allow_writes {
-        "plan"
+    // Auto mode can authorize access outside the task directory. Cap it at
+    // accept-edits, and force plan even for an explicit writable profile
+    // when this particular assignment has no write targets.
+    let effective_mode = if allow_writes && config.mode.as_deref() != Some("plan") {
+        "accept-edits"
     } else {
-        config.mode.as_deref().unwrap_or("accept-edits")
+        "plan"
     };
+    let mut deny = vec![
+        "command(*)",
+        "unsandboxed(*)",
+        "mcp(*)",
+        "read_url(*)",
+        "execute_url(*)",
+    ];
+    if effective_mode == "plan" {
+        deny.push("write_file(*)");
+    }
+    let settings = serde_json::json!({
+        "allowNonWorkspaceAccess": false,
+        "toolPermission": "request-review",
+        "permissions": {"deny": deny},
+    });
     let mut args = vec![
         "--print".to_owned(),
         "--sandbox".to_owned(),
         "--disable-slash-commands".to_owned(),
         "--output-format".to_owned(),
-        "text".to_owned(),
+        "json".to_owned(),
         "--mode".to_owned(),
         effective_mode.to_owned(),
+        "--settings".to_owned(),
+        settings.to_string(),
     ];
     if let Some(model) = config.model.as_deref().or(fallback_model)
         && !model.trim().is_empty()
@@ -132,255 +179,391 @@ pub(crate) fn build_agy_args(
     args
 }
 
-async fn collect_bounded(mut stream: impl AsyncRead + Unpin) -> io::Result<(String, bool)> {
-    let mut buffer = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let mut truncated = false;
-    loop {
-        let read = stream.read(&mut chunk).await?;
-        if read == 0 {
-            break;
+fn build_codex_args(config: &CodexSubagentConfig, allow_writes: bool) -> Vec<String> {
+    // The task directory intentionally contains no .git and is never trusted
+    // permanently. No user-configured hooks, connectors or nested delegation.
+    let mut args = vec![
+        "exec".to_owned(),
+        "--ephemeral".to_owned(),
+        "--skip-git-repo-check".to_owned(),
+        "--ignore-user-config".to_owned(),
+        "--json".to_owned(),
+        "--sandbox".to_owned(),
+        if allow_writes {
+            "workspace-write".to_owned()
+        } else {
+            "read-only".to_owned()
+        },
+    ];
+    for setting in [
+        // No inherited AGENTS.md instructions from a stage or its parents.
+        "project_doc_max_bytes=0",
+        "mcp_servers={}",
+        "features.hooks=false",
+        "features.apps=false",
+        "features.plugins=false",
+        "features.browser_use=false",
+        "features.computer_use=false",
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        r#"web_search="disabled""#,
+        "sandbox_workspace_write.network_access=false",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+    ] {
+        args.push("-c".to_owned());
+        args.push(setting.to_owned());
+    }
+    if let Some(model) = &config.model {
+        args.push("--model".to_owned());
+        args.push(model.clone());
+    }
+    // Never include the prompt in argv, even when it starts with a dash.
+    args.push("-".to_owned());
+    args
+}
+
+fn validate_option(value: Option<&str>) -> Result<(), AgentError> {
+    if let Some(value) = value
+        && (value.is_empty()
+            || value.len() > 256
+            || value.trim() != value
+            || value.starts_with('-')
+            || value.chars().any(char::is_control))
+    {
+        return Err(AgentError::SubagentBlocked(
+            "invalid external worker option".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn external_command(
+    binary: &Path,
+    workspace: &Path,
+    project: &Path,
+    sandbox: &crate::sandbox::SandboxSpec,
+    config: &ExternalSubagentExecutor,
+    fallback_model: Option<&str>,
+    allow_writes: bool,
+    remaining: Duration,
+) -> Result<Command, AgentError> {
+    validate_option(config.model())?;
+    let args = match config {
+        ExternalSubagentExecutor::Agy(cfg) => {
+            if cfg.model.is_none() {
+                validate_option(fallback_model)?;
+            }
+            validate_option(cfg.agent.as_deref())?;
+            if let Some(mode) = &cfg.mode {
+                validate_agy_mode(mode).map_err(AgentError::SubagentBlocked)?;
+            }
+            if let Some(effort) = &cfg.effort {
+                validate_agy_effort(effort).map_err(AgentError::SubagentBlocked)?;
+            }
+            build_agy_args(
+                cfg,
+                fallback_model,
+                allow_writes,
+                Some(remaining.as_secs().max(1)),
+            )
         }
-        let kept = (MAX_OUTPUT_BYTES - buffer.len()).min(read);
-        buffer.extend_from_slice(&chunk[..kept]);
-        truncated |= kept != read;
+        // A native provider's model name is not a Codex model override.
+        ExternalSubagentExecutor::Codex(cfg) => build_codex_args(cfg, allow_writes),
+    };
+    if !sandbox.allows_network() || sandbox.policy == crate::sandbox::SandboxPolicy::ReadOnly {
+        return Err(AgentError::SubagentBlocked(
+            "external CLI not allowed by the inherited sandbox".into(),
+        ));
     }
-    if truncated {
-        buffer.truncate(
-            buffer
-                .iter()
-                .rposition(u8::is_ascii_whitespace)
-                .unwrap_or(0),
-        );
+    let mut command = if sandbox.policy.is_enforcing() {
+        let spec = crate::sandbox::SandboxSpec::new(sandbox.policy, [workspace.to_owned()])
+            .with_network(sandbox.network);
+        let prefix = spec.program_prefix().ok_or_else(|| {
+            AgentError::SubagentBlocked("external worker sandbox unavailable".into())
+        })?;
+        let mut wrapped = Command::new(&prefix[0]);
+        wrapped.args(&prefix[1..]).arg(binary);
+        wrapped
+    } else {
+        Command::new(binary)
+    };
+    command.args(args).current_dir(workspace).env_clear();
+    // External CLIs authenticate through their own local sign-in. Do not
+    // inherit WillDeep credentials, GIT_DIR, PWD, API keys or preload hooks.
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SystemRoot",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            if !matches!(key, "LANG" | "LC_ALL")
+                && Path::new(&value)
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(project))
+            {
+                return Err(AgentError::SubagentBlocked(
+                    "external CLI environment points into the project".into(),
+                ));
+            }
+            command.env(key, value);
+        }
     }
-    let text = String::from_utf8_lossy(&buffer);
-    Ok((
-        crate::judge::redact_credentials_preserving_layout(&text),
-        truncated,
+    if matches!(config, ExternalSubagentExecutor::Codex(_))
+        && let Some(home) = std::env::var_os("CODEX_HOME")
+    {
+        if !Path::new(&home).is_absolute()
+            || Path::new(&home)
+                .canonicalize()
+                .ok()
+                .is_none_or(|p| p.starts_with(project))
+        {
+            return Err(AgentError::SubagentBlocked("unsafe Codex home".into()));
+        }
+        command.env("CODEX_HOME", home);
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        let dirs = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .filter_map(|dir| dir.canonicalize().ok())
+            .filter(|dir| !dir.starts_with(workspace) && !dir.starts_with(project));
+        let path = std::env::join_paths(dirs)
+            .map_err(|_| AgentError::SubagentBlocked("invalid external PATH".into()))?;
+        command.env("PATH", path);
+    }
+    Ok(command)
+}
+
+fn usage(value: &Value) -> Option<Usage> {
+    let input = value["input_tokens"].as_u64()?;
+    let output = value["output_tokens"].as_u64()?;
+    Some(Usage {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+        total_tokens: Some(
+            value["total_tokens"]
+                .as_u64()
+                .unwrap_or_else(|| input.saturating_add(output)),
+        ),
+        cache_read_tokens: value["cached_input_tokens"]
+            .as_u64()
+            .or_else(|| value["cache_read_tokens"].as_u64()),
+        ..Usage::default()
+    })
+}
+
+fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
+    let envelope: Value = serde_json::from_slice(bytes).ok()?;
+    if envelope["status"] != "SUCCESS" || !(envelope["error"].is_null() || envelope["error"] == "")
+    {
+        return None;
+    }
+    Some((
+        envelope["response"].as_str()?.to_owned(),
+        usage(&envelope["usage"]),
     ))
 }
 
-#[cfg(unix)]
-fn terminate_tree(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id() {
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+fn parse_codex(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
+    let mut started = false;
+    let mut answer = None;
+    let mut terminal = None;
+    for line in std::str::from_utf8(bytes).ok()?.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if terminal.is_some() {
+            return None;
+        }
+        let event: Value = serde_json::from_str(line).ok()?;
+        match event["type"].as_str()? {
+            "thread.started" if !started => {}
+            // Codex can emit a pre-turn metadata warning for private model
+            // IDs. Never treat a top-level error, a failed turn or another
+            // pre-turn item as a successful response.
+            "item.completed"
+                if !started
+                    && event["item"]["type"] == "error"
+                    && event["item"]["message"].as_str().is_some_and(|text| {
+                        text.starts_with("Model metadata for ")
+                            && text.contains("not found. Defaulting to fallback metadata")
+                    }) => {}
+            "turn.started" if !started => started = true,
+            "item.completed" if started => {
+                let item = &event["item"];
+                answer = if item["type"] == "agent_message"
+                    && (item["phase"].is_null() || item["phase"] == "final_answer")
+                {
+                    Some(item["text"].as_str()?.to_owned())
+                } else {
+                    None
+                };
+            }
+            "item.started" | "item.updated" if started => answer = None,
+            "turn.completed" if started => terminal = Some(usage(&event["usage"])),
+            // Reject errors, failed, repeated, and out-of-order turns.
+            _ => return None,
         }
     }
-    let _ = child.start_kill();
-}
-
-#[cfg(not(unix))]
-fn terminate_tree(child: &mut tokio::process::Child) {
-    let _ = child.start_kill();
+    Some((answer?, terminal?))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn run_agy_subagent(
+pub(super) async fn run_external_subagent(
+    binary: &Path,
     workspace: &Path,
-    config: &AgySubagentConfig,
+    project: &Path,
+    sandbox: &crate::sandbox::SandboxSpec,
+    ledger: Option<&crate::usage_ledger::UsageLedgerScope>,
+    config: &ExternalSubagentExecutor,
     fallback_model: Option<&str>,
     allow_writes: bool,
     system_prompt: &str,
     brief: &str,
     timeout_seconds: Option<u64>,
     execution_deadline: Option<tokio::time::Instant>,
-    agent_id: uuid::Uuid,
-    lifecycle_sink: Arc<dyn EventSink>,
+    _agent_id: uuid::Uuid,
+    sink: Arc<dyn EventSink>,
 ) -> Result<(String, WorkerFacts), AgentError> {
-    let binary = resolve_agy_binary().ok_or_else(|| {
-        AgentError::Subagent("agy executable not found on absolute PATH".to_owned())
-    })?;
-    run_agy_subagent_with_binary(
-        &binary,
+    if !binary.is_absolute() || !workspace.is_absolute() {
+        return Err(AgentError::SubagentBlocked(
+            "external workers require absolute executable and working directory paths".into(),
+        ));
+    }
+    let name = config.name();
+    let timeout = Duration::from_secs(timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS));
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| AgentError::SubagentBlocked("invalid external worker timeout".into()))?;
+    let deadline = execution_deadline.map_or(deadline, |outer| outer.min(deadline));
+    let remaining = || {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(AgentError::Subagent(format!("{name} subagent timed out")));
+        }
+        Ok(remaining)
+    };
+    let command = external_command(
+        binary,
         workspace,
+        project,
+        sandbox,
         config,
         fallback_model,
         allow_writes,
-        system_prompt,
-        brief,
-        timeout_seconds,
-        execution_deadline,
-        agent_id,
-        lifecycle_sink,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_agy_subagent_with_binary(
-    binary: &Path,
-    workspace: &Path,
-    config: &AgySubagentConfig,
-    fallback_model: Option<&str>,
-    allow_writes: bool,
-    system_prompt: &str,
-    brief: &str,
-    timeout_seconds: Option<u64>,
-    execution_deadline: Option<tokio::time::Instant>,
-    agent_id: uuid::Uuid,
-    lifecycle_sink: Arc<dyn EventSink>,
-) -> Result<(String, WorkerFacts), AgentError> {
-    let now = tokio::time::Instant::now();
-    let local_timeout = Duration::from_secs(timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS));
-    let deadline = match execution_deadline {
-        Some(outer) => outer.min(now + local_timeout),
-        None => now + local_timeout,
-    };
-    let remaining_secs = deadline.saturating_duration_since(now).as_secs().max(1);
-    let args = build_agy_args(config, fallback_model, allow_writes, Some(remaining_secs));
-
+        remaining()?,
+    )?;
     let prompt = if system_prompt.trim().is_empty() {
         brief.to_owned()
     } else {
         format!("{system_prompt}\n\n{brief}")
     };
 
-    lifecycle_sink
-        .emit(AgentEvent::SubagentTurnStarted {
-            id: agent_id,
-            turn: 1,
-        })
-        .await;
-
-    let mut command = Command::new(binary);
-    command
-        .args(&args)
-        .current_dir(workspace)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.as_std_mut().process_group(0);
-
-    let mut child = command
-        .spawn()
-        .map_err(|error| AgentError::Subagent(format!("failed to start agy subagent: {error}")))?;
-    let group_pid = child.id();
-    let mut stdout_task =
-        tokio::spawn(collect_bounded(child.stdout.take().ok_or_else(|| {
-            AgentError::Subagent("missing agy stdout pipe".to_owned())
-        })?));
-    let mut stderr_task =
-        tokio::spawn(collect_bounded(child.stderr.take().ok_or_else(|| {
-            AgentError::Subagent("missing agy stderr pipe".to_owned())
-        })?));
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| AgentError::Subagent("missing agy stdin pipe".to_owned()))?;
-
-    let outcome = tokio::select! {
-        result = async {
-            stdin.write_all(prompt.as_bytes()).await?;
-            drop(stdin);
-            child.wait().await
-        } => Ok(result),
-        _ = tokio::time::sleep_until(deadline) => Err("timed out"),
-    };
-
-    let exit = match outcome {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            terminate_tree(&mut child);
-            let _ = child.wait().await;
-            stdout_task.abort();
-            stderr_task.abort();
-            return Err(AgentError::Subagent(format!(
-                "agy subagent I/O error: {error}"
-            )));
-        }
-        Err(reason) => {
-            terminate_tree(&mut child);
-            let _ = child.wait().await;
-            stdout_task.abort();
-            stderr_task.abort();
-            return Err(AgentError::Subagent(format!("agy subagent {reason}")));
-        }
-    };
-
-    let drained = tokio::time::timeout_at(deadline, async {
-        tokio::join!(&mut stdout_task, &mut stderr_task)
-    })
-    .await;
-    let ((out, out_truncated), (err, _)) = match drained {
-        Ok((Ok(Ok(out)), Ok(Ok(err)))) => (out, err),
-        Ok(_) => {
-            return Err(AgentError::Subagent(
-                "failed reading agy subagent output".to_owned(),
+    use crate::usage_ledger::{ModelCall, Outcome, UsageKind};
+    if let Some(scope) = ledger {
+        scope
+            .check_budget()
+            .map_err(AgentError::TeamBudgetBlocked)?;
+        if scope.shared_budget_context().is_some() {
+            return Err(AgentError::SubagentBlocked(
+                "external CLI cannot enforce the shared token cap".into(),
             ));
         }
-        Err(_) => {
-            #[cfg(unix)]
-            if let Some(pid) = group_pid {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                }
-            }
-            #[cfg(not(unix))]
-            let _ = group_pid;
-            stdout_task.abort();
-            stderr_task.abort();
-            return Err(AgentError::Subagent(
-                "agy subagent timed out draining output pipes".to_owned(),
-            ));
-        }
-    };
-
-    if !exit.success() {
-        let code = exit
-            .code()
-            .map_or_else(|| "signal".to_owned(), |c| c.to_string());
-        let detail = if !err.trim().is_empty() {
-            err.trim().to_owned()
+    }
+    let mut meter = ledger.map_or_else(ModelCall::inert, |scope| {
+        scope.begin(
+            UsageKind::Subagent,
+            Some(crate::provider::ProviderIdentity {
+                provider: name.to_owned(),
+                model: config.model().unwrap_or("default").to_owned(),
+                local: false,
+            }),
+        )
+    });
+    sink.emit(AgentEvent::TurnStarted { turn: 1 }).await;
+    sink.emit(AgentEvent::ModelRequestStarted).await;
+    let output = crate::execution::run_piped_command(
+        command,
+        prompt.as_bytes(),
+        remaining()?,
+        MAX_TRANSCRIPT_BYTES,
+    )
+    .await
+    .map_err(|error| {
+        let reason = if error.kind() == std::io::ErrorKind::TimedOut {
+            "timed out".to_owned()
         } else {
-            out.trim().to_owned()
+            format!("I/O error: {error}")
         };
+        meter.settle(None, Outcome::Error);
+        AgentError::Subagent(format!("{name} subagent {reason}"))
+    })?;
+
+    // Neither stderr nor raw JSONL is safe: both may contain echoed prompts,
+    // command output, credentials or private intermediate reasoning.
+    let (report, usage) = match config {
+        ExternalSubagentExecutor::Agy(_) => parse_agy(&output.stdout),
+        ExternalSubagentExecutor::Codex(_) => parse_codex(&output.stdout),
+    }
+    .ok_or_else(|| {
+        meter.settle(None, Outcome::Error);
+        AgentError::Subagent(format!(
+            "{name} did not return a complete successful result ({})",
+            output.status
+        ))
+    })?;
+    let valid = output.status.success()
+        && !report.trim().is_empty()
+        && report.trim().len() <= MAX_OUTPUT_BYTES;
+    meter.settle(
+        usage.as_ref(),
+        if valid { Outcome::Ok } else { Outcome::Error },
+    );
+    let sequence = if let Some(usage) = usage {
+        sink.emit_sequenced(AgentEvent::Usage {
+            usage,
+            model: config.model().map(str::to_owned),
+        })
+        .await
+    } else {
+        None
+    };
+    meter.finish(sequence);
+    if !output.status.success() {
         return Err(AgentError::Subagent(format!(
-            "agy subagent exited with {code}: {detail}"
+            "{name} subagent failed ({})",
+            output.status
         )));
     }
-
-    let mut report = out.trim().to_owned();
-    if report.is_empty() {
-        return Err(AgentError::Subagent(
-            "agy subagent completed without producing output".to_owned(),
-        ));
+    let report = report.trim();
+    if report.is_empty() || report.len() > MAX_OUTPUT_BYTES {
+        return Err(AgentError::Subagent(format!(
+            "{name} subagent returned an empty or oversized report"
+        )));
     }
-    if out_truncated {
-        report.push_str("\n\n[agy output truncated at 64 KiB]");
-    }
+    let report = crate::judge::redact_credentials_preserving_layout(
+        &crate::judge::redact_shell_output(report),
+    );
     Ok((
         report,
         WorkerFacts {
             turns: 1,
-            files_touched: Vec::new(),
-            tool_failures: 0,
+            ..WorkerFacts::default()
         },
     ))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    struct NoopSink;
-
-    #[async_trait::async_trait]
-    impl EventSink for NoopSink {
-        async fn emit(&self, _event: AgentEvent) {}
-    }
-
-    fn fake_agy(script: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("willdeep-agy-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("agy");
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        (dir, bin)
-    }
 
     #[test]
     fn read_only_roles_always_force_plan_mode() {
@@ -391,84 +574,281 @@ mod tests {
             agent: Some("research".into()),
         };
         let readonly_args = build_agy_args(&cfg, None, false, Some(60));
-        assert!(readonly_args.windows(2).any(|w| w == ["--mode", "plan"]));
+        for pair in [
+            ["--mode", "plan"],
+            ["--model", "gemini-4-pro"],
+            ["--effort", "high"],
+            ["--agent", "research"],
+            ["--print-timeout", "60s"],
+            ["--output-format", "json"],
+        ] {
+            assert!(readonly_args.windows(2).any(|w| w == pair));
+        }
         assert!(readonly_args.contains(&"--sandbox".to_owned()));
         assert!(readonly_args.contains(&"--disable-slash-commands".to_owned()));
-        assert!(
-            readonly_args
-                .windows(2)
-                .any(|w| w == ["--model", "gemini-4-pro"])
-        );
-        assert!(readonly_args.windows(2).any(|w| w == ["--effort", "high"]));
-        assert!(
-            readonly_args
-                .windows(2)
-                .any(|w| w == ["--agent", "research"])
-        );
-        assert!(
-            readonly_args
-                .windows(2)
-                .any(|w| w == ["--print-timeout", "60s"])
-        );
-
+        let settings = readonly_args
+            .windows(2)
+            .find(|w| w[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+        let denied = settings["permissions"]["deny"].as_array().unwrap();
+        for rule in ["command(*)", "mcp(*)", "write_file(*)"] {
+            assert!(denied.iter().any(|v| v == rule));
+        }
         let write_args = build_agy_args(&cfg, None, true, Some(60));
-        assert!(write_args.windows(2).any(|w| w == ["--mode", "auto"]));
+        assert!(
+            write_args
+                .windows(2)
+                .any(|w| w == ["--mode", "accept-edits"])
+        );
+    }
+
+    #[test]
+    fn codex_argv_is_bounded_and_model_cannot_be_a_flag() {
+        let config = CodexSubagentConfig {
+            model: Some("test-model".into()),
+        };
+        for (writes, sandbox) in [(false, "read-only"), (true, "workspace-write")] {
+            let args = build_codex_args(&config, writes);
+            assert_eq!(args.first().unwrap(), "exec");
+            assert_eq!(args.last().unwrap(), "-");
+            assert!(args.windows(2).any(|w| w == ["--sandbox", sandbox]));
+            assert!(args.windows(2).any(|w| w == ["--model", "test-model"]));
+            assert!(args.iter().any(|v| v == "--ignore-user-config"));
+            assert!(args.iter().any(|v| v == "mcp_servers={}"));
+            assert!(args.iter().any(|v| v == "project_doc_max_bytes=0"));
+            assert!(!args.iter().any(|v| v.contains("bypass")));
+        }
+        for invalid in ["--sandbox", " name", "", "a\nb"] {
+            let config = ExternalSubagentExecutor::Codex(CodexSubagentConfig {
+                model: Some(invalid.into()),
+            });
+            assert!(
+                external_command(
+                    Path::new("codex"),
+                    Path::new("."),
+                    Path::new("."),
+                    &crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
+                    &config,
+                    None,
+                    true,
+                    Duration::from_secs(30),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn codex_can_warn_about_private_model_metadata_before_the_turn() {
+        let transcript = r#"{"type":"thread.started","thread_id":"test"}
+{"type":"item.completed","item":{"type":"error","message":"Model metadata for `fixture` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"fixture-report"}}
+{"type":"turn.completed","usage":{"input_tokens":16,"output_tokens":3,"cached_input_tokens":0}}"#;
+        let (report, usage) = parse_codex(transcript.as_bytes()).unwrap();
+        assert_eq!(report, "fixture-report");
+        assert_eq!(usage.unwrap().total_tokens, Some(19));
+        let other = transcript.replace("Model metadata for", "Authentication failed for");
+        assert!(parse_codex(other.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_incomplete_execution() {
+        let partial = r#"{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"not verified"}}"#;
+        for suffix in [
+            "",
+            "not json",
+            r#"{"type":"turn.failed"}"#,
+            r#"{"type":"error"}"#,
+            "{\"type\":\"turn.completed\"}\n{\"type\":\"turn.started\"}",
+        ] {
+            assert!(parse_codex(format!("{partial}\n{suffix}").as_bytes()).is_none());
+        }
+        let commentary = r#"{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}}
+{"type":"turn.completed"}"#;
+        assert!(parse_codex(commentary.as_bytes()).is_none());
+        for status in ["WAITING", "INTERRUPTED", "ERROR", "RUNNING", "CANCELED"] {
+            let event = serde_json::json!({"status": status, "response": "looks fine"});
+            assert!(parse_agy(event.to_string().as_bytes()).is_none());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Events(Mutex<Vec<AgentEvent>>);
+
+    #[async_trait::async_trait]
+    impl EventSink for Events {
+        async fn emit(&self, event: AgentEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    struct Fixture {
+        dir: PathBuf,
+        bin: PathBuf,
+        events: Arc<Events>,
+    }
+
+    impl Fixture {
+        fn new(script: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("willdeep-ext-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("worker");
+            std::fs::write(&bin, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self {
+                dir,
+                bin,
+                events: Arc::default(),
+            }
+        }
+
+        async fn run(
+            &self,
+            config: &ExternalSubagentExecutor,
+            timeout: u64,
+        ) -> Result<(String, WorkerFacts), AgentError> {
+            run_external_subagent(
+                &self.bin,
+                &self.dir,
+                &self.dir,
+                &crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
+                None,
+                config,
+                Some("native-model"),
+                false,
+                "BOUNDARY",
+                "TASK_BRIEF",
+                Some(timeout),
+                None,
+                uuid::Uuid::new_v4(),
+                self.events.clone(),
+            )
+            .await
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 
     #[tokio::test]
     async fn executes_agy_subagent_and_redacts_credentials() {
-        let (dir, bin) = fake_agy(
-            "#!/bin/sh\nprintf 'ARGS=%s\\n' \"$*\"\ncat\nprintf '\\nAPI_KEY=super-secret-value\\n'\n",
+        let fixture = Fixture::new(
+            r#"cat >stdin.txt
+printf '%s\n' '{"status":"SUCCESS","response":"report\nAPI_KEY=super-secret-value","usage":{"input_tokens":17,"output_tokens":6}}'"#,
         );
-        let cfg = AgySubagentConfig {
-            model: Some("flash".into()),
-            mode: Some("accept-edits".into()),
-            effort: Some("medium".into()),
-            agent: None,
-        };
-        let (report, facts) = run_agy_subagent_with_binary(
-            &bin,
-            &dir,
-            &cfg,
-            None,
-            false,
-            "BOUNDARY",
-            "TASK_BRIEF",
-            Some(10),
-            None,
-            uuid::Uuid::new_v4(),
-            Arc::new(NoopSink),
-        )
-        .await
-        .unwrap();
+        let executor = ExternalSubagentExecutor::Agy(AgySubagentConfig::default());
+        let (report, facts) = fixture.run(&executor, 10).await.unwrap();
         assert_eq!(facts.turns, 1);
-        assert!(report.contains("--print --sandbox --disable-slash-commands --output-format text --mode plan --model flash --effort medium"));
-        assert!(report.contains("BOUNDARY"));
-        assert!(report.contains("TASK_BRIEF"));
-        assert!(report.contains("API_KEY=[REDACTED]"));
-        assert!(!report.contains("super-secret-value"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(report, "report\nAPI_KEY=[REDACTED]");
+        assert_eq!(
+            std::fs::read_to_string(fixture.dir.join("stdin.txt")).unwrap(),
+            "BOUNDARY\n\nTASK_BRIEF"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_forwards_terminal_report_and_usage_only() {
+        let fixture = Fixture::new(
+            r#"cat >stdin.txt
+printf '%s\n' "$@" >args.txt
+[ -z "${OPENAI_API_KEY:-}${GIT_DIR:-}${WILLDEEP_HOME:-}" ]
+echo 'private diagnostic' >&2
+echo '{"type":"thread.started","thread_id":"fixture"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"private"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"preliminary"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":15,"output_tokens":3,"cached_input_tokens":9}}'"#,
+        );
+        let executor = ExternalSubagentExecutor::Codex(CodexSubagentConfig::default());
+        let (report, _) = fixture.run(&executor, 10).await.unwrap();
+        assert_eq!(report, "done");
+        let args = std::fs::read_to_string(fixture.dir.join("args.txt")).unwrap();
+        assert!(!args.contains("native-model"));
+        assert!(!args.contains("TASK_BRIEF"));
+        assert!(args.contains("--sandbox\nread-only\n"));
+        assert_eq!(
+            std::fs::read_to_string(fixture.dir.join("stdin.txt")).unwrap(),
+            "BOUNDARY\n\nTASK_BRIEF"
+        );
+        let events = fixture.events.0.lock().unwrap();
+        let [
+            AgentEvent::TurnStarted { turn: 1 },
+            AgentEvent::ModelRequestStarted,
+            AgentEvent::Usage { usage, model },
+        ] = events.as_slice()
+        else {
+            panic!("worker lifecycle events missing");
+        };
+        assert_eq!(usage.total_tokens, Some(18));
+        assert_eq!(usage.cache_read_tokens, Some(9));
+        assert!(model.is_none());
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_or_oversized_answers_are_not_reports() {
+        let config = ExternalSubagentExecutor::Agy(AgySubagentConfig::default());
+        for (response, status) in [
+            ("failure".to_owned(), 42),
+            (" ".to_owned(), 0),
+            ("x".repeat(MAX_OUTPUT_BYTES + 1), 0),
+        ] {
+            let fixture = Fixture::new(
+                "cat >/dev/null\ncat response.json\necho 'private error' >&2\nexit $(cat code)",
+            );
+            std::fs::write(
+                fixture.dir.join("response.json"),
+                serde_json::json!({"status":"SUCCESS","response":response}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(fixture.dir.join("code"), status.to_string()).unwrap();
+            let error = fixture.run(&config, 10).await.unwrap_err();
+            assert!(!error.to_string().contains("private error"));
+        }
     }
 
     #[tokio::test]
     async fn agy_subagent_enforces_timeout() {
-        let (dir, bin) = fake_agy("#!/bin/sh\n/bin/sleep 30\n");
-        let err = run_agy_subagent_with_binary(
-            &bin,
-            &dir,
-            &AgySubagentConfig::default(),
-            None,
-            false,
-            "",
-            "slow task",
-            Some(1),
-            None,
-            uuid::Uuid::new_v4(),
-            Arc::new(NoopSink),
-        )
+        let fixture = Fixture::new("cat >/dev/null\n/bin/sleep 30");
+        let config = ExternalSubagentExecutor::Agy(AgySubagentConfig::default());
+        let error = fixture.run(&config, 1).await.unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn cancelling_codex_also_cancels_its_child() {
+        let fixture = Arc::new(Fixture::new(
+            "cat >/dev/null\n(/bin/sleep 1; touch leaked) &\ntouch ready\nwait",
+        ));
+        let worker = fixture.clone();
+        let task = tokio::spawn(async move {
+            let config = ExternalSubagentExecutor::Codex(CodexSubagentConfig::default());
+            worker.run(&config, 30).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.dir.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
         .await
-        .unwrap_err();
-        assert!(err.to_string().contains("timed out"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
+        .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!fixture.dir.join("leaked").exists());
     }
 }

@@ -28,6 +28,12 @@ module ConfigSchema
     { id: "full-access", label: "完全放行" }
   ].freeze
 
+  EXTERNAL_MODEL_ERROR = "名称须为 1 到 256 字节，不能以 - 开头，不能包含控制字符或首尾空白。".freeze
+
+  EXTERNAL_POLICIES = {
+    "off" => "禁止使用", "ask" => "仅按本次明确指令", "auto" => "允许主模型自动派工"
+  }.freeze
+
   PROVIDER_KINDS = [
     { id: "auto", label: "自动识别" },
     { id: "some-im", label: "some.im" },
@@ -127,6 +133,22 @@ module ConfigSchema
       ]
     },
     {
+      id: "external_agents", section: "external_agents", title: "外部子代理",
+      description: "派工会把任务和选定内容交给本机安装的第三方 CLI。禁止使用时，即使点名也不会派工。其余模式下，本次指令中的禁止要求优先。保存后在新会话生效。",
+      fields: [
+        { key: "codex", label: "Codex", type: "enum", default: "ask",
+          options: EXTERNAL_POLICIES.keys, optionLabels: EXTERNAL_POLICIES,
+          description: "默认仅在你明确要求时使用，例如「这次允许用 Codex 审查代码」。" },
+        { key: "codex_model", label: "Codex 模型", type: "string", default: nil, format: "external_model",
+          description: "可选，留空使用 Codex CLI 的默认模型。" },
+        { key: "agy", label: "Antigravity（agy）", type: "enum", default: "ask",
+          options: EXTERNAL_POLICIES.keys, optionLabels: EXTERNAL_POLICIES,
+          description: "选择自动派工后，仍可在本次指令中指定「这次不要用 agy」。" },
+        { key: "agy_model", label: "agy 模型", type: "string", default: nil, format: "external_model",
+          description: "可选，留空使用 agy CLI 的默认模型。" }
+      ]
+    },
+    {
       id: "local_model", section: "local_model", title: "本地模型", description: "本地推理服务的接入方式",
       fields: [
         { key: "enabled", label: "启用本地模型", type: "bool", default: nil },
@@ -216,8 +238,16 @@ module ConfigSchema
       description: "每个 [subagents.<profile>] 覆盖该角色的默认参数", instanceHint: "profile 用职责 id",
       suggestions: %w[generalist implementer tester reviewer ops_runner],
       fields: [
+        { key: "external_executor", label: "执行器", type: "enum", default: nil,
+          options: %w[codex agy antigravity],
+          optionLabels: { "codex" => "Codex", "agy" => "Antigravity（agy）", "antigravity" => "Antigravity（旧配置）" },
+          description: "留空由 WillDeep 执行。固定外部执行器仍受「外部子代理」权限和本次指令限制。" },
+        { key: "external_mode", label: "agy 模式", type: "enum", default: nil, options: %w[plan accept-edits auto] },
+        { key: "external_effort", label: "agy 推理强度", type: "enum", default: nil, options: %w[none low medium high xhigh max] },
+        { key: "external_agent", label: "agy 代理名", type: "string", default: nil, format: "external_model" },
+        { key: "model", label: "外部模型", type: "string", default: nil,
+          description: "留空沿用「外部子代理」中的模型。原有的提供商与模型池设置会保留，切回内置执行器时生效。" },
         { key: "provider_profile", label: "提供商", type: "string", default: nil, ref: "providers" },
-        { key: "model", label: "旧版单模型", type: "string", default: nil },
         { key: "models", label: "模型", type: "stringArray", default: [], format: "model_list",
           description: "按添加顺序选择，同一角色共用一个提供商；留空沿用默认模型" },
         { key: "model_selection", label: "选用模式", type: "enum", default: "round_robin",
@@ -452,6 +482,8 @@ module ConfigSchema
         # 有些字符串字段的格式是运行时硬校验的：写错了整份配置都加载不了。
         # schema 只标 format，校验口径与 Rust 端保持一致。
         case field[:format]
+        when "external_model"
+          return [EXTERNAL_MODEL_ERROR] unless valid_external_model?(value)
         when "socket_addr"
           return ["必须是 IP:PORT（如 127.0.0.1:9857、[::1]:9857），得到 #{value.inspect}"] unless valid_socket_addr?(value)
         when "intake_origin"
@@ -471,6 +503,10 @@ module ConfigSchema
       else
         []
       end
+    end
+
+    def valid_external_model?(value)
+      value.is_a?(String) && value.bytesize.between?(1, 256) && !value.match?(/\A[-[:space:]]|[[:space:]]\z|[[:cntrl:]]/)
     end
 
     # 与 Rust 的 SocketAddr::from_str 同口径：数字 IP 加端口，不接受 localhost

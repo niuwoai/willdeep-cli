@@ -533,6 +533,74 @@ impl ToolRegistry {
         }
     }
 
+    /// Import an isolated worker's host-observed text changes through the
+    /// same version checks, write coordinator and rollback as native edits.
+    /// The worker cannot supply a preview id, target path or expected version.
+    pub(crate) async fn apply_external_changes(
+        &self,
+        changes: impl IntoIterator<Item = (String, Option<String>, String)>,
+        check_inputs: impl FnOnce() -> Result<(), String>,
+        policy_revision: Option<u64>,
+    ) -> Result<Vec<String>, ToolError> {
+        let check_policy = || {
+            let parent = self.parent_approval_mode.as_ref();
+            if parent.map(|mode| mode.revision()) != policy_revision
+                || parent.is_some_and(|mode| mode.get() == ApprovalMode::ReadOnly)
+            {
+                return Err(change_error("external worker approval changed"));
+            }
+            self.file_change_writable()
+        };
+        let batch = self.allows_agent_tool("file_changes");
+        let mut gate = None;
+        let mut inputs = Vec::new();
+        for (path, before, content) in changes {
+            let (operation, tool) = if before.is_some() {
+                (Operation::Replace, "edit_file")
+            } else {
+                (Operation::Create, "create_file")
+            };
+            let required = if batch { "file_changes" } else { tool };
+            if self.write_targets.is_none()
+                || !self.allows_agent_tool(required)
+                || gate.is_some_and(|prior| prior != required)
+            {
+                return Err(change_error(
+                    "external worker has no matching write authority",
+                ));
+            }
+            gate = Some(required);
+            inputs.push(ChangeInput {
+                path,
+                operation,
+                content,
+                expected_version: before.as_deref().map(|text| version(text.as_bytes())),
+            });
+        }
+        let preview = {
+            let _lock = write_lock().await;
+            check_policy()?;
+            self.prepare_changes(inputs)?
+        };
+        if preview
+            .changes
+            .iter()
+            .any(|change| change.path != self.workspace.join(&change.requested))
+        {
+            return Err(change_error("external worker destination changed"));
+        }
+        let tool = gate.ok_or_else(|| change_error("no external edits"))?;
+        let _lock = self.approve_and_lock(&preview, tool).await?;
+        check_inputs().map_err(change_error)?;
+        check_policy()?;
+        self.commit_changes(&preview)?;
+        Ok(preview
+            .changes
+            .into_iter()
+            .map(|change| change.reported_path)
+            .collect())
+    }
+
     pub(super) async fn preview_versioned_replacements(
         &self,
         replacements: Vec<VersionedReplacement>,

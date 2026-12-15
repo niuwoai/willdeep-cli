@@ -134,10 +134,9 @@ fn collect_agy_bindings(config_path: Option<&Path>) -> Result<Vec<AgySubagentBin
                 role: role.clone(),
                 external_executor: normalized,
                 model: settings
-                    .models
-                    .first()
-                    .cloned()
-                    .or_else(|| settings.model.clone()),
+                    .model
+                    .clone()
+                    .or_else(|| loaded.file.external_agents.agy_model.clone()),
                 external_mode: settings.external_mode.clone(),
                 external_effort: settings.external_effort.clone(),
                 external_agent: settings.external_agent.clone(),
@@ -154,6 +153,13 @@ fn set_subagent(
     let role = args.role.trim().to_owned();
     if !is_known_subagent_profile(&role) {
         bail!("unknown WillDeep subagent role '{role}'");
+    }
+    if role == "ops_runner" {
+        bail!("ops_runner cannot be bound to an external CLI");
+    }
+    if let Some(model) = &args.model {
+        willdeep_core::subagent::ExternalAgents::validate_model(model)
+            .map_err(anyhow::Error::msg)?;
     }
     if let Some(mode) = args.mode.as_deref() {
         willdeep_core::subagent::validate_agy_mode(mode.trim()).map_err(anyhow::Error::msg)?;
@@ -259,6 +265,18 @@ fn unset_subagent(config_path: Option<&Path>, role: &str) -> Result<bool> {
     let Some(entry) = subagents.get_mut(role).and_then(toml::Value::as_table_mut) else {
         return Ok(false);
     };
+    if !entry
+        .get("external_executor")
+        .and_then(toml::Value::as_str)
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "agy" | "antigravity"
+            )
+        })
+    {
+        return Ok(false);
+    }
     let mut changed = false;
     for key in [
         "external_executor",
@@ -390,6 +408,16 @@ pub async fn run(action: AgyAction, config_path: Option<&Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_unset_leaves_a_codex_binding_intact() {
+        let path = std::env::temp_dir().join(format!("wd-unset-{}.toml", uuid::Uuid::new_v4()));
+        let source = "[subagents.reviewer]\nexternal_executor='codex'\n";
+        std::fs::write(&path, source).unwrap();
+        assert!(!unset_subagent(Some(&path), "reviewer").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn set_list_and_unset_agy_subagent_round_trip() {

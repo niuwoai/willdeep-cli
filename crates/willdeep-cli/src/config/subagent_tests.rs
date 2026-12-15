@@ -172,3 +172,29 @@ fn custom_agent_binding_loads_without_a_toml_subagent_section() {
     );
     assert!(profile.capability_prompt.contains(&definition.instructions));
 }
+
+#[test]
+fn external_permissions_are_opt_in_and_invalid_combinations_are_rejected() {
+    use willdeep_core::subagent::DelegationMode;
+    let file: ConfigFile = toml::from_str("version=1").unwrap();
+    assert_eq!(file.external_agents.codex, DelegationMode::Ask);
+    assert_eq!(file.external_agents.agy, DelegationMode::Ask);
+    let file: ConfigFile = toml::from_str(
+        "[external_agents]\ncodex='auto'\nagy='off'\n[subagents.reviewer]\nexternal_executor='codex'",
+    ).unwrap();
+    validate(&file, Path::new("fixture.toml")).unwrap();
+    assert_eq!(file.external_agents.codex, DelegationMode::Auto);
+    assert_eq!(file.external_agents.agy, DelegationMode::Off);
+    for bad in [
+        "[external_agents]\ncodex='always'",
+        "[external_agents]\nagy_model='--force'",
+        "[external_agents]\ncodxe='off'",
+        "[subagents.ops_runner]\nexternal_executor='codex'",
+        "[subagents.reviewer]\nexternal_executor='codex'\nexternal_effort='high'",
+        "[subagents.reader]\nexternal_executor='/tmp/bin'",
+    ] {
+        if let Ok(file) = toml::from_str::<ConfigFile>(bad) {
+            assert!(validate(&file, Path::new("fixture.toml")).is_err(), "{bad}");
+        }
+    }
+}

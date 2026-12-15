@@ -740,6 +740,20 @@ module WilldeepConfig
       if (reason = compression_timeout_error(root))
         return reason
       end
+      # 同一批编辑允许同时切换执行器、清除 agy 专属选项，按最终状态校验。
+      edits.map { |edit| edit[:section] }.uniq.grep(/\Asubagents\./).each do |section|
+        role = section.delete_prefix("subagents.")
+        settings = root.dig("subagents", role)
+        next unless settings.is_a?(Hash)
+        executor = settings["external_executor"].to_s.strip.downcase
+        return "ops_runner 不能绑定外部执行器" if role == "ops_runner" && !executor.empty?
+        if !%w[agy antigravity].include?(executor) && %w[external_mode external_effort external_agent].any? { |key| settings.key?(key) }
+          return "切换 #{section} 执行器前，请先清空 agy 的模式、推理强度和代理名。"
+        end
+        if !executor.empty? && settings.key?("model") && !ConfigSchema.valid_external_model?(settings["model"])
+          return "#{section}.model " + ConfigSchema::EXTERNAL_MODEL_ERROR
+        end
+      end
       intake_dependency_error(edits, rendered)
     end
 

@@ -44,17 +44,19 @@ pub(crate) struct ExecutionSnapshot {
 }
 
 fn executor_hash(profile: &SubagentProfile) -> Option<String> {
+    use crate::subagent::ExternalSubagentExecutor;
     use sha2::{Digest, Sha256};
-    let crate::subagent::ExternalSubagentExecutor::Agy(config) =
-        profile.external_executor.as_ref()?;
-    let fields = (
-        "agy",
-        &config.model,
-        &config.mode,
-        &config.effort,
-        &config.agent,
-    );
-    let encoded = serde_json::to_vec(&fields).expect("executor settings contain only strings");
+    let encoded = match profile.external_executor.as_ref()? {
+        ExternalSubagentExecutor::Agy(config) => serde_json::to_vec(&(
+            "agy",
+            &config.model,
+            &config.mode,
+            &config.effort,
+            &config.agent,
+        )),
+        ExternalSubagentExecutor::Codex(config) => serde_json::to_vec(&("codex", &config.model)),
+    }
+    .expect("executor settings contain only strings");
     Some(format!("{:x}", Sha256::digest(encoded)))
 }
 

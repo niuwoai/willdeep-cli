@@ -13,6 +13,7 @@ function WorkerEvidence({ run, t }: { run: AgentRun; t: Messages }) {
   // A worker's answer and terminal status are not host evidence.
   const finished = run.status !== "queued" && run.status !== "running";
   return <>
+    {worker?.executor && <Text fontSize="2xs">{worker.executor === "codex" ? "Codex CLI" : "Antigravity (agy)"}</Text>}
     {binding && <Text fontSize="2xs" overflowWrap="anywhere">{binding}</Text>}
     {finished && <Text fontSize="xs" fontWeight="medium">
       {check && (check.status === "passed" || check.status === "failed")
