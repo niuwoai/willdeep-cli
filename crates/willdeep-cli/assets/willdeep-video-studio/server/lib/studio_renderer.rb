@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "tmpdir"
+require_relative "studio_delivery"
 require_relative "caption_overlay"
 require_relative "ffmpeg_tool"
 require_relative "studio_assets"
@@ -12,7 +13,11 @@ class StudioRenderer
   FPS = 30
   SIZES = { "9:16" => [1080, 1920], "16:9" => [1920, 1080], "1:1" => [1080, 1080] }.freeze
 
-  def initialize(assets:)
+  attr_reader :parts, :reused
+
+  def initialize(assets:, archive: nil, cache: nil)
+    @cache, @parts, @reused = cache, [], 0
+    @archive = archive
     @assets = assets
   end
 
@@ -40,10 +45,29 @@ class StudioRenderer
         raise ArgumentError, "分镜时长不足一帧" unless finish > cursor
 
         part = "shot-#{index}.mp4"
-        artwork = File.join(dir, "type.png")
-        Titles.new(layout_w, layout_h).write(plan, index, artwork)
-        encode(shot, plan["mode"], width, height, cursor, finish - cursor, index, index == shots.size - 1,
-               audio, artwork, File.join(dir, part), branding)
+        artwork = File.join(dir, "type-#{index}.png")
+        # Keep a cache only during one review run. Every input to the layer
+        # and encoder participates, including time offsets for live presenters.
+        clip = File.join(dir, part)
+        if @cache
+          key = Digest::SHA256.hexdigest(JSON.generate([plan.slice("mode", "title", "aspectRatio", "branding", "durationSec", "audioId"),
+            shot, index, shots.size, cursor, finish]))
+          pair = %w[mp4 png].map { |ext| File.join(@cache, "#{key}.#{ext}") }
+        end
+        if pair && pair.all? { |file| File.size?(file) }
+          File.link(pair.first, clip)
+          File.link(pair.last, artwork)
+          @reused += 1
+        else
+          Titles.new(layout_w, layout_h).write(plan, index, artwork)
+          encode(shot, plan["mode"], width, height, cursor, finish - cursor, index, index == shots.size - 1,
+                 audio, artwork, clip, branding)
+          if pair
+            File.link(clip, pair.first)
+            File.link(artwork, pair.last)
+          end
+        end
+        @parts << pair if pair
         cursor = finish
         yield (90 * elapsed / plan.fetch("durationSec").to_f).round if block_given?
         "file '#{part}'"
@@ -51,13 +75,20 @@ class StudioRenderer
       list = File.join(dir, "sequence.txt")
       File.write(list, files.join("\n") + "\n")
       result = File.join(dir, "film.mp4")
-      mux(list, audio, cursor.fdiv(FPS), result)
+      mux(list, audio, cursor.fdiv(FPS), result, plan["gainDb"].to_f)
       info = FFmpegTool.probe(result)
       unless info && info["width"] == width && info["height"] == height && info["hasAudio"] == !!audio &&
              (info["durationMs"].to_i - cursor * 1000.fdiv(FPS)).abs < 100
         raise "成片的画幅、时长或主音轨校验失败"
       end
 
+      if @archive
+        begin
+          StudioDelivery.package(dir, plan, @assets, @archive)
+        rescue StandardError => error
+          warn "Studio archive failed (#{error.class})"
+        end
+      end
       File.rename(result, destination)
     end
     yield 100 if block_given?
@@ -161,12 +192,12 @@ class StudioRenderer
     filters << "[art][wave]overlay=(W-w)/2:#{branding.content_y}+(#{branding.content_height}-h)/2:eof_action=pass[base]"
   end
 
-  def mux(list, audio, duration, output)
+  def mux(list, audio, duration, output, gain)
     args = ["-f", "concat", "-safe", "1", "-i", list]
     if audio
       fade = [duration / 6, 0.4].min
       args.concat([*StudioAssets::INPUT_OPTIONS, "-i", audio, "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                   "-af", "asetpts=PTS-STARTPTS,apad,afade=in:d=0.03,afade=out:st=#{duration - fade}:d=#{fade}"])
+                   "-af", "asetpts=PTS-STARTPTS,volume=#{gain.clamp(-24, 24)}dB,apad,afade=in:d=0.03,afade=out:st=#{duration - fade}:d=#{fade}"])
     end
     ffmpeg(*args, "-map", "0:v:0", "-c:v", "copy", "-t", format("%.6f", duration),
            "-map_metadata", "-1", "-movflags", "+faststart", output)

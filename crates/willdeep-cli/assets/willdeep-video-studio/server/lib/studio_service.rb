@@ -12,6 +12,7 @@ require_relative "studio_lipsync"
 require_relative "studio_stock"
 require_relative "studio_renderer"
 require_relative "studio_understanding"
+require_relative "studio_review"
 
 # MV / 教程视频独立于短剧的分集、角色和审核状态。共用现有的后台任务与中断恢复机制，
 # 单独设一条有界队列，避免多条全高清转码并行挤占短剧任务。
@@ -33,7 +34,9 @@ class StudioService
     assetIds: { type: "array", items: STRING, maxItems: 40 }, audioId: STRING,
     aspectRatio: ASPECT, durationSec: { type: "number", minimum: 3, maximum: 300 }
   }.freeze
+  MEDIA_SOURCE = { assetId: STRING, videoID: STRING, renderID: STRING, version: { type: "integer", minimum: 1 } }.freeze
   PLAN = { type: "object", properties: PLAN_INPUT.merge(
+    gainDb: { type: "number", minimum: -24, maximum: 24 },
     shots: { type: "array", minItems: 1, maxItems: 80, items: {
       type: "object", properties: { label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
         durationSec: { type: "number", minimum: 0.5 }, assetId: STRING, startSec: { type: "number", minimum: 0 } },
@@ -74,13 +77,19 @@ class StudioService
          REQUEST.merge(kind: { type: "string", enum: %w[image speech music] }, durationSec: { type: "number", minimum: 10, maximum: 300 }, text: STRING, aspectRatio: ASPECT, voice: STRING,
                        model: STRING, confirmExternal: BOOLEAN, voiceConsent: BOOLEAN), %w[kind text confirmExternal]),
     tool("save", "Save an edited studio plan locally without rendering. Poll studio.status.", REQUEST.merge(plan: PLAN), %w[plan]),
-    tool("render", "Render an edited studio plan to local MP4 using only assetIds, caption text and the optional audioId. Does not generate AI assets. Poll studio.status.",
-         REQUEST.merge(plan: PLAN), %w[plan]),
+    tool("render", "Render MP4 and ZIP. Optional review checks the actual film, repairs and compares versions before OSS. Local uses no model. Other modes require consent to send frames, audio and brief. Paid text-to-video replacements need explicit confirmRetakes and maxRetakes. Poll studio.status.",
+         REQUEST.merge(plan: PLAN, review: StudioReviewBudget::SCHEMA), %w[plan]),
+    tool("inspect", "Inspect actual media locally using exactly one assetId, downloaded videoID or renderID (optional version). Return technical checks, optional contact sheets, frames and WAV for an interval of up to 60s. Poll studio.status.",
+         REQUEST.merge(MEDIA_SOURCE).merge(firstMs: { type: "integer" }, lastMs: { type: "integer" },
+           frameCount: { type: "integer", minimum: 0, maximum: 24 }, audio: BOOLEAN, sheets: BOOLEAN)),
+    tool("review", "Review a videoID (can wait for a running video.generate job with deferUpload), imported assetId or previous renderID. Does not modify original. Use studio.render with review for editable shot repairs. Only videoID can authorize paid whole-clip text retakes and publish the accepted version. Poll studio.status.",
+         REQUEST.merge(MEDIA_SOURCE).merge(brief: STRING, review: StudioReviewBudget::SCHEMA), %w[review]),
     tool("status", "Read a studio job by jobID including its completed plan, asset or MP4 playback and output path.", { jobID: STRING }, %w[jobID]),
     tool("cancel", "Stop a queued studio job or cancel at the next render boundary. Does not undo upstream calls.", { jobID: STRING }, %w[jobID])
   ].freeze
 
-  def initialize(root:, media_host:, host:, output:, settings:)
+  def initialize(root:, media_host:, host:, output:, settings:, videos: nil, video_store: nil)
+    @videos, @video_store = videos, video_store
     @host, @media, @output, @settings = host, media_host, output, settings
     @assets = StudioAssets.new(root: File.join(root, "assets"), media_host: media_host)
     @stock = StudioStock.new(root: File.join(root, "stock"), assets: @assets)
@@ -90,7 +99,7 @@ class StudioService
     @planner = StudioPlanner.new(assets: @assets, host: host)
     @runner = JobRunner.new(store: BackgroundJobStore.new(File.join(root, "projects.json")), workers: 1, max_queued: 12)
     @lock = Mutex.new
-    %w[plan generate analyze save render lipsync download].each do |name|
+    %w[plan generate analyze save render lipsync download inspect review].each do |name|
       @runner.register("studio.#{name}") do |args, context|
         protect { HostBridge.with_timeout(600) { execute(name, args, context) } }
       end
@@ -111,9 +120,11 @@ class StudioService
         jobs = @runner.start.store.jobs
         config = @understanding.configuration.merge(@generation.configuration).merge(@lipsync.configuration).merge(
           "stock" => @stock.configuration,
+          "videoReady" => !!(@videos && @videos.status["apiConfigured"]),
+          "imageModel" => ENV["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip.empty? ? "nano-banana-2" : "Qwen-Image-2.1",
           "ai" => @host.supports?(HostBridge::AI_COMPLETE), "ffmpeg" => FFmpegTool.available?
         )
-        history = jobs.select { |job| %w[studio.plan studio.render studio.save].include?(job["kind"]) || active?(job) }
+        history = jobs.select { |job| %w[studio.plan studio.render studio.save studio.review].include?(job["kind"]) || active?(job) }
         { "assets" => @assets.list, "configuration" => config, "jobs" => history.first(30).map { |job| summary(job) } }
       when "remove"
         raise ArgumentError, "请先确认删除导入的副本。" unless args["confirm"] == true
@@ -170,6 +181,20 @@ class StudioService
     end
     if %w[save render].include?(name)
       input = { "plan" => validate_plan(input["plan"]) }
+      input["review"] = StudioReviewBudget.validate(args["review"], @host) if args.key?("review") && name == "render"
+    elsif %w[review inspect].include?(name)
+      if name == "review" && input.key?("videoID")
+        find_review_video(input)
+      else
+        media_source(input)
+      end
+      if name == "review"
+        input["review"] = StudioReviewBudget.validate(input["review"], @host)
+        if !input["videoID"] && input["review"]["maxRetakes"].positive?
+          raise ArgumentError, "重拍仅限生成任务或可编辑分镜。"
+        end
+        input["brief"] = text(input["brief"], 4000)
+      end
     elsif name == "plan"
       input = { "assetIds" => [], "mode" => "auto", "aspectRatio" => "9:16" }.merge(input)
       if input.key?("branding")
@@ -183,9 +208,21 @@ class StudioService
         input["model"] ||= settings["assistantModel"]
       end
     end
+    if input["review"] && input["review"]["mode"] != "local"
+      config = @understanding.configuration
+      raise ArgumentError, "请先配置图片理解服务。" unless config.dig("vision", "configured")
+      if !input.dig("plan", "audioId").to_s.empty? && !config.dig("audio", "configured")
+        raise ArgumentError, "请先配置音频理解服务。"
+      end
+      if input["review"]["maxRetakes"].positive? && !(@videos && @videos.status["apiConfigured"])
+        raise ArgumentError, "启用重拍前请配置视频密钥。"
+      end
+    end
     digest = Digest::SHA256.hexdigest(JSON.generate(input))
     token = args["requestID"].to_s
     label = input.dig("plan", "title") || input["title"] || input["brief"] || name
+    label = @assets.fetch(input["assetId"])["name"] if name == "review" && input["assetId"]
+    label = name if label.to_s.strip.empty?
     job, = @lock.synchronize do
       @runner.submit(kind: "studio.#{name}", arguments: input, label: label.to_s[0, 80],
         request_id: token.empty? ? nil : "#{digest}/#{token[0, 96]}", dedupe_key: "#{name}/#{digest}")
@@ -201,22 +238,119 @@ class StudioService
     when "analyze" then { "asset" => @understanding.analyze(input) }
     when "plan" then { "plan" => validate_plan(@planner.plan(input)) }
     when "save" then { "plan" => input["plan"] }
-    when "render" then render(input["plan"], context)
+    when "inspect" then inspect_media(input)
+    when "review"
+      if input.key?("videoID")
+        original = find_review_video(input)
+        options = input["review"].merge("inspectOnly" => !original["reviewOnly"], "allowTextRetake" => original.dig("request", "task") == "t2va")
+        session = review_session(options, context)
+        path = session.await_source(original)
+        return { "canceled" => true } if context.canceled?
+      else
+        path, original = media_source(input)
+        session = review_session(input["review"].merge("inspectOnly" => true), context)
+      end
+      info = FFmpegTool.probe(path)
+      raise ArgumentError, "视频不可读。" unless info && info["hasVideo"]
+      aspect = %w[9:16 16:9 1:1].min_by do |id|
+        w, h = id.split(":").map(&:to_f)
+        (w / h - info["width"].fdiv(info["height"])).abs
+      end
+      spec = { "title" => original["title"].to_s, "shots" => [], "aspectRatio" => aspect,
+        "brief" => input["brief"].empty? ? (original["brief"] || original["prompt"]).to_s[0, 4000] : input["brief"] }
+      session.run(spec, source: path)
+    when "render"
+      return render(input["plan"], context) unless input["review"]
+      review_session(input["review"], context).run(input["plan"])
+    end
+  end
+
+  def review_session(options, context)
+    StudioReview.new(assets: @assets, media: @media, host: @host, output: @output, videos: @videos,
+      generation: @generation, options: options, context: context, mirror: method(:mirror_output))
+  end
+
+  def find_review_video(args)
+    raise ArgumentError, "请选择单一视频。" if args.key?("assetId") || args.key?("renderID")
+    job = @video_store && @video_store.find_job(args["videoID"])
+    unless job && !job["deletedAt"] && %w[completed queued in_progress].include?(job["state"])
+      raise ArgumentError, "找不到可审查的视频任务。"
+    end
+    job
+  end
+
+  def media_source(args)
+    raise ArgumentError, "请选择一份视频。" unless %w[assetId videoID renderID].count { |k| args.key?(k) } == 1
+    if args.key?("assetId")
+      asset = @assets.fetch(args["assetId"])
+      raise ArgumentError, "请选择视频素材。" unless asset["kind"] == "video"
+      return [@assets.path(asset["id"]), asset]
+    elsif args.key?("videoID")
+      job = @video_store && @video_store.find_job(args["videoID"])
+      raise ArgumentError, "未找到已下载的视频。" unless job && job["state"] == "completed" && !job["deletedAt"]
+      path, original = job["outputPath"], job
+    else
+      job = @runner.start.find(args["renderID"])
+      raise ArgumentError, "未找到已完成的成片。" unless job && job["state"] == "completed" && %w[studio.render studio.review].include?(job["kind"])
+      result = job["result"]
+      path, original = result["outputPath"], result["plan"] || {}
+      if args.key?("version")
+        entry = Array(result.dig("review", "versions")).find { |v| v["version"] == args["version"] }
+        raise ArgumentError, "找不到此版本。" unless entry
+        path = File.join(@output, File.basename(entry["file"]))
+      end
+    end
+    raise ArgumentError, "找不到本地视频。" unless File.file?(path.to_s) && !File.symlink?(path)
+    [path, original]
+  end
+
+  def inspect_media(args)
+    path, plan = media_source(args)
+    probe = StudioFilmProbe.new(path, plan["shots"] ? plan : nil, @assets).scan
+    first = args.fetch("firstMs", 0)
+    raise ArgumentError, "起点超出范围。" unless first.is_a?(Integer) && first.between?(0, probe.duration - 1)
+    last = args.fetch("lastMs", [first + 60_000, probe.duration].min)
+    count = args.fetch("frameCount", 5)
+    raise ArgumentError, "检查区间最多 60 秒、24 帧。" unless last.is_a?(Integer) && last.between?(first + 1, [first + 60_000, probe.duration].min) && count.is_a?(Integer) && count.between?(0, 24)
+    data = { "info" => probe.info, "issues" => probe.issues, "levels" => probe.levels, "firstMs" => first, "lastMs" => last }
+    data["sheets"] = probe.sheets(@media) if args["sheets"] == true
+    Dir.mktmpdir("inspect-") do |dir|
+      publish = lambda do |file|
+        name = "inspect-#{SecureRandom.hex(12)}#{File.extname(file)}"
+        mirror_output(file, name)
+        { "path" => @media.path_for(name), "url" => @media.url_for(name) }
+      end
+      times = count.times.map { |i| first + ((last - first) * i / count) }
+      data["frames"] = probe.frames(times, dir).map { |ms, file| publish.call(file).merge("ms" => ms) }
+      data["audio"] = publish.call(probe.audio(first, last, dir)) if args["audio"] == true
+      { "inspection" => data }
     end
   end
 
   def summary(job)
+    _, version, stage, calls, retakes = job["message"].to_s.split("|")
     job.slice("id", "kind", "state", "createdAt", "error", "cancelRequested").merge(
+      "stage" => stage, "version" => version.to_i, "calls" => calls.to_i, "retakes" => retakes.to_i,
       "title" => job.dig("result", "plan", "title") || job["label"], "percent" => job["state"] == "completed" ? 100 : job["message"].to_i
     )
   end
 
   def details(job)
-    result = (job["result"] || {}).slice("plan", "asset", "outputPath")
+    result = (job["result"] || {}).slice("review", "reportPath", "inspection", "plan", "asset", "outputPath", "archivePath", "archiveFailed", "links", "uploadFailed")
     result["plan"] ||= job.dig("arguments", "plan") if job["kind"] == "studio.render"
+    if result["review"]
+      result["reportUrl"] = @media.url_for(result["reportPath"]) if @media.path_for(File.basename(result["reportPath"]))
+      result["review"]["versions"].each do |entry|
+        entry["url"] = @media.url_for(entry["file"]) if @media.path_for(entry["file"])
+      end
+    end
     if result["outputPath"]
       name = File.basename(result["outputPath"])
       result["url"] = @media.url_for(name) if @media.path_for(name)
+    end
+    if result["archivePath"]
+      name = File.basename(result["archivePath"])
+      result["archiveUrl"] = @media.url_for(name) if @media.path_for(name)
     end
     if result["asset"]
       result["asset"] = @assets.fetch(result["asset"]["id"])
@@ -230,7 +364,8 @@ class StudioService
     destination = File.join(@output, name)
     temp = File.join(@output, ".partial-#{name}")
     previous = -1
-    StudioRenderer.new(assets: @assets).render(plan, temp) do |percent|
+    archive = destination.sub(/\.mp4$/, ".zip")
+    StudioRenderer.new(assets: @assets, archive: archive + ".part").render(plan, temp) do |percent|
       return { "canceled" => true } if context.canceled?
       value = percent.to_i.clamp(0, 99)
       if value > previous
@@ -242,8 +377,19 @@ class StudioService
     raise ArgumentError, "渲染未生成有效的 MP4。" unless File.size?(temp)
     File.rename(temp, destination)
     mirror_output(destination, name)
-    { "outputPath" => destination, "plan" => plan }
+    files = { "mp4" => destination }
+    result = { "outputPath" => destination, "plan" => plan }
+    if File.size?(archive + ".part")
+      File.rename(archive + ".part", archive)
+      files["zip"] = archive
+      mirror_output(archive, File.basename(archive))
+      result["archivePath"] = archive
+    else
+      result["archiveFailed"] = true
+    end
+    result.merge(StudioOSS.new.publish(files))
   ensure
+    FileUtils.rm_f(archive + ".part") if archive
     FileUtils.rm_f(temp) if temp
   end
 
@@ -328,6 +474,7 @@ class StudioService
     total = number(shots.sum { |shot| (shot["durationSec"] * 1000).round } / 1000.0, 3, 300)
     plan = { "title" => title, "brief" => text(raw["brief"], 4000), "mode" => raw["mode"], "aspectRatio" => raw["aspectRatio"],
       "assetIds" => ids, "audioId" => audio, "durationSec" => total, "shots" => shots }
+    plan["gainDb"] = number(raw["gainDb"], -24, 24) if raw.key?("gainDb")
     info = branding(raw["branding"], assets)
     plan["branding"] = info if info
     plan["audioOnly"] = true if raw["audioOnly"] == true && !audio.empty?

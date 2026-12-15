@@ -32,6 +32,8 @@
       {"id":"studio.plan","titleKey":"command.studio.plan","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.plan"}},
       {"id":"studio.generate","titleKey":"command.studio.generate","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.generate"}},
       {"id":"studio.save","titleKey":"command.studio.save","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.save"}},
+      {"id":"studio.inspect","titleKey":"command.studio.inspect","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.inspect"}},
+      {"id":"studio.review","titleKey":"command.studio.review","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.review"}},
       {"id":"studio.render","titleKey":"command.studio.render","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.render"}},
       {"id":"studio.status","titleKey":"command.studio.status","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.status"}},
       {"id":"studio.cancel","titleKey":"command.studio.cancel","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.cancel"}},
@@ -222,7 +224,7 @@
         "type": "enum",
         "titleKey": "setting.videoProvider",
         "descriptionKey": "setting.videoProvider.description",
-        "options": ["tsingfly", "openai", "custom"],
+        "options": ["tsingfly", "wan", "seedance", "openai", "custom"],
         "defaultValue": "tsingfly"
       },
       {
@@ -238,6 +240,19 @@
         "titleKey": "setting.videoApiKey",
         "descriptionKey": "setting.videoApiKey.description"
       },
+      {"id": "wanApiKey", "type": "secret", "titleKey": "setting.wanApiKey"},
+      {"id": "wanEndpoint", "type": "string", "titleKey": "setting.wanEndpoint"},
+      {"id": "seedanceApiKey", "type": "secret", "titleKey": "setting.seedanceApiKey"},
+      {"id": "seedanceModel", "type": "string", "titleKey": "setting.seedanceModel"},
+      {"id": "tsingflyMediaKey", "type": "secret", "titleKey": "setting.tsingflyMediaKey"},
+      {"id": "ossUpload", "type": "enum", "titleKey": "setting.ossUpload", "options": ["off", "mp4", "mp4_and_zip"], "defaultValue": "off"},
+      {"id": "ossRegion", "type": "string", "titleKey": "setting.ossRegion"},
+      {"id": "ossBucket", "type": "string", "titleKey": "setting.ossBucket"},
+      {"id": "ossPrefix", "type": "string", "titleKey": "setting.ossPrefix"},
+      {"id": "ossCdn", "type": "string", "titleKey": "setting.ossCdn"},
+      {"id": "ossAccessKeyId", "type": "secret", "titleKey": "setting.ossAccessKeyId"},
+      {"id": "ossAccessKeySecret", "type": "secret", "titleKey": "setting.ossAccessKeySecret"},
+      {"id": "ossSecurityToken", "type": "secret", "titleKey": "setting.ossSecurityToken"},
       {
         "id": "outputDirectory",
         "type": "string",

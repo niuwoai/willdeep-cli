@@ -10,7 +10,7 @@ $stdout.sync = true
 $stdout.set_encoding(Encoding::UTF_8)
 $stderr.set_encoding(Encoding::UTF_8)
 
-require_relative "adapters/openai_videos_async"
+require_relative "adapters/cloud_video"
 require_relative "lib/media_mirror"
 require_relative "lib/media_host"
 require_relative "lib/video_store"
@@ -60,7 +60,7 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.55.0-rc1"
+SERVER_VERSION = "0.57.0-rc1"
 
 # 宿主按 pluginID 给每个插件分一个目录，本插件的 pluginID 是
 # willdeep-video-studio，生成的图片也由宿主写进这个目录。任务存档早先落在
@@ -154,6 +154,17 @@ def resolved_api_base
 end
 
 ADAPTER_FACTORY = lambda do
+  provider = ENV["VIDEO_STUDIO_PROVIDER"]
+  if CloudVideo::MODELS.key?(provider)
+    base = "https://ark.cn-beijing.volces.com"
+    if provider == "wan"
+      base = ENV["VIDEO_STUDIO_WAN_ENDPOINT"].to_s.strip
+      base = "https://dashscope.aliyuncs.com" if base.empty?
+      raise VideoProviderError, "Invalid DashScope origin" unless base.match?(%r{\Ahttps://[a-z0-9.-]+\.aliyuncs\.com/?\z})
+    end
+    next CloudVideo.new(provider: provider, base_url: base, api_key: ENV["VIDEO_STUDIO_#{provider.upcase}_API_KEY"],
+      output_directory: video_output_directory)
+  end
   OpenAIVideosAsyncAdapter.new(
     base_url: resolved_api_base,
     api_key: ENV["VIDEO_STUDIO_API_KEY"],
@@ -318,7 +329,7 @@ PRODUCTION_CONFIGURATION = ProductionConfiguration.new(audio: -> { ProductionAud
   voices: PRODUCTION_VOICES, compose: -> { EPISODE_COMPOSER.capabilities }, video: -> { SERVICE.status })
 studio_data = [ENV["VIDEO_STUDIO_DATA_DIR"], ENV["WILLDEEP_PLUGIN_DATA"]].find { |path| !path.to_s.strip.empty? }
 STUDIO = StudioService.new(root: File.join(studio_data || plugin_data_directory, "studio"), media_host: MEDIA_HOST,
-                           host: HOST, output: video_output_directory, settings: -> { STORE.settings })
+                           host: HOST, output: video_output_directory, settings: -> { STORE.settings }, videos: SERVICE, video_store: STORE)
 BACKGROUND = BackgroundTools.new(runner: JOB_RUNNER, batch: EPISODE_BATCH, images: IMAGE_GENERATION, voices: VOICE_GENERATION,
                                  reviews: REVIEW_RUNNER, videos: SERVICE, remediator: VIDEO_REMEDIATION, image_qa: IMAGE_QA, script_creation: SCRIPT_CREATION)
 DRAMA_SERVICE.shot_lifecycle_activity = -> { JOB_RUNNER.store.jobs + STORE.jobs + COMPOSE_STORE.jobs }
@@ -1026,7 +1037,7 @@ TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        draftID: { type: "string" },
+        draftID: { type: "string" }, deferUpload: { type: "boolean" },
         dramaID: { type: "string" }, episodeID: { type: "string" }, shotID: { type: "string" },
         mode: { type: "string", enum: ReferencePackage::MODES },
         dryRun: { type: "boolean" }, requestID: { type: "string" },
@@ -1169,6 +1180,8 @@ def dispatch_tool(name, arguments, transport)
   when "studio.plan" then STUDIO.call("plan", arguments)
   when "studio.generate" then STUDIO.call("generate", arguments)
   when "studio.save" then STUDIO.call("save", arguments)
+  when "studio.inspect" then STUDIO.call("inspect", arguments)
+  when "studio.review" then STUDIO.call("review", arguments)
   when "studio.render" then STUDIO.call("render", arguments)
   when "studio.status" then STUDIO.call("status", arguments)
   when "studio.cancel" then STUDIO.call("cancel", arguments)

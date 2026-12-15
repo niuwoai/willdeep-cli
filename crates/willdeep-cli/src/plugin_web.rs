@@ -2214,6 +2214,7 @@ fn mime_for(path: &str) -> &'static str {
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",
         "mp4" => "video/mp4",
+        "zip" => "application/zip",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         "ogg" => "audio/ogg",
