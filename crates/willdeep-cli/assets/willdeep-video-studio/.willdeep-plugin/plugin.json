@@ -25,6 +25,10 @@
       {"id":"studio.upload","titleKey":"command.studio.upload","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.upload"}},
       {"id":"studio.remove","titleKey":"command.studio.remove","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.remove"}},
       {"id":"studio.analyze","titleKey":"command.studio.analyze","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.analyze"}},
+      {"id":"studio.search","titleKey":"command.studio.search","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.search"}},
+      {"id":"studio.preview","titleKey":"command.studio.preview","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.preview"}},
+      {"id":"studio.download","titleKey":"command.studio.download","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.download"}},
+      {"id":"studio.lipsync","titleKey":"command.studio.lipsync","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.lipsync"}},
       {"id":"studio.plan","titleKey":"command.studio.plan","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.plan"}},
       {"id":"studio.generate","titleKey":"command.studio.generate","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.generate"}},
       {"id":"studio.save","titleKey":"command.studio.save","handler":{"type":"mcpTool","server":"video-studio","tool":"studio.save"}},
@@ -240,6 +244,48 @@
         "titleKey": "setting.outputDirectory",
         "descriptionKey": "setting.outputDirectory.description",
         "defaultValue": "~/Movies/WillDeep Video Studio"
+      },
+      {
+        "id": "pexelsApiKey",
+        "type": "secret",
+        "titleKey": "setting.pexelsApiKey",
+        "descriptionKey": "setting.pexelsApiKey.description"
+      },
+      {
+        "id": "pixabayApiKey",
+        "type": "secret",
+        "titleKey": "setting.pixabayApiKey",
+        "descriptionKey": "setting.pixabayApiKey.description"
+      },
+      {
+        "id": "lipsyncProvider",
+        "type": "enum",
+        "titleKey": "setting.lipsyncProvider",
+        "descriptionKey": "setting.lipsyncProvider.description",
+        "options": [
+          "none",
+          "ref2va",
+          "multipart"
+        ],
+        "defaultValue": "none"
+      },
+      {
+        "id": "lipsyncApiBase",
+        "type": "string",
+        "titleKey": "setting.lipsyncApiBase",
+        "descriptionKey": "setting.lipsyncApiBase.description"
+      },
+      {
+        "id": "lipsyncApiKey",
+        "type": "secret",
+        "titleKey": "setting.lipsyncApiKey",
+        "descriptionKey": "setting.lipsyncApiKey.description"
+      },
+      {
+        "id": "lipsyncModel",
+        "type": "string",
+        "titleKey": "setting.lipsyncModel",
+        "descriptionKey": "setting.lipsyncModel.description"
       },
       {
         "id": "visionApiBase",

@@ -60,7 +60,7 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.54.0-rc1"
+SERVER_VERSION = "0.55.0-rc1"
 
 # 宿主按 pluginID 给每个插件分一个目录，本插件的 pluginID 是
 # willdeep-video-studio，生成的图片也由宿主写进这个目录。任务存档早先落在
@@ -1158,6 +1158,10 @@ end
 
 def dispatch_tool(name, arguments, transport)
   case name
+  when "studio.search" then STUDIO.call("search", arguments)
+  when "studio.preview" then STUDIO.call("preview", arguments)
+  when "studio.download" then STUDIO.call("download", arguments)
+  when "studio.lipsync" then STUDIO.call("lipsync", arguments)
   when "studio.list" then STUDIO.call("list", arguments)
   when "studio.upload" then STUDIO.call("upload", arguments)
   when "studio.remove" then STUDIO.call("remove", arguments)

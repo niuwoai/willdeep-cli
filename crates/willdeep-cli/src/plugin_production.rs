@@ -38,11 +38,13 @@ pub(crate) async fn routing_guidance(home: &Path, allowed: bool) -> Option<Strin
     .all(|command| manifest.command(command).is_some())
     {
         guidance.push_str(
-            "\n\n# Music videos and business breakdowns\n\
-             For an MV, 音乐视频 or 商业拆解短视频, use list_mcp_tools with query __studio_ and the exact discovered tool names. \
-             Use studio.list to find user-selected local media. Keep the brief and select mode mv or business. \
+            "\n\n# Music videos and tutorials\n\
+             For an MV, 音乐视频 or 教程视频, use list_mcp_tools with query __studio_ and the exact discovered tool names. \
+             Use studio.list to find user-selected local media. Keep the brief and select mode mv or business (tutorials including business explainers). \
              Use studio.plan locally by default. Get consent before sending any material or description to AI services. \
-             Use studio.status to retrieve each job result. Render the chosen plan with studio.render for a requested MP4. \
+             If available, use studio.search for requested stock footage or photos with just the approved keywords. Check attribution and rights before studio.download. \
+             Assign the downloaded asset ID to the shot. Never pass external URLs as paths. Brand, presenter, cropped avatar, watermark and audio-driven animation are optional. \
+             Only invoke studio.lipsync with explicit authorization for sending the source face and voice. Use studio.status to retrieve each job result. Render the chosen plan with studio.render for a requested MP4. \
              Report the actual output only after completion.\n",
         );
     }

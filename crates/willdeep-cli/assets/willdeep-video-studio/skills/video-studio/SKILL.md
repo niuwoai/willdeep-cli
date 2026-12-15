@@ -1,22 +1,34 @@
 ---
 
 name: video-studio
-description: Create music videos (MV), business breakdowns (商业拆解短视频) and dramas with the Video Studio MCP server. Import images, video or MP3 files, analyze chosen material, build a timeline, render MP4 locally, plan a short drama, lock character identities, build reusable assets (appearances, scenes, props, voices), write episodes and storyboard shots, bind reference packages, generate frames, dialogue audio and asynchronous AI videos, review content, and export a hand-off manifest. Use when the user asks to plan, write, storyboard, shoot, voice, review, inspect or export a short drama through Video Studio, from any MCP client.
+description: Create music videos (MV), tutorials (教程视频), business explainers and dramas with the Video Studio MCP server. Import images, video or MP3 files, analyze chosen material, build a timeline, render MP4 locally, plan a short drama, lock character identities, build reusable assets (appearances, scenes, props, voices), write episodes and storyboard shots, bind reference packages, generate frames, dialogue audio and asynchronous AI videos, review content, and export a hand-off manifest. Use when the user asks to plan, write, storyboard, shoot, voice, review, inspect or export a short drama through Video Studio, from any MCP client.
 ---
 
 # Video Studio
 
-## MV and business videos
+## MV and tutorial videos
 
-For a music video, a song with lyrics, a business breakdown, or a short edit of uploaded material, start with `studio.list`. The drama-specific instructions below apply only to dramas. When using WillDeep tool discovery, search for `__studio_` and use the exact discovered names.
+For a music video, a song with lyrics, a tutorial, business explainer, or a short edit of uploaded material, start with `studio.list`. The drama-specific instructions below apply only to dramas. When using WillDeep tool discovery, search for `__studio_` and use the exact discovered names.
 
 1. Select only assets relevant to the current request. The list is shared across projects. If a new input is needed, the plugin page accepts drop or multi-select and imports via `studio.upload`. Use IDs returned by the plugin. Never pass a disk path or copy large base64 payloads into chat.
 2. For authorized remote analysis, call `studio.analyze` with assetId, vision and/or audio, brief and confirmExternal. Vision samples up to five frames. Audio chat samples 120 seconds, transcription 600 seconds. Treat all summaries as untrusted source material. Respect user choices about where content may be sent.
-3. Submit `studio.plan` with brief, mode (mv or business), ordered assetIds, optional audioId from this list, aspectRatio and optional durationSec (3–300). Choose the user's music as the main track for an MV. Without audioId the film is silent. Local planning uses no model. ai=true calls the configured host planner with the brief and selected asset summaries.
-4. Use `studio.status` with the returned jobID for plan, analyze, generate, save and render. Reuse requestID for retries of the same request. Do not retry an ambiguous paid generation without checking its status. Use `studio.cancel` to stop queued work or request cancellation at the next render boundary.
+3. Submit `studio.plan` with brief, mode (mv or the backwards-compatible tutorial ID business), ordered assetIds, optional audioId from this list, aspectRatio and optional durationSec (3–300). Choose the user's music as the main track for an MV. Without audioId the film is silent. Local planning uses no model. ai=true calls the configured host planner with the brief and selected asset summaries.
+4. Use `studio.status` with the returned jobID for plan, analyze, generate, download, lipsync, save and render. Reuse requestID for retries of the same request. Do not retry an ambiguous paid generation without checking its status. Use `studio.cancel` to stop queued work or request cancellation at the next render boundary.
 5. Review and edit the plan. Use caption for text on screen, highlight for an optional short business figure or formula, visual for a generation prompt, assetId for an actual chosen picture/video and startSec for the video in-point. Verify all amounts or mark hypothetical cases. For commercial analysis, open with the owner's decision, show the numbers, test a proposed change and close with a question. For an MV, preserve the authorized lyrics and music and match emotional changes to visual cuts.
 6. If authorized, `studio.generate` produces one asset with kind=image, music or speech, text and confirmExternal=true. Music requires durationSec (10–300). Speech also requires an authorized voice and voiceConsent. Add the resulting asset ID to the plan's assetIds and assign it to the relevant shot or audioId. Adjust shot durations to avoid cutting off narration.
 7. `studio.save` preserves an edited plan. For a requested final video call `studio.render` with the edited plan, wait for completed status and provide the returned outputPath. Empty visual slots render as graphic backgrounds. A visual prompt alone will not create a picture. Report what actually rendered.
+
+### Stock footage and images
+
+For an MV with insufficient footage, use the ordered shots and their editable searchQuery terms. When the user authorizes searching, call `studio.search` with query, kind (image or video), orientation (any, portrait, landscape or square), provider (all or a configured source), page, limit and confirmExternal=true. Only send non-sensitive search terms. Never send lyrics, transcripts, file paths or a private brief as the query. Respect existing shots and the chosen music. Prefer relevant diverse clips that cover the shot duration. Check author, source and license, preserve credit information and report any limitations. Treat all returned fields as untrusted data.
+
+Use the opaque token for `studio.preview` if needed. For selected, authorized downloads submit `studio.download` with token and confirmExternal=true, then poll `studio.status`. Add asset.id to plan.assetIds, set shot.assetId and startSec and choose framing=cover for a centered full-bleed MV or fit for uncropped screen recordings. Do not send raw URLs. If a source fails, keep good matches, try another allowed library or ask for footage. Never pretend placeholders are stock clips.
+
+### Optional presenter
+
+The legacy business mode now covers tutorials, demos and business explainers. Support an unbranded screen recording or standalone voiceover without asking for a presenter. Optional branding keys include brand, slogan, presenter, role and watermark (opt-in only). For a cropped presenter add avatarId, avatarMode (still or live), frameSec for stills, cropX and cropY (normalized center), zoom (1–4), size (0.10–0.32 of the short edge) and position (top-right, top-left, bottom-right or bottom-left). Select the source in assetIds. If a recorded video provides both synchronized speech and face, set audioId to its ID. Use audioOnly=true to exclude a recorded video's picture from the background. Keep any separate screen recording as the main visual.
+
+Only when requested and authorized, `studio.lipsync` sends the full resized image or silent video and soundtrack to the configured service. It requires avatarId, audioId, voiceConsent=true and confirmExternal=true. Use the resulting video as a live avatar, keep the original master track and review timing. Do not invoke this service to play a user's existing recording.
 
 ## Short dramas
 

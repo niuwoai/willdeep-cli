@@ -4,6 +4,7 @@ require "tmpdir"
 require_relative "caption_overlay"
 require_relative "ffmpeg_tool"
 require_relative "studio_assets"
+require_relative "studio_branding"
 
 # The shot files carry only picture. Encode the *whole* master track once, after
 # joining the pictures, so the cuts never insert AAC padding or restart the song.
@@ -24,6 +25,12 @@ class StudioRenderer
     audio = @assets.path(master) unless master.empty?
     destination = File.expand_path(output_path)
     Dir.mktmpdir("studio-render-", File.dirname(destination)) do |dir|
+      branding = StudioBranding.new(plan["branding"], width, height)
+      branding.prepare(@assets, dir, plan.fetch("durationSec"), FPS, Titles.new(width, height)) if branding.enabled?
+      # On small viewports use a virtual canvas for the same typographic
+      # proportions. Downsample the static layer only once, before looping.
+      layout_h = [branding.content_height, 1080].max
+      layout_w = (width * layout_h.fdiv(branding.content_height)).round
       cursor = 0
       elapsed = 0.0
       files = shots.each_with_index.map do |shot, index|
@@ -34,9 +41,9 @@ class StudioRenderer
 
         part = "shot-#{index}.mp4"
         artwork = File.join(dir, "type.png")
-        Titles.new(width, height).write(plan, index, artwork)
+        Titles.new(layout_w, layout_h).write(plan, index, artwork)
         encode(shot, plan["mode"], width, height, cursor, finish - cursor, index, index == shots.size - 1,
-               audio, artwork, File.join(dir, part))
+               audio, artwork, File.join(dir, part), branding)
         cursor = finish
         yield (90 * elapsed / plan.fetch("durationSec").to_f).round if block_given?
         "file '#{part}'"
@@ -63,24 +70,25 @@ class StudioRenderer
     FFmpegTool.run!([FFmpegTool.find("ffmpeg"), "-nostdin", "-y", "-v", "error", "-filter_complex_threads", "2", *args])
   end
 
-  def encode(shot, mode, width, height, cursor, frames, index, last, audio, artwork, output)
-    id = shot["assetId"].to_s
+  def encode(shot, mode, width, height, cursor, frames, index, last, audio, artwork, output, branding)
     inputs = ["-framerate", FPS.to_s, "-i", artwork]
     filters = []
-    if id.empty?
-      background(inputs, filters, mode, width, height, index, audio, cursor)
+    if shot["assetId"].to_s.empty?
+      background(inputs, filters, mode, width, height, index, audio, cursor, branding)
     else
-      footage(inputs, filters, id, width, height, index, frames, shot["startSec"].to_f)
+      footage(inputs, filters, shot, width, height, index, frames, branding)
     end
 
     fade = [frames / 5, 6].min
-    type = "[0:v]format=yuva420p,loop=loop=-1:size=1:start=0,setpts=N/#{FPS}/TB"
+    type = "[0:v]scale=#{width}:#{branding.content_height},format=yuva420p,loop=loop=-1:size=1:start=0,setpts=N/#{FPS}/TB"
     type += ",fade=in:n=#{fade}:alpha=1,fade=out:s=#{frames - fade}:n=#{fade}:alpha=1" if fade.positive?
     filters << "#{type}[type]"
-    film = "[base][type]overlay=0:0:shortest=1,setsar=1,format=yuv420p"
+    film = "[base][type]overlay=0:#{branding.content_y}:shortest=1,setsar=1,format=yuv420p"
     film += ",fade=in:n=#{fade}" if index.zero? && fade.positive?
     film += ",fade=out:s=#{frames - fade}:n=#{fade}" if last && fade.positive?
-    filters << "#{film}[film]"
+    # Branding must survive chapter cuts and the opening / closing fades.
+    filters << "#{film}[#{branding.enabled? ? 'scene' : 'film'}]"
+    branding.overlay(inputs, filters, cursor, FPS) if branding.enabled?
     ffmpeg(*inputs, "-filter_complex", filters.join(";"), "-map", "[film]", "-an", "-frames:v", frames.to_s,
            "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "18", "-map_metadata", "-1", output)
     # A seek past the last decodable picture can return success and an empty file.
@@ -90,7 +98,9 @@ class StudioRenderer
     end
   end
 
-  def footage(inputs, filters, id, w, h, index, frames, start)
+  def footage(inputs, filters, shot, w, h, index, frames, branding)
+    id = shot.fetch("assetId")
+    start = shot["startSec"].to_f
     asset = @assets.fetch(id)
     still = asset["kind"] == "image"
     raise ArgumentError, "分镜只能使用图片或视频" unless still || asset["kind"] == "video"
@@ -102,17 +112,26 @@ class StudioRenderer
     inputs.concat(StudioAssets::INPUT_OPTIONS)
     inputs.concat(["-ss", format("%.6f", seek)]) if !still && seek.positive?
     inputs.concat(["-i", @assets.path(id)])
-    # Fill letterboxing with an out-of-focus copy, rather than cutting the
-    # edges off a wide screenshot, product photo or portrait.
     source = if still
                "trim=end_frame=1"
              else
                "setpts=PTS-STARTPTS,fps=#{FPS},tpad=stop_mode=clone:stop=#{frames + trim},trim=start_frame=#{trim},setpts=PTS-STARTPTS"
              end
-    filters << "[1:V:0]#{source},split=2[bg][fg]"
-    filters << "[bg]scale=#{w / 4}:#{h / 4},boxblur=16:2,eq=brightness=-0.18,scale=#{w}:#{h},setsar=1[wash]"
-    filters << "[fg]scale=#{w}:#{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fit]"
-    compose = "[wash][fit]overlay=(W-w)/2:(H-h)/2"
+    if shot["framing"] == "cover"
+      # Crop the decoded source before scaling so even very wide panoramas
+      # need no enormous intermediate frame. Account for non-square pixels.
+      pixel_ratio = "if(gt(sar,0),sar,1)"
+      compose = "[1:V:0]#{source},crop=w='min(iw,max(1,ih*#{w}/#{h}/#{pixel_ratio}))':" \
+                "h='min(ih,max(1,iw*#{pixel_ratio}*#{h}/#{w}))':x=(iw-ow)/2:y=(ih-oh)/2:exact=1," \
+                "scale=#{w}:#{h}:flags=lanczos,setsar=1"
+    else
+      # Fit preserves the entire source, extending the background under the
+      # reserved identity strip with an out-of-focus copy.
+      filters << "[1:V:0]#{source},split=2[bg][fg]"
+      filters << "[bg]scale=#{w / 4}:#{h / 4},boxblur=16:2,eq=brightness=-0.18,scale=#{w}:#{h},setsar=1[wash]"
+      filters << "[fg]scale=#{w}:#{branding.content_height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fit]"
+      compose = "[wash][fit]overlay=(W-w)/2:#{branding.content_y}+(#{branding.content_height}-h)/2"
+    end
     if still
       # Oversample only the single source frame for subpixel motion.
       zoom = index.even? ? "1+0.045*on/#{frames}" : "1.045-0.045*on/#{frames}"
@@ -122,7 +141,7 @@ class StudioRenderer
     filters << "#{compose}[base]"
   end
 
-  def background(inputs, filters, mode, w, h, index, audio, cursor)
+  def background(inputs, filters, mode, w, h, index, audio, cursor, branding)
     music = mode == "mv"
     wave = music && audio
     # Keep the light within the grooves on all three canvases. Alternate
@@ -139,7 +158,7 @@ class StudioRenderer
     inputs.concat([*StudioAssets::INPUT_OPTIONS, "-ss", format("%.6f", cursor.fdiv(FPS)), "-i", audio])
     filters << "[2:a:0]aresample=48000,aformat=channel_layouts=mono,asetpts=N/SR/TB," \
                "showwaves=s=800x240:mode=cline:r=#{FPS}:scale=sqrt:colors=0xFFE6C9:draw=full,format=rgba[wave]"
-    filters << "[art][wave]overlay=(W-w)/2:(H-h)/2:eof_action=pass[base]"
+    filters << "[art][wave]overlay=(W-w)/2:#{branding.content_y}+(#{branding.content_height}-h)/2:eof_action=pass[base]"
   end
 
   def mux(list, audio, duration, output)
@@ -177,6 +196,10 @@ class StudioRenderer
       @caption = @title if @caption.empty? && !@footage && !@music
       @n = format("%02d", index + 1)
       @music ? music(index) : business(index, plan["shots"].length)
+      save_layer(output)
+    end
+
+    def save_layer(output)
       if File.executable?("/usr/bin/osascript")
         # -e is always static. Pass the layout as JSON, never source code.
         spec = File.join(File.dirname(output), "layout.json")
@@ -195,13 +218,17 @@ class StudioRenderer
       @marks << ["rect", color, alpha, x, y, w, h]
     end
 
-    def text(value, x, y, size, color = WHITE, align = "left")
+    def ring(x, y, radius, thickness, color, alpha)
+      @marks << ["ring", color, alpha, x, y, radius, thickness]
+    end
+
+    def text(value, x, y, size, color = WHITE, align = "left", width = nil, alpha = 1.0)
       return if value.empty?
 
       # Latin letters take less horizontal space than full-width ideographs.
-      limit = align == "center" ? @w - 184 : @w - 92 - x
+      limit = width || (align == "center" ? @w - 184 : @w - 92 - x)
       size = [size, (limit / units(value)).floor].min
-      @marks << ["text", color, 1, x, y, size, align, value, limit]
+      @marks << ["text", color, alpha, x, y, size, align, value, limit]
     end
 
     def units(str)
@@ -240,7 +267,7 @@ class StudioRenderer
       middle = @w / 2
       unless @footage
         # Fine concentric grooves around the live waveform.
-        (0...12).each { |i| @marks << ["ring", GOLD, 0.34 - 0.018 * i, middle, @h / 2, 176 + 14 * i, 1] }
+        (0...12).each { |i| ring(middle, @h / 2, 176 + 14 * i, 1, GOLD, 0.34 - 0.018 * i) }
         rect(middle - 400, @h / 2, 800, 1, GOLD, 0.52)
       end
       if (!@footage || index.zero?) && @title != @caption

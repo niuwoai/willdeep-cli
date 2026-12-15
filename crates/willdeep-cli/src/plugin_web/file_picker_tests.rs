@@ -625,6 +625,11 @@ async fn bundled_studio_receives_settings_and_chunked_uploads_over_stdio() {
         ("visionApiBase", "https://vision.invalid"),
         ("visionApiKey", "stub-vision-secret"),
         ("visionModel", "vision-fixture"),
+        ("pexelsApiKey", "pexels-secret"),
+        ("pixabayApiKey", "pixabay-secret"),
+        ("lipsyncProvider", "multipart"),
+        ("lipsyncApiBase", "https://lipsync.invalid/animate"),
+        ("lipsyncApiKey", "lipsync-secret"),
     ] {
         host.set_setting(PLUGIN, key, Some(value)).await.unwrap();
     }
@@ -672,6 +677,11 @@ async fn bundled_studio_receives_settings_and_chunked_uploads_over_stdio() {
     let payload = tool_payload(&view);
     assert!(!view.to_string().contains("-secret"));
     assert_eq!(payload["configuration"]["audio"]["mode"], "transcriptions");
+    assert_eq!(payload["configuration"]["lipsyncProvider"], "multipart");
+    assert_eq!(payload["configuration"]["lipsync"], true);
+    for name in ["pexels", "pixabay", "openverse", "wikimedia", "nasa"] {
+        assert_eq!(payload["configuration"]["stock"][name], true);
+    }
     assert_eq!(
         payload["configuration"]["vision"]["model"],
         "vision-fixture"

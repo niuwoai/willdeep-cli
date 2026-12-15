@@ -6,7 +6,7 @@ use rust_embed::RustEmbed;
 use willdeep_core::plugin::{PluginHost, installed_versions};
 
 pub(crate) const ID: &str = "willdeep-video-studio";
-pub(crate) const VERSION: &str = "0.54.0-rc1";
+pub(crate) const VERSION: &str = "0.55.0-rc1";
 
 #[derive(RustEmbed)]
 #[folder = "assets/willdeep-video-studio"]
@@ -72,6 +72,13 @@ mod tests {
             "studio_generation",
             "studio_assets",
             "studio_planner",
+            "studio_planner_imagery",
+            "studio_branding",
+            "studio_lipsync",
+            "studio_stock",
+            "studio_stock_http",
+            "studio_stock_nasa",
+            "studio_stock_providers",
             "studio_understanding",
             "studio_renderer",
         ] {
@@ -89,6 +96,10 @@ mod tests {
             "studio.upload",
             "studio.remove",
             "studio.analyze",
+            "studio.search",
+            "studio.preview",
+            "studio.download",
+            "studio.lipsync",
             "studio.plan",
             "studio.generate",
             "studio.save",
@@ -98,7 +109,13 @@ mod tests {
         ] {
             assert!(manifest.command(command).is_some(), "missing {command}");
         }
-        for key in ["visionApiKey", "audioUnderstandingApiKey"] {
+        for key in [
+            "visionApiKey",
+            "audioUnderstandingApiKey",
+            "pexelsApiKey",
+            "pixabayApiKey",
+            "lipsyncApiKey",
+        ] {
             assert!(
                 manifest.settings.iter().any(|setting| {
                     setting.id == key

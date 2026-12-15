@@ -62,6 +62,21 @@ class StudioAssets
     end
   end
 
+  # Internal only. Reuse the local decoder and persist attribution atomically
+  # with the asset. The UI never supplies a URL, disk path or credit metadata.
+  def import_stock(path, name, credit)
+    kind = KINDS.fetch(extension(name))
+    total = File.size(path)
+    unless kind == credit["kind"] && total.between?(1, LIMIT_MIB.fetch(kind) * 1024 * 1024)
+      raise ArgumentError, "下载的素材类型或大小异常。"
+    end
+    locked do
+      id = SecureRandom.hex(16)
+      FileUtils.mv(path, local(id, "part"))
+      finalize(id, name, kind, total, credit)
+    end
+  end
+
   def list
     locked do
       Dir.children(@root).grep(/\Astudio-[0-9a-f]{32}\.json\z/).map do |entry|
@@ -220,7 +235,7 @@ class StudioAssets
     end
   end
 
-  def finalize(id, name, kind, bytes)
+  def finalize(id, name, kind, bytes, credit = nil)
     part = local(id, "part")
     thumbnail = local(id, "thumb.jpg")
     metadata = probe(part, extension(name), kind)
@@ -229,6 +244,7 @@ class StudioAssets
     FileUtils.mkdir_p(@host.desktop_root)
     record = metadata.merge("id" => id, "name" => name, "kind" => kind, "bytes" => bytes,
                             "createdAt" => Time.now.utc.iso8601(6), "analysis" => {})
+    record["credit"] = credit.merge(metadata.slice("width", "height", "durationSec").compact) if credit
     FileUtils.mv(part, source(record))
     FileUtils.mv(thumbnail, poster(record)) if kind == "video"
     result = present(record)
