@@ -29,15 +29,32 @@ Agent 调用在审批完成后最多等待 600 秒，已有任务截止时间更
 | 启用状态 | ❌ 各存各的 | — |
 | 权限审批 | ❌ 各存各的 | 两个宿主的沙箱边界不是一回事：这边是 opaque-origin iframe + CSP，那边是每插件独立持久化仓的 WKWebView + 自定义协议。跨宿主复用审批，等于替另一个宿主替用户点了头 |
 
-同一插件装了多个版本时，加载版本号最大的那个，旧版本留着供回滚。比较规则按
+普通版本目录按版本号从高到低选择，旧版本留着供回滚。插件中心手动覆盖的内置插件优先加载，详见下节。版本比较按
 SemVer 优先级：`0.2.0-rc1 < 0.2.0-rc2 < 0.2.0-rc10 < 0.2.0`，rc 号按数值比，
 `+` 后的构建元数据不参与。这与 Xedit（`AppVersion`）选版本的结果一致。
-注意 `minimumWillDeepVersion` 的宿主版本校验是另一回事，**有意**忽略 rc 后缀。
+`minimumWillDeepVersion` 对应 macOS 版的版本号，Rust 宿主不拿它和自身版本号比较。
 
 rs 侧的运行状态在 `~/.willdeep/plugin-registry.web.json`（0600，group/other 位
 一旦松掉就拒绝整个存储）。文件名里的 `web` 是提醒：这不是 Xedit 那份。
 
 ## 装一个插件
+
+### 在插件中心安装和升级
+
+在 Desktop 或监听本机回环地址的 Web 端打开「插件中心」，选择以下任意方式。
+
+- 点击「选择 ZIP 安装」，选择一个不超过 64 MiB 的本地插件包。
+- 输入公开 GitHub 仓库地址或 `owner/repo`，点击「安装」。默认下载仓库的当前默认分支，也可以粘贴分支、标签归档或 Release 的 ZIP 附件链接。私有仓库请先自行下载 ZIP。
+
+每个包只允许一个 `.codex-plugin/plugin.json`，外面可以有仓库目录。安装器只提取插件目录，拒绝符号链接、越界路径和损坏的 ZIP。压缩包最多含 4,096 项，单文件最多 32 MiB，解压后总计最多 256 MiB。安装器不会执行脚本、安装依赖或构建前端。若仓库缺少清单中声明的本地页面，请使用已构建的 Release 包。
+
+插件中心通过清单中的 `name` 识别插件。首次安装后，请核对权限、批准并启用。再次安装相同 ID 时直接升级，保留设置和启用状态。同版本内容有变会替换，内容完全一致则跳过。普通插件不允许降级。版本、内容、来源或权限变化后需重新批准。
+
+用相同 ID 可以覆盖应用自带的插件，首次覆盖允许使用版本号更低的自定义包。插件中心会标记「已覆盖内置版本」。手动选择的包在重启及应用升级后仍优先加载。要切回当前应用附带的版本，请在插件卡片上选择「恢复内置版本」并确认。恢复会保留设置。内部配置服务 `willdeep-config` 不对外开放替换。
+
+同版本替换和内置覆盖记录在 `~/.willdeep/plugins/<id>/.web-revisions/`，只由 Rust 宿主使用。升级手动复制的单层插件目录时，原目录保存在 `~/.willdeep/.plugin-backup-<id>-<随机串>`，便于找回自行添加的文件。
+
+### 从命令行安装
 
 ```bash
 # 从目录安装（不执行包里的任何东西：没有 postinstall、没有 npm install、没有构建）
@@ -440,10 +457,10 @@ claude mcp add --transport http video-studio \
 | 网关 stdio 中转的错误 | 一律包成 -32603 | 插件回的 JSON-RPC 错误对象原样带回；宿主侧失败才 -32603 |
 | 反向请求 | `willdeep/images/generate`、`willdeep/ai/complete`、`willdeep/roundtable/run` | 同（均不含 `willdeep/audio/synthesize`）；圆桌一次性返回并保存报告，`ai/complete` 带 `videoPaths` 报 `videosUnsupported` |
 | stdio 服务需要 `process.execute` | 缺了整个包拒载 | 包照载、页面命令照跑；网关与聊天工具不暴露这个服务 |
-| `minimumWillDeepVersion` | 校验 | 解析但**不校验**（`PluginPackage::check_minimum_version` 没有调用方）。有意为之：插件写的是 macOS 版号（短剧工坊 `1.343.0-rc1`），拿 rs 的 `0.8x` 去比会把所有插件拒掉；要校验得先有按宿主区分的字段 |
+| `minimumWillDeepVersion` | 校验 | 解析并保留 macOS 版要求，按支持的清单格式和资源检查包的兼容性 |
 | secret 存储 | Keychain | `plugin-registry.web.json`（0600）。**没有系统钥匙串加持**，敏感度高的凭据请仍然放 Keychain 并用引用 |
 | 图标 | SF Symbols | `web/src/sfSymbols.tsx` 的等价线性图标；认不出的名字回落成圆点 |
-| 安装来源 | 目录 / ZIP / Git / Codex 缓存 / AI 草案 | 目录（`install`）、批量导入（`import`）；ZIP 与 Git 尚未接 |
+| 安装来源 | 目录 / ZIP / Git / Codex 缓存 / AI 草案 | 插件中心支持本地 ZIP 和公开 GitHub 仓库或 Release ZIP，CLI 支持目录（`install`）和批量导入（`import`） |
 | 页面桥能力 | 桥 2.6.0，25 项 | 桥 2.7.0，24 项（0.184.0-rc1 起；0.74.0-rc1 起为 2.6.0 的 23 项）。差集是 `ai.reasoning`（本宿主的 `ai.complete` 一次性返回，不发思考增量）与 `ai.videos`（没有视频解码器抽帧）；`runtime.activity.control` 目前仅本宿主提供 |
 | `process.run` 确认 | NSAlert，可勾「以后不再询问」 | 宿主页面的确认框，**不记住**；另有一层 macOS 没有的硬地板（外泄 / 接管 / 持久化 / 反取证，确认也不放行） |
 | 选文件 | 插件自己弹原生框 | 宿主接管：浏览器选 + 上传（见下） |
@@ -466,6 +483,7 @@ claude mcp add --transport http video-studio \
 | 网关服务端 | `crates/willdeep-cli/src/plugin_gateway.rs`（启动在 `web.rs`） |
 | 测试用假插件 MCP 服务 | `crates/willdeep-core/tests/fixtures/fake_plugin_mcp.py` |
 | Web API、CSP、资源服务 | `crates/willdeep-cli/src/plugin_web.rs` |
+| 插件中心安装、升级、内置恢复 | `crates/willdeep-cli/src/plugin_web/installer.rs` 和同名目录 |
 | 页面能力（fs / process / net / storage / skills / 生图 / 宿主动作） | `crates/willdeep-cli/src/plugin_capabilities.rs` |
 | 注入页面的宿主桥 | `crates/willdeep-cli/src/plugin_bridge.js` |
 | CLI 子命令 | `crates/willdeep-cli/src/plugin_cmd.rs` |

@@ -5,10 +5,11 @@ import { setPluginSetting, type PluginView } from "./plugins";
 type Props = {
   plugin: PluginView;
   messages: Messages;
+  disabled?: boolean;
   onChanged: () => void;
 };
 
-export function PluginSettings({ plugin, messages, onChanged }: Props) {
+export function PluginSettings({ plugin, messages, onChanged, disabled = false }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -27,7 +28,7 @@ export function PluginSettings({ plugin, messages, onChanged }: Props) {
   }
 
   async function save() {
-    if (saving || !dirty) return;
+    if (disabled || saving || !dirty) return;
     setSaving(true);
     setError(null);
     try {
@@ -51,7 +52,7 @@ export function PluginSettings({ plugin, messages, onChanged }: Props) {
 
   return (
     <form className="plugin-settings" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <fieldset disabled={saving} className="plugin-settings-fields">
+      <fieldset disabled={disabled || saving} className="plugin-settings-fields">
         {plugin.settings.map((setting) => {
           const original = setting.type === "secret" ? "" : setting.value ?? "";
           const value = drafts[setting.id] ?? original;
@@ -101,7 +102,7 @@ export function PluginSettings({ plugin, messages, onChanged }: Props) {
         <span role="status" aria-live="polite" className="plugin-setting-about">
           {saving ? messages.pluginSettingsSaving : dirty ? messages.pluginSettingsUnsaved : saved ? messages.pluginSettingsSaved : messages.pluginSettingsHint}
         </span>
-        <button type="submit" className="plugin-primary-button plugin-settings-save" disabled={saving || !dirty}>
+        <button type="submit" className="plugin-primary-button plugin-settings-save" disabled={disabled || saving || !dirty}>
           {saving ? messages.pluginSettingsSaving : messages.pluginSettingsSave}
         </button>
       </div>

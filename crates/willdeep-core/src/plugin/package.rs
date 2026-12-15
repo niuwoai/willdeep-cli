@@ -230,7 +230,7 @@ impl PluginPackage {
 }
 
 fn release_triple(value: &str) -> (u64, u64, u64) {
-    let core = value.split('-').next().unwrap_or(value);
+    let core = value.split(['-', '+']).next().unwrap_or(value);
     let mut parts = core.split('.').map(|item| item.parse::<u64>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
@@ -290,9 +290,12 @@ fn prerelease_segments(identifier: &str) -> Vec<PrereleaseSegment> {
 /// 版本目录名比较：先按 `version_order`，完全相同时按名字兜底，
 /// 保证结果与目录遍历顺序无关。
 fn compare_version_names(left: &str, right: &str) -> std::cmp::Ordering {
-    version_order(left)
-        .cmp(&version_order(right))
-        .then_with(|| left.cmp(right))
+    compare_versions(left, right).then_with(|| left.cmp(right))
+}
+
+/// SemVer precedence used by both discovery and the plugin center.
+pub fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    version_order(left).cmp(&version_order(right))
 }
 
 /// 把一个包内相对路径解析成绝对路径，拒绝一切逃逸。
@@ -685,6 +688,68 @@ fn collect_files(
     Ok(())
 }
 
+/// A published web revision is immutable. A tiny atomic selector switches
+/// between revisions without mutating an approved version in place.
+pub const WEB_REVISIONS: &str = ".web-revisions";
+
+pub fn web_revision(directory: &Path) -> Result<Option<(PathBuf, bool)>, PackageError> {
+    let revisions = directory.join(WEB_REVISIONS);
+    let marker = revisions.join("active");
+    let invalid = || PackageError::PathEscape(marker.display().to_string());
+    let regular = |path: &Path, directory: bool| match fs::symlink_metadata(path) {
+        Ok(meta)
+            if (directory && meta.is_dir())
+                || (!directory && meta.is_file() && meta.len() <= 64) =>
+        {
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(invalid()),
+    };
+    if !regular(&revisions, true)? || !regular(&marker, false)? {
+        return Ok(None);
+    }
+    let selected = read_text(&marker, 64)?;
+    let (kind, id) = selected.split_once('-').ok_or_else(invalid)?;
+    if !matches!(kind, "override" | "revision")
+        || id.len() != 32
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(invalid());
+    }
+    let path = revisions.join(selected.as_str());
+    if !regular(&path, true)? {
+        return Err(invalid());
+    }
+    Ok(Some((path, kind == "override")))
+}
+
+fn selected_package(
+    directory: &Path,
+    latest: Option<&PathBuf>,
+    source: PluginSource,
+) -> Result<Option<PluginPackage>, PackageError> {
+    if source == PluginSource::Shared
+        && let Some((root, pinned)) = web_revision(directory)?
+    {
+        let package = load_package(&root, source)?;
+        if directory.file_name().and_then(|v| v.to_str()) != Some(package.id.as_str()) {
+            return Err(PackageError::StaleMetadata(package.id));
+        }
+        // A user override takes precedence even after the app ships a newer
+        // bundled package. A same-version rebuild of a regular plugin yields
+        // to later versioned CLI installs.
+        if pinned
+            || latest
+                .and_then(|p| p.file_name()?.to_str())
+                .is_none_or(|v| !compare_versions(v, &package.version).is_gt())
+        {
+            return Ok(Some(package));
+        }
+    }
+    latest.map(|root| load_package(root, source)).transpose()
+}
+
 /// 发现一个目录下所有插件包。目录布局有两种：
 /// `<root>/<plugin-id>/<version>/` （共享安装目录，多版本并存）
 /// 与 `<root>/<plugin-id>/`（Codex 缓存与草案，单版本）。
@@ -733,8 +798,8 @@ pub fn discover(root: &Path, source: PluginSource) -> Vec<Result<PluginPackage, 
         candidates.sort_by(|left, right| {
             compare_version_names(&version_name(left), &version_name(right))
         });
-        if let Some(latest) = candidates.last() {
-            found.push(load_package(latest, source));
+        if let Some(result) = selected_package(&directory, candidates.last(), source).transpose() {
+            found.push(result);
         }
     }
     found
@@ -755,6 +820,13 @@ pub fn installed_versions(root: &Path, plugin_id: &str) -> Vec<String> {
         })
         .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
         .collect();
+    if let Ok(Some((path, _))) = web_revision(&root.join(plugin_id))
+        && let Ok(package) = load_package(&path, PluginSource::Shared)
+        && package.id == plugin_id
+        && !versions.contains(&package.version)
+    {
+        versions.push(package.version);
+    }
     versions.sort_by(|left, right| compare_version_names(right, left));
     versions
 }

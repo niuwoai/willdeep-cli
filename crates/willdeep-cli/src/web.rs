@@ -663,6 +663,7 @@ async fn serve_internal(
         state.home.clone(),
         state.workspaces.clone(),
         desktop_mode,
+        state.settings_writable,
     ));
     let app = app.merge(crate::plugin_web::router(plugins.clone())).merge(
         plugin_runtime_activity::routes(state.clone(), plugins.clone()),

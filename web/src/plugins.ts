@@ -54,6 +54,8 @@ export type PluginView = {
   version: string;
   description: string | null;
   source: string;
+  builtin?: boolean;
+  overrides_builtin?: boolean;
   enabled: boolean;
   approval_gap: ApprovalGapView | null;
   permissions: string[];
@@ -71,8 +73,22 @@ export type PluginView = {
   digest?: string;
 };
 
+// An upgrade from another window may keep both the destination and version.
+// Never carry a frame, pending settings or an uninstall confirmation to new bytes.
+export function pluginRevision(plugin: PluginView) {
+  return JSON.stringify([plugin.id, plugin.source, plugin.version, plugin.digest]);
+}
+
 export type PluginFailureView = { path: string; reason: string };
-export type PluginsResponse = { plugins: PluginView[]; failures: PluginFailureView[] };
+export type PluginsResponse = { plugins: PluginView[]; failures: PluginFailureView[]; install_available?: boolean };
+
+export type PluginInstallResult = {
+  id: string;
+  version: string;
+  previous_version: string | null;
+  action: "installed" | "upgraded" | "replaced" | "unchanged";
+  builtin: boolean;
+};
 
 /** 升级等待重新审批期间，保留用户的启用设置，但暂停插件贡献的运行入口。 */
 export function isPluginRunnable(plugin: PluginView): boolean {
@@ -117,7 +133,7 @@ export type DestinationContext = {
 };
 
 export class PluginRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -125,9 +141,13 @@ export class PluginRequestError extends Error {
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   const text = await response.text();
-  const value = text ? JSON.parse(text) : {};
-  if (!response.ok) throw new PluginRequestError(response.status, value.error ?? response.statusText);
-  return value as T;
+  if (!response.ok) {
+    // A request-size limit may reject a ZIP before the JSON handler runs.
+    let failure: { error?: string; code?: string } | null = null;
+    try { failure = JSON.parse(text); } catch { /* HTTP status is enough */ }
+    throw new PluginRequestError(response.status, failure?.error ?? response.statusText, failure?.code);
+  }
+  return (text ? JSON.parse(text) : {}) as T;
 }
 
 function jsonBody(body: unknown): RequestInit {
@@ -137,6 +157,16 @@ function jsonBody(body: unknown): RequestInit {
 export function fetchPlugins(locale: string, review = false) {
   const suffix = review ? "&review=true" : "";
   return request<PluginsResponse>(`/api/plugins?locale=${encodeURIComponent(locale)}${suffix}`);
+}
+
+export function installPlugin(source: File | string) {
+  const options = { mode: "same-origin", redirect: "error", cache: "no-store" } as const;
+  if (typeof source === "string") {
+    return request<PluginInstallResult>("/api/plugins/install/github", { ...options, ...jsonBody({ url: source.trim() }) });
+  }
+  return request<PluginInstallResult>("/api/plugins/install/zip", {
+    ...options, method: "POST", headers: { "content-type": "application/zip" }, body: source,
+  });
 }
 
 export function approvePlugin(pluginId: string, review: { version: string; source: string; digest: string }) {
@@ -379,7 +409,7 @@ export function pluginHostAction(pluginId: string, action: string, payload: unkn
  */
 export function filePickerRejection(
   file: { name: string; size: number },
-  picker: PluginFilePickerView
+  picker: Pick<PluginFilePickerView, "accept" | "max_bytes">
 ): string | null {
   const dot = file.name.lastIndexOf(".");
   const extension = dot > 0 ? file.name.slice(dot).toLowerCase() : "";

@@ -32,7 +32,7 @@ pub(crate) async fn ensure_installed(home: &Path) -> Result<()> {
     result
 }
 
-fn write_package(directory: &Path) -> Result<()> {
+pub(crate) fn write_package(directory: &Path) -> Result<()> {
     for name in VideoStudioAssets::iter() {
         let path = directory.join(name.as_ref());
         std::fs::create_dir_all(path.parent().context("video studio asset has no parent")?)?;
