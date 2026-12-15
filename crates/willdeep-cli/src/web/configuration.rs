@@ -343,11 +343,11 @@ pub(super) async fn update(
     }
     // Avoid axum's JSON rejection body, which may quote the invalid input.
     let secure = crate::credential_api::local_request(request.headers(), true);
-    if !request
+    if request
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|v| v.split(';').next() == Some("application/json"))
+        .is_none_or(|v| v.split(';').next() != Some("application/json"))
     {
         return Err(WebError::bad_request("Expected JSON"));
     }

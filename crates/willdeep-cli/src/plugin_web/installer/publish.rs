@@ -140,7 +140,7 @@ fn publish(host: &PluginHost, package: &PluginPackage) -> Result<Receipt> {
         builtin,
     };
     let flat = dir.join(".codex-plugin/plugin.json").is_file();
-    if flat && !previous.as_ref().is_some_and(|p| p.root == dir) {
+    if flat && previous.as_ref().is_none_or(|p| p.root != dir) {
         return Err(CONFLICT);
     }
     let mut revision = builtin;
