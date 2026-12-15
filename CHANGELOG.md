@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.193.0] - 2026-12-16
+### Added
+- 新增按任务授权外部代理（Codex 与 Antigravity / `agy`）执行子任务的能力：
+  - 在 `[external_agents]` 与「设置 → 外部子代理」支持分别配置 `codex` / `agy` 为禁用（`off`）、仅按本次明确指令（`ask`）或允许自动派工（`auto`），并支持通过首行 `/delegate` 指令、自然语言声明及会话中撤销授权进行按次控制。
+  - 为外部子任务建立独立的临时执行目录（staging），对只读输入、批准写入目标、文件类型/体积与凭据/隐藏路径实施边界校验，并在写任务导入工作区后由宿主运行验收命令、失败自动携带诊断重派并留存验收回执。
+  - 在配置页、TUI 及 Web 运行历史中展示外部代理配置、执行器与宿主检查结果，新增 `docs/EXTERNAL_AGENTS.md` 使用文档。
+### Fixed
+- 对 `Agent::run_checkpointed_with_summary` 内的 `run_checkpointed_unhooked` 以及 `subagent::runner` 中的 `run_external_subagent` 异步边界显式 `Box::pin`，避免双层 `tokio::task_local` 作用域嵌套复制大型 Future 导致父子代理调用在默认 2 MiB 线程栈下溢出。
+
 ## [0.192.0] - 2026-12-15
 ### Added
 - 内置短剧工坊（`willdeep-video-studio`）升级至 `0.62.0-rc1`，覆盖 `0.54`–`0.62` 全部工作台能力：
