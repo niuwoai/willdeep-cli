@@ -15,11 +15,13 @@ For a music video, a song with lyrics, a tutorial, business explainer, or a shor
 3. Submit `studio.plan` with brief, mode (mv or the backwards-compatible tutorial ID business), ordered assetIds, optional audioId from this list, aspectRatio and optional durationSec (3–300). Choose the user's music as the main track for an MV. Use audioId for the main track, musicId for an independent music bed, and keepSourceAudio for on-location audio. Local planning uses no model. ai=true calls the configured host planner with the brief and selected asset summaries.
 4. Use `studio.status` with the returned jobID for plan, analyze, generate, download, lipsync, save and render. Reuse requestID for retries of the same request. Do not retry an ambiguous paid generation without checking its status. Use `studio.cancel` to stop queued work or request cancellation at the next render boundary.
 5. Review and edit the plan. Use caption for text on screen, highlight for an optional short business figure or formula, visual for a generation prompt, assetId for an actual chosen picture/video and startSec for the video in-point. Verify all amounts or mark hypothetical cases. For commercial analysis, open with the owner's decision, show the numbers, test a proposed change and close with a question. For an MV, preserve the authorized lyrics and music and match emotional changes to visual cuts.
-6. If authorized, `studio.generate` produces one asset with kind=image, music or speech, text and confirmExternal=true. Music requires durationSec (10–300). Speech also requires an authorized voice and voiceConsent. Add the resulting asset ID to the plan's assetIds and assign it to the relevant shot or audioId. Adjust shot durations to avoid cutting off narration.
+6. If authorized, `studio.generate` produces one asset with kind=image, music or speech, text and confirmExternal=true. Use kind=music only for an explicitly requested ACE-Step track (10–300 seconds). Prefer studio.score for background music. Speech also requires an authorized voice and voiceConsent. Add the resulting asset ID to the plan's assetIds and assign it to the relevant shot or audioId. Adjust shot durations to avoid cutting off narration.
 7. `studio.save` preserves an edited plan. For a requested final video call `studio.render` with the edited plan and the review options below, wait for completed status and provide the returned outputPath and archivePath (sources, SRT, layers and storyboard). Report archiveFailed or uploadFailed separately. Return available links without promising public access. Empty visual slots render as graphic backgrounds. A visual prompt alone will not create a picture. Report what actually rendered.
 
 ### Local score, shot generation and recovery
 
+- Let the primary planner provide one musicCue per shot alongside the storyboard. Use suspense for intrigue, narration for dialogue, steady for neutral passages, build for a crescendo, impact for a reveal and resolve for the closing cadence. Local planning can infer missing cues. No additional model call or music service is needed.
+- For story scoring pass studio.score an array named cues of objects like {"startMs":0,"role":"suspense"}. Start at zero and sum edited shot durations in milliseconds, never source in-points. Maximum 80 sections of at least 100 ms each. Omit cues only for a uniform arrangement. Rescore after changing timing or direction. Check the result with studio.status.
 - Use studio.score for local instrumental music. Choose tutorial (120 BPM, original demo), calm (84), pulse (132), jazz (108), lofi (78), guofeng (92), suspense (88) or cinematic (96). Supply durationSec equal to the cut, optionally bpm (70–160) and seed (0–999999). Pick a different seed for variations and reuse it to reproduce a favorite. Retain the main track and bind the new asset ID as musicId in assetIds. Control musicGainDb and duckMusic. Use subtitles with startMs, endMs, text and optional translation for timed bilingual captions.
 - Set plan.visualRequirement when needed. Use recording for actual user-provided footage throughout, video for moving clips, media for images or video, cards for intentional graphics. Preserve original recordings and check what they actually show.
 - With explicit permission for external paid video generation, studio.fill fills empty slots or replaces 1-based shotNumbers. Supply the approved count as maxVideos (shot count times candidates, 1–3 per shot), confirmExternal, confirmPaid, plan and a stable requestID. Use studio.status to inspect the returned plan, missing shots and candidates. Technical selection does not check story or identity.
@@ -206,7 +208,7 @@ wardrobe, jump cut, speech pace) so the review is quick.
    `drama.save_draft scope=episode`, then `drama.save_shot_drafts commit=true`
    (dialogue is `[{speaker, text}]`, duration 4 to 15 seconds; `soundscape`
    is ambient and action sound in English without dialogue, `music` is
-   off-screen score or `N/A`). After each batch, `drama.check_consistency`
+   a local score role from the list above or `N/A`). After each batch, `drama.check_consistency`
    and fix what it lists before storyboarding or drawing frames.
    To remove a redundant shot, use `drama.remove_shot` with its immutable ID,
    current episode rev/draftRev and current shot rev/draftRev. It archives the
@@ -287,8 +289,10 @@ wardrobe, jump cut, speech pace) so the review is quick.
    the user choose. `episode.compose` runs in the background: it dubs missing
    lines, renders and concatenates the shots, mixes the music and writes
    `<output>/<drama>/第NN集-<title>.mp4`; poll `episode.compose_status`.
-   Background music comes from `episode.generate_music` (local ACE-Step,
-   instrumental) or a file the user imports with `episode.import_music`.
+   For requested background music save settings.bgm.source=local, optional preset, bpm,
+   seed and shotCues mapping shot IDs to roles. Preview with `episode.generate_music`.
+   Pass expectedSource=local to both preview and compose. Preserve an imported
+   track or silence if requested. ACE-Step is only for an explicit opt-in.
 10. **Export.** `drama.export_manifest` hands off selected frames, clips,
    dialogue audio, snapshots and review states with absolute paths for
    assembly outside the plugin. It flags synthetic voice so the release can be

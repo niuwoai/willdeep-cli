@@ -384,8 +384,8 @@
         "type": "enum",
         "titleKey": "setting.musicProvider",
         "descriptionKey": "setting.musicProvider.description",
-        "options": ["none", "acestep"],
-        "defaultValue": "none"
+        "options": ["local", "none", "acestep"],
+        "defaultValue": "local"
       },
       {
         "id": "musicApiBase",

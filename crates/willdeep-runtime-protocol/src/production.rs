@@ -99,7 +99,11 @@ pub fn validate_limits(limits: &ResourceLimits) -> Result<(), &'static str> {
     if limits.len() != units.len() || units.iter().any(|unit| !limits.contains_key(unit)) {
         return Err("production_media_budget_required");
     }
-    if limits.values().any(|limit| *limit == Some(0))
+    // A local score needs no external music grant. A zero cap denies
+    // purchases, whereas explicit null still means unlimited media.
+    if limits
+        .iter()
+        .any(|(unit, limit)| *limit == Some(0) && !matches!(unit, MusicCalls | MusicSeconds))
         || [ModelCalls, Tokens]
             .iter()
             .any(|unit| limits[unit].is_none())
@@ -377,5 +381,37 @@ mod tests {
         assert!(validate_limits(&limits).is_err());
         limits.insert(ProductionUnit::Images, Some(1));
         validate_limits(&limits).unwrap();
+    }
+
+    #[test]
+    fn only_music_caps_may_be_zero_and_both_are_still_required() {
+        use ProductionUnit::*;
+        let limits: ResourceLimits = [
+            ModelCalls,
+            Tokens,
+            Images,
+            TtsCharacters,
+            MusicCalls,
+            MusicSeconds,
+            VideoCalls,
+            VideoSeconds,
+        ]
+        .into_iter()
+        .map(|unit| (unit, Some(1)))
+        .collect();
+        for unit in limits.keys() {
+            let mut changed = limits.clone();
+            changed.insert(*unit, Some(0));
+            assert_eq!(
+                validate_limits(&changed).is_ok(),
+                matches!(unit, MusicCalls | MusicSeconds)
+            );
+            changed.remove(unit);
+            assert!(validate_limits(&changed).is_err());
+        }
+        let mut local = limits;
+        local.insert(MusicCalls, Some(0));
+        local.insert(MusicSeconds, Some(0));
+        validate_limits(&local).unwrap();
     }
 }

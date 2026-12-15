@@ -2,6 +2,7 @@
 
 require_relative "production_snapshot"
 require_relative "episode_plan"
+require_relative "episode_score"
 
 class ProductionComposition
   def initialize(dramas:, videos:, composer:, compose_store:, video_audit:, audio:)
@@ -73,9 +74,14 @@ class ProductionComposition
     if previous_film && previous_film.dig("result", "issues").any? { |issue| issue["rule"].to_s.start_with?("dialogue_") }
       bgm["volume"] = [bgm["volume"].to_f, 0.08].min
     end
-    require!(bgm["source"] == "file" && bgm["volume"].to_f.positive? && MediaRef::NAME_PATTERN.match?(bgm["fileName"].to_s), "production_composition_music_missing")
+    require!(%w[file local].include?(bgm["source"]) && bgm["volume"].to_f.positive? && MediaRef::NAME_PATTERN.match?(bgm["fileName"].to_s), "production_composition_music_missing")
     music = File.join(@dramas.media_root, bgm["fileName"])
     music_proof = ProductionSnapshot.proof(music)
+    if bgm["source"] == "local"
+      options = EpisodeScore.options(bgm, episode)
+      require!(bgm["generatedFor"] == EpisodeScore.fingerprint(options) && bgm["scoreSHA256"] == music_proof["sha256"],
+        "production_composition_score_changed")
+    end
     require!(drama["production"].fetch("audioAudits", {}).values.any? { |audit| audit["kind"] == "music" && audit["sourceSHA256"] == music_proof["sha256"] && audit.dig("result", "accepted") == true }, "production_composition_music_not_accepted")
     files << music_proof
     # Resolving TTS clips decorates the selected candidate with playback paths.

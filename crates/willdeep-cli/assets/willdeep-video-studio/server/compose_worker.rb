@@ -50,7 +50,7 @@ begin
     false
   end
   voice = tts_ready ? VoiceGeneration.new(drama_service: dramas) : nil
-  music = job["production"] ? nil : begin
+  music = job["production"] || job["musicSource"] == "local" || EpisodeScore.local? ? nil : begin
     MusicBackend.select(env: ENV, media_root: dramas.media_root)
   rescue MusicBackend::Error => error
     warn "compose worker: music backend unavailable (#{error.code})"

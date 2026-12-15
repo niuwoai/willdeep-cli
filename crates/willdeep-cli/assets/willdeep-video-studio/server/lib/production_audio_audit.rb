@@ -42,7 +42,12 @@ class ProductionAudioAudit
       steps = drama["production"].fetch("mediaSteps", {}).values.select { |step| step["stage"] == "generate_music" && step["episodeOrder"] == episode["order"] }
       generated = steps.max_by { |step| step["attempt"].to_i }&.fetch("items", {})&.values&.first
       return local_failure("music_missing", "没有本集已结算的音乐文件。") unless generated && File.file?(generated["filePath"].to_s)
-      context = { "expectedText" => "", "instrumental" => true, "musicPrompt" => drama["production"]["storyboards"][episode["order"].to_s]["musicPrompt"] }
+      context = { "expectedText" => "", "instrumental" => true }
+      if generated["provider"] == "local"
+        context["storyScore"] = generated.slice("preset", "bpm", "scoreCues")
+      else
+        context["musicPrompt"] = drama["production"]["storyboards"][episode["order"].to_s]["musicPrompt"]
+      end
       review_source(drama: drama, path: generated["filePath"], context: context, kind: "music", meter: meter, identity: episode["id"], update: update)
     end
   end

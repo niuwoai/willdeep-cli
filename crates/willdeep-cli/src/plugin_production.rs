@@ -52,7 +52,9 @@ pub(crate) async fn routing_guidance(home: &Path, allowed: bool) -> Option<Strin
         guidance.push_str(
             "\n# Short film delivery\n\
              Turn the brief into a testable checklist of audience, opening, required visuals, exact facts and ending. \
-             For background music use studio.score locally with durationSec, preset and a repeatable seed. Mix its asset as musicId alongside the master audioId. \
+             For background music use studio.score locally with durationSec, preset and a repeatable seed. If the tool accepts cues, supply only data: map each shot musicCue to {startMs, role} on the cumulative cut clock starting at zero. \
+             Choose suspense, narration, steady, build, impact or resolve. Place impact on the reveal, leave room for speech, and regenerate after retiming. \
+             Add the result to assetIds, set musicId, keep audioId and enable duckMusic. For manual episode composition save bgm.source=local and optional shotCues by shot ID. No music model is needed. \
              Silence, graphic backgrounds and still images are not footage. Use visualRequirement for media, video or user recordings. \
              Use studio.fill for missing shots only with explicit external and paid approval for the exact candidate count. Reuse requestID and resume interrupted jobs with studio.resume. \
              For final studio.render provide review mode local by default, or a consented content review with separate requirements. Paid retakes require explicit authorization. \

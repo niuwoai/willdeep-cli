@@ -4,6 +4,7 @@ require "fileutils"
 require "json"
 require "securerandom"
 require "time"
+require_relative "episode_score"
 
 # 分集成片的存档：每集的合成设置与合成任务（设计稿 docs/design/episode-compose.md 第 2 节）。
 #
@@ -13,7 +14,7 @@ class ComposeStore
   VERSION = 1
   MAX_JOBS = 200
   VOICE_SOURCES = %w[tts video].freeze
-  BGM_SOURCES = %w[none acestep file].freeze
+  BGM_SOURCES = %w[none acestep file local].freeze
   ACTIVE_STATES = %w[queued running].freeze
   DEFAULT_ORIGINAL_VOLUME = 0.3
   DEFAULT_BGM_VOLUME = 0.18
@@ -54,24 +55,44 @@ class ComposeStore
     normalize_settings(entry.is_a?(Hash) ? entry["settings"] : nil)
   end
 
+  # Distinguish an untouched episode from an explicit choice of silence,
+  # and a missing variation number from a deliberate zero.
+  def music_choices(drama_id, episode_id)
+    entry = data["episodes"][self.class.key(drama_id, episode_id)]
+    entry = {} unless entry.is_a?(Hash)
+    [normalize_settings(entry["settings"])["bgm"], music_keys(entry)]
+  end
+
   # 只收设计稿列出的字段；未给的字段保持原值。返回保存后的完整设置。
-  def save_settings(drama_id, episode_id, changes)
+  def save_settings(drama_id, episode_id, changes, expected_source = nil)
     mutate do |current|
       key = self.class.key(drama_id, episode_id)
       entry = current["episodes"][key].is_a?(Hash) ? current["episodes"][key] : {}
-      merged = merge_settings(normalize_settings(entry["settings"]), changes.is_a?(Hash) ? changes : {})
-      current["episodes"][key] = entry.merge("settings" => merged)
+      previous = normalize_settings(entry["settings"])
+      next nil if expected_source && previous["bgm"]["source"] != expected_source
+      changes = {} unless changes.is_a?(Hash)
+      merged = merge_settings(previous, changes)
+      keys = merged["bgm"]["source"] == previous["bgm"]["source"] ? music_keys(entry) : []
+      keys |= changes["bgm"].keys & %w[source preset bpm seed] if changes["bgm"].is_a?(Hash)
+      current["episodes"][key] = entry.merge("settings" => merged, "musicKeys" => keys)
       merged
     end
   end
 
   # 后台生成音乐完成后写回曲目（不经页面的合法性裁剪，fileName 由服务端生成）。
-  def record_music(drama_id, episode_id, fields)
+  def record_music(drama_id, episode_id, fields, expected = nil)
     mutate do |current|
       key = self.class.key(drama_id, episode_id)
       entry = current["episodes"][key].is_a?(Hash) ? current["episodes"][key] : {}
       settings = normalize_settings(entry["settings"])
+      next nil if expected && settings["bgm"] != expected
+      next nil if expected && expected["source"] == "none" && music_keys(entry).include?("source")
+      if fields["source"] == "local" || settings["bgm"]["source"] == "local"
+        EpisodeScore::FILE_FIELDS.each { |key| settings["bgm"].delete(key) }
+        EpisodeScore::LOCAL_FIELDS.each { |key| settings["bgm"].delete(key) } if fields["source"] != "local"
+      end
       settings["bgm"] = settings["bgm"].merge(fields)
+      settings["bgm"].merge!(EpisodeScore.settings(settings["bgm"])) if settings["bgm"]["source"] == "local"
       current["episodes"][key] = entry.merge("settings" => settings)
       settings
     end
@@ -117,6 +138,12 @@ class ComposeStore
 
   private
 
+  def music_keys(entry)
+    return entry["musicKeys"] if entry["musicKeys"].is_a?(Array)
+    raw = entry["settings"]
+    raw.is_a?(Hash) && raw["bgm"].is_a?(Hash) ? raw["bgm"].keys : []
+  end
+
   def normalize_settings(raw)
     raw = raw.is_a?(Hash) ? raw : {}
     bgm_raw = raw["bgm"].is_a?(Hash) ? raw["bgm"] : {}
@@ -124,6 +151,10 @@ class ComposeStore
     bgm["source"] = "none" unless BGM_SOURCES.include?(bgm["source"])
     bgm["prompt"] = bgm["prompt"].to_s[0, MAX_PROMPT_LENGTH]
     bgm["volume"] = clamp(bgm["volume"], DEFAULT_BGM_VOLUME)
+    if bgm["source"] == "local"
+      bgm.merge!(EpisodeScore.settings(bgm_raw))
+      bgm.merge!(bgm_raw.slice("scoreCues", "scoreSHA256"))
+    end
     overrides = raw["shotVoiceSource"].is_a?(Hash) ? raw["shotVoiceSource"].select { |_, value| VOICE_SOURCES.include?(value) } : {}
     pacing_overrides = raw["shotPacing"].is_a?(Hash) ? raw["shotPacing"].select { |_, value| PACINGS.include?(value) } : {}
     {
@@ -140,7 +171,7 @@ class ComposeStore
 
   # 页面能改的字段：voiceSource、shotVoiceSource（值为 null / "" 表示跟随本集）、
   # originalVolume、pacing / shotPacing / pacingTailSeconds / pacingSilentMaxSeconds（0.43.0-rc1）、
-  # bgm.source / prompt / volume。曲目文件名只由服务端写。
+  # bgm.source / prompt / volume 及本地配乐参数。曲目文件名只由服务端写。
   def merge_settings(current, changes)
     merged = Marshal.load(Marshal.dump(current))
     merged["voiceSource"] = changes["voiceSource"] if VOICE_SOURCES.include?(changes["voiceSource"])
@@ -157,6 +188,18 @@ class ComposeStore
       merged["bgm"]["source"] = bgm["source"] if BGM_SOURCES.include?(bgm["source"])
       merged["bgm"]["prompt"] = bgm["prompt"].to_s[0, MAX_PROMPT_LENGTH] if bgm.key?("prompt")
       merged["bgm"]["volume"] = clamp(bgm["volume"], merged["bgm"]["volume"]) if bgm.key?("volume")
+      track = merged["bgm"]
+      previous = current["bgm"]
+      if track["source"] == "local"
+        # Switching preset without an explicit tempo selects its own default.
+        track.delete("bpm") if bgm.key?("preset") && track["preset"] != bgm["preset"]
+        track.merge!(EpisodeScore.settings(track.merge(bgm.slice(*EpisodeScore::LOCAL_FIELDS))))
+        unless previous["source"] == "local" && previous.slice(*EpisodeScore::LOCAL_FIELDS) == track.slice(*EpisodeScore::LOCAL_FIELDS)
+          EpisodeScore::FILE_FIELDS.each { |key| track.delete(key) }
+        end
+      elsif previous["source"] == "local"
+        (EpisodeScore::LOCAL_FIELDS + EpisodeScore::FILE_FIELDS).each { |key| track.delete(key) }
+      end
     end
     merged
   end
