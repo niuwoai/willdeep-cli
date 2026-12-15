@@ -6,7 +6,7 @@ use rust_embed::RustEmbed;
 use willdeep_core::plugin::{PluginHost, installed_versions};
 
 pub(crate) const ID: &str = "willdeep-video-studio";
-pub(crate) const VERSION: &str = "0.59.0-rc1";
+pub(crate) const VERSION: &str = "0.60.0-rc1";
 
 #[derive(RustEmbed)]
 #[folder = "assets/willdeep-video-studio"]
@@ -86,6 +86,10 @@ mod tests {
             "studio_music_cues",
             "episode_score",
             "studio_fill",
+            "studio_direction",
+            "studio_casting",
+            "studio_project",
+            "studio_exchange",
             "studio_review_checkpoint",
             "studio_mix",
             "studio_coverage",
@@ -112,6 +116,8 @@ mod tests {
             "studio.generate",
             "studio.score",
             "studio.fill",
+            "studio.recipe",
+            "studio.restore",
             "studio.resume",
             "studio.review",
             "studio.publish",

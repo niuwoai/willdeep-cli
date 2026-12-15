@@ -48,6 +48,13 @@ pub(crate) async fn routing_guidance(home: &Path, allowed: bool) -> Option<Strin
              Report the actual output only after completion.\n",
         );
     }
+    if manifest.command("studio.recipe").is_some() {
+        guidance.push_str(
+            "\nUse direction for the audience, opening hook, character, scene, style, ending and approved lessons. Keep direction consistent through the cut. \
+             A studio.recipe saves a local preset. Name saved versions with revision. A studio.restore project needs a new review. \
+             Candidate vision ranking and overnight autoResume each require separate user approval. Preserve the original limits and deadline.\n",
+        );
+    }
     if manifest.command("studio.score").is_some() {
         guidance.push_str(
             "\n# Short film delivery\n\

@@ -43,6 +43,8 @@
   "command.studio.generate": "Generate artwork, music or narration",
   "command.studio.score": "Compose local background music",
   "command.studio.fill": "Generate missing or replacement shots",
+  "command.studio.restore": "Import private Studio project",
+  "command.studio.recipe": "Manage director presets",
   "command.studio.resume": "Resume Studio job",
   "command.studio.publish": "Upload reviewed delivery again",
   "command.production.publish": "Publish approved episodes",

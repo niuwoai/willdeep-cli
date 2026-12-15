@@ -31,6 +31,8 @@ module ToolI18n
     "studio.inspect" => "提取审片素材", "studio.review" => "审查成片",
     "studio.score" => "生成本地背景音乐",
     "studio.fill" => "生成并补齐分镜视频",
+    "studio.restore" => "导入私有剪辑工程",
+    "studio.recipe" => "管理导演方案",
     "studio.resume" => "继续短片制作",
     "studio.publish" => "重新上传定稿",
     "production.publish" => "上传已验收的剧集",
@@ -80,6 +82,9 @@ module ToolI18n
   }.freeze
 
   ARGUMENTS = {
+    "historyLimit" => "历史记录条数", "direction" => "导演方案", "captionPosition" => "字幕位置",
+    "corrections" => "字幕纠错表", "audioClips" => "配音和音效片段", "confirmVision" => "同意发送候选抽帧和画面设定",
+    "maxVisionCalls" => "候选内容评分调用上限",
     "deferUpload" => "等审片通过后再上传", "musicId" => "背景音乐", "musicGainDb" => "配乐增益", "sourceGainDb" => "原声增益",
     "keepSourceAudio" => "保留镜头原声", "duckMusic" => "自动压低背景音乐", "subtitles" => "定时字幕", "preset" => "音乐风格",
     "expectedSource" => "所选配乐来源", "cues" => "剧情配乐时间轴", "bpm" => "每分钟节拍数", "shotNumbers" => "补拍镜号", "candidates" => "每镜候选数", "maxVideos" => "授权生成条数",

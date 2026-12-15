@@ -6,6 +6,7 @@ require "openssl"
 require "digest"
 require "tmpdir"
 require_relative "ffmpeg_tool"
+require_relative "studio_exchange"
 
 class StudioDelivery
   def self.timestamp(ms, separator = ",")
@@ -84,6 +85,7 @@ class StudioDelivery
     cursor = 0
     elapsed = 0.0
     ids = [plan["audioId"], plan["musicId"], plan.dig("branding", "avatarId")]
+    ids.concat(Array(plan["audioClips"]).map { |clip| clip["assetId"] })
     shots = plan.fetch("shots").each_with_index.map do |shot, i|
       ids << shot["assetId"]
       elapsed += shot.fetch("durationSec")
@@ -99,11 +101,12 @@ class StudioDelivery
       src = assets.path(id)
       name = "sources/#{i}#{File.extname(src)}"
       FileUtils.copy_file(src, File.join(dir, name))
-      sources[id] = { "file" => name, "credit" => assets.fetch(id)["credit"] }
+      sources[id] = { "file" => name, "sha256" => Digest::SHA256.file(File.join(dir, name)).hexdigest, "credit" => assets.fetch(id)["credit"] }
     end
     manifest = plan.merge("assetIds" => sources.keys, "sources" => sources, "shots" => shots, "fps" => StudioRenderer::FPS)
     File.write(File.join(dir, "storyboard.json"), JSON.pretty_generate(manifest))
     files = %w[film.mp4 storyboard.json sources] + subtitles(dir, plan) + shots.flat_map { |s| s.values_at("clip", "overlay") }
+    files.concat(StudioExchange.write(dir, shots))
     files << "review.json" if File.file?(File.join(dir, "review.json"))
     archive(dir, files, target)
   end

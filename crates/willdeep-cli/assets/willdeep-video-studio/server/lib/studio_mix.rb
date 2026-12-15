@@ -58,6 +58,17 @@ class StudioMix
       File.truncate(@source, samples * SAMPLE_BYTES)
       add.call("location", ["-f", "s16le", "-ar", RATE.to_s, "-ac", "2", "-i", @source], @plan.fetch("sourceGainDb", 0))
     end
+    Array(@plan["audioClips"]).each_with_index do |clip, i|
+      name = "clip#{i}"
+      index = args.count("-i")
+      args.concat([*StudioAssets::INPUT_OPTIONS, "-ss", (clip["inMs"] / 1000.0).to_s,
+        "-t", (clip["durationMs"] / 1000.0).to_s, "-i", @assets.path(clip["assetId"])])
+      length = clip["durationMs"] * RATE / 1000
+      filters << "[#{index}:a:0]aresample=#{RATE},aformat=channel_layouts=stereo,asetpts=N/SR/TB," \
+                 "atrim=end_sample=#{length},afade=in:d=0.005,afade=out:ss=#{length - RATE / 200}:ns=#{RATE / 200}," \
+                 "volume=#{clip['gainDb']}dB,adelay=#{clip['atMs']}:all=1,apad=whole_len=#{samples},atrim=end_sample=#{samples}[#{name}]"
+      tracks << name
+    end
     unless @music.empty?
       add.call("music", [*StudioAssets::INPUT_OPTIONS, "-stream_loop", "-1", "-i", @assets.path(@music)], @plan.fetch("musicGainDb", -14))
       if tracks.length > 1 && @plan.fetch("duckMusic", true)

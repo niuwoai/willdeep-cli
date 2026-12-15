@@ -43,6 +43,8 @@
   "command.studio.generate": "生成短片配图、配乐或旁白",
   "command.studio.score": "生成本地背景音乐",
   "command.studio.fill": "生成并补齐分镜视频",
+  "command.studio.restore": "导入私有剪辑工程",
+  "command.studio.recipe": "管理导演方案",
   "command.studio.resume": "继续短片制作",
   "command.studio.publish": "重新上传定稿",
   "command.production.publish": "上传已验收的剧集",

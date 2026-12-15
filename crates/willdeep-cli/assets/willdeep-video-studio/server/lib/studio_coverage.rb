@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require_relative "studio_direction"
 
 # Check objective source requirements, not the semantic contents of a clip.
 # An upload is evidence of its route into Studio, not proof it is authentic.
@@ -69,7 +70,7 @@ module StudioCoverage
     levels = {}
     numbers.each { |n| levels[n] = mode } if LABELS.key?(mode)
     need_source = false
-    texts = Array(requirements).dup
+    texts = Array(requirements) + StudioDirection.requirements(plan)
     if mode == "auto"
       texts << plan["brief"].to_s.split(/(?:歌词|口播稿?|逐字稿|讲稿|解说词|文案|旁白|lyrics|script|voiceover)\s*[：:]/i, 2).first
     end

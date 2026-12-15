@@ -60,7 +60,7 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.59.0-rc1"
+SERVER_VERSION = "0.60.0-rc1"
 
 # Match the plugin default for standalone MCP clients, preserving explicit
 # import-only and ACE-Step configurations as well as manual per-episode choices.
@@ -1187,6 +1187,8 @@ def dispatch_tool(name, arguments, transport)
   when "studio.generate" then STUDIO.call("generate", arguments)
   when "studio.score" then STUDIO.call("score", arguments)
   when "studio.fill" then STUDIO.call("fill", arguments)
+  when "studio.restore" then STUDIO.call("restore", arguments)
+  when "studio.recipe" then STUDIO.call("recipe", arguments)
   when "studio.resume" then STUDIO.call("resume", arguments)
   when "studio.publish" then STUDIO.call("publish", arguments)
   when "studio.save" then STUDIO.call("save", arguments)
@@ -1369,6 +1371,10 @@ end
 
 def handle_line(line)
   request = JSON.parse(line)
+  if request.is_a?(Hash) && request["method"] == "notifications/initialized" && !request.key?("id")
+    STUDIO.recover_overnight
+    return
+  end
   return unless request["id"]
 
   HOST.write_line(JSON.generate(dispatch_request(request)))
