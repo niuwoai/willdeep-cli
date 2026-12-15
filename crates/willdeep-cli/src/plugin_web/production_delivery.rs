@@ -36,7 +36,7 @@ pub(super) async fn serve(
     Query(options): Query<Options>,
     headers: HeaderMap,
 ) -> Result<Response, PluginWebError> {
-    if !["manifest", "records"].contains(&selector.as_str())
+    if !["manifest", "records", "archive"].contains(&selector.as_str())
         && !selector.strip_prefix("episode-").is_some_and(|order| {
             order
                 .parse::<u16>()
@@ -113,6 +113,13 @@ pub(super) async fn serve(
             &delivery["manifestFilename"],
             "application/json",
         )
+    } else if selector == "archive" {
+        (
+            &delivery["archive"]["sha256"],
+            &delivery["archive"]["bytes"],
+            &delivery["archive"]["filename"],
+            "application/zip",
+        )
     } else if selector == "records" {
         (
             &delivery["records"]["sha256"],
@@ -184,7 +191,7 @@ fn verified_file(
         || proof.bytes == 0
         || proof.sha256.len() != 64
         || !proof.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || !["application/json", "video/mp4"].contains(&proof.mime_type.as_str())
+        || !["application/json", "video/mp4", "application/zip"].contains(&proof.mime_type.as_str())
         || proof.filename.contains(['/', '\\', '"', '\r', '\n'])
     {
         return Err(invalid());
@@ -250,6 +257,16 @@ mod tests {
         };
         assert!(verified_file(&root, proof()).is_ok());
         assert!(verified_file(root.parent().unwrap(), proof()).is_err());
+        let archive = FileProof {
+            filename: "series.zip".into(),
+            file_path: root.join("series.zip"),
+            mime_type: "application/zip".into(),
+            ..proof()
+        };
+        std::fs::copy(&path, &archive.file_path).unwrap();
+        assert!(verified_file(&root, archive.clone()).is_ok());
+        std::fs::write(&archive.file_path, b"changed-data").unwrap();
+        assert!(verified_file(&root, archive).is_err());
         std::fs::write(&path, b"changed-data").unwrap();
         assert!(verified_file(&root, proof()).is_err());
         std::fs::remove_dir_all(root).unwrap();

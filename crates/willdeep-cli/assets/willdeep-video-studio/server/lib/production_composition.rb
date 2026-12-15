@@ -78,7 +78,11 @@ class ProductionComposition
     music_proof = ProductionSnapshot.proof(music)
     require!(drama["production"].fetch("audioAudits", {}).values.any? { |audit| audit["kind"] == "music" && audit["sourceSHA256"] == music_proof["sha256"] && audit.dig("result", "accepted") == true }, "production_composition_music_not_accepted")
     files << music_proof
-    plan = EpisodePlan.build(drama: drama, episode: episode, jobs: @videos.jobs_with_media, settings: settings, media_root: @dramas.media_root)
+    # Resolving TTS clips decorates the selected candidate with playback paths.
+    # Keep these transient fields out of the audited dialogue and its digest
+    # when the final auditor rechecks the same snapshot in a single step.
+    planned_episode = JSON.parse(JSON.generate(episode))
+    plan = EpisodePlan.build(drama: drama, episode: planned_episode, jobs: @videos.jobs_with_media, settings: settings, media_root: @dramas.media_root)
     require!(plan["blocking"].empty? && plan["shots"].all? { |shot| !shot["dialogueStale"] && !shot["qaOverride"] }, "production_composition_plan_blocked")
     plan["shots"].each do |shot|
       require!(shot["voiceSource"] != "tts" || shot["dialogueTrack"] || shot["lines"].all? { |line| line["audio"] == "ready" }, "production_composition_audio_missing")

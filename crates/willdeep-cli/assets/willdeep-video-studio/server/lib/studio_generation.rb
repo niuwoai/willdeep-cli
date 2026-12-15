@@ -8,7 +8,6 @@ require_relative "image_backend"
 require_relative "studio_assets"
 require_relative "tts_backend"
 require_relative "music_backend"
-require_relative "studio_assets"
 
 # One explicit request creates one asset. Planning and rendering never call the
 # providers. The host keeps its own gallery copy, direct backends use scratch.
@@ -58,8 +57,20 @@ class StudioGeneration
   end
 
   def import_retake(path)
-    raise ArgumentError, "重拍文件异常。" unless File.size(path).between?(1, StudioAssets::LIMIT_MIB["video"] * 1024 * 1024)
-    File.open(path, "rb") { |file| upload(file, "retake.mp4", file.size) }
+    import_video(path, "retake.mp4")
+  end
+
+  # Only called with a downloaded VideoService output, never an MCP path.
+  def import_video(path, name)
+    File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+      stat = file.stat
+      unless stat.file? && stat.size.between?(1, StudioAssets::LIMIT_MIB["video"] * 1024 * 1024)
+        raise ArgumentError, "生成的视频为空、过大或不可读取。"
+      end
+      upload(file.binmode, name, stat.size)
+    end
+  rescue SystemCallError
+    raise ArgumentError, "无法读取生成的视频。", cause: nil
   end
 
   private
@@ -138,8 +149,8 @@ class StudioGeneration
       chunk = file.read([StudioAssets::CHUNK_BYTES, size - offset].min)
       raise EOFError if chunk.nil?
 
-      result = @assets.upload("name" => name, "uploadId" => result["uploadId"], "offset" => offset,
-                              "totalBytes" => size, "data" => Base64.strict_encode64(chunk))
+      result = @assets.upload({ "name" => name, "uploadId" => result["uploadId"], "offset" => offset,
+                              "totalBytes" => size, "data" => Base64.strict_encode64(chunk) }, "generated")
     end
     asset = result.fetch("asset")
     raise IOError unless asset.is_a?(Hash)

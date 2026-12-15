@@ -32,6 +32,7 @@ class ProductionVisualAudit
     require!(index < plans.length, "production_visual_coverage_invalid")
     selected = plans[index]
     instruction = '实际查看本次全部附件，只审画面，声音由独立音频审核负责。参考形象图在前，带时间网格的画面拼图在后。每个参考人物都要核对身份外观与服装；按网格遍历完整时间范围。检查原剧本及分镜动作是否落实、身份连续、场景与道具、口型动作、肢体、叠字、类品牌、伤痕及内容合规；剧本要求的剪辑切镜不能误判成随机跳切。输出 {status:pass|warn|block,summary,coverage:{firstMs,lastMs},referenceIDs:[...],issues:[{rule,level:must|advice,reason,suggestion,firstMs,lastMs}]}。coverage与referenceIDs必须逐字等于expectedCoverage、expectedReferenceIDs，问题时间用整个视频的绝对毫秒。未知或未读取全部附件必须block，不能据文字描述猜测通过。rule使用允许的categories之一。'
+    instruction += '本镜对白使用后期配音，必须确认说话人的嘴未处于可见的讲话状态。若出现正面可见的说话口型或无法确认，必须按dialogue标记为must并block。' if context["offscreenDialogue"]
     paths = selected["references"].map { |entry| entry["filePath"] } + selected["images"]
     fingerprints = paths.map { |file| Digest::SHA256.file(file).hexdigest }
     answer = @text.checked("独立画面审核", instruction, { "context" => context, "sourceSHA256" => sha,

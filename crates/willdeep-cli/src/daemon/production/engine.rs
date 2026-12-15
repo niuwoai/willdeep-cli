@@ -171,7 +171,45 @@ async fn run(home: &Path, id: Uuid) -> Result<()> {
             "production_step_failed: {}",
             result["error"]
         );
-        let waiting = Store::new(home).update(id, |workflow| finish(workflow, node.id, result))?;
+        let (waiting, target) = Store::new(home).update(id, |workflow| {
+            let waiting = finish(workflow, node.id, result)?;
+            let target = if workflow.status == ProductionStatus::Completed
+                && !workflow.cancel_requested
+                && node.stage == ProductionStage::Deliver
+            {
+                workflow
+                    .domain
+                    .as_ref()
+                    .and_then(|domain| domain["delivery"]["publicationTarget"].as_str())
+                    .filter(|value| budget::is_digest(value))
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            Ok((waiting, target))
+        })?;
+        if let Some(target) = target {
+            // The OSS preference was enabled when the export was frozen.
+            // Publish only after the completed state is durable, using the
+            // public workspace-scoped tool to revalidate proofs and target.
+            // A failed upload never reopens the generation workflow.
+            let published = super::super::plugin_workflow::call(
+                home,
+                json!({
+                    "tool":"production.publish",
+                    "arguments":{"id":id,"confirmExternal":true,"expectedTarget":target},
+                    "workspaces":[workflow.input.workspace]
+                }),
+            )
+            .await
+            .and_then(tool_result);
+            if !published.is_ok_and(|result| {
+                result["ok"] == true && result["publication"]["status"] == "complete"
+            }) {
+                eprintln!("production {id}: OSS publication incomplete; retry from final delivery");
+            }
+            return Ok(());
+        }
         if waiting {
             tokio::time::sleep(std::time::Duration::from_secs(POLL_SECONDS)).await;
         }
@@ -525,6 +563,17 @@ fn delivery(workflow: &ProductionWorkflow, result: &Value) -> Result<()> {
                 == format!("manifest-{}.json", &manifest_sha[..24]),
         "production_delivery_manifest_invalid"
     );
+    if let Some(archive) = result["delivery"].get("archive") {
+        let sha = archive["sha256"]
+            .as_str()
+            .filter(|sha| budget::is_digest(sha))
+            .context("production_delivery_archive_digest_invalid")?;
+        anyhow::ensure!(
+            archive["bytes"].as_u64().is_some_and(|bytes| bytes > 0)
+                && archive["filename"] == format!("series-{}.zip", &sha[..24]),
+            "production_delivery_archive_invalid"
+        );
+    }
     let records = &result["delivery"]["records"];
     let records_sha = records["sha256"]
         .as_str()

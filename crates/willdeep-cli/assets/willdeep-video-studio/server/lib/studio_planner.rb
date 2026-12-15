@@ -5,6 +5,7 @@ require "tempfile"
 require_relative "ffmpeg_tool"
 require_relative "host_bridge"
 require_relative "studio_assets"
+require_relative "studio_tracks"
 require_relative "studio_planner_imagery"
 
 # 分镜的文字与剪辑分开处理。无论文字来自本地还是 AI，素材白名单、
@@ -48,6 +49,14 @@ class StudioPlanner
     end
 
     mode = infer_mode(brief, track) if mode == "auto"
+    tracks = StudioTracks.validate(args, selected.map { |entry| [entry["id"], entry] }.to_h, seconds)
+    lines = script_lines(brief, mode, track)
+    explicit = SCRIPT.match?(brief)
+    if track && !tracks.key?("subtitles")
+      timed = aligned_cues(track, seconds, explicit ? lines : nil)
+      tracks["subtitles"] = timed unless timed.empty?
+    end
+    chosen = chosen.reject { |asset| asset["id"] == tracks["musicId"] }
     only_audio = args["audioOnly"] == true
     spec = { "mode" => mode, "title" => title, "brief" => brief, "aspectRatio" => aspect,
              "durationSec" => seconds.round(3), "assetIds" => selected.map { |a| a["id"] }, "audioId" => audio }
@@ -58,14 +67,18 @@ class StudioPlanner
       chosen = chosen.map { |asset| asset == track ? audio_asset : asset }
     end
     visuals = chosen.reject { |a| a["kind"] == "audio" }
-    lines = script_lines(brief, mode, track)
-    raise ArgumentError, "文案段数超过可用镜头数，请延长时长或精简文案。" if lines.size > [(seconds * 2).floor, MAX_SHOTS].min
+    timed = Array(tracks["subtitles"])
+    capacity = [(seconds * 2).floor, MAX_SHOTS].min
+    # A transcript can contain many more subtitle changes than visual cuts.
+    lines = timed.size <= capacity ? timed.map { |c| c["text"] } : [] if !timed.empty? && !explicit
+    raise ArgumentError, "文案段数超过可用镜头数，请延长时长或精简文案。" if lines.size > capacity
     rows = if args["ai"] == true
              directed(spec, chosen, visuals, args, lines)
            else
              local(spec, chosen, track, lines)
            end
     apply_script!(rows, lines, mode) unless lines.empty?
+    spec.merge!(tracks)
     spec["title"] = subject(brief, mode) if spec["title"].empty?
     spec["shots"] = edit(spec, visuals, rows, track)
     if mode == "business"
@@ -147,6 +160,23 @@ class StudioPlanner
     script.split(/[\r\n]+|(?<=[。？！!?])/).map(&:strip).reject(&:empty?).flat_map { |s| s.scan(/.{1,36}/) }
   end
 
+  # Keep the user's exact script when ASR matches line by line. Ignore only
+  # spacing and terminal punctuation, never differences in words or numbers.
+  def aligned_cues(track, seconds, lines)
+    timed = Array(track.dig("analysis", "subtitles")).map do |cue|
+      finish = [cue["endMs"], (seconds * 1000).round].min
+      cue.merge("endMs" => finish) if finish - cue["startMs"] >= 100
+    end.compact
+    return timed unless lines
+    return [] unless timed.size == lines.size
+    normalized = ->(text) { text.strip.sub(/[。.!！?？]+\z/, "") }
+    timed.each_with_index do |cue, i|
+      return [] unless normalized.call(lines[i]) == normalized.call(cue["text"])
+      cue["text"] = lines[i]
+    end
+    timed
+  end
+
   # AI 编排场景，原文字幕由本地回填，即使模型改写、缺句或改序也不会影响口播。
   def apply_script!(rows, lines, mode)
     count = mode == "mv" ? [lines.size, rows.size].max : lines.size
@@ -164,7 +194,7 @@ class StudioPlanner
     mv = spec["mode"] == "mv"
     seconds = spec["durationSec"]
     title = spec["title"].empty? ? subject(brief, spec["mode"]) : spec["title"]
-    analysis = chosen.flat_map { |a| a.fetch("analysis", {}).values }.join(" ")
+    analysis = chosen.flat_map { |a| a.fetch("analysis", {}).values_at("vision", "audio") }.join(" ")
     capacity = [(seconds * 2).floor, MAX_SHOTS].min
 
     selected = chosen.count { |a| a["kind"] != "audio" }
@@ -394,7 +424,11 @@ class StudioPlanner
     mv = spec["mode"] == "mv"
     length = (spec["durationSec"] * 1000).round
     count = mv ? [rows.size, music_count(spec, track)].max : rows.size
-    if !mv && (track || !commercial?(spec["brief"]))
+    timings = Array(spec["subtitles"])
+    points = [0] + timings.drop(1).map { |cue| cue["startMs"] } + [length]
+    if !mv && timings.size == count && points.each_cons(2).all? { |a, b| b - a >= 500 }
+      cuts = points
+    elsif !mv && (track || !commercial?(spec["brief"]))
       cuts = speech_cuts(rows, length)
     else
       # 主歌保留叙事空间，副歌加快切换，首尾稍作停顿。近处有真实起音时再吸附。

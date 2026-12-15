@@ -13,6 +13,10 @@ require_relative "studio_stock"
 require_relative "studio_renderer"
 require_relative "studio_understanding"
 require_relative "studio_review"
+require_relative "studio_score"
+require_relative "studio_tracks"
+require_relative "studio_fill"
+require_relative "studio_coverage"
 
 # MV / 教程视频独立于短剧的分集、角色和审核状态。共用现有的后台任务与中断恢复机制，
 # 单独设一条有界队列，避免多条全高清转码并行挤占短剧任务。
@@ -33,9 +37,9 @@ class StudioService
     mode: { type: "string", enum: %w[auto mv business] }, brief: STRING, title: STRING,
     assetIds: { type: "array", items: STRING, maxItems: 40 }, audioId: STRING,
     aspectRatio: ASPECT, durationSec: { type: "number", minimum: 3, maximum: 300 }
-  }.freeze
+  }.merge(StudioTracks::SCHEMA).freeze
   MEDIA_SOURCE = { assetId: STRING, videoID: STRING, renderID: STRING, version: { type: "integer", minimum: 1 } }.freeze
-  PLAN = { type: "object", properties: PLAN_INPUT.merge(
+  PLAN = { type: "object", properties: PLAN_INPUT.merge(StudioCoverage::PROPERTIES).merge(
     gainDb: { type: "number", minimum: -24, maximum: 24 },
     shots: { type: "array", minItems: 1, maxItems: 80, items: {
       type: "object", properties: { label: STRING, caption: STRING, searchQuery: STRING, framing: { type: "string", enum: %w[fit cover] }, highlight: STRING, visual: STRING,
@@ -76,8 +80,16 @@ class StudioService
     tool("generate", "Queue one AI image, instrumental music track (10–300 s) or narration asset using configured generation backends. Requires explicit external consent and, for speech, an authorized voice and voiceConsent. Poll studio.status.",
          REQUEST.merge(kind: { type: "string", enum: %w[image speech music] }, durationSec: { type: "number", minimum: 10, maximum: 300 }, text: STRING, aspectRatio: ASPECT, voice: STRING,
                        model: STRING, confirmExternal: BOOLEAN, voiceConsent: BOOLEAN), %w[kind text confirmExternal]),
+    tool("score", "Create original instrumental background music locally. No credentials, upload or remote generation. Choose tutorial (demo at 120 BPM), calm, pulse, jazz, lofi, guofeng, suspense or cinematic. Use a different seed for each variation. Poll studio.status, add asset.id to plan.assetIds and set musicId to mix it under narration.",
+         REQUEST.merge(StudioScore::PROPERTIES), %w[durationSec]),
+    tool("fill", "Generate paid shot candidates, check video quality locally and place the best usable takes. Omit shotNumbers for empty slots only. Requires explicit consent and an exact approved maxVideos = shots × candidates. Reuse requestID after interruption. Never publishes.",
+         REQUEST.merge(StudioFill::PROPERTIES).merge(plan: PLAN), %w[plan requestID confirmExternal confirmPaid maxVideos]),
+    tool("resume", "Resume an interrupted Studio fill or review using the original job, inputs and approved limits. Only when the job is resumable. Poll studio.status with the returned jobID.",
+         { jobID: STRING }, %w[jobID]),
+    tool("publish", "With explicit consent, upload a previously accepted render again to configured OSS. Never uploads the private project, buys media or re-renders.",
+         { jobID: STRING, confirm: BOOLEAN }, %w[jobID confirm]),
     tool("save", "Save an edited studio plan locally without rendering. Poll studio.status.", REQUEST.merge(plan: PLAN), %w[plan]),
-    tool("render", "Render MP4 and ZIP. Optional review checks the actual film, repairs and compares versions before OSS. Local uses no model. Other modes require consent to send frames, audio and brief. Paid text-to-video replacements need explicit confirmRetakes and maxRetakes. Poll studio.status.",
+    tool("render", "Omit review only for a local preview. Use review mode local for technical checks or an authorized model for content checks. Generate a private project ZIP and a separate delivery ZIP. Review checks the actual film, repairs and compares versions before OSS. Local uses no model. Other modes require consent to send frames, audio and brief. Paid text-to-video replacements need explicit confirmRetakes and maxRetakes. Poll studio.status.",
          REQUEST.merge(plan: PLAN, review: StudioReviewBudget::SCHEMA), %w[plan]),
     tool("inspect", "Inspect actual media locally using exactly one assetId, downloaded videoID or renderID (optional version). Return technical checks, optional contact sheets, frames and WAV for an interval of up to 60s. Poll studio.status.",
          REQUEST.merge(MEDIA_SOURCE).merge(firstMs: { type: "integer" }, lastMs: { type: "integer" },
@@ -89,6 +101,8 @@ class StudioService
   ].freeze
 
   def initialize(root:, media_host:, host:, output:, settings:, videos: nil, video_store: nil)
+    @root = root
+    @review_root = File.join(root, "reviews")
     @videos, @video_store = videos, video_store
     @host, @media, @output, @settings = host, media_host, output, settings
     @assets = StudioAssets.new(root: File.join(root, "assets"), media_host: media_host)
@@ -99,7 +113,7 @@ class StudioService
     @planner = StudioPlanner.new(assets: @assets, host: host)
     @runner = JobRunner.new(store: BackgroundJobStore.new(File.join(root, "projects.json")), workers: 1, max_queued: 12)
     @lock = Mutex.new
-    %w[plan generate analyze save render lipsync download inspect review].each do |name|
+    %w[plan generate score fill analyze save render lipsync download inspect review].each do |name|
       @runner.register("studio.#{name}") do |args, context|
         protect { HostBridge.with_timeout(600) { execute(name, args, context) } }
       end
@@ -124,7 +138,7 @@ class StudioService
           "imageModel" => ENV["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip.empty? ? "nano-banana-2" : "Qwen-Image-2.1",
           "ai" => @host.supports?(HostBridge::AI_COMPLETE), "ffmpeg" => FFmpegTool.available?
         )
-        history = jobs.select { |job| %w[studio.plan studio.render studio.save studio.review].include?(job["kind"]) || active?(job) }
+        history = jobs.select { |job| %w[studio.plan studio.render studio.save studio.review studio.fill].include?(job["kind"]) || active?(job) }
         { "assets" => @assets.list, "configuration" => config, "jobs" => history.first(30).map { |job| summary(job) } }
       when "remove"
         raise ArgumentError, "请先确认删除导入的副本。" unless args["confirm"] == true
@@ -137,6 +151,8 @@ class StudioService
           raise ArgumentError, "任务正在使用此素材，请在结束后移除。" if used
           { "asset" => @assets.remove(args["assetId"]) }
         end
+      when "resume" then resume(args["jobID"])
+      when "publish" then publish(args)
       when "status", "cancel"
         job = name == "cancel" ? @runner.start.cancel(args["jobID"]) : @runner.start.find(args["jobID"])
         raise ArgumentError, "找不到这条短片任务。" unless job
@@ -151,6 +167,8 @@ class StudioService
 
   def protect
     { "ok" => true }.merge(yield)
+  rescue StudioReviewBudget::Transient => e
+    failure("review_interrupted", e.message)
   rescue ArgumentError, StudioUnderstanding::Error => e
     failure("studio_invalid", e.message)
   rescue JobRunner::QueueFull
@@ -179,7 +197,11 @@ class StudioService
     if name == "lipsync" && input["voiceConsent"] != true
       raise ArgumentError, "请确认已取得肖像与声音授权。"
     end
-    if %w[save render].include?(name)
+    if name == "score"
+      input = StudioScore.validate(input)
+    elsif name == "fill"
+      input = StudioFill.validate(args.merge("plan" => validate_plan(args["plan"])), @videos)
+    elsif %w[save render].include?(name)
       input = { "plan" => validate_plan(input["plan"]) }
       input["review"] = StudioReviewBudget.validate(args["review"], @host) if args.key?("review") && name == "render"
     elsif %w[review inspect].include?(name)
@@ -208,30 +230,97 @@ class StudioService
         input["model"] ||= settings["assistantModel"]
       end
     end
+    if name == "render" && input["review"]
+      StudioCoverage.check!(input["plan"], @assets, requirements: input["review"]["requirements"])
+    end
     if input["review"] && input["review"]["mode"] != "local"
       config = @understanding.configuration
       raise ArgumentError, "请先配置图片理解服务。" unless config.dig("vision", "configured")
-      if !input.dig("plan", "audioId").to_s.empty? && !config.dig("audio", "configured")
+      plan = input["plan"] || {}
+      if (plan["keepSourceAudio"] || %w[audioId musicId].any? { |key| !plan[key].to_s.empty? }) && !config.dig("audio", "configured")
         raise ArgumentError, "请先配置音频理解服务。"
       end
       if input["review"]["maxRetakes"].positive? && !(@videos && @videos.status["apiConfigured"])
         raise ArgumentError, "启用重拍前请配置视频密钥。"
       end
     end
-    digest = Digest::SHA256.hexdigest(JSON.generate(input))
+    digest = StudioReview.digest(input)
     token = args["requestID"].to_s
+    token = SecureRandom.uuid if token.empty? && input["review"]
     label = input.dig("plan", "title") || input["title"] || input["brief"] || name
     label = @assets.fetch(input["assetId"])["name"] if name == "review" && input["assetId"]
     label = name if label.to_s.strip.empty?
+    request = token.empty? ? nil : "#{digest}/#{token[0, 96]}"
+    request = "#{name}/#{Digest::SHA256.hexdigest(token)}" if input["review"] || name == "fill"
     job, = @lock.synchronize do
+      if input["review"] || name == "fill"
+        prior = @runner.start.store.jobs.find { |j| j["requestID"] == request }
+        if prior && StudioReview.digest(prior["arguments"]) != digest
+          raise ArgumentError, "原请求的内容或授权已改变，请使用新的 requestID。"
+        end
+      end
       @runner.submit(kind: "studio.#{name}", arguments: input, label: label.to_s[0, 80],
-        request_id: token.empty? ? nil : "#{digest}/#{token[0, 96]}", dedupe_key: "#{name}/#{digest}")
+        request_id: request, dedupe_key: "#{name}/#{digest}")
     end
     { "job" => summary(job), "jobID" => job["id"] }
   end
 
+  def resumable?(job)
+    return false if job["requestID"].to_s.empty? || job["cancelRequested"]
+    return false unless job["kind"] == "studio.fill" || (%w[studio.review studio.render].include?(job["kind"]) && job.dig("arguments", "review"))
+    job["state"] == "interrupted" || (job["state"] == "failed" && %w[fill_interrupted review_interrupted].include?(job.dig("error", "code")))
+  end
+
+  # Resume the server-side snapshot only. A caller cannot substitute a new
+  # budget, paid slot count, prompt or consent flags under a previous grant.
+  def resume(id)
+    original = @runner.start.find(id)
+    raise ArgumentError, "这项任务无法续跑，请检查任务记录。" unless original && resumable?(original)
+    input = original.fetch("arguments")
+    StudioReviewBudget.validate(input["review"], @host) if input["review"]
+    job, = @lock.synchronize do
+      @runner.submit(kind: original.fetch("kind"), arguments: input, label: original["label"],
+        request_id: original.fetch("requestID"), dedupe_key: original["dedupeKey"])
+    end
+    { "job" => summary(job), "jobID" => job["id"] }
+  end
+
+  def publish(args)
+    raise ArgumentError, "请确认上传到已配置的 OSS。" unless args["confirm"] == true
+    job = @runner.start.find(args["jobID"])
+    result = job && job["result"]
+    review = result && result["review"]
+    unless job && job["state"] == "completed" && result && result["publishable"] && review && review["accepted"]
+      raise ArgumentError, "只能重新上传已通过检查的定稿。"
+    end
+    files = { "mp4" => result.fetch("outputPath") }
+    files["zip"] = result["deliveryPath"] if result["deliveryPath"]
+    files.each do |type, path|
+      unless File.file?(path) && !File.symlink?(path) && Digest::SHA256.file(path).hexdigest == result.dig("deliveryHashes", type)
+        raise ArgumentError, "定稿已更改或丢失，请重新审片。"
+      end
+    end
+    delivery = StudioOSS.new.publish(files)
+    raise ArgumentError, "请在设置中启用 OSS 上传。" if delivery.empty?
+    @runner.store.update(job["id"]) { |record| record["result"].merge!(delivery) }
+    delivery
+  end
+
+  def reviewed(session, plan, source: nil, publishable: true)
+    result = session.run(plan, source: source)
+    if publishable && result.dig("review", "accepted")
+      winner = result["review"]["versions"].find { |v| v["version"] == result["review"]["selected"] }
+      result["publishable"] = true
+      result["deliveryHashes"] = { "mp4" => winner.fetch("sha256") }
+      result["deliveryHashes"]["zip"] = Digest::SHA256.file(result["deliveryPath"]).hexdigest if result["deliveryPath"]
+    end
+    result
+  end
+
   def execute(name, input, context)
     case name
+    when "score" then StudioScore.new(input).generate(@assets, context)
+    when "fill" then StudioFill.new(videos: @videos, generation: @generation, assets: @assets, root: @root).run(input, context)
     when "download" then @stock.download(input["token"], context)
     when "lipsync" then { "asset" => @lipsync.generate(input) }
     when "generate" then { "asset" => @generation.generate(input) }
@@ -242,7 +331,8 @@ class StudioService
     when "review"
       if input.key?("videoID")
         original = find_review_video(input)
-        options = input["review"].merge("inspectOnly" => !original["reviewOnly"], "allowTextRetake" => original.dig("request", "task") == "t2va")
+        options = input["review"].merge("inspectOnly" => !original["reviewOnly"] || !!original["productionOnly"],
+          "allowTextRetake" => !original["productionOnly"] && original.dig("request", "task") == "t2va")
         session = review_session(options, context)
         path = session.await_source(original)
         return { "canceled" => true } if context.canceled?
@@ -258,16 +348,17 @@ class StudioService
       end
       spec = { "title" => original["title"].to_s, "shots" => [], "aspectRatio" => aspect,
         "brief" => input["brief"].empty? ? (original["brief"] || original["prompt"]).to_s[0, 4000] : input["brief"] }
-      session.run(spec, source: path)
+      reviewed(session, spec, source: path, publishable: !!(input["videoID"] && !options["inspectOnly"]))
     when "render"
       return render(input["plan"], context) unless input["review"]
-      review_session(input["review"], context).run(input["plan"])
+      reviewed(review_session(input["review"], context), input["plan"])
     end
   end
 
   def review_session(options, context)
     StudioReview.new(assets: @assets, media: @media, host: @host, output: @output, videos: @videos,
-      generation: @generation, options: options, context: context, mirror: method(:mirror_output))
+      generation: @generation, options: options, context: context, mirror: method(:mirror_output),
+      checkpoint_root: @review_root, request_id: @runner.find(context.job_id)&.fetch("requestID", nil), video_store: @video_store)
   end
 
   def find_review_video(args)
@@ -297,6 +388,7 @@ class StudioService
       if args.key?("version")
         entry = Array(result.dig("review", "versions")).find { |v| v["version"] == args["version"] }
         raise ArgumentError, "找不到此版本。" unless entry
+        original = entry["plan"] || original
         path = File.join(@output, File.basename(entry["file"]))
       end
     end
@@ -330,13 +422,13 @@ class StudioService
   def summary(job)
     _, version, stage, calls, retakes = job["message"].to_s.split("|")
     job.slice("id", "kind", "state", "createdAt", "error", "cancelRequested").merge(
-      "stage" => stage, "version" => version.to_i, "calls" => calls.to_i, "retakes" => retakes.to_i,
+      "resumable" => !!resumable?(job), "stage" => stage, "version" => version.to_i, "calls" => calls.to_i, "retakes" => retakes.to_i,
       "title" => job.dig("result", "plan", "title") || job["label"], "percent" => job["state"] == "completed" ? 100 : job["message"].to_i
     )
   end
 
   def details(job)
-    result = (job["result"] || {}).slice("review", "reportPath", "inspection", "plan", "asset", "outputPath", "archivePath", "archiveFailed", "links", "uploadFailed")
+    result = (job["result"] || {}).slice("review", "fill", "deliveryPath", "deliveryFailed", "publishable", "reportPath", "inspection", "plan", "asset", "outputPath", "archivePath", "archiveFailed", "links", "uploadFailed")
     result["plan"] ||= job.dig("arguments", "plan") if job["kind"] == "studio.render"
     if result["review"]
       result["reportUrl"] = @media.url_for(result["reportPath"]) if @media.path_for(File.basename(result["reportPath"]))
@@ -347,6 +439,10 @@ class StudioService
     if result["outputPath"]
       name = File.basename(result["outputPath"])
       result["url"] = @media.url_for(name) if @media.path_for(name)
+    end
+    if result["deliveryPath"]
+      name = File.basename(result["deliveryPath"])
+      result["deliveryUrl"] = @media.url_for(name) if @media.path_for(name)
     end
     if result["archivePath"]
       name = File.basename(result["archivePath"])
@@ -377,17 +473,15 @@ class StudioService
     raise ArgumentError, "渲染未生成有效的 MP4。" unless File.size?(temp)
     File.rename(temp, destination)
     mirror_output(destination, name)
-    files = { "mp4" => destination }
     result = { "outputPath" => destination, "plan" => plan }
     if File.size?(archive + ".part")
       File.rename(archive + ".part", archive)
-      files["zip"] = archive
       mirror_output(archive, File.basename(archive))
       result["archivePath"] = archive
     else
       result["archiveFailed"] = true
     end
-    result.merge(StudioOSS.new.publish(files))
+    result # No review requested. This is a local preview, never a publication.
   ensure
     FileUtils.rm_f(archive + ".part") if archive
     FileUtils.rm_f(temp) if temp
@@ -474,6 +568,8 @@ class StudioService
     total = number(shots.sum { |shot| (shot["durationSec"] * 1000).round } / 1000.0, 3, 300)
     plan = { "title" => title, "brief" => text(raw["brief"], 4000), "mode" => raw["mode"], "aspectRatio" => raw["aspectRatio"],
       "assetIds" => ids, "audioId" => audio, "durationSec" => total, "shots" => shots }
+    plan.merge!(StudioTracks.validate(raw, assets, total))
+    plan.merge!(StudioCoverage.validate(raw))
     plan["gainDb"] = number(raw["gainDb"], -24, 24) if raw.key?("gainDb")
     info = branding(raw["branding"], assets)
     plan["branding"] = info if info

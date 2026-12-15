@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "production_meter"
+require_relative "production_design_rules"
 require_relative "production_reconciliation"
 require_relative "ffmpeg_tool"
 require_relative "music_backend"
@@ -22,6 +23,10 @@ class ProductionRemote
     raise ProductionMeter::Error, "production_remote_provider_failed: #{error.class}", cause: nil
   end
 
+  def video_capabilities
+    @videos.capabilities.fetch("video") if @videos
+  end
+
   def step(drama:, item:, arguments:, meter:, update:, authorize: nil)
     input = arguments["input"]
     music = input["stage"] == "generate_music"
@@ -29,11 +34,14 @@ class ProductionRemote
     stored = drama.dig("production", "remoteRequests", key)
     prepared = stored || prepare(drama, item, music)
     if stored
-      require!(prepared["endpointDigest"] == endpoint(music), "production_provider_configuration_changed")
+      require!(prepared["endpointDigest"] == endpoint(music, prepared["provider"]), "production_provider_configuration_changed")
     else
       update.call { |current| (current["production"]["remoteRequests"] ||= {})[key] = prepared }
     end
-    reservation = meter.reserve(kind: music ? "music" : "video", provider: music ? "acestep" : "openai-videos-async",
+    # Old receipts used a fixed provider string. Preserve their request IDs on
+    # resume so a software upgrade never authorizes a second purchase.
+    provider = prepared.fetch("provider", music ? "acestep" : "openai-videos-async")
+    reservation = meter.reserve(kind: music ? "music" : "video", provider: provider,
       identity: key, quantities: prepared["quantities"], request: prepared["request"])
     id = reservation.fetch("requestID")
     if reservation.dig("receipt", "state") == "settled"
@@ -83,8 +91,10 @@ class ProductionRemote
     ProductionTextRules.require!(condition, code)
   end
 
-  def endpoint(music)
-    source = music ? @music_backend.call&.base_url : @videos.status["apiBase"]
+  def endpoint(music, provider = nil)
+    status = @videos.status unless music
+    require!(!provider || music || provider == status["provider"], "production_provider_configuration_changed")
+    source = music ? @music_backend.call&.base_url : status["apiBase"]
     require!(source && !source.empty?, "production_remote_backend_unavailable")
     Digest::SHA256.hexdigest(source)
   end
@@ -106,8 +116,16 @@ class ProductionRemote
       generation_args = item.merge("extraDirectives" => @video_audit ? @video_audit.repair_notes(drama, item) : [])
       preview = @videos.generate(generation_args.merge("dramaID" => drama["id"], "dryRun" => true), production: { "preview" => true })
       require!(preview["ok"] && preview["request"].is_a?(Hash), "production_video_preparation_failed")
-      require!(Array(preview["warnings"]).none? { |entry| %w[audio_too_long audio_unusable audio_too_large lip_sync_risk identity_missing].include?(entry["code"]) }, "production_video_inputs_not_ready")
-      { "endpointDigest" => endpoint(false), "request" => preview["request"], "generationArguments" => generation_args,
+      capabilities = video_capabilities
+      post_dub = ProductionDesignRules.post_dub?(capabilities)
+      episode = drama.fetch("episodes").find { |entry| entry["id"] == item["episodeID"] }
+      shot = episode && Array(episode["shots"]).find { |entry| entry["id"] == item["shotID"] }
+      ProductionDesignRules.check_cameras!([shot], capabilities) if shot
+      blocking = %w[audio_too_long audio_unusable lip_sync_risk identity_missing]
+      blocking << "audio_too_large" unless post_dub # size limit applies to uploaded references only
+      require!(Array(preview["warnings"]).none? { |entry| blocking.include?(entry["code"]) }, "production_video_inputs_not_ready")
+      provider = @videos.status.fetch("provider")
+      { "provider" => provider, "postDub" => post_dub, "endpointDigest" => endpoint(false, provider), "request" => preview["request"], "generationArguments" => generation_args,
         "quantities" => { "video_calls" => 1, "video_seconds" => preview["request"].fetch("duration") } }
     end
   end
@@ -117,7 +135,7 @@ class ProductionRemote
       result = @music_backend.call.start(prompt: prepared["request"]["prompt"], duration_seconds: prepared["request"]["duration_seconds"])
       { "externalID" => result.fetch("externalID") }
     else
-      result = @videos.generate((prepared["generationArguments"] || item).merge("dramaID" => drama["id"], "requestID" => id),
+      result = @videos.generate((prepared["generationArguments"] || item).merge("dramaID" => drama["id"], "requestID" => id, "deferUpload" => true),
         production: { "requestDigest" => Digest::SHA256.hexdigest(JSON.generate(prepared["request"])) })
       require!(result["ok"] && !result.dig("job", "remoteID").to_s.empty?, "production_video_submission_uncertain")
       { "externalID" => result["job"]["remoteID"], "jobID" => result["job"]["id"] }
@@ -138,6 +156,12 @@ class ProductionRemote
   def poll_video(record)
     return record["response"] if record["response"]
     require!(record["jobID"], "production_video_local_receipt_missing")
+    # Older installations persisted unfinished shots without the upload gate.
+    # Mark them before either refresh (auto-download) or manual download,
+    # including settlement-only polling after cancellation.
+    stored = @video_store.find_job(record["jobID"])
+    require!(stored && stored["requestID"] == record["requestID"] && stored["remoteID"] == record["externalID"], "production_external_id_conflict")
+    @video_store.update_job(stored["id"], "reviewOnly" => true, "productionOnly" => true) unless stored["reviewOnly"] && stored["productionOnly"]
     result = @videos.refresh("id" => record["jobID"])
     job = result["job"]
     require!(result["ok"] && job, "production_video_poll_failed")
@@ -150,7 +174,7 @@ class ProductionRemote
     end
     info = FFmpegTool.probe(job["outputPath"])
     require!(info && info["hasVideo"] && info["durationMs"].to_i.positive?, "production_video_file_invalid")
-    { "jobID" => job["id"], "externalID" => job["remoteID"], "filePath" => job["outputPath"], "durationMs" => info["durationMs"],
+    { "jobID" => job["id"], "externalID" => job["remoteID"], "postDub" => record["postDub"] == true, "filePath" => job["outputPath"], "durationMs" => info["durationMs"],
       "bytes" => File.size(job["outputPath"]), "sha256" => Digest::SHA256.file(job["outputPath"]).hexdigest }
   end
 

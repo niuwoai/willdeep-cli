@@ -60,7 +60,7 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.57.0-rc1"
+SERVER_VERSION = "0.58.0-rc1"
 
 # 宿主按 pluginID 给每个插件分一个目录，本插件的 pluginID 是
 # willdeep-video-studio，生成的图片也由宿主写进这个目录。任务存档早先落在
@@ -153,8 +153,10 @@ def resolved_api_base
   base.empty? ? DEFAULT_API_BASE : base
 end
 
-ADAPTER_FACTORY = lambda do
-  provider = ENV["VIDEO_STUDIO_PROVIDER"]
+ADAPTER_FACTORY = lambda do |bound_provider = nil|
+  # Rebuild only from trusted local settings. The endpoint saved on a job
+  # is compared by VideoService and never used directly to send credentials.
+  provider = bound_provider || ENV["VIDEO_STUDIO_PROVIDER"].to_s.strip
   if CloudVideo::MODELS.key?(provider)
     base = "https://ark.cn-beijing.volces.com"
     if provider == "wan"
@@ -1179,6 +1181,10 @@ def dispatch_tool(name, arguments, transport)
   when "studio.analyze" then STUDIO.call("analyze", arguments)
   when "studio.plan" then STUDIO.call("plan", arguments)
   when "studio.generate" then STUDIO.call("generate", arguments)
+  when "studio.score" then STUDIO.call("score", arguments)
+  when "studio.fill" then STUDIO.call("fill", arguments)
+  when "studio.resume" then STUDIO.call("resume", arguments)
+  when "studio.publish" then STUDIO.call("publish", arguments)
   when "studio.save" then STUDIO.call("save", arguments)
   when "studio.inspect" then STUDIO.call("inspect", arguments)
   when "studio.review" then STUDIO.call("review", arguments)
@@ -1195,6 +1201,7 @@ def dispatch_tool(name, arguments, transport)
   when "production.music" then PRODUCTION_CONTROL.call("music", arguments)
   when "production.budget" then PRODUCTION_CONTROL.call("budget", arguments)
   when "production.delivery" then PRODUCTION_CONTROL.call("delivery", arguments)
+  when "production.publish" then PRODUCTION_CONTROL.call("publish", arguments)
   when "production.file" then PRODUCTION_CONTROL.call("file", arguments)
   when "production.step" then PRODUCTION.step(arguments)
   when "screenplay.start" then SCREENPLAY_CONTROL.call("start", arguments)

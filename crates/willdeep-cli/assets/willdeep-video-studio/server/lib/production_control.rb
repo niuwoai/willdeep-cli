@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 require_relative "host_bridge"
+require_relative "production_meter"
 
 class ProductionControl
   METHOD = "willdeep/production/control"
@@ -21,7 +22,7 @@ class ProductionControl
       evidenceDigest: { type: "string", pattern: "^[0-9a-f]{64}$" }, generationCount: { type: "integer", minimum: 1 }, generationsDigest: { type: "string", pattern: "^[0-9a-f]{64}$" } },
     required: %w[tokens modelCalls episodeCalls evidenceDigest generationCount generationsDigest],
     description: "Conservative historical capacity hold from supplier reconciliation. Does not increase limits, alter receipts or assert actual cost. Bound to existing receipt identities; cannot be lowered or replaced on resume." }.freeze
-  OPERATIONS = %w[start list inspect cancel resume budget pause music delivery file].freeze
+  OPERATIONS = %w[start list inspect cancel resume budget pause music delivery publish file].freeze
   TOOLS = OPERATIONS.map do |operation|
     properties = case operation
                  when "start" then { brief: { type: "string", minLength: 1, maxLength: 4_000 }, sourceScreenplayID: ID,
@@ -39,7 +40,9 @@ class ProductionControl
                      description: "ONLY with separate explicit human authorization for this exact synchronous unknown image request and stable material subject, after reconciliation. Retain the complete unknown receipt and one-image reservation; allow one new image purchase, counting both against the existing four-per-material cap. Duplicate cost is possible. A replacement unknown needs new approval; other media and final delivery settlement stay protected." },
                    retryUnknownTextRequests: { type: "array", minItems: 1, maxItems: 8, uniqueItems: true, items: ID,
                    description: "ONLY with explicit human authorization for these exact unknown text request IDs. Keeps their unknown state and full reservation; opens one new episode writing or text dual-review attempt within existing caps. May incur duplicate cost. Never applies to media, running/reserved requests or final delivery settlement." } }
-                 when "file" then { id: ID, selector: { type: "string", pattern: "^(manifest|records|episode-[1-9][0-9]?)$" } }
+                 when "publish" then { id: ID, confirmExternal: { type: "boolean", const: true },
+                   expectedTarget: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Runtime-only automatic destination binding." } }
+                 when "file" then { id: ID, selector: { type: "string", pattern: "^(manifest|records|archive|episode-[1-9][0-9]?)$" } }
                  else { id: ID }
                  end
     description = case operation
@@ -51,10 +54,11 @@ class ProductionControl
                   when "music" then "Set deferred=true when the human asks to postpone music. Keep music nodes pending; continue eligible images, speech, videos and reviews across episodes. Composition, whole-film acceptance and delivery still require music. Setting false does not resume a paused task. No budget change."
                   when "resume" then "Continue a paused production within its current limits, preserving content, usage and upstream IDs. Uncertain text requires exact retryUnknownTextRequests authorization. A synchronous unknown image requires separate exact requestID and stable-subject approval through retryUnknownImageRequests after reconciliation, allowing only one replacement within the original material cap. Other media uncertainty stays blocked. All retained unknown reservations remain held and never count as settled delivery."
                   when "delivery" then "List freshly verified final film files, SHA256 and streaming download routes. Requires completed Runtime, full audiovisual acceptance and settled usage. No media bytes returned through MCP."
-                  when "file" then "Resolve one accepted final file descriptor for the Rust streaming host. Accepts only manifest or episode-N, never a path; rechecks current Runtime and domain acceptance. No media bytes."
+                  when "publish" then "With explicit permission to upload, publish or retry missing accepted MP4s and the public final-films ZIP to configured OSS. Rechecks Runtime completion, current acceptance and SHA256. No records, original assets, prompts or new generation."
+                  when "file" then "Resolve one accepted final file descriptor for the Rust streaming host. Accepts only manifest, records, archive or episode-N, never a path; rechecks current Runtime and domain acceptance. No media bytes."
                   else "Stop future production dispatch. Already submitted work may still settle; preserve all existing content and usage."
                   end
-    required = operation == "start" ? %w[requestID limits] : operation == "list" ? [] : operation == "budget" ? %w[id expected limits] : operation == "music" ? %w[id deferred] : operation == "file" ? %w[id selector] : ["id"]
+    required = operation == "start" ? %w[requestID limits] : operation == "list" ? [] : operation == "budget" ? %w[id expected limits] : operation == "music" ? %w[id deferred] : operation == "file" ? %w[id selector] : operation == "publish" ? %w[id confirmExternal] : ["id"]
     { name: "production.#{operation}", description: description, annotations: { readOnlyHint: %w[list inspect delivery file].include?(operation) },
       inputSchema: { type: "object", additionalProperties: false, properties: properties, required: required } }
   end.freeze
@@ -69,14 +73,24 @@ class ProductionControl
     input = arguments.dup
     input["workspace"] = input.delete("_workspace") if operation == "start" && input["_workspace"]
     if operation == "file"
-      raise ArgumentError, "production_delivery_selector_invalid" unless input["selector"].to_s.match?(/\A(?:manifest|records|episode-[1-9][0-9]?)\z/)
+      raise ArgumentError, "production_delivery_selector_invalid" unless input["selector"].to_s.match?(/\A(?:manifest|records|archive|episode-[1-9][0-9]?)\z/)
     end
-    query = %w[delivery file].include?(operation) ? "inspect" : operation
-    result = @host.request(METHOD, "operation" => query, "arguments" => operation == "file" ? input.slice("id") : input)
-    if %w[delivery file].include?(operation) && result.is_a?(Hash) && result["ok"]
-      result = @service.delivery(result.fetch("workflow"), selector: operation == "file" ? arguments["selector"] : nil)
-      if result["ok"] && operation == "delivery"
-        ([result["manifest"], result["records"]] + result["episodes"]).each { |file| file["url"] = "/plugin-production/#{arguments['id']}/#{file['selector']}" }
+    if operation == "publish"
+      raise ArgumentError, "production_publish_confirmation_required" unless input["confirmExternal"] == true && ProductionMeter::UUID.match?(input["id"].to_s)
+      raise ArgumentError, "production_publish_target_invalid" if input.key?("expectedTarget") && !input["expectedTarget"].to_s.match?(/\A[0-9a-f]{64}\z/)
+    end
+    delivery = %w[delivery file publish].include?(operation)
+    result = @host.request(METHOD, "operation" => delivery ? "inspect" : operation, "arguments" => delivery ? input.slice("id") : input)
+    if delivery && result.is_a?(Hash) && result["ok"]
+      workflow = result.fetch("workflow")
+      raise ArgumentError, "production_workflow_mismatch" unless workflow["id"] == input["id"]
+      result = if operation == "publish"
+                 @service.delivery(workflow, publish: true, expected_target: input["expectedTarget"])
+               else
+                 @service.delivery(workflow, selector: operation == "file" ? arguments["selector"] : nil)
+               end
+      if result["ok"] && operation != "file"
+        ([result["manifest"], result["records"], result["archive"]].compact + result["episodes"]).each { |file| file["url"] = "/plugin-production/#{arguments['id']}/#{file['selector']}" }
       end
       return result
     end

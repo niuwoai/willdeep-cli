@@ -4,6 +4,8 @@ require "time"
 require_relative "host_bridge"
 require_relative "aspect_ratios"
 require_relative "studio_critics"
+require_relative "studio_coverage"
+require_relative "studio_review_checkpoint"
 
 class StudioReviewBudget
   LIMITS = { "local" => 2, "standard" => 2, "fine" => 5, "director" => 10, "overnight" => 20 }.freeze
@@ -59,7 +61,15 @@ class StudioReviewBudget
     @options, @context = options, context
     @calls = @retakes = @estimate = 0
     @deadline = Time.iso8601(options["deadline"]) if options["deadline"]
-    @poll_until = Time.now + 3600
+  end
+
+  Transient = Class.new(StandardError)
+  POLL_SECONDS = 3600
+
+  def restore(checkpoint)
+    @checkpoint = checkpoint
+    usage = checkpoint.state.fetch("usage")
+    @calls, @retakes, @estimate = usage.fetch("calls", 0), usage.fetch("retakes", 0), usage.fetch("cost", 0)
   end
 
   def check
@@ -67,37 +77,99 @@ class StudioReviewBudget
     raise Stop, "deadline" if @deadline && Time.now >= @deadline
   end
 
+  # Each new video gets its own polling window. The user deadline still
+  # applies to the whole session, including backoff and resumed runs.
   def await_video(videos, job)
+    until_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) + POLL_SECONDS
+    check
     until job["state"] == "completed"
       raise ArgumentError, "生成未完成，请查看视频任务。" unless %w[in_progress queued submitting].include?(job["state"])
-      raise Stop, "deadline" if Time.now > @poll_until
-      @context.sleep(5)
-      check
-      result = videos.refresh("id" => job["id"])
-      raise ArgumentError, "无法确认视频状态。" unless result["ok"]
-      job = result.fetch("job")
+      wait_before_poll(5, until_time)
+      job = read_video(videos, :refresh, job["id"], until_time)
+    end
+    path = job["outputPath"].to_s
+    unless File.file?(path)
+      path = read_video(videos, :download, job["id"], until_time)["outputPath"].to_s
     end
     check
-    job = videos.download("id" => job["id"])["job"] if job["outputPath"].to_s.empty?
-    raise ArgumentError, "无法读取生成结果。" unless job && File.file?(job["outputPath"].to_s) && !File.symlink?(job["outputPath"])
-    job["outputPath"]
+    raise ArgumentError, "无法读取生成结果。" unless File.file?(path) && !File.symlink?(path)
+    path
   end
 
-  def spend(kind)
+  def wait_before_poll(seconds, until_time)
+    check
+    remaining = until_time - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    raise Transient, "等待视频超时，请恢复审片以继续查询已提交的任务。" if remaining <= 0
+    seconds = [seconds, remaining].min
+    seconds = [seconds, [@deadline - Time.now, 0].max].min if @deadline
+    @context.sleep(seconds)
+    check
+    raise Transient, "等待视频超时，请恢复审片以继续查询已提交的任务。" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= until_time
+  end
+
+  # Only idempotent reads may be retried automatically.
+  def read_video(videos, operation, id, until_time)
+    4.times do |attempt|
+      check
+      begin
+        result = videos.public_send(operation, { "id" => id })
+      rescue Timeout::Error, IOError, SocketError, SystemCallError
+        result = {}
+      end
+      check
+      return result["job"] if result["ok"] && result["job"]
+      status = result.dig("error", "httpStatus").to_i
+      if (status.between?(400, 499) && ![408, 425, 429].include?(status)) ||
+         %w[not_found missing_remote_id not_completed].include?(result.dig("error", "code"))
+        raise ArgumentError, "无法读取视频，请核对远端任务和接口配置。"
+      end
+      break if attempt == 3
+      next_poll = Time.iso8601(result.dig("job", "nextPollAt").to_s) rescue nil
+      delay = [5 * (2**attempt), result.dig("error", "retryAfter").to_i, next_poll ? next_poll - Time.now : 0].max
+      wait_before_poll(delay, until_time)
+    end
+    raise Transient, "视频状态或下载暂不可用，请恢复审片以继续查询原任务。"
+  end
+
+  def reserve!(count, extra = 0)
+    check
+    raise Stop, "calls" if calls + count > options["maxCalls"]
+    total = estimate + extra + count * options["callCny"].to_f
+    raise Stop, "budget" if options["budgetCny"] && total.round(6) > options["budgetCny"]
+  end
+
+  def spend(kind, reserve: 0)
     check
     video = kind == "retake"
     raise Stop, "retakes" if video && retakes >= options["maxRetakes"]
-    raise Stop, "calls" if !video && calls >= options["maxCalls"]
-    # Do not buy a replacement if even the minimum visual + final
-    # assessment cannot fit the remaining call/estimated-cost allowance.
-    raise Stop, "calls" if video && calls + 2 > options["maxCalls"]
     price = options[video ? "retakeCny" : "callCny"].to_f
-    next_cost = (estimate + price).round(6)
-    reserve = video ? 2 * options["callCny"].to_f : 0
-    raise Stop, "budget" if options["budgetCny"] && (next_cost + reserve).round(6) > options["budgetCny"]
-    @estimate = next_cost
+    reserve!(video ? reserve : 1, video ? price : 0)
+    @estimate = (estimate + price).round(6)
     video ? @retakes += 1 : @calls += 1
+    yield if block_given?
+    if @checkpoint
+      @checkpoint.state["usage"] = { "calls" => calls, "retakes" => retakes, "cost" => estimate }
+      @checkpoint.save
+    end
     @context.message = "#{@percent}|#{@version}|#{kind}|#{calls}|#{retakes}"
+  end
+
+  def answers
+    @checkpoint ? @checkpoint.state.fetch("answers") : {}
+  end
+
+  # The debit is durable before the request. A completed answer survives a
+  # restart even if later batches in the same round have not run yet.
+  def answer(kind, key)
+    check
+    return answers[key] if answers.key?(key)
+    spend(kind)
+    response = yield
+    if @checkpoint
+      answers[key] = response
+      @checkpoint.save
+    end
+    response
   end
 
   def phase(version, stage, fraction = 0)
@@ -108,14 +180,28 @@ class StudioReviewBudget
 end
 
 class StudioReview
-  def initialize(assets:, media:, host:, output:, videos:, generation:, options:, context:, mirror:, critics: StudioCritics)
+  Unconfirmed = Class.new(StandardError)
+
+  def self.canonical(value)
+    case value
+    when Hash then value.keys.sort.to_h { |key| [key, canonical(value[key])] }
+    when Array then value.map { |item| canonical(item) }
+    else value
+    end
+  end
+
+  def self.digest(value)
+    Digest::SHA256.hexdigest(JSON.generate(canonical(value)))
+  end
+
+  def initialize(assets:, media:, host:, output:, videos:, generation:, options:, context:, mirror:, critics: StudioCritics,
+                 checkpoint_root: nil, request_id: nil, video_store: nil)
     @assets, @media, @output, @videos, @generation = assets, media, output, videos, generation
-    @options, @context, @mirror = options, context, mirror
+    @options, @context, @mirror, @video_store = options, context, mirror, video_store
     @meter = StudioReviewBudget.new(options, context)
     @external = options["mode"] != "local"
     @critics = critics.new(assets: assets, host: host, media: media, meter: @meter) if @external
-    @versions, @seen, @jobs = [], {}, []
-    @name = "studio-review-#{SecureRandom.hex(12)}"
+    @checkpoint = StudioReviewCheckpoint.new(checkpoint_root, request_id)
   end
 
   def await_source(job)
@@ -127,84 +213,179 @@ class StudioReview
 
   def run(plan, source: nil)
     FileUtils.mkdir_p(@output)
-    Dir.mktmpdir("studio-review-", @output) do |cache|
-      @cache = cache
-      @raw = !source.nil?
-      @original = plan
-      begin
-        iterate(plan, source)
-      rescue StudioReviewBudget::Stop => e
-        @stop = e.message
-      rescue StudioUnderstanding::Error, FFmpegTool::Failed, ArgumentError, SystemCallError, HostBridge::RequestFailed, HostBridge::Unsupported => e
-        raise unless @best || @candidate
-        @stop = "incomplete"
-        @error = e.is_a?(StudioUnderstanding::Error) ? e.message : "检查或返修未完成，请核对素材、服务和任务记录。"
+    @raw, @original = !source.nil?, plan
+    critics = @critics.configuration if @critics && @critics.respond_to?(:configuration)
+    if @videos && @options["maxRetakes"].positive?
+      status = @videos.status
+      provider = [status.slice("provider", "apiBase"), status.dig("settings", "videoModel")]
+    end
+    signature = self.class.digest([plan, @options, critics, provider, source && Digest::SHA256.file(source).hexdigest])
+    @checkpoint.open(signature) do
+      @state = @checkpoint.state
+      if @state["result"]
+        @name = @state.fetch("name")
+        report = @state["result"].fetch("review")
+        checked_path(report["versions"].fetch(report["selected"] - 1))
+        return @state["result"]
       end
-      return { "canceled" => true } if @context.canceled?
-      @best ||= @candidate
-      raise ArgumentError, "审片在首个版本完成前已停止。" unless @best
-      deliver
+      @meter.restore(@checkpoint)
+      @name, @versions, @stagnant = @state.fetch("name"), @state.fetch("versions"), @state.fetch("stagnant", 0)
+      @jobs = @state.fetch("retakes").values.map { |item| item["videoID"] }.compact
+      @seen = @versions.to_h { |item| [self.class.digest(item["plan"]), true] }
+      if @state["selected"]
+        selected = @versions.fetch(@state["selected"] - 1)
+        @best = candidate(selected, checked_path(selected))
+      end
+      Dir.mktmpdir("studio-review-", @output) do |dir|
+        @cache = dir
+        run_session(source)
+      end
     end
   end
 
   private
 
-  def iterate(plan, source)
-    changes = []
-    stagnant = 0
-    (1..@options["maxRounds"] + 1).each do |version|
+  def run_session(source)
+    @stop = @state["stop"]
+    begin
+      iterate(source) unless @stop
+    rescue StudioReviewBudget::Stop => e
+      @stop = e.message
+    rescue Unconfirmed, StudioReviewBudget::Transient, StudioUnderstanding::Error, FFmpegTool::Failed, ArgumentError, SystemCallError,
+           HostBridge::RequestFailed, HostBridge::Unsupported => e
+      raise unless @best || @candidate
+      @stop = "incomplete"
+      @resumable = @checkpoint.persistent? && (e.is_a?(StudioReviewBudget::Transient) || e.is_a?(HostBridge::RequestFailed) ||
+        (e.is_a?(StudioUnderstanding::Error) && e.message.match?(/HTTP (408|425|429|5\d\d)|请求失败或超时/)))
+      @error = if e.is_a?(Unconfirmed) || e.is_a?(StudioUnderstanding::Error) || e.is_a?(StudioReviewBudget::Transient)
+                 e.message
+               else
+                 "检查或返修未完成，请核对素材、服务和任务记录。"
+               end
+    end
+    return { "canceled" => true } if @context.canceled?
+    @best ||= @candidate
+    raise ArgumentError, "审片在首个版本完成前已停止。" unless @best
+    result = deliver
+    if @resumable
+      result["ok"] = false
+      result["error"] = { "code" => "review_interrupted", "message" => @error }
+    elsif !result["canceled"]
+      @checkpoint.finish(result)
+    end
+    result
+  end
+
+  def candidate(record, path, parts = nil)
+    { path: path, plan: record["plan"] || @original, parts: parts, record: record, rank: rank_for(record) }
+  end
+
+  def checked_path(record)
+    file = record.fetch("file")
+    path = File.join(@output, File.basename(file))
+    unless file == File.basename(file) && file.start_with?("#{@name}-v") && !File.symlink?(path) &&
+           File.file?(path) && Digest::SHA256.file(path).hexdigest == record.fetch("sha256")
+      raise ArgumentError, "审片版本已丢失或被修改，已停止恢复以避免误发。"
+    end
+    path
+  end
+
+  def iterate(source)
+    loop do
       @meter.check
-      @meter.phase(version, "render")
-      extension = @raw && %w[.mov .webm].include?(File.extname(source).downcase) ? File.extname(source).downcase : ".mp4"
-      path = File.join(@output, "#{@name}-v#{version}#{extension}")
-      if @raw
-        FileUtils.copy_file(source, path)
+      version = @versions.size + 1
+      if @state["pending"]
+        pending = @state.fetch("pending")
+        plan, changes = pending["plan"] || @original, pending["changes"]
+        path = checked_path(pending)
       else
-        renderer = StudioRenderer.new(assets: @assets, cache: @cache)
-        renderer.render(plan, path) do |percent|
-          @meter.check
-          @meter.phase(version, "render", percent * 0.005)
+        plan, changes = @original, []
+        if @best
+          @meter.phase(version - 1, "repair", 0.9)
+          plan, changes, source = repair(@best, version)
+          if changes.empty?
+            @stop = "manual"
+            break
+          end
         end
+        @meter.phase(version, "render")
+        ext = @raw ? File.extname(source).downcase : ""
+        ext = ".mp4" unless %w[.mov .webm].include?(ext)
+        path = File.join(@output, "#{@name}-v#{version}#{ext}")
+        if @raw
+          FileUtils.copy_file(source, path)
+        else
+          renderer = StudioRenderer.new(assets: @assets, cache: @cache)
+          renderer.render(plan, path) do |percent|
+            @meter.check
+            @meter.phase(version, "render", percent * 0.005)
+          end
+        end
+        pending = { "version" => version, "file" => File.basename(path), "sha256" => Digest::SHA256.file(path).hexdigest,
+                    "changes" => changes, "reused" => renderer ? renderer.reused : 0 }
+        pending["plan"] = plan unless @raw
+        @state["pending"] = pending
+        @checkpoint.save
       end
+      StudioCoverage.check!(plan, @assets, requirements: @options["requirements"]) unless @raw
       @meter.phase(version, "scan", 0.55)
       @meter.check
       probe = StudioFilmProbe.new(path, @raw ? nil : plan, @assets).scan
-      sha = Digest::SHA256.file(path).hexdigest
-      @seen[Digest::SHA256.hexdigest(JSON.generate(plan))] = true
+      check_subtitles(probe, plan) unless Array(plan["subtitles"]).empty?
+      @seen[self.class.digest(plan)] = true
       @mirror.call(path, File.basename(path))
-      record = { "version" => version, "file" => File.basename(path), "sha256" => sha, "issues" => probe.issues,
-        "info" => probe.info, "levels" => probe.levels, "changes" => changes, "reused" => renderer ? renderer.reused : 0,
-        "reviewed" => false, "accepted" => false }
-      @versions << record
-      @candidate = { path: path, plan: plan, parts: renderer && renderer.parts, record: record }
+      record = pending.merge("issues" => probe.issues, "info" => probe.info, "levels" => probe.levels,
+                             "reviewed" => false, "accepted" => false)
+      @candidate = candidate(record, path, renderer && renderer.parts)
       @meter.phase(version, "review", 0.65)
       @meter.check
-      @critics.review(probe, @original, record) if @external
+      @critics.review(probe, plan, record) if @external
       @meter.check
-      record["reviewed"] = true
-      rank = rank_for(record)
-      record["accepted"] = rank.first.zero? && (!@external || !Array(record["checks"]).empty?)
-      if !@best || (rank <=> @best[:rank]) == -1
-        @best = @candidate.merge(rank: rank)
-        stagnant = 0
-      else
-        stagnant += 1
-      end
-      if record["accepted"]
-        @stop = @external ? "accepted" : "technical"
-        break
-      end
-      if stagnant >= 2 || version > @options["maxRounds"]
-        @stop = stagnant >= 2 ? "stagnant" : "rounds"
-        break
-      end
-      @meter.phase(version, "repair", 0.9)
-      plan, changes, source = repair(@best)
-      if changes.empty?
-        @stop = "manual"
-        break
-      end
+      choose(record)
+      @versions << record
+      @state.delete("pending")
+      @state.fetch("answers").clear
+      @state.merge!("selected" => @best[:record]["version"], "stagnant" => @stagnant, "stop" => @stop)
+      @checkpoint.save
+      break if @stop
     end
+  end
+
+  def choose(record)
+    record["reviewed"] = true
+    rank = @candidate[:rank] = rank_for(record)
+    regressions = @best ? regressions_since(@best[:record], record) : []
+    record["regressions"] = regressions unless regressions.empty?
+    record["accepted"] = regressions.empty? && rank.first.zero? && (!@external || !Array(record["checks"]).empty?)
+    if !@best || (regressions.empty? && (rank <=> @best[:rank]) == -1)
+      @best = @candidate
+      @stagnant = 0
+    else
+      @stagnant += 1
+    end
+    if record["accepted"]
+      @stop = @external ? "accepted" : "technical"
+    elsif @stagnant >= 2 || record["version"] > @options["maxRounds"]
+      @stop = @stagnant >= 2 ? "stagnant" : "rounds"
+    end
+  end
+
+  def regressions_since(previous, current)
+    passed = lambda do |record|
+      Array(record["checks"]).select { |check| check["status"] == "pass" }.map { |check| check["requirement"] }
+    end
+    lost = passed.call(previous) - passed.call(current)
+    if previous.dig("info", "hasAudio") && !current.dig("info", "hasAudio")
+      lost << "原有音轨丢失"
+    end
+    local = lambda do |record|
+      record["issues"].select { |issue| issue["source"] == "local" && issue["level"] == "must" }
+        .map { |issue| [issue["rule"], issue["shot"]] }.uniq
+    end
+    (local.call(current) - local.call(previous)).each do |rule, shot|
+      lost << [shot && "第 #{shot} 镜", rule].compact.join(" ")
+    end
+    lost
   end
 
   def rank_for(record)
@@ -213,7 +394,26 @@ class StudioReview
     [missing + required, missing, record["issues"].size]
   end
 
-  def repair(best)
+  # Keep the authored wording and start time. Use only empty space before
+  # the next cue and never extend a caption across an existing shot boundary.
+  def check_subtitles(probe, plan)
+    probe.issues.reject! { |item| item["rule"] == "reading" }
+    cues = plan.fetch("subtitles")
+    cues.each_with_index do |cue, i|
+      chars = [cue["text"], cue["translation"]].map { |line| line.to_s.gsub(/\s+/, "").length }.max
+      first, last = cue.values_at("startMs", "endMs")
+      target = first + (chars * 1000.0 / 12).ceil
+      next if target <= last
+      shot = probe.shot_at(first)
+      limit = [cues.dig(i + 1, "startMs"), probe.timeline.dig(shot - 1, "lastMs"), probe.duration].compact.min
+      extend = target <= limit
+      probe.issues << { "source" => "local", "rule" => "reading", "level" => extend ? "must" : "advice",
+        "firstMs" => first, "lastMs" => last, "shot" => shot, "cue" => i + 1,
+        "reason" => "字幕密度超过每秒 12 字，请检查阅读时间。", "action" => extend ? "extend_caption" : "none", "value" => target }
+    end
+  end
+
+  def repair(best, version)
     plan = JSON.parse(JSON.generate(best[:plan]))
     changes = []
     issues = best[:record]["issues"].select { |s| s["level"] == "must" }
@@ -231,44 +431,79 @@ class StudioReview
           prior = plan["gainDb"].to_f
           plan["gainDb"] = (prior + item.fetch("value")).clamp(-24, 24)
           next if prior == plan["gainDb"]
+        when "extend_caption"
+          plan.fetch("subtitles").fetch(item.fetch("cue") - 1)["endMs"] = item.fetch("value")
         else
           next
         end
-        changes << item.slice("action", "shot", "value", "reason")
+        changes << item.slice("action", "shot", "cue", "value", "reason")
       end
     end
-    key = Digest::SHA256.hexdigest(JSON.generate(plan))
-    if !changes.empty? && !@seen[key]
-      @seen[key] = true
-      return [plan, changes, nil]
-    end
+    return [plan, changes, nil] if !changes.empty? && !@seen[self.class.digest(plan)]
+
     issue = issues.find { |i| i["action"] == "retake" }
     return [plan, [], nil] unless issue && @options["maxRetakes"].positive?
     return [plan, [], nil] if @raw && !@options["allowTextRetake"]
+    if !@raw && StudioCoverage.protected?(plan, issue["shot"], requirements: @options["requirements"], assets: @assets)
+      return [plan, [], nil]
+    end
     shot = plan["shots"][issue["shot"].to_i - 1] unless @raw
-    seconds = shot ? shot["durationSec"] : best[:record].dig("info", "durationMs") / 1000.0
+    info = best[:record].fetch("info")
+    seconds = shot ? shot["durationSec"] : info["durationMs"] / 1000.0
     return [plan, [], nil] if seconds > 15 || (!@raw && (!shot || plan["assetIds"].size >= 40))
-    path = retake(plan, shot, issue, seconds)
+
+    slot = @state.fetch("retakes")[version.to_s]
+    resumed = !slot.nil?
+    unless slot
+      raise ArgumentError, "请配置视频重拍服务。" unless @videos && @videos.status["apiConfigured"]
+      audio = @raw || info["hasAudio"] || plan["keepSourceAudio"] || !plan["musicId"].to_s.empty?
+      reserve = StudioCritics.required_calls(plan, @options["mode"], info["durationMs"], audio)
+      @meter.spend("retake", reserve: reserve) do
+        slot = @state["retakes"][version.to_s] = { "requestID" => "#{@name}/retake/#{version}" }
+      end
+    end
+    unless slot["assetID"]
+      path = retake(plan, shot, issue, seconds, slot, resumed)
+      if shot
+        slot["assetID"] = @generation.import_retake(path).fetch("id")
+        @checkpoint.save
+      end
+    end
     if shot
-      asset = @generation.import_retake(path)
-      plan["assetIds"] << asset["id"]
-      shot["assetId"] = asset["id"]
+      plan["assetIds"] |= [slot.fetch("assetID")]
+      shot["assetId"] = slot["assetID"]
       shot["startSec"] = 0
     end
-    [plan, [issue.slice("action", "shot", "reason").merge("videoID" => @jobs.last)], path]
+    [plan, [issue.slice("action", "shot", "reason").merge("videoID" => slot["videoID"])], path]
   end
 
-  def retake(plan, shot, issue, seconds)
-    raise ArgumentError, "请配置视频重拍服务。" unless @videos && @videos.status["apiConfigured"]
-    @meter.spend("retake")
-    dimensions = AspectRatios.video_size(plan["aspectRatio"])
-    prompt = [plan["brief"], shot && shot["visual"], "请修复以下画面问题：#{issue['reason']}"].compact.join("\n")
-    request = { "prompt" => prompt, "duration" => seconds.ceil.clamp(4, 15),
-      "requestID" => "#{@context.job_id}/retake/#{@meter.retakes}" }.merge(dimensions)
-    result = @videos.generate(request, review_only: true)
-    job = result["job"]
-    @jobs << job["id"] if job
-    raise ArgumentError, "重拍未能提交。" unless result["ok"] && job
+  def retake(plan, shot, issue, seconds, slot, resumed)
+    @meter.check
+    if slot["videoID"]
+      job = @video_store ? @video_store.find_job(slot["videoID"]) : { "id" => slot["videoID"], "state" => "queued" }
+      raise ArgumentError, "无法找到已提交的重拍任务。" unless job
+    else
+      # VideoService also deduplicates by requestID. A restart between the
+      # provider accepting the request and saving videoID must reuse that job.
+      job = @video_store && @video_store.jobs.find { |j| j["requestID"] == slot["requestID"] }
+      unless job
+        # The local video ledger may have been removed after submission.
+        # Never turn an unconfirmed paid request into a second purchase.
+        raise Unconfirmed, "无法确认上次重拍的提交状态，请先核对视频任务。" if resumed
+        dimensions = AspectRatios.video_size(plan["aspectRatio"])
+        prompt = [plan["brief"], shot && shot["visual"], "请修复以下画面问题：#{issue['reason']}"].compact.join("\n")
+        request = { "prompt" => prompt, "duration" => seconds.ceil.clamp(4, 15), "requestID" => slot["requestID"] }.merge(dimensions)
+        result = @videos.generate(request, review_only: true)
+        job = result["job"]
+      end
+      raise ArgumentError, "重拍未能提交。" unless job
+      slot["videoID"] = job.fetch("id")
+      @jobs << slot["videoID"]
+      @checkpoint.save
+      raise Unconfirmed, "重拍请求结果不明，请先核对视频任务。" if job["ambiguousSubmission"]
+      raise ArgumentError, "重拍未能提交。" if result && !result["ok"]
+    end
+    raise ArgumentError, "已删除的重拍任务不能用于恢复。" if job["deletedAt"]
     @meter.await_video(@videos, job)
   end
 
@@ -276,28 +511,49 @@ class StudioReview
     winner = @best.fetch(:record)
     @meter.phase(winner["version"], "package", 0.99)
     accepted = winner["accepted"] && %w[accepted technical].include?(@stop)
+    versions = @versions.dup
+    versions << @candidate[:record] if @candidate && !@candidate[:record]["reviewed"]
     report = { "limits" => @options.slice("maxCalls", "maxRounds", "maxRetakes", "deadline", "budgetCny", "callCny", "retakeCny"),
       "mode" => @options["mode"], "selected" => winner["version"], "accepted" => accepted,
       "stop" => @stop, "error" => @error, "calls" => @meter.calls, "retakes" => @meter.retakes,
-      "estimatedCny" => @options["callCny"] && @meter.estimate, "videoIDs" => @jobs, "versions" => @versions }
-    path = @best.fetch(:path)
+      "estimatedCny" => @options["callCny"] && @meter.estimate, "videoIDs" => @jobs, "versions" => versions }
+    report["resumable"] = true if @resumable
+    path = checked_path(winner)
     result = { "review" => report, "outputPath" => path }
     result["plan"] = @best.fetch(:plan) unless @raw
-    report_path = File.join(@output, "#{@name}.json")
+    name = @resumable ? "#{@name}-partial-#{SecureRandom.hex(6)}" : @name
+    report_path = File.join(@output, "#{name}.json")
     File.write(report_path, JSON.pretty_generate(report))
     result["reportPath"] = report_path
     @mirror.call(report_path, File.basename(report_path))
     files = { "mp4" => path }
     unless @raw
-      archive = File.join(@output, "#{@name}.zip")
+      archive = File.join(@output, "#{name}.zip")
       begin
-        StudioDelivery.reviewed(@cache, path, @best[:parts], @best[:plan], @assets, report, archive)
+        parts = @best[:parts]
+        unless parts
+          # An interrupted process lost its scratch directory. Regenerate
+          # local intermediates only, never replace the reviewed master.
+          renderer = StudioRenderer.new(assets: @assets, cache: @cache)
+          renderer.render(@best[:plan], File.join(@cache, "rebuilt.mp4"))
+          parts = renderer.parts
+        end
+        StudioDelivery.reviewed(@cache, path, parts, @best[:plan], @assets, report, archive)
         @mirror.call(archive, File.basename(archive))
-        files["zip"] = result["archivePath"] = archive
+        result["archivePath"] = archive
       rescue StandardError => e
         warn "Studio review archive failed (#{e.class})"
         result["archiveFailed"] = true
       end
+    end
+    begin
+      delivery = File.join(@output, "#{name}-delivery.zip")
+      StudioDelivery.public_bundle(path, result["plan"], delivery)
+      @mirror.call(delivery, File.basename(delivery))
+      files["zip"] = result["deliveryPath"] = delivery
+    rescue StandardError => e
+      warn "Studio review delivery failed (#{e.class})"
+      result["deliveryFailed"] = true
     end
     return { "canceled" => true } if @context.canceled?
     if accepted && !@options["inspectOnly"] && (!@options["deadline"] || Time.now < Time.iso8601(@options["deadline"]))

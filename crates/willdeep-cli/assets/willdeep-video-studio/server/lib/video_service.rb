@@ -18,6 +18,7 @@ class VideoService
   FILTER_STATES = %w[all draft active completed failed recycle].freeze
   MAX_PROMPT_BYTES = 12_000
   MAX_TITLE_BYTES = 300
+  SOURCE_METADATA = %w[dramaID episodeID shotID generationMode combo referenceSnapshot syntheticVoice directives dialogueAudio].freeze
 
   # dramas：DramaService，给带 shotID 的提交展开参考包用。可以不给（旧调用方与
   # 一部分测试），那时 video.generate 只认显式参数。
@@ -57,9 +58,6 @@ class VideoService
 
   def create_draft(arguments)
     prompt = clipped(arguments["text"] || arguments["prompt"], MAX_PROMPT_BYTES)
-    if defined?(CloudVideo) && CloudVideo::MODELS.key?(ENV["VIDEO_STUDIO_PROVIDER"]) && request["task"] == "ref2va"
-      return failure("unsupported_task", "Wan and Seedance support text or a first frame in this version.")
-    end
     return failure("empty_prompt", "A video idea is required.") if prompt.empty?
     title = clipped(arguments["title"], MAX_TITLE_BYTES)
     title = prompt[0, 72] if title.empty?
@@ -165,12 +163,19 @@ class VideoService
       merged["referenceAudioPath"] = linkage["referenceAudioPath"]
       merged["referenceImagePath"] = linkage["mode"] == "t2va" || linkage["combo"] == "videos" ? nil : (optional_string(merged["referenceImagePath"]) || linkage["referenceImagePath"])
     end
-    request = normalized_request(merged)
+    adapter = submission_adapter(arguments["dryRun"] == true)
+    request = normalized_request(merged, adapter)
+    validation = validate_request(request)
+    return validation if validation
+    if adapter.respond_to?(:output_parameters)
+      request.merge!(adapter.output_parameters(request))
+    elsif arguments["dryRun"] && adapter.respond_to?(:validate_preview)
+      adapter.validate_preview(request)
+    end
+    request.merge!(provider_binding(adapter))
     if production && !production["preview"] && production["requestDigest"] != Digest::SHA256.hexdigest(JSON.generate(request))
       return failure("production_video_request_changed", "The prepared production video request changed; no new video was submitted.")
     end
-    validation = validate_request(request)
-    return validation if validation
 
     if arguments["dryRun"] == true
       return { "ok" => true, "dryRun" => true, "request" => request, "mode" => linkage["mode"] || request["mode"],
@@ -179,15 +184,18 @@ class VideoService
                "directives" => linkage["directives"] || [], "directivesSkipped" => linkage["directivesSkipped"] || [] }
     end
 
-    extra = linkage.select { |key, _| %w[dramaID episodeID shotID generationMode combo referenceSnapshot syntheticVoice directives dialogueAudio].include?(key) }
+    extra = linkage.slice(*SOURCE_METADATA)
     extra["requestID"] = request_id if request_id
-    extra["reviewOnly"] = true if review_only || arguments["deferUpload"] == true
+    extra["reviewOnly"] = true if production || review_only || arguments["deferUpload"] == true
+    extra["productionOnly"] = true if production
     # 自动补救提交的重拍（lib/video_remediation.rb）：记下是哪条成片的第几次重做、因为什么。
     extra["remediation"] = arguments["remediation"] if linkage["mode"] && arguments["remediation"].is_a?(Hash)
-    job = prepare_job(arguments["draftID"], request, extra)
-    submit(job)
+    attributes = job_attributes(request).merge(extra).merge("qaEligible" => true, "state" => "submitting")
+    job, fresh = @store.reserve_job(attributes, draft_id: arguments["draftID"], deduplicate: true)
+    return { "ok" => true, "job" => with_media_path(job), "deduplicated" => true } unless fresh
+    submit(job, adapter)
   rescue VideoProviderError => error
-    failure("configuration_error", error.message, error.as_json)
+    failure(error.code || "configuration_error", error.message, error.as_json)
   end
 
   # Provider 能力声明与图片参照上限，给 Agent 做预算与选模式（设计稿 7.1）。
@@ -204,7 +212,12 @@ class VideoService
   end
 
   def refresh_active
-    jobs = @store.jobs.select { |job| ACTIVE_STATES.include?(job["state"]) && !job["remoteID"].to_s.empty? }
+    # Backing-off jobs should not monopolize all 20 polling slots. Prioritize
+    # the least recently updated tasks so large batches make progress fairly.
+    now = Time.now.utc.iso8601
+    jobs = @store.jobs.select do |job|
+      ACTIVE_STATES.include?(job["state"]) && !job["remoteID"].to_s.empty? && job["nextPollAt"].to_s <= now
+    end.sort_by { |job| job["updatedAt"].to_s }
     # 每个任务单独兜底：refresh_job 只 rescue 了 VideoProviderError，一个任务
     # 抛别的异常会让这一整批 20 个刷新全废。
     refreshed = jobs.first(20).map do |job|
@@ -252,8 +265,13 @@ class VideoService
     return failure("missing_request", "The original request is unavailable.") unless request.is_a?(Hash)
     return failure("still_active", "An active job cannot be retried.") if ACTIVE_STATES.include?(original["state"])
 
-    job = @store.add_job(job_attributes(request).merge("retryOf" => original["id"], "qaEligible" => true, "state" => "submitting"))
-    submit(job)
+    adapter = adapter_for(original)
+    metadata = original.slice(*SOURCE_METADATA, "reviewOnly", "productionOnly", "remediation")
+    request = request.merge(provider_binding(adapter))
+    job = @store.add_job(job_attributes(request).merge(metadata).merge("retryOf" => original["id"], "qaEligible" => true, "state" => "submitting"))
+    submit(job, adapter)
+  rescue VideoProviderError => error
+    failure(error.code || "configuration_error", error.message, error.as_json)
   end
 
   def remove(arguments)
@@ -388,7 +406,7 @@ class VideoService
   def safe_provider_status
     adapter = @adapter_factory.call
     {
-      "id" => "openai-videos-async",
+      "id" => adapter.respond_to?(:capabilities) ? adapter.capabilities["provider"] : "openai-videos-async",
       "apiBase" => adapter.base_url,
       "apiConfigured" => adapter.configured?,
       "outputDirectory" => adapter.output_directory
@@ -397,17 +415,18 @@ class VideoService
     { "id" => "openai-videos-async", "apiConfigured" => false, "error" => error.as_json }
   end
 
-  def normalized_request(arguments)
+  def normalized_request(arguments, adapter)
     settings = @store.settings
     dimensions = default_dimensions(arguments, settings)
     reference = optional_string(arguments["referenceImagePath"])
     requested_model = clipped(arguments["model"], 160)
-    provider = ENV["VIDEO_STUDIO_PROVIDER"]
+    provider = adapter.capabilities["provider"] if adapter.respond_to?(:capabilities)
     if defined?(CloudVideo) && CloudVideo::MODELS.key?(provider) && ["", "MiniMax-H3"].include?(requested_model)
       requested_model = provider == "seedance" ? ENV["VIDEO_STUDIO_SEEDANCE_MODEL"].to_s.strip : ""
       requested_model = CloudVideo::MODELS.fetch(provider) if requested_model.empty?
     end
     task = optional_string(arguments["task"])
+    task ||= arguments["mode"] if OpenAIVideosAsyncAdapter::TASKS.include?(arguments["mode"])
     task = (reference ? "fl2va" : "t2va") if task.nil?
     {
       "title" => clipped(arguments["title"], MAX_TITLE_BYTES),
@@ -446,6 +465,9 @@ class VideoService
 
   def validate_request(request)
     return failure("empty_prompt", "A video prompt is required.") if request["prompt"].empty?
+    if request["task"] == "t2va" && request["referenceImagePath"]
+      return failure("unexpected_reference", "Text-to-video does not accept a reference image.")
+    end
     unless request["duration"].between?(OpenAIVideosAsyncAdapter::MIN_DURATION, OpenAIVideosAsyncAdapter::MAX_DURATION)
       return failure("invalid_duration", "Duration must be between #{OpenAIVideosAsyncAdapter::MIN_DURATION} and #{OpenAIVideosAsyncAdapter::MAX_DURATION} seconds.")
     end
@@ -584,14 +606,37 @@ class VideoService
     OpenAIVideosAsyncAdapter.capabilities
   end
 
-  def prepare_job(draft_id, request, extra = {})
-    draft = @store.find_job(draft_id)
-    attributes = job_attributes(request).merge(extra).merge("qaEligible" => true, "state" => "submitting")
-    if draft && draft["state"] == "draft"
-      @store.update_job(draft["id"], attributes)
-    else
-      @store.add_job(attributes)
+  def submission_adapter(preview)
+    @adapter_factory.call
+  rescue VideoProviderError
+    # Offline storyboard previews have no adapter. A broken cloud configuration
+    # must never fall back to the generic provider's wider capabilities.
+    raise unless preview && !(defined?(CloudVideo) && CloudVideo::MODELS.key?(ENV["VIDEO_STUDIO_PROVIDER"]))
+    nil
+  end
+
+  def provider_binding(adapter)
+    return {} unless adapter.respond_to?(:base_url)
+    { "provider" => adapter.capabilities["provider"], "providerEndpoint" => adapter.base_url }
+  end
+
+  def adapter_for(job)
+    expected = job.slice("provider", "providerEndpoint")
+    if job["providerEndpoint"].to_s.empty?
+      # Older archives assigned every job the generic provider. A known cloud
+      # model is stronger evidence than that placeholder. No URL is inferred.
+      model = job["model"] || job.dig("request", "model")
+      provider = CloudVideo::MODELS.key(model) if defined?(CloudVideo)
+      provider ||= "seedance" if !model.to_s.empty? && model == ENV["VIDEO_STUDIO_SEEDANCE_MODEL"]
+      provider ||= "openai-videos-async" if model == "MiniMax-H3"
+      return @adapter_factory.call unless provider
+      expected = { "provider" => provider }
     end
+    adapter = @adapter_factory.arity.zero? ? @adapter_factory.call : @adapter_factory.call(expected["provider"])
+    unless provider_binding(adapter).slice(*expected.keys) == expected
+      raise VideoProviderError.new("Restore the original video provider and endpoint to resume this task.", code: "provider_changed")
+    end
+    adapter
   end
 
   def job_attributes(request)
@@ -607,12 +652,15 @@ class VideoService
     )
   end
 
-  def submit(job)
-    result = @adapter_factory.call.create(job["request"])
+  def submit(job, adapter)
+    result = adapter.create(job["request"])
     unless result["remoteID"]
       error = VideoProviderError.new("Video provider accepted the request without returning a task id.")
       return failed_submission(job, error)
     end
+    # Some create responses report completion before the signed URL exists.
+    # Keep the task pollable until the provider supplies its result.
+    result["state"] = "in_progress" if result["state"] == "completed" && result["outputURL"].to_s.empty?
     updated = @store.update_job(job["id"], result.merge("ambiguousSubmission" => false))
     updated = download_if_ready(updated)
     { "ok" => true, "job" => updated }
@@ -633,7 +681,16 @@ class VideoService
   def refresh_job(job)
     next_poll = job["nextPollAt"].to_s
     return { "ok" => true, "job" => job } if !next_poll.empty? && Time.parse(next_poll) > Time.now
-    result = @adapter_factory.call.retrieve(job["remoteID"])
+    result = adapter_for(job).retrieve(job["remoteID"])
+    # Some status responses omit the ID. Never erase or replace the original
+    # remote handle, and do not mark a missing download link as delivered.
+    if !result["remoteID"].to_s.empty? && result["remoteID"] != job["remoteID"]
+      raise VideoProviderError.new("Provider returned a different video task.", code: "remote_id_mismatch")
+    end
+    result["remoteID"] = job["remoteID"]
+    if result["state"] == "completed" && result["outputURL"].to_s.empty? && job["outputPath"].to_s.empty?
+      raise VideoProviderError.new("Provider has not supplied a video URL yet.", code: "missing_output")
+    end
     updated = @store.update_job(job["id"], result.merge("lastPollError" => nil, "nextPollAt" => nil))
     updated = download_if_ready(updated)
     { "ok" => true, "job" => updated }
@@ -661,7 +718,7 @@ class VideoService
     existing = job["outputPath"].to_s
     return job unless existing.empty? || (force && !File.exist?(existing))
 
-    adapter = @adapter_factory.call
+    adapter = adapter_for(job)
     url = job["outputURL"]
     path = begin
       adapter.download(url, job["remoteID"] || job["id"])
@@ -669,6 +726,9 @@ class VideoService
       # 直链是预签名地址，过期后上游回 403 之类；重新 GET 任务能拿到新链接（Hub 教程第 6 节）。
       raise error unless REFRESHABLE_DOWNLOAD_STATUSES.include?(error.http_status) && !job["remoteID"].to_s.empty?
       fresh = adapter.retrieve(job["remoteID"])
+      if !fresh["remoteID"].to_s.empty? && fresh["remoteID"] != job["remoteID"]
+        raise VideoProviderError.new("Provider returned a different video task.", code: "remote_id_mismatch")
+      end
       raise error if fresh["outputURL"].to_s.empty? || fresh["outputURL"] == url
       @store.update_job(job["id"], "outputURL" => fresh["outputURL"])
       adapter.download(fresh["outputURL"], job["remoteID"] || job["id"])

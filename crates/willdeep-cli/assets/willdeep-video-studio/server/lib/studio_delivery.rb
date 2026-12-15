@@ -4,11 +4,70 @@ require "fileutils"
 require "net/http"
 require "openssl"
 require "digest"
+require "tmpdir"
+require_relative "ffmpeg_tool"
 
 class StudioDelivery
-  def self.timestamp(frame)
-    ms = (frame * 1000.fdiv(StudioRenderer::FPS)).round
-    format("%02d:%02d:%02d,%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000)
+  def self.timestamp(ms, separator = ",")
+    format("%02d:%02d:%02d%s%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, separator, ms % 1000)
+  end
+
+  def self.cues(plan)
+    return plan["subtitles"] unless Array(plan["subtitles"]).empty?
+
+    elapsed = 0.0
+    cursor = 0
+    plan.fetch("shots").map do |shot|
+      elapsed += shot.fetch("durationSec")
+      finish = ((elapsed * StudioRenderer::FPS).round * 1000.fdiv(StudioRenderer::FPS)).round
+      caption = shot["caption"].to_s.strip
+      caption = plan["title"] if caption.empty? && shot["assetId"].to_s.empty? && plan["mode"] != "mv"
+      cue = { "startMs" => cursor, "endMs" => finish, "text" => caption }
+      cursor = finish
+      cue unless caption.to_s.empty?
+    end.compact
+  end
+
+  def self.subtitles(dir, plan)
+    entries = cues(plan)
+    %w[srt vtt].map do |ext|
+      vtt = ext == "vtt"
+      body = vtt ? +"WEBVTT\n\n" : +""
+      entries.each_with_index do |cue, i|
+        lines = cue.values_at("text", "translation").compact.reject(&:empty?).join("\n")
+        lines = lines.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;") if vtt
+        from, to = cue.values_at("startMs", "endMs").map { |ms| timestamp(ms, vtt ? "." : ",") }
+        body << "#{i + 1}\n#{from} --> #{to}\n#{lines}\n\n"
+      end
+      name = "subtitles.#{ext}"
+      File.write(File.join(dir, name), body)
+      name
+    end
+  end
+
+  # A separate directory and an explicit allowlist keep unedited recordings,
+  # discarded takes, the brief and private review notes out of cloud storage.
+  def self.public_bundle(path, plan, target)
+    Dir.mktmpdir("studio-public-", File.dirname(target)) do |dir|
+      ext = File.extname(path).downcase
+      raise ArgumentError unless %w[.mov .mp4 .webm].include?(ext)
+      film = "film#{ext}"
+      File.link(path, File.join(dir, film))
+      cover = File.join(dir, "cover.jpg")
+      FFmpegTool.run!([FFmpegTool.find("ffmpeg"), "-v", "error", "-nostdin", "-protocol_whitelist", "file",
+        "-ss", "0.15", "-i", path, "-map", "0:V:0", "-frames:v", "1", "-map_metadata", "-1",
+        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease", "-q:v", "2", cover], timeout: 60)
+      raise "No cover" unless File.size?(cover)
+      files = [film, "cover.jpg"]
+      files.concat(subtitles(dir, plan)) if plan
+      archive(dir, files, target)
+    end
+    target
+  end
+
+  def self.archive(dir, files, target)
+    raise "zip failed" unless system({ "ZIPOPT" => nil }, "/usr/bin/zip", "-q", "-0", "-r", "bundle.zip", *files, chdir: dir)
+    File.rename(File.join(dir, "bundle.zip"), target)
   end
 
   def self.reviewed(dir, film, parts, plan, assets, report, target)
@@ -24,17 +83,11 @@ class StudioDelivery
   def self.package(dir, plan, assets, target)
     cursor = 0
     elapsed = 0.0
-    cues = []
-    ids = [plan["audioId"], plan.dig("branding", "avatarId")]
+    ids = [plan["audioId"], plan["musicId"], plan.dig("branding", "avatarId")]
     shots = plan.fetch("shots").each_with_index.map do |shot, i|
       ids << shot["assetId"]
       elapsed += shot.fetch("durationSec")
       finish = (elapsed * StudioRenderer::FPS).round
-      caption = shot["caption"].to_s.strip
-      caption = plan["title"] if caption.empty? && shot["assetId"].to_s.empty? && plan["mode"] != "mv"
-      unless caption.empty?
-        cues << "#{cues.size + 1}\n#{timestamp(cursor)} --> #{timestamp(finish)}\n#{caption}\n"
-      end
       entry = shot.merge("startFrame" => cursor, "endFrameExclusive" => finish,
         "clip" => "shot-#{i}.mp4", "overlay" => "type-#{i}.png")
       cursor = finish
@@ -50,11 +103,9 @@ class StudioDelivery
     end
     manifest = plan.merge("assetIds" => sources.keys, "sources" => sources, "shots" => shots, "fps" => StudioRenderer::FPS)
     File.write(File.join(dir, "storyboard.json"), JSON.pretty_generate(manifest))
-    File.write(File.join(dir, "subtitles.srt"), cues.join("\n"))
-    files = %w[film.mp4 storyboard.json subtitles.srt sources] + shots.flat_map { |s| s.values_at("clip", "overlay") }
+    files = %w[film.mp4 storyboard.json sources] + subtitles(dir, plan) + shots.flat_map { |s| s.values_at("clip", "overlay") }
     files << "review.json" if File.file?(File.join(dir, "review.json"))
-    raise "zip failed" unless system({ "ZIPOPT" => nil }, "/usr/bin/zip", "-q", "-0", "-r", "bundle.zip", *files, chdir: dir)
-    File.rename(File.join(dir, "bundle.zip"), target)
+    archive(dir, files, target)
   end
 end
 
@@ -101,7 +152,7 @@ class StudioOSS
     uri = URI("#{origin}/#{key}")
     time = Time.now.utc.strftime("%Y%m%dT%H%M%SZ")
     scope = [time[0, 8], region, "oss", "aliyun_v4_request"]
-    headers = { "content-type" => type == "zip" ? "application/zip" : "video/mp4",
+    headers = { "content-type" => { ".zip" => "application/zip", ".mov" => "video/quicktime", ".webm" => "video/webm" }.fetch(File.extname(path).downcase, "video/mp4"),
       "x-oss-date" => time, "x-oss-content-sha256" => "UNSIGNED-PAYLOAD" }
     headers["x-oss-security-token"] = option("SECURITY_TOKEN") unless option("SECURITY_TOKEN").empty?
     lines = headers.sort.map { |k, v| "#{k}:#{v}\n" }.join

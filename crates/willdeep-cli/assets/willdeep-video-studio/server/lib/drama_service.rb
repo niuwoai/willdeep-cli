@@ -17,7 +17,7 @@ require_relative "shot_lifecycle"
 
 class DramaService
   include ShotLifecycle
-  IMAGE_MODELS = %w[gpt-image-2 nano-banana-2].freeze
+  IMAGE_MODELS = %w[gpt-image-2 nano-banana-2 Qwen-Image-2.1].freeze
   FRAME_KINDS = %w[start end].freeze
   QA_OVERRIDE_SOURCES = %w[user agent auto].freeze
   # 首尾帧选定的来源与字段（0.40.0-rc1）：user（drama.select_image）、batch（episode.generate_frames 自动选定）、

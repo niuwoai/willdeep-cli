@@ -154,11 +154,17 @@ module ImageBackend
     normalized.match?(/gpt-?\d+[-.]?image/)
   end
 
-  # 宿主宣告了就用宿主，否则有直连配置用直连，都没有返回 nil。
+  TSINGFLY_MODEL = "Qwen-Image-2.1"
+
+  def self.tsingfly_model(env = ENV)
+    TSINGFLY_MODEL unless env["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip.empty?
+  end
+
+  # The explicit Tsingfly setting pins its model ahead of the host backend.
   def self.select(host:, env: ENV, media_root:)
     key = env["VIDEO_STUDIO_TSINGFLY_MEDIA_KEY"].to_s.strip
     unless key.empty?
-      return DirectImageBackend.new(base_url: "https://hub.tsingfly.com", api_key: key, media_root: media_root, fixed_model: "Qwen-Image-2.1")
+      return DirectImageBackend.new(base_url: "https://hub.tsingfly.com", api_key: key, media_root: media_root, fixed_model: TSINGFLY_MODEL)
     end
     return HostImageBackend.new(host) if host && host.supports?(HostBridge::IMAGE_GENERATE)
 
@@ -199,6 +205,8 @@ module ImageBackend
   end
 
   class DirectImageBackend
+    attr_reader :fixed_model
+
     def initialize(base_url:, api_key:, media_root:, open_timeout: 20, read_timeout: 180, fixed_model: nil)
       @fixed_model = fixed_model
       @base_url = normalize_base_url(base_url)
@@ -216,7 +224,8 @@ module ImageBackend
 
     def generate(prompt:, model:, size:, reference_paths:)
       references = Array(reference_paths).first(MAX_REFERENCES).map { |path| validate_reference(path) }
-      fields = ImageBackend.request_fields(model: @fixed_model || model, prompt: prompt, size: size)
+      model = @fixed_model || model
+      fields = ImageBackend.request_fields(model: model, prompt: prompt, size: size)
       payload = references.empty? ? post_json("/v1/images/generations", fields) : post_multipart("/v1/images/edits", fields, references)
       entry = Array(payload["data"]).first
       raise Error.new("invalid_image_response", "The image API returned no image.") unless entry.is_a?(Hash)
