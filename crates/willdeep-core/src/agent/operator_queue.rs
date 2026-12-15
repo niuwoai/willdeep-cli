@@ -40,15 +40,18 @@ impl Agent {
         let mut committed = None;
         queue.deliver(&mut |id, text| {
             let mut candidate = messages.clone();
-            if !candidate
+            let fresh = !candidate
                 .iter()
-                .any(|message| message.role == Role::User && message.runtime_turn_id == Some(id))
-            {
+                .any(|message| message.role == Role::User && message.runtime_turn_id == Some(id));
+            if fresh {
                 let mut input = Message::user(text);
                 input.runtime_turn_id = Some(id);
                 candidate.push(input);
             }
             persist(&candidate)?;
+            if fresh {
+                crate::subagent::steer_external_workers(text);
+            }
             committed = Some(candidate);
             Ok(())
         })?;

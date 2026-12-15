@@ -34,6 +34,7 @@ use super::types::{
 mod automatic;
 mod control;
 mod enqueue;
+mod executor;
 mod external;
 mod model_selection;
 mod run_control;
@@ -86,7 +87,9 @@ pub struct SubagentCatalog {
     /// 谁也没指定的模型。
     tier_bindings: BTreeMap<crate::WorkerTier, TierBinding>,
     auto_worker_routing: bool,
+    external_agents: super::ExternalAgents,
     external_read_only: bool,
+    manual_executor: Option<super::ExternalKind>,
     sandbox: crate::sandbox::SandboxSpec,
     /// 父会话的档位句柄；父会话在 full-access 时 Worker 跟着免审。
     parent_approval_mode: Option<crate::tools::SharedApprovalMode>,
@@ -170,7 +173,9 @@ impl SubagentCatalog {
             parent_session: None,
             tier_bindings: BTreeMap::new(),
             auto_worker_routing: false,
+            external_agents: super::ExternalAgents::default(),
             external_read_only: false,
+            manual_executor: None,
             sandbox: crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
             parent_approval_mode: None,
             owned_background_agents: Arc::new(Mutex::new(BTreeSet::new())),
@@ -297,11 +302,9 @@ impl SubagentCatalog {
         let Some(resolved) = self.profile(Some(profile)) else {
             return DispatchModel::default();
         };
-        if let Some(crate::subagent::ExternalSubagentExecutor::Agy(config)) =
-            &resolved.external_executor
-        {
+        if let Some(executor) = &resolved.external_executor {
             return DispatchModel {
-                model: config.model.clone(),
+                model: executor.model().map(str::to_owned),
                 fallback: None,
             };
         }
@@ -616,6 +619,7 @@ impl SubagentCatalog {
     pub(crate) fn preflight_catalog(&self, name: &str, seconds: u64) -> Option<Self> {
         let mut profile = self.profile_snapshot().get(name)?.clone();
         if profile.definition.is_some()
+            || profile.external_executor.is_some()
             || profile.write_scope.writes()
             || profile.worktree != SubagentWorktreePolicy::Shared
         {
@@ -714,6 +718,17 @@ impl SubagentCatalog {
     ) -> Result<(), AgentError> {
         let mut restricted = self.clone();
         restricted.external_read_only = true;
+        // A missing profile defaults to reader. That default must never act
+        // like an explicit choice of the CLI bound to reader. Freeze the
+        // selected executor too, so a concurrent role edit cannot retarget it.
+        restricted.manual_executor = profile
+            .as_deref()
+            .and_then(|id| self.profile(Some(id)))
+            .and_then(|role| {
+                role.external_executor
+                    .as_ref()
+                    .map(super::ExternalKind::from)
+            });
         restricted
             .spawn_restricted(id, prompt, label, profile)
             .await
@@ -829,6 +844,36 @@ impl SubagentCatalog {
                 .is_some_and(|snapshot| snapshot.external_read_only);
         if restricted {
             profile = external::restrict(profile)?;
+        }
+        // Check again at admission against the actual selected role, including
+        // non-tool callers. Never turn a rejected external task into a native one.
+        self.bind_executor(&mut profile, &args, restricted, recovering)?;
+        let external_grant = profile.external_executor.as_ref().map(|executor| {
+            super::external_policy::ExternalGrant::capture(
+                executor.name(),
+                self.external_agents.mode(executor.name()),
+                self.parent_approval_mode
+                    .as_ref()
+                    .map(|policy| policy.revision()),
+            )
+        });
+        if let Some(executor) = &profile.external_executor {
+            if approved_targets
+                .as_ref()
+                .is_some_and(|paths| !paths.is_empty())
+                && (!profile.write_scope.writes()
+                    || args
+                        .task
+                        .as_ref()
+                        .and_then(|task| task.verifier.as_ref())
+                        .is_none())
+            {
+                return Err(AgentError::SubagentBlocked(
+                    "external writes need a writing role and a host verifier".into(),
+                ));
+            }
+            args.mcp_servers = None;
+            dispatch_args.executor = Some(super::ExternalKind::from(executor));
         }
         let mut execution_tier = restored_dispatch
             .as_ref()
@@ -1197,6 +1242,7 @@ impl SubagentCatalog {
             approved_targets,
             verifier,
             max_attempts,
+            external_grant,
             claimed_files: self.claimed_files.clone(),
             skills: self.skills.clone(),
             global_rules: self.global_rules.clone(),
@@ -1207,6 +1253,7 @@ impl SubagentCatalog {
             // `mcp_servers` 时才开一条按白名单收窄的通道。空白名单等于明确
             // 不给 MCP：连两个网关工具都不挂。
             mcp: (!restricted
+                && profile.external_executor.is_none()
                 && (profile.id == "generalist" || args.mcp_servers.is_some())
                 && !args
                     .mcp_servers
@@ -1675,6 +1722,8 @@ impl SubagentCatalog {
         verifier: TaskVerifier,
     ) -> Result<TaskVerifier, AgentError> {
         let command = verifier.command.trim();
+        super::check_external_command(command)
+            .map_err(|error| AgentError::SubagentBlocked(error.to_string()))?;
         if command.is_empty() {
             return Err(AgentError::Subagent(
                 "verifier.command cannot be empty".to_owned(),

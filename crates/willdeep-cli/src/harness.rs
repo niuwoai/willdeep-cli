@@ -1692,6 +1692,7 @@ pub(crate) async fn build(
         };
         let mut catalog =
             SubagentCatalog::new(&workspace, subagent_profiles, background_tasks.clone())
+                .with_external_agents(loaded.file.external_agents.clone())
                 // Automatic promotion is opt-in per dispatch and never uses gateway defaults.
                 .with_auto_worker_routing(
                     loaded.file.agent.small_model_routing.unwrap_or(true)

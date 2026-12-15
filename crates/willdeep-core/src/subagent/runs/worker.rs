@@ -23,6 +23,10 @@ impl RunRequest {
             .and_then(WorkerTier::parse)
             .map(|tier| tier.as_str().to_owned());
         Some(WorkerExecution {
+            executor: self.dispatch["args"]["executor"]
+                .as_str()
+                .filter(|name| matches!(*name, "codex" | "agy"))
+                .map(str::to_owned),
             profile,
             requested_tier,
             bound_tier,

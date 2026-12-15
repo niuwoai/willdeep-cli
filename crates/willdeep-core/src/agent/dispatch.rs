@@ -32,6 +32,7 @@ impl Agent {
                 "subagent profile not found: {profile}"
             )));
         }
+        catalog.precheck_executor(&args)?;
         let command = match args.target_command.as_deref() {
             Some(_) if !catalog.supports_target_command(&profile) => {
                 return Err(ToolError::ApprovalDenied(

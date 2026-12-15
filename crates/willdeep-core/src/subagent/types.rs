@@ -346,6 +346,9 @@ pub struct SpawnAgentArgs {
     /// 模型档位，与职责正交（`standard` / `advanced` / `expert`）。缺省走最便宜
     /// 那档；`expert` 与旧名 `deep` 一样需要升级票据。
     pub worker_tier: Option<String>,
+    /// Explicit CLI selected for this one packet. No executable paths or extra flags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<super::ExternalKind>,
     /// Optional MCP server allowlist for this worker. Only profiles with the MCP
     /// gateway (currently `generalist`) may use it. Omit the field to keep the
     /// whole connected registry; pass an empty list to give the worker no MCP

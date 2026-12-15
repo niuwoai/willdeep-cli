@@ -37,15 +37,27 @@ pub(crate) async fn run_capture_stdin(
         .env("HOME", directory)
         .env("LANG", "C")
         .env("LC_ALL", "C")
-        .current_dir(directory)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .current_dir(directory);
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         process.env("SystemRoot", system_root);
     }
+    run_piped_command(process, input, timeout, output_limit).await
+}
+
+/// The caller owns argv, environment, sandbox and cwd. Share pipe bounds,
+/// cancellation, process-tree cleanup and deadline handling across adapters.
+pub(crate) async fn run_piped_command(
+    mut process: Command,
+    input: &[u8],
+    timeout: Duration,
+    output_limit: usize,
+) -> io::Result<std::process::Output> {
+    process
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(unix)]
     process.as_std_mut().process_group(0);
     #[cfg(windows)]

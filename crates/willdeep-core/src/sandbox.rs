@@ -214,6 +214,18 @@ impl SandboxSpec {
         }
     }
 
+    /// Reuse the host's sandbox wrapper for a direct argv launch. Never
+    /// interpolate a CLI argument or user input into an evaluated shell string.
+    pub(crate) fn program_prefix(&self) -> Option<Vec<String>> {
+        let mut args = self.command_line("", "")?;
+        let suffix = args.len().checked_sub(3)?;
+        if args[suffix..] != ["", SHELL_COMMAND_FLAG, ""] {
+            return None;
+        }
+        args.truncate(suffix);
+        Some(args)
+    }
+
     fn seatbelt_command_line(&self, shell: &str, command: &str) -> Vec<String> {
         vec![
             SANDBOX_EXEC.to_owned(),

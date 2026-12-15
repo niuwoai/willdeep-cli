@@ -168,6 +168,8 @@ pub struct ConfigFile {
     pub ui: UiSettings,
     #[serde(default)]
     pub agent_team: willdeep_core::subagent::AgentTeamSettings,
+    #[serde(default)]
+    pub external_agents: willdeep_core::subagent::ExternalAgents,
     pub version: Option<u32>,
     pub default_provider: Option<String>,
     #[serde(default)]
@@ -854,7 +856,7 @@ pub struct SubagentProfileSettings {
     pub tool_output_limit: Option<usize>,
     /// Attempts a verified run makes before it reports failure and escalates.
     pub max_attempts: Option<usize>,
-    /// Optional external CLI executor backend (currently `"agy"` / `"antigravity"`).
+    /// Optional external CLI executor backend (`"codex"`, `"agy"` or `"antigravity"`).
     pub external_executor: Option<String>,
     /// Execution mode passed to an external executor (for `agy`: `plan`, `accept-edits`, `auto`).
     pub external_mode: Option<String>,
@@ -1815,6 +1817,15 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
                 .map_err(|error| anyhow::anyhow!("providers.{name}.reasoning: {error}"))?;
         }
     }
+    for (key, value) in [
+        ("codex_model", &file.external_agents.codex_model),
+        ("agy_model", &file.external_agents.agy_model),
+    ] {
+        if let Some(model) = value {
+            willdeep_core::subagent::ExternalAgents::validate_model(model)
+                .map_err(|error| anyhow::anyhow!("external_agents.{key}: {error}"))?;
+        }
+    }
     for (name, subagent) in &file.subagents {
         willdeep_core::subagent::validate_models(&subagent.models)
             .map_err(|error| anyhow::anyhow!("subagents.{name}: {error}"))?;
@@ -1894,10 +1905,22 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
         }
         if let Some(executor) = subagent.external_executor.as_deref() {
             let normalized = executor.trim().to_ascii_lowercase();
-            if !matches!(normalized.as_str(), "agy" | "antigravity") {
-                bail!(
-                    "subagents.{name}.external_executor must be 'agy' (or 'antigravity'), got '{executor}'"
-                );
+            if !matches!(normalized.as_str(), "codex" | "agy" | "antigravity") {
+                bail!("subagents.{name}.external_executor must be 'codex', 'agy' or 'antigravity'");
+            }
+            if name == "ops_runner" {
+                bail!("ops_runner cannot delegate an authorized command to an external CLI");
+            }
+            if let Some(model) = &subagent.model {
+                willdeep_core::subagent::ExternalAgents::validate_model(model)
+                    .map_err(|error| anyhow::anyhow!("subagents.{name}.model: {error}"))?;
+            }
+            if normalized == "codex"
+                && (subagent.external_mode.is_some()
+                    || subagent.external_effort.is_some()
+                    || subagent.external_agent.is_some())
+            {
+                bail!("subagents.{name}.external_mode/external_effort/external_agent require agy");
             }
         } else if subagent.external_mode.is_some()
             || subagent.external_effort.is_some()

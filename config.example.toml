@@ -394,3 +394,14 @@ roots = []
 # Direct keys are supported, but api_key_env is preferred. If api_key is
 # present on Unix, WillDeep requires the config file permissions to be 0600.
 # api_key = "<your-key>"
+
+# External workers use the locally installed Codex / Antigravity CLIs.
+# off = never, ask = require an explicit instruction for this request (default),
+# auto = the parent may choose it unless the current user forbids it.
+[external_agents]
+codex = "ask"
+agy = "ask"
+# codex_model = "your-codex-model"
+# agy_model = "your-agy-model"
+# To bind an existing role, set external_executor = "codex" or "agy"
+# inside that [subagents.<role>] table. Selective dispatch needs no role binding.

@@ -142,30 +142,41 @@ pub(super) fn configure_worker_profiles(
             // A pool uses the same connection as the single-model override. The
             // actual entry is chosen only when a new dispatch is accepted.
             let model = settings.models.first().or(settings.model.as_ref());
-            let external_agy = settings
-                .external_executor
-                .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase())
-                .is_some_and(|value| matches!(value.as_str(), "agy" | "antigravity"));
-            if external_agy {
-                subagent.model = model.cloned();
-                subagent.external_executor = Some(willdeep_core::ExternalSubagentExecutor::Agy(
-                    willdeep_core::AgySubagentConfig {
-                        model: model.cloned(),
+            if let Some(executor) = settings.external_executor.as_deref() {
+                use willdeep_core::subagent::{
+                    AgySubagentConfig, CodexSubagentConfig, ExternalSubagentExecutor,
+                };
+                // A native pool or inherited provider is never a CLI model ID.
+                let binding = match executor.trim().to_ascii_lowercase().as_str() {
+                    "codex" => ExternalSubagentExecutor::Codex(CodexSubagentConfig {
+                        model: settings
+                            .model
+                            .clone()
+                            .or_else(|| file.external_agents.codex_model.clone()),
+                    }),
+                    "agy" | "antigravity" => ExternalSubagentExecutor::Agy(AgySubagentConfig {
+                        model: settings
+                            .model
+                            .clone()
+                            .or_else(|| file.external_agents.agy_model.clone()),
                         mode: settings
                             .external_mode
                             .as_deref()
-                            .map(|value| value.trim().to_owned()),
+                            .map(|v| v.trim().to_owned()),
                         effort: settings
                             .external_effort
                             .as_deref()
-                            .map(|value| value.trim().to_owned()),
+                            .map(|v| v.trim().to_owned()),
                         agent: settings
                             .external_agent
                             .as_deref()
-                            .map(|value| value.trim().to_owned()),
-                    },
-                ));
+                            .map(|v| v.trim().to_owned()),
+                    }),
+                    _ => anyhow::bail!("unknown external worker executor: {executor}"),
+                };
+                subagent.models.clear();
+                subagent.model = binding.model().map(str::to_owned);
+                subagent.external_executor = Some(binding);
             } else if let Some(provider_name) = settings.provider_profile.as_deref() {
                 let mut configured = provider_config_from_profile(file, provider_name)?;
                 configured.policy_context = parent.policy_context.clone();
@@ -217,10 +228,11 @@ pub(super) fn configure_worker_profiles(
         // 判定放在所有覆盖之后，跟着**最终**解析出的模型走。跟着工种名走是
         // 错的：工种绑成 `someim-32b` 时网关并不会 prepend 职责提示词，客户端
         // 若也把自己那份省掉，Worker 就只剩边界段落、不知道自己是干什么的。
-        subagent.hosted_job_prompt = subagent
-            .model
-            .as_deref()
-            .is_some_and(willdeep_core::hosts_job_prompt);
+        subagent.hosted_job_prompt = subagent.external_executor.is_none()
+            && subagent
+                .model
+                .as_deref()
+                .is_some_and(willdeep_core::hosts_job_prompt);
     }
     Ok(profiles)
 }
@@ -276,6 +288,24 @@ model = "glm-5"
         let profiles = configure_worker_profiles(&file, &parent, &main_model.follower(), kind)
             .expect("configure worker profiles");
         (profiles, main_model)
+    }
+
+    #[test]
+    fn external_roles_use_only_cli_bindings() {
+        let source = format!(
+            "{SOMEIM_CONFIG}\n[external_agents]\ncodex_model='cli'\nagy_model='default'\n[subagents.reader]\nexternal_executor='codex'\nmodels=['native']\n[subagents.reviewer]\nexternal_executor='antigravity'\nmodel='review-cli'\n"
+        );
+        let (roles, _) = build(&source, ProviderKind::SomeIm, "parent");
+        for (id, name, model) in [
+            ("generalist", "codex", "cli"),
+            ("reviewer", "agy", "review-cli"),
+        ] {
+            let role = roles.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(role.external_executor.as_ref().unwrap().name(), name);
+            assert_eq!(role.model.as_deref(), Some(model));
+            assert!(role.models.is_empty());
+            assert!(!role.hosted_job_prompt);
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::sandbox::SandboxSpec;
 
 mod line_stream;
 mod stdin_capture;
-pub(crate) use stdin_capture::run_capture_stdin;
+pub(crate) use stdin_capture::{run_capture_stdin, run_piped_command};
 #[cfg(windows)]
 pub(crate) mod windows_job;
 

@@ -614,3 +614,7 @@ async fn live_roster_projects_public_and_specialist_profiles_without_granting_wr
     assert_eq!(provider.histories.lock().unwrap().len(), 4);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[path = "executor_tests.rs"]
+mod executor_tests;

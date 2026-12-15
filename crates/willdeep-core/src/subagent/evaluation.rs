@@ -275,6 +275,7 @@ pub(super) async fn run_isolated_configured(
         approved_targets: None,
         verifier: None,
         max_attempts: 1,
+        external_grant: None,
         claimed_files: Arc::new(Mutex::new(BTreeSet::new())),
         skills: None,
         global_rules: None,

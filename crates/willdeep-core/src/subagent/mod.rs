@@ -24,7 +24,15 @@ mod catalog;
 mod checkpoint;
 pub(crate) mod runs;
 pub use runs::AgentRunStore;
+mod delegation;
 mod dispatch_store;
+mod external_policy;
+mod external_stage;
+pub use delegation::{DelegationIntent, DelegationMode};
+pub use external_policy::{ExternalAgents, ExternalKind};
+pub(crate) use external_policy::{
+    check_external_command, current_external_intent, steer_external_workers, with_external_intent,
+};
 pub mod evaluation;
 mod execution_failure;
 pub mod execution_stats;
@@ -45,8 +53,8 @@ mod test_support;
 pub use audit::{CitationAudit, audit_citations};
 pub use catalog::{DispatchModel, SubagentCatalog, TierBinding};
 pub use external_agy::{
-    AgySubagentConfig, ExternalSubagentExecutor, VALID_AGY_EFFORTS, VALID_AGY_MODES,
-    resolve_agy_binary, validate_agy_effort, validate_agy_mode,
+    AgySubagentConfig, CodexSubagentConfig, ExternalSubagentExecutor, VALID_AGY_EFFORTS,
+    VALID_AGY_MODES, resolve_agy_binary, validate_agy_effort, validate_agy_mode,
 };
 pub use profiles::{
     HOSTED_WORKER_MODEL_PREFIX, STANDARD_WINDOW, WORKER_WINDOW_BALANCED, WORKER_WINDOW_STANDARD,

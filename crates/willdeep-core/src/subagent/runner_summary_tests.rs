@@ -149,6 +149,7 @@ async fn verifier_failure_retries_the_same_worker_with_its_persisted_summary() {
                 expected_exit_code: Some(0),
             }),
             max_attempts: 2,
+            external_grant: None,
             claimed_files: Arc::new(Mutex::new(BTreeSet::new())),
             skills: None,
             global_rules: None,

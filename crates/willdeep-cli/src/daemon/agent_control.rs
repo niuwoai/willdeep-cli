@@ -718,6 +718,7 @@ mod tests {
             id: "user/check".into(),
             model: Some("local-review".into()),
             agy: false,
+            executor: None,
         }];
         store.publish_profiles(task, profiles.clone());
         assert_eq!(store.profiles(task), Some(profiles.clone()));

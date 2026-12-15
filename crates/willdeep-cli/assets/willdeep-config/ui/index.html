@@ -677,7 +677,14 @@ const I18N_SCHEMA_EN = {
   'mcp_servers.startup_timeout_seconds': ['Startup timeout (s)', '1 to 300'],
   'mcp_servers.enabled': ['Enabled'],
   'subagents.provider_profile': ['Provider'],
-  'subagents.model': ['Legacy model'],
+  'section.external_agents': ['External agents', 'Delegation shares the task and selected content with a locally installed third-party CLI. Off blocks even explicit requests. A veto in your current request always wins. Changes apply to new sessions.'],
+  'external_agents.codex': ['Codex', 'By default, start your request with an instruction such as “Use Codex to review the code”.'],
+  'external_agents.agy': ['Antigravity (agy)', 'You can still say “Do not use agy” when automatic delegation is enabled.'],
+  'external_agents.codex_model': ['Codex model', 'Leave blank for the Codex CLI default.'],
+  'external_agents.agy_model': ['agy model', 'Leave blank for the agy CLI default.'],
+  'subagents.external_executor': ['Executor', 'External agents must follow your delegation settings and current instructions.'],
+  'subagents.external_mode': ['agy mode'], 'subagents.external_effort': ['agy effort'], 'subagents.external_agent': ['agy agent'],
+  'subagents.model': ['External model', 'Leave blank to inherit the external agent’s model. Your provider and model pool remain saved for built-in execution.'],
   'subagents.models': ['Models', 'Selected in addition order, using one provider per role. Leave empty to use the default model.'],
   'subagents.model_selection': ['Selection mode', 'Choose once per new task; execution and recovery keep that model.'],
   'option.model_selection.round_robin': 'Round robin',
@@ -748,6 +755,7 @@ function sectionDesc(sec) {
 function fieldLabel(groupID, field) { return schemaText(groupID + '.' + field.key, 0, field.label || field.key); }
 function fieldDesc(groupID, field) { return schemaText(groupID + '.' + field.key, 1, field.description || ''); }
 function optionLabel(field, value) {
+  if (lang !== 'zh' && ['codex', 'agy'].includes(field.key)) return ({ off: 'Off', ask: 'By explicit request only', auto: 'Allow automatic delegation' })[value] || value;
   const en = I18N_SCHEMA_EN['option.' + field.key + '.' + value];
   if (lang !== 'zh' && en) return en;
   const labels = field.optionLabels || {};
@@ -1070,6 +1078,7 @@ const ICON_PATHS = Object.freeze({
   root: 'M4 7h5m5 0h6M4 17h8m5 0h3M9 4v6m5 4v6',
   ui: 'M4 5h16v14H4z M8 9l3 3-3 3m5 0h3',
   agent: 'M12 3v3m-7 2h14v11H5z M9 12h.01m6 0h.01M9 16h6',
+  external_agents: 'M6 4h12v6H6z M3 16h7v5H3z M14 16h7v5h-7z M12 10v3m-6 3v-3h12v3',
   local_model: 'M8 8h8v8H8z M5 9H3m2 6H3m16-6h2m-2 6h2M9 5V3m6 2V3m-6 16v2m6-2v2',
   skills: 'M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z',
   rules: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z M9 12l2 2 4-4',
@@ -1292,6 +1301,7 @@ function renderModelProtocol(sec, field, id, disabled, cur, unsetLabel) {
 // 只识别 schema 中确实绑定 Provider 的模型字段；本地摘要模型使用独立地址。
 // 返回 null 表示普通字段，空串表示模型字段尚无可用的默认 Provider。
 function modelProviderSection(sec, field) {
+  if (sec.groupID === 'subagents' && providerValue(sec, 'external_executor')) return null;
   if (sec.groupID === 'providers' && ['model', 'vision_model'].includes(field.key)) return sec.name;
   let profile;
   if (sec.groupID === 'root' && field.key === 'default_model') {
@@ -1444,7 +1454,10 @@ function renderControl(sec, field, ek, id, disabled) {
   }
   if (type === 'enum' && Array.isArray(field.options)) {
     const val = cur == null ? '' : String(cur);
-    const opts = [{ value: '', label: unsetLabel }].concat(field.options.map(o => ({ value: o, label: optionLabel(field, o) })));
+    const executor = field.key === 'external_executor';
+    const blank = executor ? (lang === 'zh' ? 'WillDeep 内置' : 'Built-in WillDeep') : sec.groupID === 'external_agents' ? t('value.defaultIs', { value: optionLabel(field, 'ask') }) : unsetLabel;
+    const options = field.options.filter(o => !executor || o !== 'antigravity' || val === o);
+    const opts = [{ value: '', label: blank }].concat(options.map(o => ({ value: o, label: optionLabel(field, o) })));
     if (val && field.options.indexOf(val) < 0) opts.push({ value: val, label: t('value.unknownOption', { value: val }) });
     return renderSelect(id, disabled, opts, val);
   }
@@ -1657,8 +1670,13 @@ function renderCard(sec) {
   if (window.willdeep?.builtinSettings && sec.kind === 'static' && sec.name === '') {
     html += '<div data-builtin-setting="identity"></div>';
   }
+  const executor = sec.groupID === 'subagents' && String(providerValue(sec, 'external_executor') || '').trim().toLowerCase();
   for (const f of sec.fields || []) {
-    if (sec.groupID === 'subagents' && f.key === 'model') continue;
+    if (sec.groupID === 'subagents') {
+      if (sec.instance === 'ops_runner' && f.key === 'external_executor' && !executor && !f.hasValue) continue;
+      if (executor ? ['provider_profile', 'models', 'model_selection'].includes(f.key) : f.key === 'model') continue;
+      if (['external_agent', 'external_mode', 'external_effort'].includes(f.key) && !['agy', 'antigravity'].includes(executor) && !f.hasValue && !edits.has(ekOf(sec.name, f.key))) continue;
+    }
     html += renderRow(sec, f);
   }
   if (window.willdeep?.builtinSettings && sec.kind === 'collection' && sec.groupID === 'providers' && sec.editable && !sec.isNew && !removing && !parseLocked()) {
@@ -1761,7 +1779,8 @@ function afterRowChange(section, key) {
     }
     rerenderRow(section, 'api');
   }
-  rerenderRow(section, key);
+  if (key === 'external_executor') renderCardByName(section);
+  else rerenderRow(section, key);
   // Provider 引用、默认提供商与端点变化都刷新依赖模型，保留各字段现有编辑。
   rerenderDependents();
   const sec = S.sections.get(section);

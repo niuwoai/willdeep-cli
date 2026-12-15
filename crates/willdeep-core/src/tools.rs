@@ -845,6 +845,7 @@ impl ToolRegistry {
     /// the child accepts only a byte-for-byte match after trimming the outer
     /// whitespace, and receives no remembered or wildcard authority.
     pub async fn approve_subagent_command(&self, command: &str) -> Result<String, ToolError> {
+        crate::subagent::check_external_command(command)?;
         if self.approval_mode() == ApprovalMode::ReadOnly {
             return Err(ToolError::ReadOnlyPolicy(
                 "subagent target_command".to_owned(),
@@ -1014,6 +1015,7 @@ impl ToolRegistry {
                     "prompt":{"type":"string","description":"Free-text instruction. Still required when `task` is present; keep it to what the packet does not already say."},
                     "label":{"type":"string"},
                     "profile":{"type":"string","description":"Built-in responsibility or installed specialist definition_id. Use agent_library_read to discover current user/ or official/ ids. Independent of worker_tier; runtime validates the current catalog."},
+                    "executor":{"type":"string","enum":["codex","agy"],"description":"Optional external CLI for this one worker, only when permitted by the current host policy. Omit for the configured role. Supply relative task.read_files, exact task.write_files and a host verifier for writes. No MCP, skills or target_command."},
                     "worker_tier":{"type":"string","enum":["auto","standard","advanced","expert"],"description":"Omit for the role model. auto may use the configured advanced tier for multi-file work, never expert. Explicit expert requires an escalation ticket."},
                     "mcp_servers":{"type":"array","items":{"type":"string"},"description":"Optional MCP server allowlist. Omit to keep every connected server for a generalist worker; other profiles have no MCP unless this field lists servers. An empty array gives the worker no MCP tools. Unknown names are rejected."},
                     "run_in_background":{"type":"boolean","default":true,"description":"Set false only to wait for the report in this tool call."},
@@ -1853,6 +1855,7 @@ impl ToolRegistry {
     }
 
     async fn run_command(&self, args: CommandArgs) -> Result<String, ToolError> {
+        crate::subagent::check_external_command(&args.command)?;
         let command_workspace = if let Some(cwd) = args.cwd.as_deref() {
             let resolved = self.resolve_existing(cwd)?;
             if !resolved.is_dir() {
