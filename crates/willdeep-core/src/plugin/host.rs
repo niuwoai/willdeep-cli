@@ -738,7 +738,7 @@ impl PluginHost {
         // 连接时已经列过一遍工具，顺手刷新聊天用的目录（只记能运行的服务）。
         for server in Self::runnable_servers_for(&package) {
             if let Some(listed) = registry.listed_tools(&server) {
-                self.catalog.record(plugin_id, &server, listed);
+                self.catalog.record(plugin_id, &server, &listed);
             }
         }
         self.connections

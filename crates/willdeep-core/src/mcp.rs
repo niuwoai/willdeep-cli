@@ -379,15 +379,20 @@ pub(crate) fn initialize_params_with(handler: Option<&dyn HostRequestHandler>) -
     })
 }
 
-#[derive(Clone, Default)]
-pub struct McpRegistry {
-    catalog: McpCatalog,
+#[derive(Default)]
+struct McpRegistryState {
+    catalog: Arc<McpCatalog>,
     // Only the TUI defers discovery. Every consumer sees the same completed
     // catalog, including workers cloned before the first frame.
     startup: Option<Shared<BoxFuture<'static, Arc<McpCatalog>>>>,
-    lazy: Option<Arc<dyn LazyToolSource>>,
     /// Offline, sanitized configuration and observations from existing startup.
     status: BTreeMap<String, status::ServerStatus>,
+}
+
+#[derive(Clone, Default)]
+pub struct McpRegistry {
+    state: Arc<std::sync::RwLock<McpRegistryState>>,
+    lazy: Option<Arc<dyn LazyToolSource>>,
 }
 
 #[derive(Clone, Default)]
@@ -496,52 +501,95 @@ impl McpRegistry {
         configs: BTreeMap<String, McpServerConfig>,
         warn: impl FnMut(McpStartupWarningKind, &str, &McpError) + Send + 'static,
     ) -> Self {
-        let mut registry = Self::configuration_only(&configs);
+        let registry = Self::configuration_only(&configs);
         if configs.values().any(|config| config.enabled) {
-            let status = registry.status.clone();
-            registry.startup = Some(
-                async move {
-                    let _trace = crate::preparation::PreparationTrace::new("mcp_background");
-                    let catalog = McpCatalog::discover(
-                        Some(&home),
-                        &configs,
-                        &status,
-                        None,
-                        StartupMode::Background,
-                        warn,
-                    )
-                    .await
-                    .expect("background discovery reports individual failures as warnings");
-                    Arc::new(catalog)
-                }
-                .boxed()
-                .shared(),
-            );
+            let status = registry.read_state().status.clone();
+            let startup = async move {
+                let _trace = crate::preparation::PreparationTrace::new("mcp_background");
+                let catalog = McpCatalog::discover(
+                    Some(&home),
+                    &configs,
+                    &status,
+                    None,
+                    StartupMode::Background,
+                    warn,
+                )
+                .await
+                .expect("background discovery reports individual failures as warnings");
+                Arc::new(catalog)
+            }
+            .boxed()
+            .shared();
+            registry.write_state().startup = Some(startup);
         }
         registry
     }
 
+    /// Hot-reload all configured MCP servers in place. Every clone of this
+    /// registry (including active tool registries and subagents) immediately
+    /// observes the refreshed servers, tools, and status.
+    pub async fn reload_in(
+        &self,
+        home: Option<&Path>,
+        configs: &BTreeMap<String, McpServerConfig>,
+        warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
+    ) {
+        let status: BTreeMap<String, status::ServerStatus> = configs
+            .iter()
+            .map(|(name, config)| (name.clone(), status::ServerStatus::configured(name, config)))
+            .collect();
+        let catalog =
+            McpCatalog::discover(home, configs, &status, None, StartupMode::Background, warn)
+                .await
+                .expect("background discovery reports individual failures as warnings");
+        let mut state = self.write_state();
+        state.catalog = Arc::new(catalog);
+        state.startup = None;
+        state.status = status;
+    }
+
+    fn read_state(&self) -> std::sync::RwLockReadGuard<'_, McpRegistryState> {
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, McpRegistryState> {
+        self.state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Only the background task and operations that actually need MCP wait here.
     pub async fn ensure_connected(&self) {
-        if let Some(startup) = &self.startup
-            && startup.peek().is_none()
-        {
-            startup.clone().await;
+        let pending = {
+            let state = self.read_state();
+            state
+                .startup
+                .as_ref()
+                .filter(|startup| startup.peek().is_none())
+                .cloned()
+        };
+        if let Some(startup) = pending {
+            let _ = startup.await;
         }
     }
 
     fn connecting(&self) -> bool {
-        self.startup
+        self.read_state()
+            .startup
             .as_ref()
             .is_some_and(|startup| startup.peek().is_none())
     }
 
-    fn catalog(&self) -> &McpCatalog {
-        self.startup
+    fn catalog_snapshot(&self) -> Arc<McpCatalog> {
+        let state = self.read_state();
+        state
+            .startup
             .as_ref()
             .and_then(Shared::peek)
-            .map(Arc::as_ref)
-            .unwrap_or(&self.catalog)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&state.catalog))
     }
 
     async fn connect_inner(
@@ -551,9 +599,10 @@ impl McpRegistry {
         mode: StartupMode,
         warn: impl FnMut(McpStartupWarningKind, &str, &McpError),
     ) -> Result<Self, McpError> {
-        let mut registry = Self::configuration_only(configs);
-        registry.catalog =
-            McpCatalog::discover(home, configs, &registry.status, handler, mode, warn).await?;
+        let registry = Self::configuration_only(configs);
+        let status = registry.read_state().status.clone();
+        let catalog = McpCatalog::discover(home, configs, &status, handler, mode, warn).await?;
+        registry.write_state().catalog = Arc::new(catalog);
         Ok(registry)
     }
 }
@@ -707,20 +756,21 @@ impl McpRegistry {
     }
 
     fn lazy_definitions(&self) -> Vec<ToolDefinition> {
+        let catalog = self.catalog_snapshot();
         self.lazy
             .as_ref()
             .map(|lazy| {
                 lazy.definitions()
                     .into_iter()
-                    .filter(|definition| !self.catalog().tools.contains_key(&definition.name))
+                    .filter(|definition| !catalog.tools.contains_key(&definition.name))
                     .collect()
             })
             .unwrap_or_default()
     }
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut definitions: Vec<ToolDefinition> = self
-            .catalog()
+        let catalog = self.catalog_snapshot();
+        let mut definitions: Vec<ToolDefinition> = catalog
             .tools
             .values()
             .map(|v| v.definition.clone())
@@ -737,17 +787,17 @@ impl McpRegistry {
     /// catalog failed to load). Such a server has no known size; reporting it
     /// as zero would be wrong.
     pub fn schema_tokens_by_server(&self) -> BTreeMap<String, Option<u64>> {
-        let mut result: BTreeMap<String, Option<u64>> = self
-            .catalog()
+        let catalog = self.catalog_snapshot();
+        let mut result: BTreeMap<String, Option<u64>> = catalog
             .servers
             .keys()
             .map(|name| (name.clone(), Some(0)))
             .collect();
-        for name in self.status.keys() {
+        for name in self.read_state().status.keys() {
             result.entry(name.clone()).or_insert(None);
         }
         for definition in self.definitions() {
-            let server = if let Some(tool) = self.catalog().tools.get(&definition.name) {
+            let server = if let Some(tool) = catalog.tools.get(&definition.name) {
                 Some(tool.server.clone())
             } else {
                 definition
@@ -767,7 +817,7 @@ impl McpRegistry {
     }
     pub fn is_empty(&self) -> bool {
         !self.connecting()
-            && self.catalog().tools.is_empty()
+            && self.catalog_snapshot().tools.is_empty()
             && !self.lazy.as_ref().is_some_and(|lazy| lazy.available())
     }
 
@@ -836,10 +886,12 @@ impl McpRegistry {
 
     /// Connected and configured server names, for validating allowlists.
     pub fn known_server_names(&self) -> Vec<String> {
-        self.catalog()
+        let catalog = self.catalog_snapshot();
+        let state = self.read_state();
+        catalog
             .servers
             .keys()
-            .chain(self.status.keys())
+            .chain(state.status.keys())
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -847,8 +899,9 @@ impl McpRegistry {
     }
 
     pub(crate) fn approval_scope(&self, name: &str) -> Result<Option<String>, McpError> {
+        let catalog = self.catalog_snapshot();
         match &self.lazy {
-            Some(lazy) if !self.catalog().tools.contains_key(name) => lazy.approval_scope(name),
+            Some(lazy) if !catalog.tools.contains_key(name) => lazy.approval_scope(name),
             _ => Ok(None),
         }
     }
@@ -858,7 +911,7 @@ impl McpRegistry {
         let Some(allowed) = allowed else {
             return true;
         };
-        if let Some(tool) = self.catalog().tools.get(name) {
+        if let Some(tool) = self.catalog_snapshot().tools.get(name) {
             return allowed.contains(&tool.server);
         }
         self.lazy
@@ -867,7 +920,7 @@ impl McpRegistry {
             .is_some_and(|server| allowed.contains(&server))
     }
     pub fn handles(&self, name: &str) -> bool {
-        self.catalog().tools.contains_key(name)
+        self.catalog_snapshot().tools.contains_key(name)
             || self
                 .lazy_definitions()
                 .iter()
@@ -875,16 +928,17 @@ impl McpRegistry {
     }
     pub async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError> {
         self.ensure_connected().await;
-        let Some(tool) = self.catalog().tools.get(name) else {
+        let catalog = self.catalog_snapshot();
+        let Some(tool) = catalog.tools.get(name).cloned() else {
             return match &self.lazy {
                 Some(lazy) if self.handles(name) => lazy.call(name, arguments).await,
                 _ => Err(McpError::UnknownTool(name.to_owned())),
             };
         };
-        let server = self
-            .catalog()
+        let server = catalog
             .servers
             .get(&tool.server)
+            .cloned()
             .ok_or_else(|| McpError::MissingServer(tool.server.clone()))?;
         let result = server
             .request(
@@ -895,23 +949,23 @@ impl McpRegistry {
         Ok(serde_json::to_string_pretty(&result)?)
     }
 
-    pub fn server_names(&self) -> Vec<&str> {
-        self.catalog().servers.keys().map(String::as_str).collect()
+    pub fn server_names(&self) -> Vec<String> {
+        self.catalog_snapshot().servers.keys().cloned().collect()
     }
 
     pub fn has_server(&self, server: &str) -> bool {
-        self.catalog().servers.contains_key(server)
+        self.catalog_snapshot().servers.contains_key(server)
     }
 
     /// 连接时这个服务 `tools/list` 的原始结果；没列出来（只提供资源）返回 None。
-    pub fn listed_tools(&self, server: &str) -> Option<&Value> {
-        self.catalog().listed.get(server)
+    pub fn listed_tools(&self, server: &str) -> Option<Value> {
+        self.catalog_snapshot().listed.get(server).cloned()
     }
 
     /// 全部 stdio 服务都还活着。插件进程被结束之后，宿主据此丢掉缓存的连接、
     /// 下一次用时重新拉起。
     pub fn is_alive(&self) -> bool {
-        self.catalog()
+        self.catalog_snapshot()
             .servers
             .values()
             .all(|server| match &server.transport {
@@ -931,11 +985,12 @@ impl McpRegistry {
         self.server(server).await?.request(method, params).await
     }
 
-    async fn server(&self, server: &str) -> Result<&Arc<McpServer>, McpError> {
+    async fn server(&self, server: &str) -> Result<Arc<McpServer>, McpError> {
         self.ensure_connected().await;
-        self.catalog()
+        self.catalog_snapshot()
             .servers
             .get(server)
+            .cloned()
             .ok_or_else(|| McpError::MissingServer(server.to_owned()))
     }
 
