@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.195.0-rc1] - 2026-12-17
 ### Added
-- 本机 Web / Desktop 新增 GitHub Issue 自动化试点。支持按固定提交手动或定时巡检，分页生成简报并复用未变化的判断。
-- 单条交付按文件和动作确认权限，支持隔离工作树、回归验证、独立审查、按阶段选模型和最多三轮默认修复。推送和创建同仓库 PR 需明确授权，CI 由维护者发起检查。
+- 本机 Web / Desktop 新增 GitHub Issue 自动化试点。支持按固定提交手动或定时巡检，分页生成简报并复用未变化的判断（[PR 397](https://github.com/niuwoai/willdeep-cli/pull/397)）。
+- 单条交付按文件和动作确认权限，支持隔离工作树、回归验证、独立审查和按阶段选模型，默认最多修复三轮。推送和创建同仓库 PR 需明确授权，CI 由维护者发起检查。
 - Runtime 新增 `automation.*` 操作，记录请求、授权和远端操作意图。重启后保留进展，结果不明时先对账。日常语法检查支持 GitHub 合并组事件。
+### Changed
+- 新增、编辑或移除 MCP 服务器后立即刷新服务状态和可用工具（[PR 395](https://github.com/niuwoai/willdeep-cli/pull/395)）。
 
 ## [0.194.0] - 2026-12-16
 ### Added

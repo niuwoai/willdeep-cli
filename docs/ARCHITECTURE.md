@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-16 | 当前版本：v0.194.0
+> 最后更新：2026-12-17 | 当前版本：v0.195.0-rc1
+
+0.195.0-rc1 在 Daemon 既有心跳和本机控制通道上增加 `automation.*` 协议。巡检绑定提交快照，交付由 Runtime 记录单条授权、隔离工作树、测试与独立审查证据及远端回执。模型分阶段提供建议，宿主执行已授权的 Git 和 GitHub 操作。MCP 服务器增删改接入即时刷新。
 
 0.194.0 以跨平台加密本地凭据库替代 macOS Keychain；在 `willdeep-core` 外部子代理架构中新增 `ExternalKind::Claude` 与 `ExternalSubagentExecutor::Claude` 执行器并扩展自然语言任务授权；在 Web / Desktop 端补齐 `client_events` 运行事件多语映射、方向感知滚动吸底与大改动列表截断，并新增 `LoadedConfig::load_for_model_selection` 隔离无关子代理校验错误与模型切换链路；在 `mcp_cmd` 支持 HTTP 尾随选项解析与 Bearer `Authorization` 映射，并在配置页服务端与前端拦截非法 `[subagents.*]` 实例名。
 
