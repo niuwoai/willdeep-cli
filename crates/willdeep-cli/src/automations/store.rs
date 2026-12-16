@@ -1,0 +1,282 @@
+//! The daemon serializes admission, authorization and side effect receipts.
+//! No network, model, test or human wait takes place under the ledger lock.
+use super::*;
+use fs2::FileExt;
+use std::{collections::BTreeMap, fs};
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Ledger {
+    pub projects: BTreeMap<Uuid, Project>,
+    pub requests: BTreeMap<Uuid, String>,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) struct Project {
+    pub root: PathBuf,
+    pub config: Config,
+    pub binding: Binding,
+    pub last_tick: u64,
+    pub scan: Option<Scan>,
+    pub items: Vec<Item>,
+    pub runs: Vec<Run>,
+    pub rejected: BTreeMap<u64, String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Scan {
+    pub id: Uuid,
+    pub status: String,
+    pub message: String,
+    pub updated_at: u64,
+    pub next_page: Option<u32>,
+    pub seen: Vec<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Source {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub blocked: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Item {
+    pub issue: Source,
+    pub fingerprint: String,
+    pub issue_hash: String,
+    pub base_sha: String,
+    #[serde(flatten)]
+    pub assessment: triage::Assessment,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Event {
+    pub stage: String,
+    pub message: String,
+    pub at: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Run {
+    pub id: Uuid,
+    pub number: u64,
+    pub revision: u64,
+    pub approval: Approval,
+    pub item: Item,
+    pub status: String,
+    pub stage: String,
+    pub message: String,
+    pub repairs: u32,
+    pub events: Vec<Event>,
+    pub branch: String,
+    pub base_sha: String,
+    pub head_sha: String,
+    pub pushed: String,
+    pub pr: Option<u64>,
+    pub pr_url: String,
+    pub updated_at: u64,
+    pub expires: u64,
+    pub tokens: Option<u64>,
+    pub intent: Option<String>,
+    pub verified: String,
+    pub generation: u32,
+    // Only autonomous restarts allocate another checkout. Renewals and CI
+    // inspections invalidate old controls but must reuse the verified tree.
+    #[serde(default)]
+    pub checkout_generation: u32,
+}
+impl Run {
+    pub fn local_branch(&self) -> String {
+        if self.checkout_generation == 0 {
+            self.branch.clone()
+        } else {
+            format!("{}-g{}", self.branch, self.checkout_generation)
+        }
+    }
+
+    pub fn note(&mut self, stage: &str, message: &str) {
+        self.stage = stage.into();
+        self.message = clean(message);
+        self.updated_at = now();
+        self.events.push(Event {
+            stage: self.stage.clone(),
+            message: self.message.clone(),
+            at: self.updated_at,
+        });
+    }
+    pub fn live(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "running" | "cancelling" | "queued" | "awaiting_ci"
+        )
+    }
+}
+impl Project {
+    fn view(&self, delivered: &std::collections::BTreeSet<&str>) -> Value {
+        // Retain the assessment in the page cache, but do not offer a brief
+        // whose exact fingerprint admission will refuse, even in another root.
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .filter(|item| !delivered.contains(item.fingerprint.as_str()))
+            .collect();
+        // Do not ship the unbounded scan cursor or a second copy of every
+        // historical brief on each progress refresh. Keep audit data on disk.
+        let scan = self.scan.as_ref().map(|s| {
+            json!({
+                "id":s.id,"status":s.status,"message":s.message,"updated_at":s.updated_at,
+                "next_page":s.next_page
+            })
+        });
+        let runs = self
+            .runs
+            .iter()
+            .map(|r| {
+                json!({
+                    "id":r.id,"number":r.number,"revision":r.revision,"approval":r.approval,
+                    "status":r.status,"stage":r.stage,"message":r.message,"repairs":r.repairs,
+                    "events":r.events,"branch":r.branch,"base_sha":r.base_sha,"head_sha":r.head_sha,
+                    "pushed":r.pushed,"pr":r.pr,"pr_url":r.pr_url,"updated_at":r.updated_at,
+                    "expires":r.expires,"tokens":r.tokens,"intent":r.intent,"verified":r.verified,
+                    "generation":r.generation,"local_branch":r.local_branch()
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({"config":self.config,"binding":self.binding,"items":items,
+            "runs":runs,"scan":scan})
+    }
+    pub fn run_mut(&mut self, id: Uuid) -> Result<&mut Run> {
+        self.runs
+            .iter_mut()
+            .find(|r| r.id == id)
+            .context("Unknown delivery")
+    }
+    pub fn scanning(&self) -> bool {
+        self.scan
+            .as_ref()
+            .is_some_and(|s| matches!(s.status.as_str(), "running" | "cancelling"))
+    }
+}
+
+pub(super) fn transaction<T>(
+    home: &Path,
+    write: bool,
+    f: impl FnOnce(&mut Ledger) -> Result<T>,
+) -> Result<T> {
+    let dir = home.join("runtime/automations");
+    if !dir.exists() && !write {
+        return f(&mut Ledger::default());
+    }
+    fs::create_dir_all(&dir)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(dir.join("ledger.lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    let path = dir.join("ledger.json");
+    let mut ledger = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .context("Invalid automation ledger; refusing to replace it")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let result = f(&mut ledger)?;
+    if write {
+        crate::model_routing::write_private_atomic(&path, &serde_json::to_vec(&ledger)?)?;
+    }
+    Ok(result)
+}
+pub(super) fn view(home: &Path, id: Uuid, root: &Path) -> Result<Value> {
+    transaction(home, false, |db| {
+        let Some(project) = db.projects.get(&id) else {
+            return Ok(json!({"config":null,"binding":null,"items":[],"runs":[],"scan":null}));
+        };
+        ensure!(project.root == root, "Registered workspace changed");
+        let delivered = db
+            .projects
+            .values()
+            .filter(|p| {
+                p.binding.host == project.binding.host
+                    && p.binding.repo_id == project.binding.repo_id
+            })
+            .flat_map(|p| &p.runs)
+            .filter(|run| run.status == "completed")
+            .map(|run| run.item.fingerprint.as_str())
+            .collect();
+        Ok(project.view(&delivered))
+    })
+}
+pub(super) fn same_repo(a: &Binding, b: &Binding) -> bool {
+    a.host == b.host
+        && a.repo_id == b.repo_id
+        && a.login == b.login
+        && a.remote == b.remote
+        && a.repo == b.repo
+        && a.branch == b.branch
+        && a.default_branch == b.default_branch
+}
+
+pub(super) fn claim(db: &Ledger, b: &Binding, number: u64) -> Result<()> {
+    ensure!(
+        !db.projects.values().any(|p| p.binding.repo_id == b.repo_id
+            && p.binding.host == b.host
+            && p.runs
+                .iter()
+                .any(|r| r.number == number && (r.live() || r.intent.is_some()))),
+        "An active delivery or an unresolved remote write already owns this issue"
+    );
+    Ok(())
+}
+
+pub(crate) fn schedules(home: &Path) -> Result<Vec<(PathBuf, u64, u32, u64)>> {
+    transaction(home, false, |db| {
+        Ok(db
+            .projects
+            .values()
+            .filter(|p| {
+                p.config.enabled
+                    && !p.scanning()
+                    && !p
+                        .scan
+                        .as_ref()
+                        .is_some_and(|s| matches!(s.status.as_str(), "interrupted" | "failed"))
+            })
+            .map(|p| {
+                (
+                    p.root.clone(),
+                    p.config.revision,
+                    p.config.interval_minutes,
+                    p.last_tick,
+                )
+            })
+            .collect())
+    })
+}
+pub(crate) fn recover(home: &Path) -> Result<()> {
+    if !home.join("runtime/automations/ledger.json").exists() {
+        return Ok(());
+    }
+    transaction(home, true, |db| {
+        for project in db.projects.values_mut() {
+            if project.scanning()
+                && let Some(s) = project.scan.as_mut()
+            {
+                s.status = "interrupted".into();
+                s.message = "Runtime restarted; resume this scan manually".into();
+            }
+            // Waiting for a manual CI check has no worker to interrupt. Keep
+            // the original expiry and claim, including across an idle exit.
+            for r in project
+                .runs
+                .iter_mut()
+                .filter(|r| r.live() && r.status != "awaiting_ci")
+            {
+                r.status = "interrupted".into();
+                r.note(
+                    "interrupted",
+                    "Runtime restarted; review evidence and explicitly renew authorization",
+                );
+            }
+        }
+        Ok(())
+    })
+}

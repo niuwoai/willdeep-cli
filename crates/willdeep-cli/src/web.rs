@@ -25,6 +25,7 @@ use willdeep_core::{MessageAttachment, Role, Session, SessionStore};
 mod agent_library;
 pub(crate) mod artifacts;
 mod attention;
+mod automations;
 mod child_sessions;
 mod client_events;
 mod composer;
@@ -509,6 +510,7 @@ async fn serve_internal(
     });
     let app = Router::new()
         .merge(schedules::routes())
+        .merge(automations::routes())
         .route("/health", get(health))
         .route("/mcp", post(crate::daemon::mcp_server::handle))
         .route(

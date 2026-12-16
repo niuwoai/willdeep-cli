@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, CopyPlus, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { IconAction } from "./IconAction";
+import { AutomationManager } from "./AutomationManager";
+import { automationText } from "./automationMessages";
 import type { Language, Messages } from "./i18n";
 import { createRequestId } from "./requestId";
 import { ScheduleForm } from "./ScheduleForm";
@@ -14,9 +16,29 @@ const scheduleFilters = ["all", "enabled", "paused", "archived", "completedTask"
 type ScheduleFilter = (typeof scheduleFilters)[number];
 type ScheduleState = Exclude<ScheduleFilter, "all">;
 
-export function ScheduleManager({ workspaces, workspace, language, messages, onOpenSession, onDirty }: {
+type ScheduleManagerProps = {
   workspaces: ScheduleWorkspace[]; workspace: string; language: Language; messages: Messages; onOpenSession: (id: string, turnId?: string | null) => void; onDirty: (value: boolean) => void;
-}) {
+};
+
+export function ScheduleManager(props: ScheduleManagerProps) {
+  const [automations, setAutomations] = useState(false);
+  const dirty = useRef(false);
+  const t = automationText(props.language);
+  const onDirty = (value: boolean) => { dirty.current = value; props.onDirty(value); };
+  const select = (next: boolean) => {
+    if (next === automations || (dirty.current && !window.confirm(t("discardDraft")))) return;
+    onDirty(false); setAutomations(next);
+  };
+  return <main className="schedule-manager">
+    <nav className="auto-switch">
+      <button aria-pressed={!automations} onClick={() => select(false)}>{t("title")}</button>
+      <button aria-pressed={automations} onClick={() => select(true)}>{t("automations")}</button>
+    </nav>
+    {automations ? <AutomationManager {...props} onDirty={onDirty} /> : <ScheduledTasks {...props} onDirty={onDirty} />}
+  </main>;
+}
+
+function ScheduledTasks({ workspaces, workspace, language, messages, onOpenSession, onDirty }: ScheduleManagerProps) {
   const s = (key: Parameters<typeof scheduleText>[0]) => scheduleText(key, language);
   const client = useQueryClient();
   const list = useQuery({ queryKey: ["schedules"], queryFn: ({ signal }) => scheduleJson<ScheduleList>("/api/schedules", { signal }), refetchInterval: 5000 });
@@ -74,7 +96,7 @@ export function ScheduleManager({ workspaces, workspace, language, messages, onO
     catch (value) { setError(`${s("error")}: ${value instanceof Error ? value.message : s("unknown")}`); }
     finally { setPending(false); }
   };
-  return <main className="schedule-manager"><header><div><h1>{s("title")}</h1><p>{s("intro")}</p></div><button className="schedule-new" disabled={!writable} onClick={() => { if (!leaveDraft()) return; setSelection(null); setDraft(newSchedule(workspace || workspaces[0]?.path || "", Intl.DateTimeFormat().resolvedOptions().timeZone)); setFormKey((key) => key + 1); setTab("config"); }}><Plus size={16} />{s("new")}</button></header>
+  return <><header><div><h1>{s("title")}</h1><p>{s("intro")}</p></div><button className="schedule-new" disabled={!writable} onClick={() => { if (!leaveDraft()) return; setSelection(null); setDraft(newSchedule(workspace || workspaces[0]?.path || "", Intl.DateTimeFormat().resolvedOptions().timeZone)); setFormKey((key) => key + 1); setTab("config"); }}><Plus size={16} />{s("new")}</button></header>
     {!writable && list.data && <p className="schedule-notice">{s("readOnly")}</p>}
     {list.error && <p role="alert">{s("error")}: {list.error.message} <button onClick={() => void list.refetch()}>{s("refresh")}</button></p>}
     {deleted.error && <p role="alert" className="schedule-error">{s("error")}: {deleted.error.message}</p>}
@@ -95,5 +117,5 @@ export function ScheduleManager({ workspaces, workspace, language, messages, onO
       <div hidden={tab !== "config"}><ScheduleForm key={formKey} initial={draft} id={selection?.task.id ?? null} revision={selection?.task.revision ?? 0} workspaces={workspaces} writable={writable && !current?.deleted} language={language} messages={messages} onDirty={changeDirty} onSaved={(view) => { setSelection(view); void refresh(); }} /></div>
       {current && tab === "history" && <><ScheduleHistory key={current.task.id} taskId={current.task.id} language={language} writable={writable && !pending && !current.deleted} onOperation={operation} onOpenSession={onOpenSession} /><details><summary>{s("maintenance")}</summary><button disabled={!writable || pending} onClick={() => void cleanup(true)}>{s("cleanup")}</button>{cleanupCount !== null && <p>{cleanupCount ? s("cleanupCount").replace("{count}", String(cleanupCount)) : s("cleanupEmpty")}</p>}{!!cleanupCount && <button disabled={!writable || pending} onClick={() => void cleanup(false)}>{s("cleanupApply")}</button>}</details></>}
     </> : <p>{s("select")}</p>}</section></div>
-  </main>;
+  </>;
 }

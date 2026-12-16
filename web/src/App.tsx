@@ -715,9 +715,12 @@ export function App() {
   useEffect(() => {
     const onHashChange = () => {
       const next = railFromHash();
-      if (hashForRail(next) !== hashForRail(rail) && !allowAgentNavigation(agentDirtyRef.current, language)) {
+      if (hashForRail(next) === hashForRail(rail)) return;
+      if (!allowAgentNavigation(agentDirtyRef.current, language) ||
+          (rail.kind === "schedules" && scheduleDirtyRef.current && !window.confirm(scheduleText("discard", language)))) {
         window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hashForRail(rail)}`); return;
       }
+      scheduleDirtyRef.current = false;
       setRail(next);
     };
     window.addEventListener("hashchange", onHashChange);

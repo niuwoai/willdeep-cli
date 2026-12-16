@@ -979,7 +979,7 @@ async fn run_once(
             usage_ledger,
             executor,
             profile.model.as_deref(),
-            allow_writes,
+            super::external_agy::ExternalAccess::StagedFiles { allow_writes },
             &system_prompt,
             &packet,
             timeout_seconds,

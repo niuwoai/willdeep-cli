@@ -201,6 +201,13 @@ Runtime 收尾时先按任务归属结算尚在运行的前台工具，再发布
 
 P1 实现沿用[共享 Runtime 工具与证据决策](decisions/2026-11-17-p1-runtime-tools.md)：语义预览、结构查询、浏览器、搜索与执行证据均接入共享工具注册表、审批及调用前策略。项目模型策略保留持久归属，配置状态采用离线投影；具体配置见[Runtime 工具指南](P1_RUNTIME_TOOLS.md)，rc1 实际检查保留在[历史本地验收](verification/0.151.0-rc1/p1-runtime-tools.md)，rc2 的阶段结果和失败保留在[整合经过](verification/0.151.0-rc2/p0-p1-closeout.md)，rc3 的阶段状态见[历史验收](verification/0.151.0-rc3/p0-p1-closeout.md)，当前逐项状态、真实工具与最终快照见 [0.152.0-rc3 验收](verification/0.152.0-rc3/p0-p1-closeout.md)，rc2 工具展示的两次失败保留为阶段证据。
 
+## 本机 GitHub Issue 自动化
+
+- Web / Desktop 通过本机 Web 适配器调用 [Runtime 控制协议](RUNTIME_CONTROL_API.md#本机自动化)。守护进程复用现有调度心跳，只允许定时触发巡检。工作区身份、只读上限和排空状态由宿主复核。
+- [自动化模块](../crates/willdeep-cli/src/automations/mod.rs)在 `$WILLDEEP_HOME/runtime/automations/ledger.json` 存放配置、扫描游标、授权、认领、运行证据和远端操作意图。文件锁只保护本地读改写，重启不能自动重放结果未知的写操作。锁和认领只覆盖当前 Runtime 的存储范围。跨主机交接需要显式停用旧执行方。
+- `gh` 读取仓库与 Issue，快照来自指定提交的 Git 对象或按 SHA 读取的 GitHub 文件。巡检使用无工具的内置模型。实现、审查和诊断独立调用，外部执行器另需仓库和全局许可。宿主在隔离工作树中检查文件、生成候选、验证旧基线与候选行为并控制推送和建 PR。基线变化时授权按策略处理，验证证据始终失效。
+- [自动化方案](AUTOMATIONS_PLAN.md)区分本机试点与后续批次、合入、发布及改进建议。自动化没有对默认分支写入、合并和发布的控制接口。
+
 ## 分发
 
 npm 包 `@niuwoai/willdeep` 不携带 Rust 二进制。`npm install` 读取 `npm/willdeep/install-manifest.json` 中与包版本绑定的 GitHub Release，下载当前平台的一个发行包，校验 SHA256 并确认包内只有预期的可执行文件，然后写入 npm 包的 `bin/`。命令入口 `bin/willdeep.js` 只转发参数和标准流。macOS Universal 同时覆盖 x64 与 arm64；Linux 区分 amd64/arm64。Windows 不发布发行包，CI 也不再跑 Windows。Homebrew 继续直接安装 macOS Universal 发行包，两条路径都消费同一个 GitHub Release。

@@ -47,6 +47,8 @@ pub(crate) mod web_app;
 // 标成中断并落盘，一个只读命令不能有这种副作用。
 pub(crate) use agent_store::{RuntimeAgent as StoredAgent, load_agents};
 mod approval_modes;
+mod automation_control;
+pub(crate) use automation_control::valid_automation_params;
 mod child_sessions;
 mod control_api;
 pub(crate) mod credential_bridge;
@@ -1857,6 +1859,7 @@ async fn run_daemon_services(
         web_app: Arc::new(web_app::WebAppService::new(home)),
         intake: Arc::new(intake::IntakeService::new(home)),
     });
+    crate::automations::recover(home)?;
     server_state.mobile.bind(&server_state);
     // Web 页保存入口配置后要按新配置重开监听，把同一份句柄交过去。
     server_state
@@ -2165,6 +2168,7 @@ async fn run_daemon_services(
     let shutdown_deadline = shutdown_receiver;
     let tcp_server =
         axum::serve(listener, app).with_graceful_shutdown(wait_for_shutdown(tcp_shutdown));
+    let local_app = local_app.layer(axum::Extension(control_api::LocalTransport));
     let local_server = axum::serve(local_listener, local_app)
         .with_graceful_shutdown(wait_for_shutdown(local_shutdown));
     let control_result = tokio::select! {
@@ -2357,6 +2361,8 @@ async fn shutdown_handler(
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     authorize_internal(&state, &headers)?;
+    *state.work_gate.write().await = true;
+    crate::automations::cancel_all(&state.home);
     let tasks = state.tasks.clone();
     let shutdown = state.shutdown.clone();
     tokio::spawn(async move {
@@ -2376,6 +2382,9 @@ async fn drain_handler(
     }
     {
         let mut draining = state.work_gate.write().await;
+        if crate::automations::running(&state.home) {
+            return Err(StatusCode::CONFLICT);
+        }
         if !*draining {
             *draining = true;
             state

@@ -19,6 +19,7 @@ mod agent_rsi;
 mod agy_cmd;
 mod approval_journal;
 mod audit_cmd;
+mod automations;
 mod builtin_plugins;
 mod cli_defaults;
 mod composer_references;

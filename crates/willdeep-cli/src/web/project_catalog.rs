@@ -78,7 +78,7 @@ async fn list(State(state): State<Arc<WebState>>) -> Result<Json<ProjectList>, W
     }))
 }
 
-fn require_local_edit(writable: bool, headers: &HeaderMap) -> Result<(), WebError> {
+pub(super) fn require_local_edit(writable: bool, headers: &HeaderMap) -> Result<(), WebError> {
     let allowed_host = headers
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())

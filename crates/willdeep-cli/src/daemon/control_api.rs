@@ -86,8 +86,14 @@ pub(super) fn route() -> axum::routing::MethodRouter<Arc<ServerState>> {
     post(handler).layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BYTES))
 }
 
+/// Attached by the Unix socket / named pipe listener. A client-supplied
+/// header, operation parameter or relay request cannot assert this origin.
+#[derive(Clone, Copy)]
+pub(super) struct LocalTransport;
+
 async fn handler(
     State(state): State<Arc<ServerState>>,
+    local: Option<axum::Extension<LocalTransport>>,
     headers: HeaderMap,
     request: Result<Json<ApiRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
@@ -129,14 +135,31 @@ async fn handler(
             Some(request.request_id),
         );
     }
-    execute(&state, request).await.into_response()
+    execute_from(state.as_ref(), request, local.map(|source| source.0))
+        .await
+        .into_response()
 }
 
-/// 控制面唯一的分发入口：HTTP handler 与进程内调用方（手机中继网关）共用。
-///
-/// 认证与协议协商留在各自的入口；Drain 闸门、幂等缓存、参数校验和公共投影
-/// 全在这里——进程内调用方不能因为「反正在同一个进程里」就绕过它们。
+/// In-process callers (including the mobile relay) have no local operator grant.
 pub(super) async fn execute(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
+    execute_from(state, request, None).await
+}
+
+/// HTTP 和进程内调用共用 Drain 闸门、幂等缓存、参数校验和公共投影。
+async fn execute_from(
+    state: &ServerState,
+    request: ApiRequest,
+    local: Option<LocalTransport>,
+) -> UnifiedResponse {
+    if request.operation.starts_with("automation.") && local.is_none() {
+        return UnifiedResponse::failure(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "Automations require the local Runtime transport",
+            false,
+            request.request_id,
+        );
+    }
     let work_guard = if is_work_producing_operation(&request.operation) {
         let guard = state.work_gate.read().await;
         if *guard {
@@ -152,8 +175,11 @@ pub(super) async fn execute(state: &ServerState, request: ApiRequest) -> Unified
     } else {
         None
     };
-    let response = if request.operation.starts_with("session.child.") {
-        // Child assignments own durable request identities and replay preparation after crashes.
+    let response = if request.operation.starts_with("session.child.")
+        || request.operation.starts_with("automation.")
+    {
+        // Child assignments and automations own their durable request identities.
+        // In particular a pending scan must not hold the global idempotency lock.
         dispatch(state, request).await
     } else if is_mutating_operation(&request.operation) {
         dispatch_idempotent(state, request).await
@@ -269,6 +295,9 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
         .await
         .map_err(ApiFailure::internal)
         .and_then(json),
+        operation if operation.starts_with("automation.") => {
+            Box::pin(super::automation_control::dispatch(state, &request)).await
+        }
         operation if operation.starts_with("schedule.") => {
             schedules::dispatch(state, &request).await
         }
@@ -897,6 +926,14 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "session.child.takeover",
     "session.child.detach",
     "session.child.task.subscription.set",
+    "automation.save",
+    "automation.scan",
+    "automation.cancel_scan",
+    "automation.reject",
+    "automation.approve",
+    "automation.cancel",
+    "automation.resume",
+    "automation.check_ci",
     "schedule.create",
     "schedule.update",
     "schedule.action",
@@ -979,6 +1016,10 @@ fn is_work_producing_operation(operation: &str) -> bool {
             | "agent.prompt"
             | "agent.retry"
             | "schedule.run"
+            | "automation.scan"
+            | "automation.approve"
+            | "automation.resume"
+            | "automation.check_ci"
             | "workflow.run"
             | "workflow.retry"
             | "workflow.resume"
@@ -2569,6 +2610,47 @@ fn error_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_local_automation_requests_bypass_the_global_cache_and_respect_drain() {
+        use crate::daemon::tests::{test_runtime_session_store, test_server_state};
+        let root =
+            std::env::temp_dir().join(format!("runtime-automations-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = test_server_state(&root, test_runtime_session_store(&root));
+        let request = ApiRequest::new(
+            "automation.scan",
+            serde_json::json!({"local":true, "scheduled":true}),
+        );
+        assert_eq!(
+            execute(&state, request.clone()).await.status,
+            StatusCode::FORBIDDEN
+        );
+        *state.work_gate.write().await = true;
+        assert_eq!(
+            execute_from(&state, request, Some(LocalTransport))
+                .await
+                .status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let cache = state.idempotency.state.lock().await;
+        for operation in ["automation.cancel", "automation.cancel_scan"] {
+            let request = ApiRequest::new(operation, serde_json::json!({}));
+            // Missing parameters must reach validation even while draining and
+            // another operation owns the global idempotency lock.
+            let response = tokio::time::timeout(
+                Duration::from_secs(1),
+                execute_from(&state, request, Some(LocalTransport)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        }
+        assert!(cache.responses.is_empty());
+        drop(cache);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn large_image_turn_submission_and_oversize_recovery() {

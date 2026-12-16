@@ -7,6 +7,9 @@ on:
   push:
     branches: [develop, main]
   pull_request:
+  # 合并队列的临时提交需要独立上报同一项检查。
+  merge_group:
+    types: [checks_requested]
 
 # 同一分支只保留最新一次；新提交取消还在排队或执行中的旧跑。
 concurrency:
