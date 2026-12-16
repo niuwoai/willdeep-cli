@@ -1801,6 +1801,12 @@ pub(crate) async fn build(
             )?))
             .with_workflow_host(workflows.clone())
             .with_group_conversation_host(Arc::new(GroupConversation::new(home.to_path_buf())))
+            .with_plugin_settings_host(Arc::new(
+                crate::plugin_settings_host::ChatPluginSettingsHost::new(
+                    home.to_path_buf(),
+                    language,
+                ),
+            ))
     };
     let tools = if let Some(task) = artifact_task {
         crate::web::artifacts::bind_artifacts(tools, home, &workspace, session_id, task)

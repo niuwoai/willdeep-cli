@@ -482,7 +482,7 @@ async fn configuration_is_parent_only_and_cannot_be_reinstalled_or_forged_by_chi
             .with_configuration_host(host.clone());
         parent.set(ApprovalMode::FullAccess);
         tools.approval_mode_handle().set(ApprovalMode::FullAccess);
-        assert!(tools.configuration_host.is_none());
+        assert!(tools.host_services.configuration.is_none());
         assert_eq!(tools.approval_mode(), ApprovalMode::ReadOnly);
         registries.push(tools);
     }
@@ -514,4 +514,112 @@ async fn configuration_is_parent_only_and_cannot_be_reinstalled_or_forged_by_chi
     }
     assert!(host.requests.lock().unwrap().is_empty());
     assert!(host.lookups.lock().unwrap().is_empty());
+}
+
+#[derive(Default)]
+struct StubPluginSettings {
+    calls: Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+#[async_trait]
+impl PluginSettingsHost for StubPluginSettings {
+    async fn execute(
+        &self,
+        operation: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, ToolError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((operation.to_owned(), params));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn approval_description(
+        &self,
+        operation: &str,
+        params: &serde_json::Value,
+    ) -> Result<String, ToolError> {
+        let plugin = params["plugin_id"].as_str().unwrap_or("unknown");
+        Ok(format!(
+            "plugin_settings_write {operation} {plugin}: key=<redacted secret>"
+        ))
+    }
+}
+
+#[tokio::test]
+async fn plugin_settings_tools_require_approval_and_stay_parent_only() {
+    let host = Arc::new(StubPluginSettings::default());
+    let approver = Arc::new(ConfigurationApproval::new(ApprovalDecision::Deny));
+    let tools = ToolRegistry::new(std::env::temp_dir(), ApprovalMode::Smart)
+        .unwrap()
+        .with_approver(approver.clone())
+        .with_plugin_settings_host(host.clone());
+
+    let read_call = ToolCall {
+        id: "ps-read".into(),
+        name: "plugin_settings_read".into(),
+        arguments: json!({"operation":"list","params":{}}).to_string(),
+    };
+    let read_out = tools.execute(&read_call).await.unwrap();
+    assert_eq!(read_out.text, r#"{"ok":true}"#);
+
+    let write_call = ToolCall {
+        id: "ps-write".into(),
+        name: "plugin_settings_write".into(),
+        arguments:
+            json!({"operation":"set","params":{"plugin_id":"demo","key":"apiKey","value":"secret"}})
+                .to_string(),
+    };
+    assert!(matches!(
+        tools.execute(&write_call).await,
+        Err(ToolError::ApprovalDenied(_))
+    ));
+    assert_eq!(host.calls.lock().unwrap().len(), 1);
+    assert!(
+        approver.requests.lock().unwrap()[0]
+            .0
+            .contains("<redacted secret>")
+    );
+
+    // Read-only mode hides and blocks plugin_settings_write.
+    let readonly = ToolRegistry::new(std::env::temp_dir(), ApprovalMode::ReadOnly)
+        .unwrap()
+        .with_plugin_settings_host(host.clone());
+    assert!(
+        readonly
+            .definitions()
+            .iter()
+            .any(|d| d.name == "plugin_settings_read")
+    );
+    assert!(
+        !readonly
+            .definitions()
+            .iter()
+            .any(|d| d.name == "plugin_settings_write")
+    );
+    assert!(matches!(
+        readonly.execute(&write_call).await,
+        Err(ToolError::ReadOnlyPolicy(_))
+    ));
+
+    // Subagent registries do not inherit plugin settings tools.
+    let child = ToolRegistry::new(std::env::temp_dir(), ApprovalMode::FullAccess)
+        .unwrap()
+        .with_parent_approval_mode(SharedApprovalMode::new(ApprovalMode::FullAccess))
+        .with_plugin_settings_host(host);
+    assert!(
+        !child
+            .definitions()
+            .iter()
+            .any(|d| d.name == "plugin_settings_read")
+    );
+    assert!(
+        !child
+            .definitions()
+            .iter()
+            .any(|d| d.name == "plugin_settings_write")
+    );
+    assert!(PARENT_ONLY_TOOLS.contains(&"plugin_settings_read"));
+    assert!(PARENT_ONLY_TOOLS.contains(&"plugin_settings_write"));
 }

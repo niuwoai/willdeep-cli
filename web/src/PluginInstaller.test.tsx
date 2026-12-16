@@ -150,3 +150,50 @@ it("hides installation and restoration off-host, and disables installs when the 
   expect(screen.getByRole<HTMLButtonElement>("button", { name: copy.zip }).disabled).toBe(true);
   expect(screen.getByRole("button", { name: t.pluginRefreshReview })).toBeTruthy();
 });
+
+it("shows a dedicated settings entry in the plugin list instead of expanding fields inline", () => {
+  const configurable: PluginView = {
+    ...builtin,
+    id: "video-studio",
+    name: "Video Studio",
+    settings: [
+      {
+        id: "videoProvider",
+        type: "enum",
+        title: "视频服务商",
+        description: "选择视频服务商",
+        default_value: "tsingfly",
+        options: ["青蜂 Hub", "自定义"],
+        option_values: ["tsingfly", "custom"],
+        configured: true,
+        value: "tsingfly",
+      },
+      {
+        id: "videoApiKey",
+        type: "secret",
+        title: "视频 API Key",
+        description: null,
+        default_value: null,
+        options: [],
+        configured: true,
+        value: null,
+      },
+    ],
+  };
+  render(center({ plugins: [builtin, configurable] }));
+  // List view should NOT expand individual setting fields inline.
+  expect(screen.queryByLabelText("视频服务商")).toBeNull();
+  expect(screen.queryByLabelText("视频 API Key")).toBeNull();
+  // Only the plugin with settings shows the settings entry below its card.
+  expect(screen.getByText(t.pluginSettingsEntry)).toBeTruthy();
+  expect(screen.getByText(t.pluginSettingsCount.replace("{count}", "2"))).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: t.pluginSettingsOpen }));
+  // Clicking the entry opens that plugin's dedicated settings view.
+  expect(screen.getByLabelText("视频服务商")).toBeTruthy();
+  expect(screen.getByLabelText("视频 API Key")).toBeTruthy();
+  expect(screen.getByRole("button", { name: `← ${t.pluginSettingsBack}` })).toBeTruthy();
+  // Clicking back returns to the plugin list.
+  fireEvent.click(screen.getByRole("button", { name: `← ${t.pluginSettingsBack}` }));
+  expect(screen.queryByLabelText("视频服务商")).toBeNull();
+  expect(screen.getByRole("button", { name: t.pluginSettingsOpen })).toBeTruthy();
+});

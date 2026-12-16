@@ -74,6 +74,11 @@ export function PluginCenter({ plugins, failures, messages, language, installAva
   const [result, setResult] = useState<PluginInstallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [activeSettingsPluginId, setActiveSettingsPluginId] = useState<string | null>(null);
+
+  const activeSettingsPlugin = activeSettingsPluginId
+    ? plugins.find((plugin) => plugin.id === activeSettingsPluginId && plugin.settings.length > 0) ?? null
+    : null;
 
   const install = async (source: File | string) => {
     setBusy("install");
@@ -115,6 +120,40 @@ export function PluginCenter({ plugins, failures, messages, language, installAva
       }
     });
   };
+
+  if (activeSettingsPlugin) {
+    return (
+      <Box className="plugin-center">
+        <Flex align="center" gap="2" mb="3">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="plugin-settings-back"
+            onClick={() => setActiveSettingsPluginId(null)}
+          >
+            ← {messages.pluginSettingsBack}
+          </Button>
+        </Flex>
+        <Flex align="baseline" gap="2" wrap="wrap" mb="1">
+          <Heading size="lg">
+            {activeSettingsPlugin.name} · {messages.pluginSettingsEntry}
+          </Heading>
+          <Text className="plugin-card-version">{activeSettingsPlugin.version}</Text>
+        </Flex>
+        {activeSettingsPlugin.description && (
+          <Text className="plugin-center-hint">{activeSettingsPlugin.description}</Text>
+        )}
+        <Box className="plugin-card plugin-settings-detail-card">
+          <PluginSettings
+            plugin={activeSettingsPlugin}
+            messages={messages}
+            onChanged={onChanged}
+            disabled={busy !== null}
+          />
+        </Box>
+      </Box>
+    );
+  }
 
   return (
     <Box className="plugin-center">
@@ -279,7 +318,24 @@ export function PluginCenter({ plugins, failures, messages, language, installAva
             </Flex>
 
             {plugin.settings.length > 0 && (
-              <PluginSettings plugin={plugin} messages={messages} onChanged={onChanged} disabled={isBusy} />
+              <div className="plugin-settings-entry">
+                <div className="plugin-settings-entry-meta">
+                  <span className="plugin-settings-entry-title">{messages.pluginSettingsEntry}</span>
+                  <span className="plugin-settings-entry-count">
+                    {messages.pluginSettingsCount.replace("{count}", String(plugin.settings.length))}
+                  </span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  borderColor="var(--border-strong)"
+                  color="var(--text)"
+                  disabled={isBusy}
+                  onClick={() => setActiveSettingsPluginId(plugin.id)}
+                >
+                  {messages.pluginSettingsOpen}
+                </Button>
+              </div>
             )}
           </Box>
         );
