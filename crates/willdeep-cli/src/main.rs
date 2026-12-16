@@ -67,6 +67,7 @@ mod plugin_host_requests;
 mod plugin_production;
 mod plugin_roundtable;
 mod plugin_screenplay;
+mod plugin_settings_host;
 mod plugin_web;
 mod projects;
 mod prompt_cmd;

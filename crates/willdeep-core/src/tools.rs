@@ -45,7 +45,8 @@ pub use browser::BrowserConfig;
 pub use file_changes::{read_workspace_artifact, read_workspace_preview};
 pub use goal_evidence::{GoalEvidenceRecord, GoalEvidenceSource, GoalEvidenceStore};
 pub use host_tools::{
-    AgentDefinitionHost, ConfigurationHost, GroupConversationHost, WorkflowHost, WorkflowNotice,
+    AgentDefinitionHost, ConfigurationHost, GroupConversationHost, PluginSettingsHost,
+    WorkflowHost, WorkflowNotice,
 };
 pub use peer_sessions::{HostContextCommit, SessionCollaboration};
 pub use search::{SearchBackend, SearchSettings};
@@ -276,11 +277,8 @@ impl ToolError {
 pub use output::ToolOutput;
 
 pub struct ToolRegistry {
-    agent_definition_host: Option<Arc<dyn AgentDefinitionHost>>,
-    configuration_host: Option<Arc<dyn ConfigurationHost>>,
+    host_services: host_tools::HostServices,
     artifact_sink: Option<Arc<artifacts::Sink>>,
-    workflow_host: Option<Arc<dyn WorkflowHost>>,
-    group_conversation_host: Option<Arc<dyn GroupConversationHost>>,
     session_collaboration: Option<Arc<dyn SessionCollaboration>>,
     completion_contract: Option<CompletionContract>,
     execution_deadline: Mutex<Option<tokio::time::Instant>>,
@@ -439,11 +437,8 @@ impl ToolRegistry {
             )));
         }
         Ok(Self {
-            agent_definition_host: None,
-            configuration_host: None,
+            host_services: host_tools::HostServices::default(),
             artifact_sink: None,
-            workflow_host: None,
-            group_conversation_host: None,
             session_collaboration: None,
             delegation_read_only: false,
             completion_contract: None,
@@ -1232,12 +1227,7 @@ impl ToolRegistry {
 
     async fn dispatch(&self, call: &ToolCall) -> Result<String, ToolError> {
         match call.name.as_str() {
-            "agent_library_read"
-            | "agent_library_manage"
-            | "workflow_read"
-            | "workflow_control"
-            | "configuration_read"
-            | "configuration_write" => self.host_tool(call).await,
+            name if host_tools::is_host_tool(name) => self.host_tool(call).await,
             "save_artifacts" => self.save_artifacts(call).await,
             "set_group_mention_limit" => self.group_conversation_tool(call).await,
             "rename_instance"

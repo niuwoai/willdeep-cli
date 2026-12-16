@@ -675,6 +675,7 @@ impl ToolRegistry {
                         | "ask_user"
                         | "web_fetch"
                         | "configuration_write"
+                        | "plugin_settings_write"
                         | "call_mcp_tool"
                         | "create_file"
                         | "edit_file"

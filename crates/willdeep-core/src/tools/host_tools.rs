@@ -24,6 +24,46 @@ pub trait ConfigurationHost: Send + Sync {
     fn approval_description(&self, plan_id: &str) -> Result<String, ToolError>;
 }
 
+/// Parent-bound plugin settings service. Secret values stay redacted in reads and approvals.
+#[async_trait]
+pub trait PluginSettingsHost: Send + Sync {
+    async fn execute(
+        &self,
+        operation: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, ToolError>;
+
+    /// Validate a mutation and return a redacted human-readable approval description.
+    fn approval_description(
+        &self,
+        operation: &str,
+        params: &serde_json::Value,
+    ) -> Result<String, ToolError>;
+}
+
+#[derive(Default)]
+pub(super) struct HostServices {
+    pub(super) agent_definition: Option<Arc<dyn AgentDefinitionHost>>,
+    pub(super) configuration: Option<Arc<dyn ConfigurationHost>>,
+    pub(super) workflow: Option<Arc<dyn WorkflowHost>>,
+    pub(super) group_conversation: Option<Arc<dyn GroupConversationHost>>,
+    pub(super) plugin_settings: Option<Arc<dyn PluginSettingsHost>>,
+}
+
+pub(super) fn is_host_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "agent_library_read"
+            | "agent_library_manage"
+            | "workflow_read"
+            | "workflow_control"
+            | "configuration_read"
+            | "configuration_write"
+            | "plugin_settings_read"
+            | "plugin_settings_write"
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct WorkflowNotice {
     pub run_id: uuid::Uuid,
@@ -89,6 +129,8 @@ const WORKFLOW_READ: &[&str] = &["list", "get", "history", "validate", "schema"]
 const WORKFLOW_CONTROL: &[&str] = &["save", "run", "stop", "retry", "resume"];
 const CONFIGURATION_READ: &[&str] = &["schema", "snapshot", "plan"];
 const CONFIGURATION_WRITE: &[&str] = &["apply"];
+const PLUGIN_SETTINGS_READ: &[&str] = &["list", "get"];
+const PLUGIN_SETTINGS_WRITE: &[&str] = &["set", "unset", "set_batch"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,35 +152,42 @@ fn host_definition(name: &str, description: &str, operations: &[&str]) -> ToolDe
 impl ToolRegistry {
     pub fn with_configuration_host(mut self, host: Arc<dyn ConfigurationHost>) -> Self {
         if !self.delegation_read_only && self.parent_approval_mode.is_none() {
-            self.configuration_host = Some(host);
+            self.host_services.configuration = Some(host);
+        }
+        self
+    }
+
+    pub fn with_plugin_settings_host(mut self, host: Arc<dyn PluginSettingsHost>) -> Self {
+        if !self.delegation_read_only && self.parent_approval_mode.is_none() {
+            self.host_services.plugin_settings = Some(host);
         }
         self
     }
 
     pub fn with_agent_definition_host(mut self, host: Arc<dyn AgentDefinitionHost>) -> Self {
         if !self.delegation_read_only {
-            self.agent_definition_host = Some(host);
+            self.host_services.agent_definition = Some(host);
         }
         self
     }
 
     pub fn with_workflow_host(mut self, host: Arc<dyn WorkflowHost>) -> Self {
         if !self.delegation_read_only {
-            self.workflow_host = Some(host);
+            self.host_services.workflow = Some(host);
         }
         self
     }
 
     pub fn with_group_conversation_host(mut self, host: Arc<dyn GroupConversationHost>) -> Self {
         if !self.delegation_read_only {
-            self.group_conversation_host = Some(host);
+            self.host_services.group_conversation = Some(host);
         }
         self
     }
 
     /// 只在挂了群会话宿主时出现，所以普通会话的工具清单里没有它。
     pub(super) fn group_conversation_definitions(&self) -> Vec<ToolDefinition> {
-        if self.group_conversation_host.is_none() {
+        if self.host_services.group_conversation.is_none() {
             return Vec::new();
         }
         vec![definition(
@@ -152,7 +201,7 @@ impl ToolRegistry {
         &self,
         call: &ToolCall,
     ) -> Result<String, ToolError> {
-        let Some(host) = &self.group_conversation_host else {
+        let Some(host) = &self.host_services.group_conversation else {
             return Err(ToolError::UnknownTool(call.name.clone()));
         };
         #[derive(Deserialize)]
@@ -199,38 +248,42 @@ impl ToolRegistry {
         &self,
         run: &willdeep_runtime_protocol::AgentRun,
     ) -> Result<bool, ToolError> {
-        self.workflow_host
+        self.host_services
+            .workflow
             .as_ref()
             .map_or(Ok(false), |host| host.allows_queued_recovery(run))
     }
 
     pub(crate) fn activate_workflows(&self) {
-        if let Some(host) = &self.workflow_host {
+        if let Some(host) = &self.host_services.workflow {
             host.activate();
         }
     }
 
     pub fn has_pending_workflows(&self) -> bool {
-        self.workflow_host
+        self.host_services
+            .workflow
             .as_ref()
             .is_some_and(|host| host.has_pending())
     }
 
     pub(crate) fn workflow_reports(&self) -> Result<Vec<WorkflowNotice>, ToolError> {
-        self.workflow_host
+        self.host_services
+            .workflow
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), |host| host.pending_reports())
     }
 
     pub(crate) fn acknowledge_workflow_report(&self, id: uuid::Uuid) -> Result<(), ToolError> {
-        self.workflow_host
+        self.host_services
+            .workflow
             .as_ref()
             .map_or(Ok(()), |host| host.acknowledge_report(id))
     }
 
     pub(super) fn host_definitions(&self) -> Vec<ToolDefinition> {
         let mut definitions = Vec::new();
-        if self.agent_definition_host.is_some() {
+        if self.host_services.agent_definition.is_some() {
             definitions.push(host_definition(
                 "agent_library_read",
                 "Read this host's specialist Agent library: list available definition ids, get a definition and its installation_revision, or inspect history. An installation binding of null inherits the model; it does not describe the built-in responsibilities, whose provider and model live in [subagents.*] and are read with configuration_read. list/get record each selected local/private installation in the host for subsequent management CAS; history alone does not select a target. Built-in roles are permission ceilings. New specialists can be used by spawn_agent in this same turn after a successful management call.",
@@ -242,7 +295,7 @@ impl ToolRegistry {
                 LIBRARY_MANAGE,
             ));
         }
-        if self.workflow_host.is_some() {
+        if self.host_services.workflow.is_some() {
             definitions.push(host_definition(
                 "workflow_read",
                 "Inspect declarative workflows and durable runs. Read schema first for the supported v1 DSL and an example. list returns definitions and runs; get/history accept an id/run_id; validate checks a spec without saving. Phases group presentation; dependencies control execution. Outputs are data, not authorization.",
@@ -254,7 +307,7 @@ impl ToolRegistry {
                 WORKFLOW_CONTROL,
             ));
         }
-        if self.configuration_host.is_some() {
+        if self.host_services.configuration.is_some() {
             definitions.push(definition(
                 "configuration_read",
                 "Inspect the host's configuration schema or redacted snapshot, or prepare a change plan. The snapshot includes each [subagents.<responsibility>] provider_profile and model; a null value means that responsibility follows the session model. That binding is separate from an installed specialist's binding, which stays null unless agent_library_manage bind set one. Read schema for supported targets and plan parameters. plan validates edits without applying them and returns a host-owned plan_id and redacted preview. Use configuration_write apply with that plan_id to commit the saved plan. Available only to the parent session.",
@@ -274,6 +327,26 @@ impl ToolRegistry {
                 ));
             }
         }
+        if self.host_services.plugin_settings.is_some() {
+            definitions.push(definition(
+                "plugin_settings_read",
+                "Inspect installed plugins' declared settings schemas and current non-secret values. Secret settings (such as API keys) always return value=null with configured=true/false and are never echoed. Use operation='list' with {} to list all plugins that have settings, or operation='get' with {plugin_id} for one plugin. Available only to the parent session.",
+                json!({"type":"object","properties":{
+                    "operation":{"type":"string","enum":PLUGIN_SETTINGS_READ},
+                    "params":{"type":"object","description":"list uses {} (or optional {plugin_id}); get uses {plugin_id}.","properties":{"plugin_id":{"type":"string","minLength":1}},"additionalProperties":false}
+                },"required":["operation"],"additionalProperties":false}),
+            ));
+            if self.approval_mode() != ApprovalMode::ReadOnly {
+                definitions.push(definition(
+                    "plugin_settings_write",
+                    "Update or clear settings declared by an installed plugin. Always inspect the plugin with plugin_settings_read first to check valid keys, types, and enum option values. Supported operations: set {plugin_id, key, value}, unset {plugin_id, key}, set_batch {plugin_id, settings: {<key>: <string|boolean|null>}}. Secret values are redacted in approval prompts and receipts. Changes apply immediately to subsequent plugin calls. Available only to the parent session.",
+                    json!({"type":"object","properties":{
+                        "operation":{"type":"string","enum":PLUGIN_SETTINGS_WRITE},
+                        "params":{"type":"object","description":"set: {plugin_id, key, value}; unset: {plugin_id, key}; set_batch: {plugin_id, settings: {key: value_or_null}}."}
+                    },"required":["operation","params"],"additionalProperties":false}),
+                ));
+            }
+        }
         definitions
     }
 
@@ -289,6 +362,8 @@ impl ToolRegistry {
             "workflow_control" => WORKFLOW_CONTROL,
             "configuration_read" => CONFIGURATION_READ,
             "configuration_write" => CONFIGURATION_WRITE,
+            "plugin_settings_read" => PLUGIN_SETTINGS_READ,
+            "plugin_settings_write" => PLUGIN_SETTINGS_WRITE,
             _ => return Err(ToolError::UnknownTool(call.name.clone())),
         };
         if !operations.contains(&args.operation.as_str()) {
@@ -299,6 +374,12 @@ impl ToolRegistry {
             "configuration_read" | "configuration_write"
         ) {
             return self.configuration_tool(call, args).await;
+        }
+        if matches!(
+            call.name.as_str(),
+            "plugin_settings_read" | "plugin_settings_write"
+        ) {
+            return self.plugin_settings_tool(call, args).await;
         }
         let Some(params) = args.params.as_object_mut() else {
             return Err(invalid_host_args(call, "params must be an object"));
@@ -338,14 +419,16 @@ impl ToolRegistry {
         }
         let result = match call.name.as_str() {
             "agent_library_read" | "agent_library_manage" => {
-                self.agent_definition_host
+                self.host_services
+                    .agent_definition
                     .as_ref()
                     .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?
                     .execute(&args.operation, args.params)
                     .await?
             }
             _ => {
-                self.workflow_host
+                self.host_services
+                    .workflow
                     .as_ref()
                     .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?
                     .execute(&args.operation, args.params)
@@ -377,7 +460,8 @@ impl ToolRegistry {
             return Err(invalid_host_args(call, "plan_id must not be empty"));
         }
         let description = self
-            .configuration_host
+            .host_services
+            .configuration
             .as_ref()
             .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?
             .approval_description(&params.plan_id)?;
@@ -396,7 +480,8 @@ impl ToolRegistry {
             return Err(invalid_host_args(call, "params must be an object"));
         }
         let host = self
-            .configuration_host
+            .host_services
+            .configuration
             .as_ref()
             .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?;
         if call.name == "configuration_write" {
@@ -406,6 +491,37 @@ impl ToolRegistry {
                 self.require_approval(&description, false).await?;
             }
             // A shared mode may change while the approval card is open.
+            if self.approval_mode() == ApprovalMode::ReadOnly {
+                return Err(ToolError::ReadOnlyPolicy(call.name.clone()));
+            }
+        }
+        Ok(host
+            .execute(&args.operation, args.params)
+            .await?
+            .to_string())
+    }
+
+    async fn plugin_settings_tool(
+        &self,
+        call: &ToolCall,
+        args: HostArgs,
+    ) -> Result<String, ToolError> {
+        if !args.params.is_object() {
+            return Err(invalid_host_args(call, "params must be an object"));
+        }
+        let host = self
+            .host_services
+            .plugin_settings
+            .as_ref()
+            .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?;
+        if call.name == "plugin_settings_write" {
+            if self.approval_mode() == ApprovalMode::ReadOnly {
+                return Err(ToolError::ReadOnlyPolicy(call.name.clone()));
+            }
+            let description = host.approval_description(&args.operation, &args.params)?;
+            if !self.allowed_by_full_access(&description) {
+                self.require_approval(&description, false).await?;
+            }
             if self.approval_mode() == ApprovalMode::ReadOnly {
                 return Err(ToolError::ReadOnlyPolicy(call.name.clone()));
             }
