@@ -37,7 +37,7 @@ pub(super) struct ServerStatus {
 }
 
 impl ServerStatus {
-    fn configured(name: &str, config: &McpServerConfig) -> Self {
+    pub(super) fn configured(name: &str, config: &McpServerConfig) -> Self {
         let transport = config.validated_transport(name).ok();
         // Retain declarations only. Validation may resolve header environment
         // references, but no value or credential-presence claim enters status.
@@ -73,12 +73,17 @@ impl McpRegistry {
     /// services or loading OAuth credentials. Useful for doctor and read-only
     /// delegations, whose normal startup deliberately does not connect MCP.
     pub fn configuration_only(configs: &BTreeMap<String, McpServerConfig>) -> Self {
+        let status = configs
+            .iter()
+            .map(|(name, config)| (name.clone(), ServerStatus::configured(name, config)))
+            .collect();
         Self {
-            status: configs
-                .iter()
-                .map(|(name, config)| (name.clone(), ServerStatus::configured(name, config)))
-                .collect(),
-            ..Self::default()
+            state: Arc::new(std::sync::RwLock::new(McpRegistryState {
+                catalog: Arc::new(McpCatalog::default()),
+                startup: None,
+                status,
+            })),
+            lazy: None,
         }
     }
 
@@ -87,7 +92,9 @@ impl McpRegistry {
     /// request does not establish which authentication a remote tool requires.
     pub fn configuration_status(&self) -> Value {
         let connecting = self.connecting();
-        let servers: Vec<Value> = self
+        let catalog = self.catalog_snapshot();
+        let state = self.read_state();
+        let servers: Vec<Value> = state
             .status
             .iter()
             .enumerate()
@@ -99,7 +106,7 @@ impl McpRegistry {
                     "invalid_configuration"
                 } else if connecting {
                     "connecting"
-                } else if let Some(server) = self.catalog().servers.get(name) {
+                } else if let Some(server) = catalog.servers.get(name) {
                     match &server.transport {
                         Transport::Stdio(connection) if !connection.is_alive() => "exited",
                         _ => "initialized_unverified",
@@ -153,7 +160,7 @@ impl McpRegistry {
         json!({
             "tool":"mcp", "mode":"configuration_only", "scope":"session_configuration",
             "configured":servers.len(),
-            "enabled":self.status.values().filter(|status| status.enabled).count(),
+            "enabled":state.status.values().filter(|status| status.enabled).count(),
             "servers":servers,
             "lazy_sources":if self.lazy.is_some() {"present_unprobed"} else {"absent"},
             "connectivity":"not_checked", "processes_started":false,

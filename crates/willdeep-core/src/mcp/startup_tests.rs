@@ -91,7 +91,7 @@ fn wrapped_http_authorization_failure_retains_status() {
         McpTransportKind::StreamableHttp,
         "initialize handshake",
     );
-    registry.status["remote"]
+    registry.read_state().status["remote"]
         .observation
         .record::<()>(&Err(error));
     let status = registry.configuration_status();
@@ -271,4 +271,52 @@ async fn deferred_registry_skips_disabled_servers_and_finishes_after_failures() 
         registry.configuration_status()["servers"][0]["connection"],
         "invalid_configuration"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_in_updates_shared_registry_for_added_and_removed_servers() {
+    let script = r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"demo","version":"1"}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"Ping tool","inputSchema":{"type":"object"}}]}}'
+      ;;
+  esac
+done"#;
+    let registry = McpRegistry::default();
+    let consumer = registry.clone();
+    assert!(consumer.is_empty());
+
+    let added = BTreeMap::from([(
+        "demo".to_owned(),
+        McpServerConfig {
+            command: Some("/bin/sh".to_owned()),
+            args: vec!["-c".to_owned(), script.to_owned()],
+            startup_timeout_seconds: 5,
+            ..McpServerConfig::default()
+        },
+    )]);
+    let mut warnings = Vec::new();
+    registry
+        .reload_in(None, &added, |kind, name, error| {
+            warnings.push(format!("{kind:?}:{name}:{error}"));
+        })
+        .await;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!consumer.is_empty());
+    assert!(consumer.has_server("demo"));
+    assert_eq!(consumer.server_names(), vec!["demo".to_owned()]);
+    assert!(consumer.handles("mcp__demo__ping"));
+
+    registry
+        .reload_in(None, &BTreeMap::new(), |_, _, _| {
+            panic!("unexpected warning")
+        })
+        .await;
+    assert!(consumer.is_empty());
+    assert!(!consumer.has_server("demo"));
+    assert!(!consumer.handles("mcp__demo__ping"));
 }

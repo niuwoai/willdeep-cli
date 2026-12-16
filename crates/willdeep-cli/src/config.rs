@@ -1104,19 +1104,73 @@ pub(crate) fn add_mcp_server(
     name: &str,
     server: &McpServerConfig,
 ) -> Result<PathBuf> {
+    upsert_mcp_server(config_path, name, server, false)
+}
+
+/// 写入 `$WILLDEEP_HOME/.mcp/<name>.toml`。`replace == false` 时拒绝覆盖已有服务；
+/// `replace == true` 时允许覆盖并立即刷新运行时配置缓存。
+pub(crate) fn upsert_mcp_server(
+    config_path: Option<&Path>,
+    name: &str,
+    server: &McpServerConfig,
+    replace: bool,
+) -> Result<PathBuf> {
     server
         .validate(name)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let directory = mcp_files::directory_for(config_path)?;
     let _guard = mcp_files::lock(&directory)?;
     let path = mcp_files::file_for(&directory, name)?;
-    if path.exists() {
+    if !replace && path.exists() {
         bail!(
-            "MCP server {name} already exists at {}; remove it first",
+            "MCP server {name} already exists at {}; remove it first or pass --replace",
             path.display()
         );
     }
-    mcp_files::write_server(&directory, name, server)
+    let written = mcp_files::write_server(&directory, name, server)?;
+    drop(_guard);
+    refresh_runtime_config_cache(config_path);
+    Ok(written)
+}
+
+/// 更新已有的 `$WILLDEEP_HOME/.mcp/<name>.toml`；不存在时报错，不悄悄新建。
+pub(crate) fn update_mcp_server(
+    config_path: Option<&Path>,
+    name: &str,
+    server: &McpServerConfig,
+) -> Result<PathBuf> {
+    server
+        .validate(name)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let directory = mcp_files::directory_for(config_path)?;
+    let _guard = mcp_files::lock(&directory)?;
+    let path = mcp_files::file_for(&directory, name)?;
+    if !path.exists() {
+        bail!("MCP server {name} was not found");
+    }
+    let written = mcp_files::write_server(&directory, name, server)?;
+    drop(_guard);
+    refresh_runtime_config_cache(config_path);
+    Ok(written)
+}
+
+/// 判断服务是否引用了进程环境变量凭据（bearer_token_env / OAuth client_secret_env / `${env:...}`）。
+pub(crate) fn mcp_server_uses_env_credentials(server: &McpServerConfig) -> bool {
+    server.bearer_token_env.is_some()
+        || server
+            .oauth
+            .as_ref()
+            .and_then(|oauth| oauth.client_secret_env.as_deref())
+            .is_some()
+        || server
+            .headers
+            .values()
+            .any(|value| value.contains("${env:"))
+}
+
+/// MCP 变更后主动刷新 `RUNTIME_CONFIG_CACHE`，确保本进程内的回退缓存也同步到最新状态。
+pub(crate) fn refresh_runtime_config_cache(config_path: Option<&Path>) {
+    let _ = LoadedConfig::load_runtime(config_path);
 }
 
 /// Add an empty `[oauth]` table to an existing MCP server without touching its
@@ -1136,7 +1190,10 @@ pub(crate) fn enable_mcp_oauth(config_path: Option<&Path>, name: &str) -> Result
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let directory = mcp_files::directory_for(config_path)?;
     let _guard = mcp_files::lock(&directory)?;
-    mcp_files::write_server(&directory, name, &server)
+    let written = mcp_files::write_server(&directory, name, &server)?;
+    drop(_guard);
+    refresh_runtime_config_cache(config_path);
+    Ok(written)
 }
 
 /// 读出 `$WILLDEEP_HOME/.mcp/` 里的全部服务。目录不存在就是一份空名单。
@@ -1153,7 +1210,12 @@ pub(crate) fn list_mcp_servers(
 pub(crate) fn remove_mcp_server(config_path: Option<&Path>, name: &str) -> Result<bool> {
     let directory = mcp_files::directory_for(config_path)?;
     let _guard = mcp_files::lock(&directory)?;
-    mcp_files::remove_server(&directory, name)
+    let removed = mcp_files::remove_server(&directory, name)?;
+    drop(_guard);
+    if removed {
+        refresh_runtime_config_cache(config_path);
+    }
+    Ok(removed)
 }
 
 pub fn default_config_path() -> Result<PathBuf> {

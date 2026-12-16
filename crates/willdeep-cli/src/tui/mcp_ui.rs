@@ -22,6 +22,8 @@ pub(super) enum McpPickerAction {
     /// Add `[oauth]` to a remote HTTP server that never declared it, then
     /// start the authorization flow.
     EnableOauth(String),
+    /// Reload all MCP servers from disk immediately.
+    Reload,
     /// The row does not need OAuth; show why instead of starting a login.
     Notice(String),
 }
@@ -107,6 +109,9 @@ impl App {
             KeyCode::Delete => {
                 picker.editor.delete();
                 query_changed = true;
+            }
+            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return McpPickerAction::Reload;
             }
             KeyCode::Char('o')
                 if key.modifiers.contains(KeyModifiers::CONTROL) && !picker.filtered.is_empty() =>
@@ -275,7 +280,7 @@ pub(super) fn render_mcp_picker(f: &mut ratatui::Frame<'_>, app: &mut App) {
         Paragraph::new(lines).block(
             Block::default()
                 .title(format!(
-                    "{} · {}/{} · ↑/↓/PgUp/PgDn · {} · Ctrl+O OAuth · Esc",
+                    "{} · {}/{} · ↑/↓/PgUp/PgDn · {} · Ctrl+O OAuth · {} · Esc",
                     app.language.text("MCP 服务", "MCP servers", "MCP サーバー"),
                     if picker.filtered.is_empty() {
                         0
@@ -285,6 +290,8 @@ pub(super) fn render_mcp_picker(f: &mut ratatui::Frame<'_>, app: &mut App) {
                     picker.filtered.len(),
                     app.language
                         .text("Enter 授权", "Enter to authorize", "Enter で認証"),
+                    app.language
+                        .text("Ctrl+R 刷新", "Ctrl+R Reload", "Ctrl+R 更新"),
                 ))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::LightCyan)),

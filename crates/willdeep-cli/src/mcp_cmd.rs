@@ -101,6 +101,9 @@ pub(crate) enum McpAction {
         /// Write the server disabled. It stays on disk but is not connected.
         #[arg(long)]
         disabled: bool,
+        /// Overwrite an existing `$WILLDEEP_HOME/.mcp/<name>.toml` instead of refusing.
+        #[arg(long)]
+        replace: bool,
         /// stdio: the command, then its arguments. http: exactly one URL.
         /// Trailing so that `mcp add <name> -- npx -y some-server` keeps its flags.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -155,24 +158,59 @@ pub(crate) async fn run(
             oauth_scope,
             startup_timeout_seconds,
             disabled,
+            replace,
             command_or_url,
-        } => add(
-            config_path,
-            &name,
-            transport.as_deref(),
-            &env,
-            &header,
-            token.as_deref(),
-            bearer_env.as_deref(),
-            oauth,
-            oauth_client_id.as_deref(),
-            oauth_client_secret_env.as_deref(),
-            &oauth_scope,
-            startup_timeout_seconds,
-            disabled,
-            &command_or_url,
-            language,
-        ),
+        } => {
+            let server = add_with_replace(
+                config_path,
+                &name,
+                transport.as_deref(),
+                &env,
+                &header,
+                token.as_deref(),
+                bearer_env.as_deref(),
+                oauth,
+                oauth_client_id.as_deref(),
+                oauth_client_secret_env.as_deref(),
+                &oauth_scope,
+                startup_timeout_seconds,
+                disabled,
+                replace,
+                &command_or_url,
+                language,
+            )?;
+            if server.enabled
+                && (server.oauth.is_none()
+                    || oauth::load_tokens(home, &name).ok().flatten().is_some())
+            {
+                let outcome = probe_server(home, &name, &server, language).await;
+                if outcome.ok {
+                    println!(
+                        "{}",
+                        language
+                            .text(
+                                "已立即刷新：{name}（已连通，发现 {count} 个工具）",
+                                "Refreshed immediately: {name} (connected, {count} tool(s))",
+                                "即座に更新しました：{name}（接続済み、ツール {count} 件）",
+                            )
+                            .replace("{name}", &name)
+                            .replace("{count}", &outcome.tool_count.to_string())
+                    );
+                } else if let Some(message) = outcome.message {
+                    eprintln!(
+                        "{}",
+                        language
+                            .text(
+                                "提示：配置已保存，但立即刷新连接失败：{message}",
+                                "Note: configuration saved, but immediate refresh failed: {message}",
+                                "注：設定は保存されましたが、即時の接続確認に失敗しました：{message}",
+                            )
+                            .replace("{message}", &message)
+                    );
+                }
+            }
+            Ok(())
+        }
         McpAction::Remove { name } => remove(config_path, &name, language),
     }
 }
@@ -623,6 +661,89 @@ fn strip_bearer_prefix(value: &str) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct McpProbeOutcome {
+    pub ok: bool,
+    pub tool_count: usize,
+    pub tools: Vec<String>,
+    pub message: Option<String>,
+}
+
+/// 立即连接单个 MCP 服务并返回发现的工具与状态；CLI 与 Web 刷新接口共用。
+pub(crate) async fn probe_server(
+    home: &Path,
+    name: &str,
+    server: &McpServerConfig,
+    language: Language,
+) -> McpProbeOutcome {
+    if !server.enabled {
+        return McpProbeOutcome {
+            ok: true,
+            tool_count: 0,
+            tools: Vec::new(),
+            message: Some(language.text("已停用", "Disabled", "無効").to_owned()),
+        };
+    }
+    if server.oauth.is_some() && oauth::load_tokens(home, name).ok().flatten().is_none() {
+        return McpProbeOutcome {
+            ok: false,
+            tool_count: 0,
+            tools: Vec::new(),
+            message: Some(
+                language
+                    .text(
+                        "尚未完成 OAuth 登录，请先运行 `willdeep mcp login {name}`。",
+                        "OAuth sign-in is required; run `willdeep mcp login {name}` first.",
+                        "OAuth ログインが必要です。先に `willdeep mcp login {name}` を実行してください。",
+                    )
+                    .replace("{name}", name),
+            ),
+        };
+    }
+    let mut only = BTreeMap::new();
+    let mut probed = server.clone();
+    probed.startup_timeout_seconds = probed.startup_timeout_seconds.clamp(1, 15);
+    only.insert(name.to_owned(), probed);
+    let mut warnings = Vec::new();
+    match McpRegistry::connect_in_with_warnings(Some(home), &only, |_, _, error| {
+        warnings.push(error.to_string());
+    })
+    .await
+    {
+        Ok(registry) if registry.has_server(name) => {
+            let tools: Vec<String> = registry
+                .definitions()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            let tool_count = tools.len();
+            let message = warnings.into_iter().next();
+            McpProbeOutcome {
+                ok: true,
+                tool_count,
+                tools,
+                message,
+            }
+        }
+        Ok(_) => McpProbeOutcome {
+            ok: false,
+            tool_count: 0,
+            tools: Vec::new(),
+            message: Some(warnings.into_iter().next().unwrap_or_else(|| {
+                language
+                    .text("连接失败", "Connection failed", "接続に失敗しました")
+                    .to_owned()
+            })),
+        },
+        Err(error) => McpProbeOutcome {
+            ok: false,
+            tool_count: 0,
+            tools: Vec::new(),
+            message: Some(error.to_string()),
+        },
+    }
+}
+
 #[derive(Default)]
 struct HttpAddOptions {
     headers: Vec<String>,
@@ -634,6 +755,7 @@ struct HttpAddOptions {
     oauth_scopes: Vec<String>,
     startup_timeout_seconds: u64,
     disabled: bool,
+    replace: bool,
 }
 
 /// `command_or_url` uses `trailing_var_arg` so stdio commands can keep their own flags.
@@ -729,6 +851,8 @@ fn split_trailing_http_args(
                 .with_context(|| format!("invalid --startup-timeout-seconds value {raw:?}"))?;
         } else if arg == "--disabled" {
             options.disabled = true;
+        } else if arg == "--replace" {
+            options.replace = true;
         } else if arg.starts_with('-') {
             bail!("unknown flag {arg:?} for an http MCP server");
         } else {
@@ -740,6 +864,7 @@ fn split_trailing_http_args(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn add(
     config_path: Option<&Path>,
     name: &str,
@@ -757,6 +882,46 @@ fn add(
     command_or_url: &[String],
     language: Language,
 ) -> Result<()> {
+    add_with_replace(
+        config_path,
+        name,
+        transport,
+        env_pairs,
+        headers,
+        token,
+        bearer_env,
+        oauth,
+        oauth_client_id,
+        oauth_client_secret_env,
+        oauth_scopes,
+        startup_timeout_seconds,
+        disabled,
+        false,
+        command_or_url,
+        language,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_with_replace(
+    config_path: Option<&Path>,
+    name: &str,
+    transport: Option<&str>,
+    env_pairs: &[String],
+    headers: &[String],
+    token: Option<&str>,
+    bearer_env: Option<&str>,
+    oauth: bool,
+    oauth_client_id: Option<&str>,
+    oauth_client_secret_env: Option<&str>,
+    oauth_scopes: &[String],
+    startup_timeout_seconds: u64,
+    disabled: bool,
+    mut replace: bool,
+    command_or_url: &[String],
+    language: Language,
+) -> Result<McpServerConfig> {
     if !config::mcp_name_is_valid(name) {
         bail!(
             "MCP server name {name:?} must be 1 to 64 characters of ASCII letters, numbers, '_' or '-'"
@@ -840,6 +1005,7 @@ fn add(
                     oauth_scopes: oauth_scopes.to_vec(),
                     startup_timeout_seconds,
                     disabled,
+                    replace,
                 },
             )?;
             let [url] = positionals.as_slice() else {
@@ -847,6 +1013,7 @@ fn add(
             };
             server.startup_timeout_seconds = http.startup_timeout_seconds;
             server.enabled = !http.disabled;
+            replace = http.replace;
             server.url = Some(url.clone());
             for raw in &http.headers {
                 let (key, value) = parse_header(raw)?;
@@ -901,10 +1068,14 @@ fn add(
         }
     }
 
-    let path = config::add_mcp_server(config_path, name, &server)?;
+    let path = config::upsert_mcp_server(config_path, name, &server, replace)?;
     println!(
         "{}: {} ({})",
-        language.text("已添加", "added", "追加しました"),
+        if replace {
+            language.text("已更新", "updated", "更新しました")
+        } else {
+            language.text("已添加", "added", "追加しました")
+        },
         name,
         path.display()
     );
@@ -920,15 +1091,26 @@ fn add(
                 .replace("{name}", name)
         );
     }
-    println!(
-        "{}",
-        language.text(
-            "新文件要等 runtime 下次启动才连得上；凭据走环境变量的，变量必须在启动 runtime 之前就在它的环境里。",
-            "The new file is connected the next time the runtime starts. A credential read from an environment variable must already be in the environment that starts the runtime, not one exported afterwards.",
-            "新しいファイルは runtime の次回起動時に接続されます。環境変数から読む資格情報は、runtime を起動する環境にあらかじめ入っている必要があります。"
-        )
-    );
-    Ok(())
+    if config::mcp_server_uses_env_credentials(&server) {
+        println!(
+            "{}",
+            language.text(
+                "配置已刷新，下一轮对话自动生效；若凭据引用的环境变量是启动 runtime 之后才设置的，需要重启 runtime 以继承该变量。",
+                "Configuration refreshed and active on the next turn; if a credential environment variable was exported after the runtime started, restart the runtime so it inherits the variable.",
+                "設定は更新され次のターンから有効です。資格情報に使う環境変数を runtime 起動後に設定した場合は、変数を引き継ぐため runtime を再起動してください。",
+            )
+        );
+    } else {
+        println!(
+            "{}",
+            language.text(
+                "配置已刷新，下一轮对话自动生效，无需重启 runtime；在已打开的 TUI 里可执行 /mcp reload 立刻刷新。",
+                "Configuration refreshed and active on the next turn without restarting the runtime; in an open TUI, run /mcp reload to refresh immediately.",
+                "設定は更新され、runtime を再起動せずに次のターンから有効になります。開いている TUI では /mcp reload で即座に反映できます。",
+            )
+        );
+    }
+    Ok(server)
 }
 
 fn remove(config_path: Option<&Path>, name: &str, language: Language) -> Result<()> {
@@ -936,6 +1118,14 @@ fn remove(config_path: Option<&Path>, name: &str, language: Language) -> Result<
         println!(
             "{}: {name}",
             language.text("已删除", "removed", "削除しました")
+        );
+        println!(
+            "{}",
+            language.text(
+                "配置已刷新，下一轮对话不再加载该服务，无需重启 runtime；在已打开的 TUI 里可执行 /mcp reload 立刻刷新。",
+                "Configuration refreshed; the server will not be loaded on the next turn without restarting the runtime (in an open TUI, run /mcp reload).",
+                "設定を更新しました。runtime を再起動せずに次のターンから除外されます（開いている TUI では /mcp reload を実行）。",
+            )
         );
     } else {
         println!(
@@ -1420,6 +1610,7 @@ mod tests {
             oauth_scope,
             startup_timeout_seconds,
             disabled,
+            replace: _,
             command_or_url,
         } = parsed.action
         else {
@@ -1483,6 +1674,67 @@ mod tests {
         let env_server = &loaded.file.mcp_servers["envhub"];
         assert_eq!(env_server.bearer_token_env.as_deref(), Some("TOKENHUB_KEY"));
         assert!(env_server.token.is_none());
+        assert!(config::mcp_server_uses_env_credentials(env_server));
+        assert!(!config::mcp_server_uses_env_credentials(server));
+
+        // `--replace` updates an existing server in place.
+        add_with_replace(
+            Some(&config),
+            "tokenhub",
+            Some("http"),
+            &[],
+            &[],
+            None,
+            None,
+            false,
+            None,
+            None,
+            &[],
+            30,
+            false,
+            true,
+            &[
+                "https://hub.example.test/api/v2/mcp".to_owned(),
+                "--header".to_owned(),
+                "Authorization: Bearer updated-token".to_owned(),
+            ],
+            Language::En,
+        )
+        .unwrap();
+        let reloaded = LoadedConfig::load(Some(&config)).unwrap();
+        let updated = &reloaded.file.mcp_servers["tokenhub"];
+        assert_eq!(
+            updated.url.as_deref(),
+            Some("https://hub.example.test/api/v2/mcp")
+        );
+        assert_eq!(updated.token.as_deref(), Some("updated-token"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_server_discovers_tools_immediately() {
+        let home = scratch();
+        let script = r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"demo","version":"1"}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]}}'
+      ;;
+  esac
+done"#;
+        let server = McpServerConfig {
+            command: Some("/bin/sh".to_owned()),
+            args: vec!["-c".to_owned(), script.to_owned()],
+            startup_timeout_seconds: 5,
+            ..McpServerConfig::default()
+        };
+        let outcome = probe_server(&home, "demo", &server, Language::En).await;
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.tool_count, 1);
+        assert_eq!(outcome.tools, vec!["mcp__demo__echo".to_owned()]);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

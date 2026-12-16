@@ -1,6 +1,7 @@
-//! `/mcp` 与 `/mcp oauth <name>`：列出 MCP 服务并在后台完成 OAuth 授权。
+//! `/mcp`、`/mcp reload` 与 `/mcp oauth <name>`：列出、热刷新 MCP 服务并在后台完成 OAuth 授权。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
@@ -10,10 +11,11 @@ use crate::mcp_cmd::{oauth_login, server_rows};
 
 pub(super) enum McpCommand {
     Open,
+    Reload,
     Oauth(String),
 }
 
-/// Parse `/mcp [oauth <name>]`. `None` means the prompt is not an `/mcp`
+/// Parse `/mcp [reload|refresh|oauth <name>]`. `None` means the prompt is not an `/mcp`
 /// command at all; `Some(Err(usage))` means it is, but the arguments are wrong.
 pub(super) fn parse(prompt: &str) -> Option<Result<McpCommand, String>> {
     let value = prompt.trim();
@@ -26,11 +28,15 @@ pub(super) fn parse(prompt: &str) -> Option<Result<McpCommand, String>> {
     }
     let mut parts = argument.split_whitespace();
     match parts.next() {
+        Some("reload" | "refresh") if parts.next().is_none() => Some(Ok(McpCommand::Reload)),
+        Some("reload" | "refresh") => Some(Err("usage: /mcp reload".to_owned())),
         Some("oauth") => match parts.next() {
             Some(name) if parts.next().is_none() => Some(Ok(McpCommand::Oauth(name.to_owned()))),
             _ => Some(Err("usage: /mcp oauth <name>".to_owned())),
         },
-        Some(other) => Some(Err(format!("usage: /mcp [oauth <name>] (got `{other}`)"))),
+        Some(other) => Some(Err(format!(
+            "usage: /mcp [reload|oauth <name>] (got `{other}`)"
+        ))),
         None => Some(Ok(McpCommand::Open)),
     }
 }
@@ -63,10 +69,97 @@ pub(super) fn open(app: &mut App, home: &Path, config_path: Option<&Path>, langu
     }
 }
 
+/// 在后台热刷新当前 TUI 持有的 `McpRegistry`（含本地工具表与上下文统计）。
+pub(super) fn reload(
+    app: &mut App,
+    mcp: Arc<willdeep_core::McpRegistry>,
+    home: PathBuf,
+    config_path: Option<PathBuf>,
+    language: Language,
+    ui: mpsc::UnboundedSender<UiMessage>,
+    session_id: uuid::Uuid,
+) {
+    app.append_transcript(format!(
+        "System: {}",
+        language.text(
+            "正在刷新 MCP 服务…",
+            "Refreshing MCP servers…",
+            "MCP サーバーを更新しています…",
+        )
+    ));
+    tokio::spawn(async move {
+        let message = reload_registry(
+            &mcp,
+            &home,
+            config_path.as_deref(),
+            language,
+            &ui,
+            session_id,
+        )
+        .await;
+        let _ = ui.send(UiMessage::ExtensionCommandResult {
+            session_id,
+            message,
+        });
+    });
+}
+
+async fn reload_registry(
+    mcp: &willdeep_core::McpRegistry,
+    home: &Path,
+    config_path: Option<&Path>,
+    language: Language,
+    ui: &mpsc::UnboundedSender<UiMessage>,
+    session_id: uuid::Uuid,
+) -> String {
+    let loaded = match crate::LoadedConfig::load(config_path) {
+        Ok(loaded) => {
+            crate::config::refresh_runtime_config_cache(config_path);
+            loaded
+        }
+        Err(error) => {
+            return format!(
+                "Error: {}: {error}",
+                language.text(
+                    "读取 MCP 配置失败",
+                    "could not read the MCP configuration",
+                    "MCP 設定を読み込めませんでした"
+                )
+            );
+        }
+    };
+    let mut warnings = Vec::new();
+    mcp.reload_in(Some(home), &loaded.file.mcp_servers, |kind, name, error| {
+        warnings.push(super::mcp_startup_notice(language, kind, name, error));
+    })
+    .await;
+    for warning in warnings {
+        let _ = ui.send(UiMessage::ExtensionCommandResult {
+            session_id,
+            message: format!("System: {warning}"),
+        });
+    }
+    let connected = mcp.server_names().len();
+    let tools = mcp.definitions().len();
+    format!(
+        "System: {}",
+        language
+            .text(
+                "✔ MCP 已刷新：已连接 {servers} 个服务，共 {tools} 个可用工具。",
+                "✔ MCP refreshed: {servers} server(s) connected, {tools} tool(s) available.",
+                "✔ MCP を更新しました：{servers} 件のサーバーに接続、利用可能なツール {tools} 件。",
+            )
+            .replace("{servers}", &connected.to_string())
+            .replace("{tools}", &tools.to_string())
+    )
+}
+
 /// Start OAuth in the background; progress and the final result flow back
 /// through the same Runtime-result channel as `/daemon`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn authorize(
     app: &mut App,
+    mcp: Arc<willdeep_core::McpRegistry>,
     name: String,
     home: PathBuf,
     config_path: Option<PathBuf>,
@@ -92,14 +185,29 @@ pub(super) fn authorize(
         };
         let result = oauth_login(&home, config_path.as_deref(), &name, language, &report).await;
         let message = match result {
-            Ok(()) => format!(
-                "System: {}",
-                language.pick(
-                    format!("✔ {name} 授权完成，可以继续使用。"),
-                    format!("✔ {name} is authorized; you can continue."),
-                    format!("✔ {name} の認証が完了しました。"),
+            Ok(()) => {
+                let refreshed = reload_registry(
+                    &mcp,
+                    &home,
+                    config_path.as_deref(),
+                    language,
+                    &ui,
+                    session_id,
                 )
-            ),
+                .await;
+                let _ = ui.send(UiMessage::ExtensionCommandResult {
+                    session_id,
+                    message: refreshed,
+                });
+                format!(
+                    "System: {}",
+                    language.pick(
+                        format!("✔ {name} 授权完成，已自动刷新 MCP，可以继续使用。"),
+                        format!("✔ {name} is authorized and MCP refreshed; you can continue."),
+                        format!("✔ {name} の認証が完了し、MCP を更新しました。"),
+                    )
+                )
+            }
             Err(error) => format!(
                 "Error: {}: {name}: {error}",
                 language.text(
@@ -118,8 +226,10 @@ pub(super) fn authorize(
 
 /// Ctrl+O in the picker: add `[oauth]` to a remote HTTP server that did not
 /// declare it, then run the same authorization flow as Enter.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn enable_oauth_and_authorize(
     app: &mut App,
+    mcp: Arc<willdeep_core::McpRegistry>,
     name: String,
     home: PathBuf,
     config_path: Option<PathBuf>,
@@ -137,7 +247,7 @@ pub(super) fn enable_oauth_and_authorize(
                     format!("{name} の OAuth を有効化しました。認証を開始します…"),
                 )
             ));
-            authorize(app, name, home, config_path, language, ui, session_id);
+            authorize(app, mcp, name, home, config_path, language, ui, session_id);
         }
         Err(error) => app.append_transcript(format!(
             "Error: {}: {name}: {error}",
@@ -155,8 +265,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_open_and_oauth_forms() {
+    fn parses_open_reload_and_oauth_forms() {
         assert!(matches!(parse("/mcp"), Some(Ok(McpCommand::Open))));
+        assert!(matches!(parse("/mcp reload"), Some(Ok(McpCommand::Reload))));
+        assert!(matches!(
+            parse("/mcp refresh"),
+            Some(Ok(McpCommand::Reload))
+        ));
+        assert!(matches!(parse("/mcp reload extra"), Some(Err(_))));
         match parse("/mcp oauth bytebase") {
             Some(Ok(McpCommand::Oauth(name))) => assert_eq!(name, "bytebase"),
             _ => panic!("expected /mcp oauth"),

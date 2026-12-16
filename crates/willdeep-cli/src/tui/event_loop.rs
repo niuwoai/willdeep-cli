@@ -6,6 +6,7 @@ mod responsiveness;
 fn apply_mcp_picker_action(
     app: &mut App,
     action: mcp_ui::McpPickerAction,
+    mcp: &Arc<willdeep_core::McpRegistry>,
     runtime: &TuiRuntime,
     language: Language,
     session_id: uuid::Uuid,
@@ -13,10 +14,23 @@ fn apply_mcp_picker_action(
     match action {
         mcp_ui::McpPickerAction::None => {}
         mcp_ui::McpPickerAction::Close => app.mcp_picker = None,
+        mcp_ui::McpPickerAction::Reload => {
+            app.mcp_picker = None;
+            mcp_commands::reload(
+                app,
+                mcp.clone(),
+                runtime.home.clone(),
+                runtime.runtime_submit.config.clone(),
+                language,
+                runtime.tx.clone(),
+                session_id,
+            );
+        }
         mcp_ui::McpPickerAction::Authorize(name) => {
             app.mcp_picker = None;
             mcp_commands::authorize(
                 app,
+                mcp.clone(),
                 name,
                 runtime.home.clone(),
                 runtime.runtime_submit.config.clone(),
@@ -29,6 +43,7 @@ fn apply_mcp_picker_action(
             app.mcp_picker = None;
             mcp_commands::enable_oauth_and_authorize(
                 app,
+                mcp.clone(),
                 name,
                 runtime.home.clone(),
                 runtime.runtime_submit.config.clone(),
@@ -688,7 +703,8 @@ pub(super) async fn event_loop(
     // Start only after the real input area is on screen. Dropping the set on
     // exit cancels pending discovery instead of detaching a task with stdio children.
     let mut startup_tasks = tokio::task::JoinSet::new();
-    startup_tasks.spawn(async move { mcp.ensure_connected().await });
+    let startup_mcp = mcp.clone();
+    startup_tasks.spawn(async move { startup_mcp.ensure_connected().await });
     let mut git_refresh = responsiveness::GitRefresh::default();
     app.workspace_git_pending = true;
     if reasoning_commands::should_sync_on_startup(session, store)
@@ -1397,7 +1413,7 @@ pub(super) async fn event_loop(
                             MouseEventKind::ScrollDown => app.mcp_picker_scroll(1),
                             MouseEventKind::Down(MouseButton::Left) => {
                                 let action = app.activate_mcp_picker_at(mouse.column, mouse.row);
-                                apply_mcp_picker_action(&mut app, action, runtime, language, session.id);
+                                apply_mcp_picker_action(&mut app, action, &mcp, runtime, language, session.id);
                             }
                             _ => {}
                         }
@@ -1836,7 +1852,7 @@ pub(super) async fn event_loop(
                     }
                     if app.mcp_picker.is_some() {
                         let action = app.handle_mcp_picker_key(key);
-                        apply_mcp_picker_action(&mut app, action, runtime, language, session.id);
+                        apply_mcp_picker_action(&mut app, action, &mcp, runtime, language, session.id);
                         continue;
                     }
                     if app.session_picker.is_some(){
@@ -2374,7 +2390,8 @@ pub(super) async fn event_loop(
                             if let Some(parsed)=mcp_commands::parse(&prompt) {
                                 match parsed {
                                     Ok(mcp_commands::McpCommand::Open)=>mcp_commands::open(&mut app,&runtime.home,runtime.runtime_submit.config.as_deref(),language),
-                                    Ok(mcp_commands::McpCommand::Oauth(name))=>mcp_commands::authorize(&mut app,name,runtime.home.clone(),runtime.runtime_submit.config.clone(),language,runtime.tx.clone(),session.id),
+                                    Ok(mcp_commands::McpCommand::Reload)=>mcp_commands::reload(&mut app,mcp.clone(),runtime.home.clone(),runtime.runtime_submit.config.clone(),language,runtime.tx.clone(),session.id),
+                                    Ok(mcp_commands::McpCommand::Oauth(name))=>mcp_commands::authorize(&mut app,mcp.clone(),name,runtime.home.clone(),runtime.runtime_submit.config.clone(),language,runtime.tx.clone(),session.id),
                                     Err(usage)=>app.append_transcript(format!("Error: {usage}")),
                                 }
                                 continue;

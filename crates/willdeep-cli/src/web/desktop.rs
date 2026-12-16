@@ -199,7 +199,11 @@ pub(super) fn workspace_changes_routes() -> Router<Arc<WebState>> {
 pub(super) fn mcp_routes() -> Router<Arc<WebState>> {
     Router::new()
         .route("/api/desktop/mcp", get(mcp_servers).post(mcp_add))
-        .route("/api/desktop/mcp/{name}", axum::routing::delete(mcp_remove))
+        .route(
+            "/api/desktop/mcp/{name}",
+            axum::routing::put(mcp_update).delete(mcp_remove),
+        )
+        .route("/api/desktop/mcp/{name}/refresh", post(mcp_refresh))
 }
 
 pub(super) fn routes(state: Arc<WebState>) -> Router {
@@ -667,6 +671,170 @@ async fn mcp_add(
     Ok(Json(mcp_server_view(request.name, &server)))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpUpdateRequest {
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    bearer_token_env: Option<String>,
+    #[serde(default)]
+    oauth: bool,
+    #[serde(default)]
+    oauth_client_id: Option<String>,
+    #[serde(default)]
+    oauth_client_secret_env: Option<String>,
+    #[serde(default)]
+    oauth_scopes: Vec<String>,
+    #[serde(default)]
+    startup_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    preserve_token: bool,
+    #[serde(default)]
+    preserve_env: bool,
+    #[serde(default)]
+    preserve_headers: bool,
+}
+
+async fn mcp_update(
+    State(state): State<Arc<WebState>>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Json(request): Json<McpUpdateRequest>,
+) -> Result<Json<McpServerView>, WebError> {
+    ensure_mcp_writable(&state)?;
+    if !crate::config::mcp_name_is_valid(&name) {
+        return Err(WebError::bad_request(
+            "MCP server name must be 1 to 64 characters of ASCII letters, numbers, '_' or '-'",
+        ));
+    }
+    let config_path = state.config_path.clone();
+    let target = name.clone();
+    let updated =
+        tokio::task::spawn_blocking(move || -> Result<Option<willdeep_core::McpServerConfig>> {
+            let (servers, _) = crate::config::list_mcp_servers(Some(&config_path))?;
+            let Some(existing) = servers.get(&target) else {
+                return Ok(None);
+            };
+            let oauth = if request.oauth
+                || request.oauth_client_id.is_some()
+                || request.oauth_client_secret_env.is_some()
+                || !request.oauth_scopes.is_empty()
+            {
+                Some(willdeep_core::mcp::McpOAuthConfig {
+                    client_id: request.oauth_client_id.clone(),
+                    client_secret_env: request.oauth_client_secret_env.clone(),
+                    scopes: request.oauth_scopes.clone(),
+                })
+            } else {
+                None
+            };
+            let token = if request.preserve_token
+                && request
+                    .token
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                existing.token.clone()
+            } else {
+                request.token.clone()
+            };
+            let env = if request.preserve_env {
+                existing.env.clone()
+            } else {
+                request.env.clone()
+            };
+            let headers = if request.preserve_headers {
+                existing.headers.clone()
+            } else {
+                request.headers.clone()
+            };
+            let server = willdeep_core::McpServerConfig {
+                command: request.command.clone(),
+                args: request.args.clone(),
+                env,
+                url: request.url.clone(),
+                headers,
+                token,
+                bearer_token_env: request.bearer_token_env.clone(),
+                oauth,
+                startup_timeout_seconds: request
+                    .startup_timeout_seconds
+                    .unwrap_or(existing.startup_timeout_seconds),
+                enabled: request.enabled.unwrap_or(existing.enabled),
+            };
+            crate::config::update_mcp_server(Some(&config_path), &target, &server)?;
+            Ok(Some(server))
+        })
+        .await
+        .map_err(|error| WebError::internal(error.to_string()))?
+        .map_err(|error| WebError::bad_request(error.to_string()))?;
+    let Some(server) = updated else {
+        return Err(WebError::not_found(format!(
+            "MCP server {name} was not found"
+        )));
+    };
+    Ok(Json(mcp_server_view(name, &server)))
+}
+
+#[derive(Serialize)]
+struct McpRefreshResponse {
+    name: String,
+    ok: bool,
+    tool_count: usize,
+    tools: Vec<String>,
+    message: Option<String>,
+}
+
+async fn mcp_refresh(
+    State(state): State<Arc<WebState>>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Result<Json<McpRefreshResponse>, WebError> {
+    ensure_mcp_writable(&state)?;
+    if !crate::config::mcp_name_is_valid(&name) {
+        return Err(WebError::bad_request(
+            "MCP server name must be 1 to 64 characters of ASCII letters, numbers, '_' or '-'",
+        ));
+    }
+    let config_path = state.config_path.clone();
+    let target = name.clone();
+    let server =
+        tokio::task::spawn_blocking(move || -> Result<Option<willdeep_core::McpServerConfig>> {
+            crate::config::refresh_runtime_config_cache(Some(&config_path));
+            let (servers, _) = crate::config::list_mcp_servers(Some(&config_path))?;
+            Ok(servers.get(&target).cloned())
+        })
+        .await
+        .map_err(|error| WebError::internal(error.to_string()))?
+        .map_err(WebError::from_anyhow)?;
+    let Some(server) = server else {
+        return Err(WebError::not_found(format!(
+            "MCP server {name} was not found"
+        )));
+    };
+    let outcome = crate::mcp_cmd::probe_server(&state.home, &name, &server, state.language).await;
+    Ok(Json(McpRefreshResponse {
+        name,
+        ok: outcome.ok,
+        tool_count: outcome.tool_count,
+        tools: outcome.tools,
+        message: outcome.message,
+    }))
+}
+
 async fn mcp_remove(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(name): axum::extract::Path<String>,
@@ -1018,10 +1186,49 @@ mod tests {
         let stored_oauth = std::fs::read_to_string(home.join(".mcp/bytebase.toml")).unwrap();
         assert!(stored_oauth.contains("[oauth]"), "{stored_oauth}");
 
+        let (status, body) = harness
+            .call(
+                "PUT",
+                "/api/desktop/mcp/docs",
+                Some(
+                    r#"{"url":"https://docs.example.com/v2/mcp","preserve_token":true,"preserve_headers":true,"enabled":false}"#,
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body.contains("\"url\":\"https://docs.example.com/v2/mcp\""),
+            "{body}"
+        );
+        assert!(body.contains("\"token_set\":true"), "{body}");
+        assert!(body.contains("\"enabled\":false"), "{body}");
+        assert!(!body.contains("super-secret-value"), "{body}");
+        let updated = std::fs::read_to_string(home.join(".mcp/docs.toml")).unwrap();
+        assert!(updated.contains("super-secret-value"), "{updated}");
+        assert!(updated.contains("enabled = false"), "{updated}");
+
+        let (status, body) = harness
+            .call("POST", "/api/desktop/mcp/docs/refresh", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"ok\":true"), "{body}");
+
         let (status, _) = harness.call("DELETE", "/api/desktop/mcp/docs", None).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(!home.join(".mcp/docs.toml").exists());
         let (status, _) = harness.call("DELETE", "/api/desktop/mcp/docs", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = harness
+            .call(
+                "PUT",
+                "/api/desktop/mcp/docs",
+                Some(r#"{"command":"echo"}"#),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = harness
+            .call("POST", "/api/desktop/mcp/docs/refresh", None)
+            .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         std::fs::remove_dir_all(&home).ok();
     }
