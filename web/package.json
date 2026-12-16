@@ -1,7 +1,7 @@
 {
   "name": "willdeep-web",
   "private": true,
-  "version": "0.193.1",
+  "version": "0.194.0",
   "type": "module",
   "resolutions": {
     "vite": "7.3.7"
