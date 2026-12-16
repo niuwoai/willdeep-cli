@@ -40,7 +40,7 @@ vi.mock("./PermissionsPanel", () => ({ PermissionsPanel: (props: { override: Wor
 
 const first: WorkspaceSummary = { id: "a", path: "/first", name: "First project", active: true, access: "smart", approval_mode_configured: true };
 const other: WorkspaceSummary = { ...first, id: "b", path: "/other", name: "Other project", active: false, approval_mode_configured: false };
-const restored = { id: "restored", title: "Remembered conversation", workspace: "/other", created_at: 1, updated_at: 1, pinned_at: null as number | null, archived: false, active: false, active_turn_id: null };
+const restored = { id: "restored", title: "Remembered conversation", workspace: "/other", created_at: 1, updated_at: 1, pinned_at: null as number | null, archived: false, active: false, active_turn_id: null as string | null };
 const t = messages["zh-CN"];
 import { projectEditorMessages } from "./projectEditorMessages";
 const editorT = projectEditorMessages["zh-CN"];
@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
+function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -148,6 +148,7 @@ function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./
     if (url === "/api/sessions/restored/rewind-points") {
       return Response.json([{ turn_id: "turn-1", step: 1, snippet: "First step", can_restore_workspace: false }]);
     }
+    if (url.startsWith("/api/sessions/restored/stream?") && options.sessionStream) return options.sessionStream();
     if (url === "/api/sessions/restored") return options.restoredDetail ?? Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
@@ -1232,10 +1233,10 @@ it.each([false, true])("checks the full UTF-8 request before submission (queue: 
   expect(composer.value).toHaveLength(350_000);
 });
 
-const inlinePastedText = "😀\n字\n".repeat(25);
+const inlinePastedText = "😀\n字\n".repeat(256);
 const pastedAttachmentText = `${inlinePastedText}字`;
 
-it("lets the browser paste 100 Unicode characters directly into the composer", async () => {
+it("lets the browser paste 1024 Unicode characters directly into the composer", async () => {
   const { container } = mount({ workspaces: [first] });
   await ready();
   const composer = container.querySelector("textarea")!;
@@ -1532,5 +1533,32 @@ it("shows the rocket only away from the bottom and resumes following assistant o
   act(() => resizeCallbacks.get(content)!());
   expect(top).toBe(950);
   expect(latest()).toBeTruthy();
+
+  // Even a small upward scroll (< 80px) from the bottom must immediately stop snapping back.
+  fireEvent.click(latest()!);
+  expect(top).toBe(1600);
+  top = 1570;
+  fireEvent.scroll(viewport);
+  height = 2000;
+  act(() => resizeCallbacks.get(content)!());
+  expect(top).toBe(1570);
+  stream.close();
+});
+
+it("clears the loading banner once a running session mounts and localizes model_request_started", async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const activeSession = { ...restored, workspace: first.path, active: true, active_turn_id: "turn-live" };
+  const { container } = mount({
+    sessions: [activeSession],
+    history: [{ role: "user", content: "Live question", attachment_count: 0 }],
+    sessionStream: () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } })),
+  });
+  await screen.findByText("Live question");
+  await waitFor(() => expect(stream).toBeDefined());
+  expect(screen.queryByText(t.sessionLoading)).toBeNull();
+  const enqueue = (payload: object) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+  enqueue({ type: "model_request_started" });
+  expect(await screen.findByText(t.waitingModel)).toBeTruthy();
+  expect(container.textContent).not.toContain("model_request_started");
   stream.close();
 });

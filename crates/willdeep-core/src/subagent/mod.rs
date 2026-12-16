@@ -53,8 +53,9 @@ mod test_support;
 pub use audit::{CitationAudit, audit_citations};
 pub use catalog::{DispatchModel, SubagentCatalog, TierBinding};
 pub use external_agy::{
-    AgySubagentConfig, CodexSubagentConfig, ExternalSubagentExecutor, VALID_AGY_EFFORTS,
-    VALID_AGY_MODES, resolve_agy_binary, validate_agy_effort, validate_agy_mode,
+    AgySubagentConfig, ClaudeSubagentConfig, CodexSubagentConfig, ExternalSubagentExecutor,
+    VALID_AGY_EFFORTS, VALID_AGY_MODES, resolve_agy_binary, resolve_claude_binary,
+    validate_agy_effort, validate_agy_mode,
 };
 pub use profiles::{
     HOSTED_WORKER_MODEL_PREFIX, STANDARD_WINDOW, WORKER_WINDOW_BALANCED, WORKER_WINDOW_STANDARD,

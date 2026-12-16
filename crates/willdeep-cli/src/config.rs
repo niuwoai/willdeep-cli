@@ -856,7 +856,7 @@ pub struct SubagentProfileSettings {
     pub tool_output_limit: Option<usize>,
     /// Attempts a verified run makes before it reports failure and escalates.
     pub max_attempts: Option<usize>,
-    /// Optional external CLI executor backend (`"codex"`, `"agy"` or `"antigravity"`).
+    /// Optional external CLI executor backend (`"claude"`, `"codex"`, `"agy"` or `"antigravity"`).
     pub external_executor: Option<String>,
     /// Execution mode passed to an external executor (for `agy`: `plan`, `accept-edits`, `auto`).
     pub external_mode: Option<String>,
@@ -988,6 +988,52 @@ impl LoadedConfig {
         Ok(Self {
             file,
             mcp_skipped: skipped,
+            unknown_fields,
+        })
+    }
+
+    /// 供 Web 模型选择器、Provider 目录与会话切模型使用：
+    /// 优先按完整校验加载；若仅因无关段落（如误写的 `[subagents.agy]`）导致整份配置校验失败，
+    /// 则在确认 TOML 语法和 `[providers.*]` 本身合法的前提下降级返回有效 Provider 配置，
+    /// 避免用户连换模型都点不了。
+    pub fn load_for_model_selection(explicit_path: Option<&Path>) -> Result<Self> {
+        let full = Self::load(explicit_path);
+        let err = match full {
+            Ok(loaded) => return Ok(loaded),
+            Err(err) => err,
+        };
+        let (path, required) = resolve_config_path(explicit_path)?;
+        if !path.exists() {
+            if required {
+                return Err(err);
+            }
+            return Ok(Self {
+                file: ConfigFile::default(),
+                mcp_skipped: Vec::new(),
+                unknown_fields: Vec::new(),
+            });
+        }
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            return Err(err);
+        };
+        let legacy = mcp_migration::take_legacy(&contents);
+        let Ok((mut file, unknown_fields)) =
+            parse_config_text_with_ignored(mcp_migration::parseable(&contents, &legacy))
+        else {
+            return Err(err);
+        };
+        if validate_providers(&file, &path).is_err() {
+            return Err(err);
+        }
+        file.subagents
+            .retain(|name, _| is_known_subagent_profile(name));
+        eprintln!(
+            "warning: configuration validation failed ({}); continuing model selection with valid provider profiles: {err:#}",
+            path.display()
+        );
+        Ok(Self {
+            file,
+            mcp_skipped: Vec::new(),
             unknown_fields,
         })
     }
@@ -1680,8 +1726,7 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
-    file.agent_team.validate().map_err(anyhow::Error::msg)?;
+fn validate_providers(file: &ConfigFile, path: &Path) -> Result<()> {
     if let Some(version) = file.version
         && version != CONFIG_VERSION
     {
@@ -1690,6 +1735,38 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
             path.display()
         );
     }
+    for (name, provider) in &file.providers {
+        if provider.api_base.is_some() && provider.api_base_env.is_some() {
+            bail!("providers.{name} cannot define both api_base and api_base_env");
+        }
+        if provider
+            .api_base_env
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            bail!("providers.{name}.api_base_env cannot be empty");
+        }
+        if provider.api_key.as_deref().is_some_and(str::is_empty) {
+            bail!("providers.{name}.api_key cannot be empty");
+        }
+        if provider.api_key_env.as_deref().is_some_and(str::is_empty) {
+            bail!("providers.{name}.api_key_env cannot be empty");
+        }
+        if provider.api_key.is_some() && provider.api_key_env.is_some() {
+            bail!("providers.{name} cannot define both api_key and api_key_env");
+        }
+        if let Some(reasoning) = &provider.reasoning {
+            reasoning
+                .validate()
+                .map_err(|error| anyhow::anyhow!("providers.{name}.reasoning: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
+    file.agent_team.validate().map_err(anyhow::Error::msg)?;
+    validate_providers(file, path)?;
     willdeep_core::ToolRegistry::validate_required_verifications(&file.agent.verification_commands)
         .map_err(anyhow::Error::msg)?;
     if file
@@ -1790,34 +1867,8 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
         }
     }
     validate_notification_channels(&file.notifications.channels)?;
-    for (name, provider) in &file.providers {
-        if provider.api_base.is_some() && provider.api_base_env.is_some() {
-            bail!("providers.{name} cannot define both api_base and api_base_env");
-        }
-        if provider
-            .api_base_env
-            .as_deref()
-            .is_some_and(|name| name.trim().is_empty())
-        {
-            bail!("providers.{name}.api_base_env cannot be empty");
-        }
-
-        if provider.api_key.as_deref().is_some_and(str::is_empty) {
-            bail!("providers.{name}.api_key cannot be empty");
-        }
-        if provider.api_key_env.as_deref().is_some_and(str::is_empty) {
-            bail!("providers.{name}.api_key_env cannot be empty");
-        }
-        if provider.api_key.is_some() && provider.api_key_env.is_some() {
-            bail!("providers.{name} cannot define both api_key and api_key_env");
-        }
-        if let Some(reasoning) = &provider.reasoning {
-            reasoning
-                .validate()
-                .map_err(|error| anyhow::anyhow!("providers.{name}.reasoning: {error}"))?;
-        }
-    }
     for (key, value) in [
+        ("claude_model", &file.external_agents.claude_model),
         ("codex_model", &file.external_agents.codex_model),
         ("agy_model", &file.external_agents.agy_model),
     ] {
@@ -1905,8 +1956,13 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
         }
         if let Some(executor) = subagent.external_executor.as_deref() {
             let normalized = executor.trim().to_ascii_lowercase();
-            if !matches!(normalized.as_str(), "codex" | "agy" | "antigravity") {
-                bail!("subagents.{name}.external_executor must be 'codex', 'agy' or 'antigravity'");
+            if !matches!(
+                normalized.as_str(),
+                "claude" | "claude_code" | "claude-code" | "codex" | "agy" | "antigravity"
+            ) {
+                bail!(
+                    "subagents.{name}.external_executor must be 'claude', 'codex', 'agy' or 'antigravity'"
+                );
             }
             if name == "ops_runner" {
                 bail!("ops_runner cannot delegate an authorized command to an external CLI");
@@ -1915,10 +1971,12 @@ pub(crate) fn validate(file: &ConfigFile, path: &Path) -> Result<()> {
                 willdeep_core::subagent::ExternalAgents::validate_model(model)
                     .map_err(|error| anyhow::anyhow!("subagents.{name}.model: {error}"))?;
             }
-            if normalized == "codex"
-                && (subagent.external_mode.is_some()
-                    || subagent.external_effort.is_some()
-                    || subagent.external_agent.is_some())
+            if matches!(
+                normalized.as_str(),
+                "claude" | "claude_code" | "claude-code" | "codex"
+            ) && (subagent.external_mode.is_some()
+                || subagent.external_effort.is_some()
+                || subagent.external_agent.is_some())
             {
                 bail!("subagents.{name}.external_mode/external_effort/external_agent require agy");
             }

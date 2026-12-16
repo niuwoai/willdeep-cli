@@ -134,8 +134,13 @@ module ConfigSchema
     },
     {
       id: "external_agents", section: "external_agents", title: "外部子代理",
-      description: "派工会把任务和选定内容交给本机安装的第三方 CLI。禁止使用时，即使点名也不会派工。其余模式下，本次指令中的禁止要求优先。保存后在新会话生效。",
+      description: "WillDeep 全局配置（无需按会话单独配置）：内置支持 Claude Code、Codex 与 Antigravity（agy）。派工会把任务和选定内容交给本机安装的对应 CLI。禁止使用时，即使点名也不会派工；其余模式下，本次指令中的禁止要求优先。保存后在新会话生效。",
       fields: [
+        { key: "claude", label: "Claude Code（claude）", type: "enum", default: "ask",
+          options: EXTERNAL_POLICIES.keys, optionLabels: EXTERNAL_POLICIES,
+          description: "默认仅在你明确要求时使用，例如「用 Claude Code 帮我审查代码」。选择自动派工后可由主模型自动调用。" },
+        { key: "claude_model", label: "Claude Code 模型", type: "string", default: nil, format: "external_model",
+          description: "可选，留空使用 Claude Code CLI 的默认模型。" },
         { key: "codex", label: "Codex", type: "enum", default: "ask",
           options: EXTERNAL_POLICIES.keys, optionLabels: EXTERNAL_POLICIES,
           description: "默认仅在你明确要求时使用，例如「这次允许用 Codex 审查代码」。" },
@@ -235,13 +240,14 @@ module ConfigSchema
     },
     {
       id: "subagents", prefix: "subagents", title: "子代理",
-      description: "每个 [subagents.<profile>] 覆盖该角色的默认参数", instanceHint: "profile 用职责 id",
+      description: "每个 [subagents.<profile>] 覆盖该内置角色的默认参数（仅支持内置工种，不能新建自定义名）", instanceHint: "内置角色 id",
       suggestions: %w[generalist implementer tester reviewer ops_runner],
+      allowed_instances: %w[generalist reviewer scout reader deep judge editor implementer test_fixer build_fixer log_inspector git_detective tester ops_runner],
       fields: [
         { key: "external_executor", label: "执行器", type: "enum", default: nil,
-          options: %w[codex agy antigravity],
-          optionLabels: { "codex" => "Codex", "agy" => "Antigravity（agy）", "antigravity" => "Antigravity（旧配置）" },
-          description: "留空由 WillDeep 执行。固定外部执行器仍受「外部子代理」权限和本次指令限制。" },
+          options: %w[claude codex agy antigravity],
+          optionLabels: { "claude" => "Claude Code（claude）", "codex" => "Codex", "agy" => "Antigravity（agy）", "antigravity" => "Antigravity（旧配置）" },
+          description: "留空由 WillDeep 执行。固定外部执行器仍受全局「外部子代理」权限和本次指令限制。" },
         { key: "external_mode", label: "agy 模式", type: "enum", default: nil, options: %w[plan accept-edits auto] },
         { key: "external_effort", label: "agy 推理强度", type: "enum", default: nil, options: %w[none low medium high xhigh max] },
         { key: "external_agent", label: "agy 代理名", type: "string", default: nil, format: "external_model" },
@@ -278,6 +284,7 @@ module ConfigSchema
       description: "每个 [worker_tiers.<档>] 把这一档兑现成哪个模型；显式配置压过网关默认表",
       instanceHint: "档位名，只能是 standard、advanced 或 expert",
       suggestions: %w[standard advanced expert],
+      allowed_instances: %w[standard advanced expert],
       fields: [
         { key: "model", label: "模型", type: "string", default: nil,
           description: "这一档用的模型。基础档默认不绑定，派工时用各工种自己的模型；写上后会盖过工种自己的选择" },
@@ -294,8 +301,11 @@ module ConfigSchema
   # 已知的提供商类型，供页面做候选。api_base 一律不给，避免我们猜错地址。
   KNOWN_PROVIDER_TYPES = PROVIDER_KINDS
 
-  # 已知的子代理职责
+  # 已知的子代理职责（展示建议与完整校验白名单）
   KNOWN_SUBAGENT_PROFILES = COLLECTION_GROUPS.find { |g| g[:id] == "subagents" }[:suggestions].freeze
+  VALID_SUBAGENT_PROFILES = COLLECTION_GROUPS.find { |g| g[:id] == "subagents" }[:allowed_instances].freeze
+  VALID_WORKER_TIERS = COLLECTION_GROUPS.find { |g| g[:id] == "worker_tiers" }[:allowed_instances].freeze
+  EXTERNAL_CLI_NAMES = %w[claude claude_code claude-code codex agy antigravity].freeze
 
   class << self
     def static_groups

@@ -8,13 +8,15 @@ use tokio::sync::watch;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AgySubagentConfig, CodexSubagentConfig, DelegationIntent, DelegationMode,
+    AgySubagentConfig, ClaudeSubagentConfig, CodexSubagentConfig, DelegationIntent, DelegationMode,
     ExternalSubagentExecutor,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalKind {
+    #[serde(alias = "claude_code", alias = "claude-code")]
+    Claude,
     Codex,
     #[serde(alias = "antigravity")]
     Agy,
@@ -23,6 +25,7 @@ pub enum ExternalKind {
 impl From<&ExternalSubagentExecutor> for ExternalKind {
     fn from(executor: &ExternalSubagentExecutor) -> Self {
         match executor {
+            ExternalSubagentExecutor::Claude(_) => Self::Claude,
             ExternalSubagentExecutor::Codex(_) => Self::Codex,
             ExternalSubagentExecutor::Agy(_) => Self::Agy,
         }
@@ -32,6 +35,7 @@ impl From<&ExternalSubagentExecutor> for ExternalKind {
 impl ExternalKind {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Agy => "agy",
         }
@@ -41,8 +45,10 @@ impl ExternalKind {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExternalAgents {
+    pub claude: DelegationMode,
     pub codex: DelegationMode,
     pub agy: DelegationMode,
+    pub claude_model: Option<String>,
     pub codex_model: Option<String>,
     pub agy_model: Option<String>,
 }
@@ -57,14 +63,18 @@ impl ExternalAgents {
 
     pub(super) fn mode(&self, name: &str) -> DelegationMode {
         match name {
+            "claude" | "claude_code" | "claude-code" => self.claude,
             "codex" => self.codex,
-            "agy" => self.agy,
+            "agy" | "antigravity" => self.agy,
             _ => DelegationMode::Off,
         }
     }
 
     pub(super) fn binding(&self, kind: ExternalKind) -> ExternalSubagentExecutor {
         match kind {
+            ExternalKind::Claude => ExternalSubagentExecutor::Claude(ClaudeSubagentConfig {
+                model: self.claude_model.clone(),
+            }),
             ExternalKind::Codex => ExternalSubagentExecutor::Codex(CodexSubagentConfig {
                 model: self.codex_model.clone(),
             }),
@@ -187,11 +197,11 @@ pub(crate) fn check_external_command(command: &str) -> Result<(), crate::tools::
     use regex::Regex;
     use std::sync::LazyLock;
     static DIRECT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?im)(?:^|[;&|(\n]|(?:ba|z)?sh\s+-[a-z]*c\s+['"])\s*(?:(?:env|command|exec|[A-Za-z_]\w*=\S+)\s+)*['"]?(?:[^\s;&|()]+[/\\])?(?:codex(?:\.exe)?['"]?\s+(?:-[^\s;&|]+\s+)*(?:exec|e|review)|agy(?:\.exe)?['"]?\s+(?:[^\s;&|]+\s+)*(?:--print|-p))(?:$|[\s='";&|)])"#).unwrap()
+        Regex::new(r#"(?im)(?:^|[;&|(\n]|(?:ba|z)?sh\s+-[a-z]*c\s+['"])\s*(?:(?:env|command|exec|[A-Za-z_]\w*=\S+)\s+)*['"]?(?:[^\s;&|()]+[/\\])?(?:codex(?:\.exe)?['"]?\s+(?:-[^\s;&|]+\s+)*(?:exec|e|review)|(?:agy|claude)(?:\.exe)?['"]?\s+(?:[^\s;&|]+\s+)*(?:--print|-p))(?:$|[\s='";&|)])"#).unwrap()
     });
     if DIRECT.is_match(command) {
         return Err(crate::tools::ToolError::ApprovalDenied(
-            "Use spawn_agent with an authorized executor for external CLI work.".into(),
+            "Use spawn_agent with a built-in external executor (claude, codex, agy) instead of running external CLIs via shell. Configure global external agent permissions in WillDeep settings ([external_agents]), not per-session.".into(),
         ));
     }
     Ok(())
@@ -226,6 +236,8 @@ mod tests {
             "command codex e 'x'",
             "bash -lc 'agy --sandbox -p task'",
             "echo x | codex exec",
+            "claude -p 'review this'",
+            "claude --output-format json --print",
         ] {
             assert!(check_external_command(command).is_err(), "{command}");
         }
@@ -233,6 +245,7 @@ mod tests {
             "which codex",
             "codex --version",
             "agy --help",
+            "claude --version",
             "echo 'codex exec'",
             "cargo test",
         ] {

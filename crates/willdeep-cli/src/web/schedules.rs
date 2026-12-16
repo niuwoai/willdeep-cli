@@ -89,7 +89,7 @@ async fn models(
     State(state): State<Arc<WebState>>,
     Query(query): Query<ModelQuery>,
 ) -> Result<Json<serde_json::Value>, WebError> {
-    let loaded = crate::config::LoadedConfig::load(Some(&state.config_path))
+    let loaded = crate::config::LoadedConfig::load_for_model_selection(Some(&state.config_path))
         .map_err(WebError::from_anyhow)?;
     let mut cli = crate::Cli::bare();
     cli.profile = query

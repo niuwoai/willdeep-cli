@@ -328,6 +328,49 @@ fn streaming_client_events_preserve_text_and_localize_retry_wait() {
     .unwrap();
     assert_eq!(event["label"], "Waiting to retry · 2s");
     assert!(client_event(serde_json::json!({"type":"usage_snapshot"}), Language::En).is_none());
+    assert!(client_event(serde_json::json!({"type":"subagent_usage"}), Language::En).is_none());
+    let turn_zh = client_event(
+        serde_json::json!({"type":"turn_started","turn":2}),
+        Language::ZhCn,
+    )
+    .unwrap();
+    assert_eq!(turn_zh["label"], "正在思考 · 第 2 轮");
+    let turn_en = client_event(
+        serde_json::json!({"type":"turn_started","turn":2}),
+        Language::En,
+    )
+    .unwrap();
+    assert_eq!(turn_en["label"], "Thinking · turn 2");
+    let turn_ja = client_event(
+        serde_json::json!({"type":"turn_started","turn":2}),
+        Language::Ja,
+    )
+    .unwrap();
+    assert_eq!(turn_ja["label"], "思考中 · 第 2 ターン");
+    assert_eq!(
+        client_event(
+            serde_json::json!({"type":"model_request_started"}),
+            Language::ZhCn
+        )
+        .unwrap()["label"],
+        "等待模型回复"
+    );
+    assert_eq!(
+        client_event(
+            serde_json::json!({"type":"model_request_started"}),
+            Language::En
+        )
+        .unwrap()["label"],
+        "Waiting for model"
+    );
+    assert_eq!(
+        client_event(
+            serde_json::json!({"type":"model_request_started"}),
+            Language::Ja
+        )
+        .unwrap()["label"],
+        "モデルの応答待ち"
+    );
 }
 
 #[test]

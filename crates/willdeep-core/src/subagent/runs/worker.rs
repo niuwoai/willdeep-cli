@@ -25,7 +25,7 @@ impl RunRequest {
         Some(WorkerExecution {
             executor: self.dispatch["args"]["executor"]
                 .as_str()
-                .filter(|name| matches!(*name, "codex" | "agy"))
+                .filter(|name| matches!(*name, "claude" | "codex" | "agy"))
                 .map(str::to_owned),
             profile,
             requested_tier,

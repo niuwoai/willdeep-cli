@@ -27,7 +27,7 @@ pub(super) async fn set_session_reasoning_level(
             .into_iter()
             .find(|session| session.id == id)
             .ok_or_else(|| WebError::bad_request("Runtime Session was not found"))?;
-        let loaded = crate::config::LoadedConfig::load(core.config.as_deref())
+        let loaded = crate::config::LoadedConfig::load_for_model_selection(core.config.as_deref())
             .map_err(WebError::from_anyhow)?;
         let profile = loaded
             .select_provider(runtime_session.profile.as_deref())

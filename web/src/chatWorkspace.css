@@ -160,7 +160,7 @@
 .conversation-tools .conversation-disclosure > summary { min-width: 38px; justify-content: center; gap: 0; padding: 9px; }
 .chat-workspace .conversation-stage { width: 100%; padding-top: 32px; padding-bottom: 16px; }
 .chat-scroll-frame { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
-.chat-viewport { scrollbar-width: thin; scrollbar-color: var(--border) transparent; overscroll-behavior: contain; padding-right: 8px; }
+.chat-viewport { scrollbar-width: thin; scrollbar-color: var(--border) transparent; overscroll-behavior: contain; overflow-anchor: none; padding-right: 8px; }
 .chat-jump-latest {
   position: absolute;
   z-index: 2;

@@ -721,33 +721,32 @@ async fn model_routing_settings(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<crate::model_routing::ModelRoutingSettings>, WebError> {
     let file = if state.config_path.exists() {
-        crate::config::LoadedConfig::load(Some(&state.config_path))
+        crate::config::LoadedConfig::load_for_model_selection(Some(&state.config_path))
             .map_err(WebError::from_anyhow)?
             .file
     } else {
         crate::config::ConfigFile::default()
     };
     let directory = crate::magpie_integration::EffectiveProviders::load(&file).await;
-    let mut settings = if file.providers.is_empty() && directory.connected {
-        // This view is only passed to the pure reader. PUT still reloads and
-        // validates the original disk document, so external profiles cannot leak into TOML.
-        let mut view = file.clone();
+    let contents = if state.config_path.exists() {
+        std::fs::read_to_string(&state.config_path)
+            .map_err(|error| WebError::internal(error.to_string()))?
+    } else {
+        String::new()
+    };
+    // This view is only passed to the pure reader. PUT still reloads and
+    // validates the original disk document, so external profiles or invalid
+    // unrelated sections cannot leak into TOML.
+    let mut view = file.clone();
+    if view.providers.is_empty() && directory.connected {
         view.providers = directory.providers.clone();
         view.default_provider = directory.default_provider.clone();
-        let contents = if state.config_path.exists() {
-            std::fs::read_to_string(&state.config_path)
-                .map_err(|error| WebError::internal(error.to_string()))?
-        } else {
-            String::new()
-        };
-        crate::model_routing::from_config(
-            &view,
-            crate::model_routing::revision(&contents),
-            state.profile.as_deref(),
-        )
-    } else {
-        crate::model_routing::load(&state.config_path, state.profile.as_deref())
     }
+    let mut settings = crate::model_routing::from_config(
+        &view,
+        crate::model_routing::revision(&contents),
+        state.profile.as_deref(),
+    )
     .map_err(WebError::from_anyhow)?;
     merge_provider_options(&mut settings, &directory.providers);
     Ok(Json(settings))
@@ -1848,7 +1847,7 @@ async fn effective_model_directory(
     WebError,
 > {
     let file = if state.config_path.exists() {
-        crate::config::LoadedConfig::load(Some(&state.config_path))
+        crate::config::LoadedConfig::load_for_model_selection(Some(&state.config_path))
             .map_err(WebError::from_anyhow)?
             .file
     } else {
