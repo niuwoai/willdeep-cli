@@ -128,7 +128,7 @@ async fn runtime_is_idle(state: &ServerState) -> Result<bool> {
     if super::desktop_presence::active(&state.home)? {
         return Ok(false);
     }
-    if service_enabled(state).await {
+    if service_enabled(state).await || crate::automations::active(&state.home) {
         return Ok(false);
     }
     // 不放到阻塞线程上：账本都是小文件，而 `spawn_blocking` 会把 `ServerState`

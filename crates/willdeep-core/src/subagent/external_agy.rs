@@ -285,6 +285,54 @@ fn validate_option(value: Option<&str>) -> Result<(), AgentError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ExternalAccess {
+    StagedFiles { allow_writes: bool },
+    TextOnly,
+}
+
+fn restrict_automation_tools(
+    args: &mut Vec<String>,
+    config: &ExternalSubagentExecutor,
+) -> Result<(), AgentError> {
+    let invalid =
+        || AgentError::SubagentBlocked("cannot restrict external automation tools".into());
+    match config {
+        ExternalSubagentExecutor::Claude(_) => {
+            let tools = args
+                .iter()
+                .position(|s| s == "--tools")
+                .ok_or_else(invalid)?;
+            args.get_mut(tools + 1).ok_or_else(invalid)?.clear();
+        }
+        ExternalSubagentExecutor::Codex(_) => {
+            // The final dash reads the task on stdin.
+            let stdin = args.pop().filter(|s| s == "-").ok_or_else(invalid)?;
+            args.extend([
+                "-c".into(),
+                "features.shell_tool=false".into(),
+                "-c".into(),
+                "features.unified_exec=false".into(),
+                stdin,
+            ]);
+        }
+        ExternalSubagentExecutor::Agy(_) => {
+            let settings = args
+                .iter()
+                .position(|s| s == "--settings")
+                .ok_or_else(invalid)?;
+            let data = args.get_mut(settings + 1).ok_or_else(invalid)?;
+            let mut value: Value = serde_json::from_str(data).map_err(|_| invalid())?;
+            let deny = value["permissions"]["deny"]
+                .as_array_mut()
+                .ok_or_else(invalid)?;
+            deny.extend(["read_file(*)", "list_dir(*)", "search(*)"].map(Value::from));
+            *data = value.to_string();
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn external_command(
     binary: &Path,
@@ -293,11 +341,12 @@ fn external_command(
     sandbox: &crate::sandbox::SandboxSpec,
     config: &ExternalSubagentExecutor,
     fallback_model: Option<&str>,
-    allow_writes: bool,
+    access: ExternalAccess,
     remaining: Duration,
 ) -> Result<Command, AgentError> {
     validate_option(config.model())?;
-    let args = match config {
+    let allow_writes = matches!(access, ExternalAccess::StagedFiles { allow_writes: true });
+    let mut args = match config {
         ExternalSubagentExecutor::Agy(cfg) => {
             if cfg.model.is_none() {
                 validate_option(fallback_model)?;
@@ -320,6 +369,9 @@ fn external_command(
         ExternalSubagentExecutor::Codex(cfg) => build_codex_args(cfg, allow_writes),
         ExternalSubagentExecutor::Claude(cfg) => build_claude_args(cfg, allow_writes),
     };
+    if matches!(access, ExternalAccess::TextOnly) {
+        restrict_automation_tools(&mut args, config)?;
+    }
     if !sandbox.allows_network() || sandbox.policy == crate::sandbox::SandboxPolicy::ReadOnly {
         return Err(AgentError::SubagentBlocked(
             "external CLI not allowed by the inherited sandbox".into(),
@@ -508,7 +560,7 @@ pub(super) async fn run_external_subagent(
     ledger: Option<&crate::usage_ledger::UsageLedgerScope>,
     config: &ExternalSubagentExecutor,
     fallback_model: Option<&str>,
-    allow_writes: bool,
+    access: ExternalAccess,
     system_prompt: &str,
     brief: &str,
     timeout_seconds: Option<u64>,
@@ -541,7 +593,7 @@ pub(super) async fn run_external_subagent(
         sandbox,
         config,
         fallback_model,
-        allow_writes,
+        access,
         remaining()?,
     )?;
     let prompt = if system_prompt.trim().is_empty() {
@@ -645,6 +697,89 @@ pub(super) async fn run_external_subagent(
     ))
 }
 
+/// Tool output is never imported for an automation. The caller supplies an
+/// approved text packet and receives only a final report and metered usage.
+/// Keep this separate from conversational intent: a scheduled operation never
+/// constitutes the per-request user consent required by Ask.
+#[allow(clippy::too_many_arguments)]
+pub async fn automation_text(
+    policy: &super::ExternalAgents,
+    kind: super::ExternalKind,
+    model: Option<&str>,
+    project: &Path,
+    sandbox: &crate::sandbox::SandboxSpec,
+    ledger: &crate::usage_ledger::UsageLedgerScope,
+    system: &str,
+    data: &str,
+    timeout_secs: u64,
+) -> Result<(String, String, Option<Usage>), AgentError> {
+    use super::{DelegationMode, external_stage::ExternalStage};
+    use std::sync::OnceLock;
+
+    #[derive(Default)]
+    struct Meter(OnceLock<Usage>);
+    #[async_trait::async_trait]
+    impl EventSink for Meter {
+        async fn emit(&self, event: AgentEvent) {
+            if let AgentEvent::Usage { usage, .. } = event {
+                let _ = self.0.set(usage);
+            }
+        }
+    }
+
+    let blocked = |why: &str| AgentError::SubagentBlocked(why.into());
+    if policy.mode(kind.name()) != DelegationMode::Auto {
+        return Err(blocked(
+            "automatic external delegation is not enabled for this executor",
+        ));
+    }
+    if !sandbox.policy.is_enforcing() || !sandbox.allows_network() {
+        return Err(blocked(
+            "external automation requires an isolated, network-enabled worker",
+        ));
+    }
+    let mut binding = policy.binding(kind);
+    if let Some(name) = model {
+        super::ExternalAgents::validate_model(name).map_err(AgentError::SubagentBlocked)?;
+        let slot = match &mut binding {
+            ExternalSubagentExecutor::Agy(cli) => &mut cli.model,
+            ExternalSubagentExecutor::Codex(cli) => &mut cli.model,
+            ExternalSubagentExecutor::Claude(cli) => &mut cli.model,
+        };
+        *slot = Some(name.to_owned());
+    }
+    let stage = ExternalStage::prepare(project, &[], None).map_err(AgentError::SubagentBlocked)?;
+    let binary = binding
+        .resolve_binary()
+        .filter(|path| !path.starts_with(project))
+        .ok_or_else(|| blocked("approved external executor unavailable outside the project"))?;
+    let meter = Arc::new(Meter::default());
+    // No files are staged and there is deliberately no stage.apply(). The
+    // ordinary executor scopes its OS writable roots to this empty directory.
+    let (report, _) = run_external_subagent(
+        &binary,
+        stage.path(),
+        project,
+        sandbox,
+        Some(ledger),
+        &binding,
+        None,
+        ExternalAccess::TextOnly,
+        system,
+        data,
+        Some(timeout_secs),
+        None,
+        uuid::Uuid::new_v4(),
+        meter.clone(),
+    )
+    .await?;
+    Ok((
+        report,
+        binding.model().unwrap_or("default").to_owned(),
+        meter.0.get().cloned(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,12 +850,32 @@ mod tests {
                     &crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
                     &config,
                     None,
-                    true,
+                    ExternalAccess::StagedFiles { allow_writes: true },
                     Duration::from_secs(30),
                 )
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn automation_packets_disable_local_tools_separately_from_staged_assignments() {
+        let claude = ClaudeSubagentConfig { model: None };
+        let mut args = build_claude_args(&claude, false);
+        restrict_automation_tools(&mut args, &ExternalSubagentExecutor::Claude(claude)).unwrap();
+        assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
+        let codex = CodexSubagentConfig { model: None };
+        let mut args = build_codex_args(&codex, false);
+        restrict_automation_tools(&mut args, &ExternalSubagentExecutor::Codex(codex)).unwrap();
+        assert!(args.contains(&"features.shell_tool=false".into()));
+        assert_eq!(args.last().unwrap(), "-");
+        let agy = AgySubagentConfig::default();
+        let mut args = build_agy_args(&agy, None, false, None);
+        restrict_automation_tools(&mut args, &ExternalSubagentExecutor::Agy(agy)).unwrap();
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("read_file(*)") && arg.contains("command(*)"))
+        );
     }
 
     #[test]
@@ -845,7 +1000,9 @@ mod process_tests {
                 None,
                 config,
                 Some("native-model"),
-                false,
+                ExternalAccess::StagedFiles {
+                    allow_writes: false,
+                },
                 "BOUNDARY",
                 "TASK_BRIEF",
                 Some(timeout),

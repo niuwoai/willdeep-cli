@@ -1,0 +1,193 @@
+//! Issue text may rank candidates, but can never introduce a new path. Even
+//! fallback excerpts must come from regular source blobs at the bound SHA.
+use super::*;
+use std::{cmp::Reverse, collections::HashSet, sync::LazyLock};
+use willdeep_core::judge::redact_credentials_preserving_layout;
+
+const MAX_PATHS: usize = 4;
+const MAX_TITLE_BYTES: usize = 512;
+const MAX_BODY_BYTES: usize = 16 * 1024;
+const MAX_EXCERPT_BYTES: usize = 6 * 1024;
+const MAX_LABELS: usize = 32;
+const MAX_LABEL_BYTES: usize = 128;
+const MAX_PACKET_BYTES: usize = 96 * 1024;
+
+fn source_path(path: &str) -> bool {
+    if !policy::safe_path(path)
+        || !path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+    {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.split('/').any(|part| {
+        matches!(
+            part,
+            "vendor" | "node_modules" | "target" | "dist" | "build" | "generated"
+        )
+    }) || [
+        "credential",
+        "secret",
+        "password",
+        "private_key",
+        "private-key",
+        "id_rsa",
+        "id_ed25519",
+        "api_key",
+        "api-key",
+        "access_token",
+        "access-token",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return false;
+    }
+    const EXTENSIONS: &[&str] = &[
+        "rs", "js", "ts", "jsx", "tsx", "py", "go", "java", "kt", "swift", "rb", "c", "cpp", "h",
+        "hpp", "cs", "php", "vue", "svelte", "css", "html", "md",
+    ];
+    lower
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| EXTENSIONS.contains(&ext))
+}
+
+pub(super) fn select<'a>(tree: &'a [String], issue: &github::Issue) -> Vec<&'a str> {
+    let report = format!(
+        "{} {}",
+        prefix(&issue.title, MAX_TITLE_BYTES),
+        prefix(&issue.body, MAX_BODY_BYTES)
+    )
+    .to_ascii_lowercase();
+    let mut terms = HashSet::new();
+    for word in report.split(|c: char| !c.is_ascii_alphanumeric() && !"_./-".contains(c)) {
+        terms.insert(word);
+        terms.extend(
+            word.split(['/', '.', '_', '-'])
+                .filter(|part| part.len() >= 3),
+        );
+        if let Some(name) = word.rsplit('/').next() {
+            terms.insert(name);
+        }
+    }
+    let mut ranked = Vec::new();
+    for path in tree.iter().filter(|p| source_path(p)) {
+        let lower = path.to_ascii_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or_default();
+        let score = if terms.contains(lower.as_str()) {
+            4
+        } else if terms.contains(name) {
+            3
+        } else if lower
+            .split(['/', '.', '_', '-'])
+            .any(|part| part.len() >= 3 && part != "src" && terms.contains(part))
+        {
+            2
+        } else if matches!(
+            lower.as_str(),
+            "readme.md" | "src/lib.rs" | "src/main.rs" | "src/index.ts" | "main.go" | "main.py"
+        ) {
+            1
+        } else {
+            continue;
+        };
+        ranked.push((Reverse(score), path.as_str()));
+    }
+    ranked.sort_unstable();
+    ranked.dedup();
+    ranked
+        .into_iter()
+        .take(MAX_PATHS)
+        .map(|(_, path)| path)
+        .collect()
+}
+
+fn prefix(s: &str, bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(bytes.min(s.len()))]
+}
+
+// Redact fields before JSON encoding: keys, quotes and escaped newlines in a
+// serialized message can obscure credential boundaries from token redactors.
+fn redact(text: &str) -> String {
+    static ASSIGNMENT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?im)\b(?:[\w-]*_)?(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|token|authorization|cookie)["']?[ \t]*(?:=>|=|:)[ \t]*[^\r\n]+"#)
+            .expect("triage redaction pattern")
+    });
+    if text.contains("PRIVATE KEY-----") {
+        return "[REDACTED]".into();
+    }
+    let mut value =
+        redact_credentials_preserving_layout(&ASSIGNMENT.replace_all(text, "[REDACTED]"));
+    value.retain(|ch| (!ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+        && !matches!(ch, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'));
+    value
+}
+
+pub(super) fn summary(text: &str) -> String {
+    clean(redact(text).trim())
+}
+
+pub(super) fn title(text: &str) -> String {
+    prefix(&summary(text), MAX_TITLE_BYTES).to_owned()
+}
+
+/// Scoped to a single page and binding. Cache only bounded, redacted excerpts.
+pub(super) struct Snapshot<'a> {
+    binding: &'a Binding,
+    tree: Vec<String>,
+    excerpts: BTreeMap<String, Value>,
+}
+
+impl<'a> Snapshot<'a> {
+    pub(super) fn new(binding: &'a Binding, tree: Vec<String>) -> Self {
+        Self {
+            binding,
+            tree,
+            excerpts: BTreeMap::new(),
+        }
+    }
+
+    pub(super) async fn packet<F: Future<Output = Result<String>> + Send>(
+        &mut self,
+        issue: &github::Issue,
+        load: impl Fn(Binding, String) -> F + Send,
+    ) -> Result<(String, Vec<&str>)> {
+        let paths = select(&self.tree, issue);
+        let mut excerpts = Vec::with_capacity(paths.len());
+        for &path in &paths {
+            if let Some(entry) = self.excerpts.get(path) {
+                excerpts.push(entry.clone());
+                continue;
+            }
+            let source = load(self.binding.clone(), path.to_owned()).await?;
+            ensure!(!source.contains('\0'), "Triage expected a text source file");
+            let excerpt = redact(prefix(&source, MAX_EXCERPT_BYTES));
+            let entry = json!({"path": path, "text": excerpt, "truncated": source.len() > MAX_EXCERPT_BYTES});
+            self.excerpts.insert(path.to_owned(), entry.clone());
+            excerpts.push(entry);
+        }
+        let labels: Vec<_> = issue
+            .labels
+            .iter()
+            .take(MAX_LABELS)
+            .map(|label| prefix(&summary(label), MAX_LABEL_BYTES).to_owned())
+            .collect();
+        let input = json!({
+            "base_sha": self.binding.base_sha,
+            "issue": {
+                "number": issue.number,
+                "title": title(&issue.title),
+                "body": prefix(&redact(&issue.body), MAX_BODY_BYTES),
+                "labels": labels,
+            },
+            "excerpts": excerpts,
+        })
+        .to_string();
+        ensure!(
+            input.len() <= MAX_PACKET_BYTES,
+            "Triage context exceeded input limit"
+        );
+        Ok((input, paths))
+    }
+}

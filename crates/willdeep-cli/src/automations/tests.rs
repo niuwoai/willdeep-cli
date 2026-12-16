@@ -1,0 +1,344 @@
+use super::*;
+use admission::{Action, Request};
+use store::Ledger;
+
+fn config() -> Value {
+    json!({"revision":0,"enabled":false,"interval_minutes":120,"remote":"upstream","branch":"develop",
+        "approval":"smart","max_repairs":3,"timeout_secs":300,"token_budget":4000,
+        "allow_external":false,"roles":{"triage":{},"implementation":{},"review":{},"diagnosis":{}},"page_size":10})
+}
+
+fn binding() -> Binding {
+    Binding {
+        host: "github.com".into(),
+        repo: "test/example".into(),
+        repo_id: 42,
+        login: "maintainer".into(),
+        remote: "upstream".into(),
+        branch: "develop".into(),
+        default_branch: "develop".into(),
+        base_sha: "a".repeat(40),
+    }
+}
+
+fn approval() -> Value {
+    json!({"files":["src/lib.rs","tests/case.rs"],"test_files":["tests/case.rs"],"command":["cargo","test"],
+        "expected_failure":"case failed","allow_push":false,"allow_pr":false,"exclusive_writer":false})
+}
+
+fn request(id: Uuid, action: &str, req: Uuid, args: Value) -> Request<'static> {
+    Request::new(id, Path::new("project"), action, req, args).unwrap()
+}
+
+fn seeded(id: Uuid) -> Ledger {
+    let mut db = Ledger::default();
+    request(
+        id,
+        "automation.save",
+        Uuid::new_v4(),
+        json!({"config":config()}),
+    )
+    .admit(&mut db, Some(binding()), true)
+    .unwrap();
+    db
+}
+
+#[test]
+fn changed_args_cannot_replay_an_accepted_request_or_select_a_different_workspace() {
+    let id = Uuid::new_v4();
+    let mut db = seeded(id);
+    let req = Uuid::new_v4();
+    let scan = || request(id, "automation.scan", req, json!({"revision":1}));
+    assert!(matches!(
+        scan().admit(&mut db, Some(binding()), false).unwrap(),
+        Action::Start(Job::Scan(_))
+    ));
+    assert!(matches!(
+        scan().admit(&mut db, None, false).unwrap(),
+        Action::None
+    ));
+    for (id, params) in [
+        (id, json!({"revision":1,"restart":true})),
+        (Uuid::new_v4(), json!({"revision":1})),
+    ] {
+        assert!(
+            request(id, "automation.scan", req, params)
+                .replayed(&db)
+                .is_err()
+        );
+    }
+    assert!(
+        Request::new(
+            id,
+            Path::new("project"),
+            "automation.scan",
+            req,
+            json!({"action":"approve","revision":1})
+        )
+        .is_err()
+    );
+    assert!(
+        request(id, "automation.scan", Uuid::new_v4(), json!({"revision":1}))
+            .admit(&mut db, Some(binding()), true)
+            .is_err()
+    );
+    assert!(
+        request(
+            id,
+            "automation.cancel_scan",
+            Uuid::new_v4(),
+            json!({"scan_id":Uuid::new_v4()})
+        )
+        .admit(&mut db, None, true)
+        .is_err()
+    );
+}
+
+#[test]
+fn timer_cannot_start_disabled_scans_or_override_identity() {
+    let id = Uuid::new_v4();
+    let mut db = seeded(id);
+    let mut another = binding();
+    another.login = "other".into();
+    for (params, b) in [
+        (json!({"revision":1,"scheduled":true}), binding()),
+        (json!({"revision":0}), binding()),
+        (json!({"revision":1}), another),
+    ] {
+        assert!(
+            request(id, "automation.scan", Uuid::new_v4(), params)
+                .admit(&mut db, Some(b), true)
+                .is_err()
+        );
+    }
+    assert!(db.projects[&id].scan.is_none());
+}
+
+#[test]
+fn approval_has_an_exact_scope_and_never_inherits_remote_permissions() {
+    let allowed = |value: Value| {
+        serde_json::from_value::<Approval>(value)
+            .unwrap()
+            .validate()
+            .is_ok()
+    };
+    assert!(allowed(approval()));
+    for (k, v) in [
+        ("files", json!(["../src/lib.rs", "tests/case.rs"])),
+        ("files", json!([".git/config", "tests/case.rs"])),
+        ("allow_pr", json!(true)),
+        ("allow_push", json!(true)),
+        ("test_files", json!(["outside.rs"])),
+        ("command", json!(["sh", "-c", "false"])),
+        ("command", json!(["cargo", "--password", "example"])),
+    ] {
+        let mut bad = approval();
+        bad[k] = v;
+        assert!(!allowed(bad), "{k}");
+    }
+    let mut external = config();
+    external["allow_external"] = json!(true);
+    external["token_budget"] = json!(0);
+    external["roles"]["triage"]["executor"] = json!("codex");
+    assert!(
+        serde_json::from_value::<Config>(external)
+            .unwrap()
+            .validate(true)
+            .is_err()
+    );
+}
+
+#[test]
+fn drift_never_accepts_a_rewritten_base_and_regression_is_not_a_build_error() {
+    use policy::{Drift::*, Mode::*, drift, reproduces};
+    for mode in [Strict, Smart, Autonomous] {
+        assert_eq!(drift(mode, true, false, false), Reapprove);
+    }
+    assert_eq!(drift(Strict, true, true, false), Reapprove);
+    assert_eq!(drift(Smart, true, true, false), Recheck);
+    assert_eq!(drift(Smart, false, true, false), Reapprove);
+    assert_eq!(drift(Autonomous, false, true, false), Restart);
+    assert_eq!(drift(Autonomous, false, true, true), Reapprove);
+    assert!(reproduces("case failed: wrong value", "case failed"));
+    for reason in ["could not compile", "no tests found", "command not found"] {
+        assert!(!reproduces(
+            &format!("case failed: {reason}"),
+            "case failed"
+        ));
+    }
+}
+
+fn approved_project(id: Uuid, run_id: Uuid) -> (Ledger, Value) {
+    let mut db = seeded(id);
+    let base = binding().base_sha;
+    let item = json!({"issue":{"number":7,"title":"Regression","url":"https://github.com/test/example/issues/7","blocked":false},
+        "issue_hash":"content", "fingerprint":"brief", "base_sha":base, "files":["src/lib.rs"], "classification":"ready",
+        "brief":{"trigger":"input", "current":"broken", "expected":"works", "impact":"output", "references":"lib.rs",
+            "scope":"small", "verification":"case", "done":"verified", "escalate":"unknown"}});
+    db.projects
+        .get_mut(&id)
+        .unwrap()
+        .items
+        .push(serde_json::from_value(item).unwrap());
+    let params = json!({"number":7,"revision":1,"base_sha":base,"fingerprint":"brief","approval":approval()});
+    let approve = || request(id, "automation.approve", run_id, params.clone());
+    assert!(approve().admit(&mut db, None, false).is_err());
+    assert!(
+        matches!(approve().admit(&mut db, None, true).unwrap(), Action::Start(Job::Delivery(r)) if r == run_id)
+    );
+    assert!(matches!(
+        approve().admit(&mut db, None, true).unwrap(),
+        Action::None
+    ));
+    (db, params)
+}
+
+#[test]
+fn an_unknown_remote_outcome_survives_cancellation_and_blocks_a_second_claim() {
+    let home = std::env::temp_dir().join(format!("wd-unknown-{}", Uuid::new_v4()));
+    let (id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (mut db, args) = approved_project(id, run_id);
+    let other = Uuid::new_v4();
+    db.projects
+        .insert(other, seeded(other).projects.remove(&other).unwrap());
+    assert!(store::claim(&db, &binding(), 7).is_err());
+    let r = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+    r.intent = Some("push".into());
+    r.repairs = 2;
+    r.tokens = Some(900);
+    store::transaction(&home, true, |ledger| {
+        *ledger = db;
+        Ok(())
+    })
+    .unwrap();
+    finish(&home, id, Job::Delivery(run_id), true, Ok(())).unwrap();
+    recover(&home).unwrap();
+    store::transaction(&home, false, |db| {
+        assert_eq!(db.projects[&id].runs[0].status, "interrupted");
+        assert!(
+            request(id, "automation.approve", Uuid::new_v4(), args)
+                .admit(db, None, true)
+                .is_err()
+        );
+        let resume = || {
+            request(
+                id,
+                "automation.resume",
+                Uuid::new_v4(),
+                json!({"run_id":run_id,"revision":1,"generation":0}),
+            )
+        };
+        assert!(resume().admit(db, None, false).is_err());
+        resume().admit(db, None, true)?;
+        assert!(resume().admit(db, None, true).is_err());
+        let r = &db.projects[&id].runs[0];
+        assert_eq!((r.generation, r.repairs, r.tokens), (1, 2, Some(900)));
+        assert_eq!(r.intent.as_deref(), Some("push"));
+        Ok(())
+    })
+    .unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_second_registration_cannot_redeliver_the_same_brief() {
+    let (id, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let (mut db, args) = approved_project(id, Uuid::new_v4());
+    let mut copy = seeded(other).projects.remove(&other).unwrap();
+    copy.items = db.projects[&id].items.clone();
+    db.projects.insert(other, copy);
+    for state in ["running", "awaiting_ci", "completed"] {
+        db.projects.get_mut(&id).unwrap().runs[0].status = state.into();
+        let duplicate = request(other, "automation.approve", Uuid::new_v4(), args.clone());
+        assert!(duplicate.admit(&mut db, None, true).is_err());
+        assert!(db.projects[&other].runs.is_empty());
+    }
+}
+
+#[test]
+fn a_new_approval_permanently_supersedes_the_previous_interrupted_grant() {
+    let (id, old, new) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (mut db, args) = approved_project(id, old);
+    db.projects.get_mut(&id).unwrap().runs[0].status = "interrupted".into();
+    request(id, "automation.approve", new, args)
+        .admit(&mut db, None, true)
+        .unwrap();
+    db.projects.get_mut(&id).unwrap().runs[1].status = "completed".into();
+    assert_eq!(db.projects[&id].runs[0].status, "cancelled");
+    let stale = request(
+        id,
+        "automation.resume",
+        Uuid::new_v4(),
+        json!({"run_id":old,"revision":1,"generation":0}),
+    );
+    assert!(stale.admit(&mut db, None, true).is_err());
+}
+
+#[test]
+fn awaiting_checks_survive_restart_without_extending_the_grant() {
+    let home = std::env::temp_dir().join(format!("wd-checks-{}", Uuid::new_v4()));
+    let (id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (mut db, _) = approved_project(id, run_id);
+    let r = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+    r.status = "awaiting_ci".into();
+    r.checkout_generation = 3;
+    r.expires = 1;
+    r.pr = Some(8);
+    store::transaction(&home, true, |ledger| {
+        *ledger = db;
+        Ok(())
+    })
+    .unwrap();
+    recover(&home).unwrap();
+    store::transaction(&home, false, |db| {
+        let r = &db.projects[&id].runs[0];
+        assert_eq!(r.status, "awaiting_ci");
+        assert_eq!(r.expires, 1);
+        let args = json!({"run_id":run_id,"revision":1,"generation":0});
+        assert!(
+            request(id, "automation.check_ci", Uuid::new_v4(), args.clone())
+                .admit(db, None, true)
+                .is_err()
+        );
+        request(id, "automation.resume", Uuid::new_v4(), args).admit(db, None, true)?;
+        let r = db.projects.get_mut(&id).unwrap().run_mut(run_id)?;
+        assert!(r.expires > now());
+        assert_eq!((r.generation, r.checkout_generation), (1, 3));
+        r.status = "awaiting_ci".into();
+        let args = json!({"run_id":run_id,"revision":1,"generation":1});
+        request(id, "automation.check_ci", Uuid::new_v4(), args).admit(db, None, true)?;
+        let r = &db.projects[&id].runs[0];
+        assert_eq!((r.generation, r.checkout_generation), (2, 3));
+        assert_eq!(r.local_branch(), format!("{}-g3", r.branch));
+        Ok(())
+    })
+    .unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn recovery_preserves_cursor_and_requires_explicit_rescan() {
+    let home = std::env::temp_dir().join(format!("wd-automation-{}", Uuid::new_v4()));
+    let id = Uuid::new_v4();
+    store::transaction(&home, true, |db| {
+        *db = seeded(id);
+        request(id, "automation.scan", Uuid::new_v4(), json!({"revision":1})).admit(
+            db,
+            Some(binding()),
+            false,
+        )?;
+        let p = db.projects.get_mut(&id).unwrap();
+        p.config.enabled = true;
+        p.scan.as_mut().unwrap().next_page = Some(3);
+        Ok(())
+    })
+    .unwrap();
+    recover(&home).unwrap();
+    assert!(schedules(&home).unwrap().is_empty());
+    let result = view(&home, id, Path::new("project"), false).unwrap();
+    assert_eq!(result["scan"]["status"], "interrupted");
+    assert_eq!(result["scan"]["next_page"], 3);
+    assert_eq!(result["writable"], false);
+    assert!(view(&home, id, Path::new("other"), true).is_err());
+    std::fs::remove_dir_all(home).unwrap();
+}

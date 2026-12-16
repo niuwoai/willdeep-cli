@@ -19,6 +19,7 @@ pub(crate) async fn schedule_response(
     request_id: Option<uuid::Uuid>,
 ) -> Result<willdeep_runtime_protocol::ApiResponse<serde_json::Value>> {
     if !operation.starts_with("schedule.")
+        && !operation.starts_with("automation.")
         && !operation.starts_with("agent_library.")
         && !operation.starts_with("screenplay.")
         && !operation.starts_with("production.")

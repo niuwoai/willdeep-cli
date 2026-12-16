@@ -44,7 +44,7 @@ async fn session_attachments(
         .map_err(WebError::from_anyhow)
 }
 
-async fn call(
+pub(super) async fn call(
     state: &WebState,
     operation: &str,
     params: serde_json::Value,

@@ -244,6 +244,24 @@ diff.revert
 
 `runtime.status` 返回类型化健康状态、版本、PID、运行时间和事件头；安全升级排空期间状态为 `draining`。`workspace.remove` 与 `session.delete` 返回 `{ id, status }` 结构化结果，其中状态分别为 `removed` 与 `deleted`，客户端无需解析任意 JSON 文本。
 
+### 本机自动化
+
+通过 `operations` 判断 Runtime 是否支持 `automation.*`。直接调用需要已认证的本机 Unix socket 或 Windows 命名管道，并在 `params` 同时提供登记的绝对路径 `workspace` 和项目 UUID `workspace_id`。视图中的 `writable` 表示工作区写权限，只读仍可巡检或停止任务。`verification_programs` 列出本机隔离环境可用的测试程序，空列表表示无法批准自动交付。Web 适配层按路径补全项目 UUID，使用 `GET /api/automations?workspace=…`，写请求使用 `POST /api/automations`，JSON 中的 `action` 为下表操作名去掉 `automation.` 后的部分，`request_id` 为请求 UUID。管理入口限制在本机，未加入手机中继白名单。
+
+| 操作 | 除工作区外的参数 | 行为 |
+| --- | --- | --- |
+| `automation.list` | 无 | 查询当前权限、配置、仓库绑定、巡检进度、简报和运行记录 |
+| `automation.save` | `config`，首次保存时 `revision` 为 0 | 绑定仓库，校验模型及限制，成功后配置修订递增 |
+| `automation.scan` | `revision`、`restart` | 从第一页或未完成页执行一页只读巡检。调度标记由守护进程设置 |
+| `automation.cancel_scan` | `scan_id` | 仅取消匹配的在途巡检 |
+| `automation.reject` | `revision`、`number`、`fingerprint`、`base_sha` | 忽略当前版本的本地简报 |
+| `automation.approve` | 同上，另带 `approval` | 核验并保存文件、测试、预期失败和远端权限，开始一次交付 |
+| `automation.cancel` | `revision`、`run_id`、`generation` | 停止后续派工，保留已产生的变更和待对账意图 |
+| `automation.resume` | 同上 | 明确续期，沿用原授权和剩余预算，先核验现场 |
+| `automation.check_ci` | 同上 | 针对已批准的 PR 候选检查 CI，确认失败后才可在授权内修复 |
+
+写请求发生传输错误时使用同一 ID 和原始参数重试。重复受理返回最新视图，异参拒绝。启动响应只表示受理，完成状态从 `automation.list` 查询。恢复和检查 CI 每次递增 `generation`，旧页面不能控制新一轮工作。已批准的动作仅限单个 Issue，不包含合并、打标或发布。详见[自动化方案](AUTOMATIONS_PLAN.md)。
+
 ### 工作流与专业智能体管理（0.141.0-rc1）
 
 Runtime 协议主版本仍为 1.0，新增操作通过 `operations` 能力列表协商。工作流 DTO 来自 `willdeep-runtime-protocol::workflow`；旧客户端可继续使用原会话操作，不要求其识别新节点类型。智能体包仍是 v1，本机安装状态/收据不属于包。

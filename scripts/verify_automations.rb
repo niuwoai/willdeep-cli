@@ -1,0 +1,297 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Exercise the real daemon and embedded Web with a local Git fixture, a stub
+# GitHub CLI and a loopback model. No user configuration or remote credentials.
+require_relative 'verify_session_collaboration'
+require 'net/http'
+require 'uri'
+
+class AutomationModelFixture < ModelFixture
+  TESTS = <<~PYTHON
+    import unittest
+    from count import count
+
+    class CountTests(unittest.TestCase):
+        def test_empty(self): self.assertEqual(count([]), 0)
+        def test_pair(self): self.assertEqual(count([1, 2]), 2)
+  PYTHON
+  BRIEF = {
+    trigger: '空列表调用 count([])。', current: '报告称结果为 1。', expected: '空列表返回 0。',
+    impact: '列表计数与汇总。', references: 'count.py 和 test_count.py', scope: '只改计数函数和对应测试。',
+    verification: '用空列表复现，再检查非空列表。', done: '回归测试通过且非空列表行为不变。',
+    escalate: '若需要修改调用方，请先确认范围。'
+  }.freeze
+
+  def completion(request)
+    raise 'tool exposure' unless request.fetch('tools', []).empty?
+    raise 'live checkout leaked into model context' if request.to_json.include?('DIRTY_FIXTURE_SENTINEL')
+
+    text = request.fetch('messages').map { |m| m.fetch('content').to_s }.join("\n")
+    payload = case text
+              when /Independently review the actual/
+                raise 'missing independent evidence' unless text.include?('AssertionError: 1 != 0') && text.include?('Ran 2 tests') && text.include?('OK')
+                raise 'implementation context leaked' if text.include?('fixture diagnosis')
+                { approved: true, reason: 'Both empty and nonempty lists have focused coverage.' }
+              when /Diagnose the reported failure/
+                raise 'missing candidate failure' unless text.include?('AssertionError: 0 != 2')
+                { repairable: true, reason: 'fixture diagnosis: return the list length for all inputs.' }
+              when /Implement the approved issue/
+                if text.include?('fixture diagnosis')
+                  { edits: [{ path: 'count.py', before: 'return 0', after: 'return len(items)' }] }
+                else
+                  { edits: [{ path: 'count.py', before: 'return len(items) + 1', after: 'return 0' },
+                            { path: 'test_count.py', before: 'import unittest', after: TESTS.rstrip }] }
+                end
+              else
+                { classification: 'ready', files: %w[count.py test_count.py], brief: BRIEF }
+              end
+    response = super
+    response[:choices][0][:message][:content] = JSON.generate(payload)
+    response
+  end
+end
+
+class AutomationProbe
+  HOST = '127.0.0.1'
+  CONFIG = { revision: 0, enabled: false, interval_minutes: 120, remote: 'upstream', branch: 'develop',
+             approval: 'smart', max_repairs: 3, timeout_secs: 300, token_budget: 0, page_size: 10,
+             allow_external: false, roles: { triage: {}, implementation: {}, review: {}, diagnosis: {} } }.freeze
+
+  def initialize(root, model, port)
+    @root, @model, @port = root, model, port
+    @home = File.join(root, 'home')
+    @repo = File.join(root, 'demo')
+    bin = File.join(root, 'bin')
+    FileUtils.mkdir_p([@home, @repo, bin], mode: 0o700)
+    %w[git gh].each do |name|
+      FileUtils.install(File.join(__dir__, 'test/fixtures/automation_github.rb'), File.join(bin, name), mode: 0o700)
+    end
+    git = ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'git') }.find { |exe| File.executable?(exe) }
+    @env = { 'HOME' => @home, 'PATH' => [bin, ENV.fetch('PATH')].join(File::PATH_SEPARATOR),
+             'WILLDEEP_HOME' => @home, 'WILLDEEP_LANGUAGE' => 'zh-CN', 'WILLDEEP_TELEMETRY_DISABLED' => '1',
+             'WILLDEEP_WORKSPACE_CHECKPOINTS' => '0', 'WILLDEEP_LOCAL_DISCOVERY' => '0', 'NO_PROXY' => HOST,
+             'GIT_CONFIG_GLOBAL' => File::NULL, 'GIT_CONFIG_NOSYSTEM' => '1', 'GIT_ALLOW_PROTOCOL' => 'file',
+             'LANG' => 'en_US.UTF-8', 'AUTOMATION_FIXTURE_GIT' => git, 'AUTOMATION_FIXTURE_ROOT' => root }
+    @checks = []
+    @http = Net::HTTP.new(HOST, @port, nil)
+    @http.read_timeout = 30
+  end
+
+  def command(*args, input: '')
+    out, error, status = Open3.capture3(@env, *args, stdin_data: input, unsetenv_others: true, chdir: @repo)
+    raise "#{args.first} failed: #{error}" unless status.success?
+    out.strip
+  end
+
+  def prepare
+    @config = File.join(@home, 'config.toml')
+    File.write(@config, <<~TOML, perm: 0o600)
+      version = 1
+      default_provider = "fixture"
+      [agent]
+      auto_title = false
+      input_suggestions = false
+      [local_model]
+      enabled = false
+      [providers.fixture]
+      provider = "openai-compatible"
+      api = "chat-completions"
+      api_base = "http://#{HOST}:#{@model.port}/v1"
+      api_key = "#{SecureRandom.hex(16)}"
+      model = "fixture-model"
+    TOML
+    @env['WILLDEEP_CONFIG'] = @config
+    command('git', 'init', '-q', '-b', 'develop')
+    File.write(File.join(@repo, 'count.py'), "def count(items):\n    return len(items) + 1\n")
+    File.write(File.join(@repo, 'test_count.py'), "import unittest\n")
+    command('git', 'add', 'count.py', 'test_count.py')
+    command('git', 'config', '--local', 'user.name', 'Fixture')
+    command('git', 'config', '--local', 'user.email', 'fixture@example.invalid')
+    command('git', 'commit', '-qm', 'fixture')
+    @head = command('git', 'rev-parse', 'HEAD')
+    File.write(File.join(@root, 'head'), @head)
+    remote = File.join(@root, 'upstream.git')
+    command('git', 'clone', '-q', '--bare', @repo, remote)
+    command('git', 'remote', 'add', 'upstream', remote)
+    File.write(File.join(@repo, 'count.py'), "# DIRTY_FIXTURE_SENTINEL\n")
+    @before = command('git', 'status', '--porcelain')
+    @version = command(BIN, '--version').split.fetch(1)
+    command(BIN, 'daemon', 'start')
+    @started = true
+    params = { root: @repo, name: '列表计数', access: 'smart', provider_profile: 'fixture' }
+    envelope = JSON.parse(command(BIN, 'api', 'workspace.register', '--params-file', '-', '--ndjson', input: JSON.generate(params)))
+    raise 'fixture registration failed' unless envelope['status'] == 'ok'
+    @web = Process.spawn(@env, BIN, '--web', '--listen', "#{HOST}:#{@port}", '-w', @repo, '-c', @config,
+                         '--language', 'zh-CN', unsetenv_others: true, chdir: @repo)
+    wait_for('local Web') do
+      @http.get('/health').is_a?(Net::HTTPSuccess)
+    rescue SystemCallError
+      raise 'Web process exited' if Process.waitpid(@web, Process::WNOHANG)
+      false
+    end
+  end
+
+  def state
+    response = @http.get('/api/automations?' + URI.encode_www_form(workspace: @repo))
+    raise "GET automations failed: #{response.code} #{response.body[0, 300]}" unless response.is_a?(Net::HTTPSuccess)
+    JSON.parse(response.body)
+  end
+
+  def post(action, args, id: SecureRandom.uuid, refused: false, origin: "http://#{HOST}:#{@port}")
+    body = args.merge(workspace: @repo, request_id: id, action: action)
+    response = @http.post('/api/automations', JSON.generate(body), { 'Content-Type' => 'application/json', 'Origin' => origin })
+    if refused
+      raise "#{action} should be refused, got #{response.code}" unless response.is_a?(Net::HTTPClientError)
+      return
+    end
+    raise "#{action} failed: #{response.code} #{response.body[0, 300]}" unless response.is_a?(Net::HTTPSuccess)
+    JSON.parse(response.body)
+  end
+
+  def scan
+    post('scan', { revision: 1, restart: false })
+    view = wait_for('scan') do
+      data = state
+      data unless %w[running cancelling].include?(data.dig('scan', 'status'))
+    end
+    raise "unexpected scan: #{view['scan']}" unless view.dig('scan', 'status') == 'completed'
+    view.fetch('items').fetch(0)
+  end
+
+  def verify_delivery(item)
+    grant = { files: %w[count.py test_count.py], test_files: ['test_count.py'],
+              command: %w[python3 -m unittest discover], expected_failure: 'AssertionError: 1 != 0',
+              allow_push: false, allow_pr: false, exclusive_writer: false }
+    args = { revision: 1, number: 7, fingerprint: item.fetch('fingerprint'), base_sha: @head, approval: grant }
+    post('approve', args.merge(approval: grant.merge(allow_pr: true)), refused: true)
+    post('approve', args.merge(approval: grant.merge(command: %w[python3 script.py])), refused: true)
+    raise 'rejected grant started work' unless state.fetch('runs').empty?
+    @checks << '在建树及推理前拒绝越权开 PR 和不支持的测试命令'
+    id = SecureRandom.uuid
+    2.times { post('approve', args, id: id) }
+    run = wait_for('local delivery') do
+      runs = state.fetch('runs')
+      raise 'approval replay created duplicate runs' unless runs.size == 1 && runs.first['id'] == id
+      runs.first unless %w[running queued].include?(runs.first['status'])
+    end
+    raise "delivery failed at #{run['stage']}: #{run['message']}" unless run['status'] == 'completed'
+    stages = run.fetch('events').map { |event| event.fetch('stage') }
+    raise 'incomplete repair or review' unless run['repairs'] == 1 && stages.count('repair') == 1 &&
+      %w[regression verification diagnosis review verified].all? { |stage| stages.include?(stage) }
+    sha = command('git', 'rev-parse', '--verify', "refs/heads/#{run.fetch('branch')}")
+    raise 'unexpected verified head' unless sha == run['head_sha'] && sha == run['verified'] && sha != @head
+    raise 'wrong implementation' unless command('git', 'show', "#{sha}:count.py").end_with?('return len(items)')
+    raise 'wrong commit count' unless command('git', 'rev-list', '--count', "#{@head}..#{sha}") == '2'
+    @checks << '真实沙箱复现旧版错误，首个候选失败，一轮诊断与修复后通过测试和独立审查'
+    post('approve', args, refused: true)
+    remote = command('git', 'ls-remote', '--heads', 'upstream').split
+    raise 'unexpected remote write' unless remote == [@head, 'refs/heads/develop'] && run['pushed'].empty? && run['pr'].nil?
+    raise 'completed brief still offered' unless state.fetch('items').empty?
+    @checks << '重复审批未重复派工，核验本地候选提交，未推送或开 PR'
+    verify_receipt(args)
+  end
+
+  def settled(id)
+    wait_for('remote reconciliation') do
+      run = state.fetch('runs').find { |r| r['id'] == id }
+      run unless run.nil? || %w[queued running].include?(run['status'])
+    end
+  end
+
+  def verify_receipt(args)
+    File.write(File.join(@root, 'revised'), '1')
+    item = scan
+    grant = args.fetch(:approval).merge(allow_push: true, allow_pr: true, exclusive_writer: true)
+    id = SecureRandom.uuid
+    post('approve', args.merge(approval: grant, fingerprint: item.fetch('fingerprint')), id: id)
+    run = settled(id)
+    raise "missing pending PR: #{run['message']}" unless run['status'] == 'interrupted' && run['intent'] == 'pr'
+    budget = [run['repairs'], run['tokens'], run['head_sha']]
+    control = { revision: 1, run_id: id, generation: 0 }
+    post('resume', control)
+    run = settled(id)
+    raise 'unconfirmed intent was lost' unless run['status'] == 'interrupted' && run['intent'] == 'pr'
+    post('resume', control, refused: true)
+    File.write(File.join(@root, 'visible'), '1')
+    post('resume', control.merge(generation: 1))
+    run = settled(id)
+    raise "unconfirmed receipt: #{run['message']}" unless run['status'] == 'awaiting_ci' && run['pr'] == 12 && run['intent'].nil?
+    post('check_ci', control.merge(generation: 2))
+    run = settled(id)
+    raise "check failed: #{run['message']}" unless run['status'] == 'completed' && run['generation'] == 3
+    raise 'unexpected repeated work' unless budget == [run['repairs'], run['tokens'], run['verified']] && File.readlines(File.join(@root, 'writes')) == ["pr\n"]
+    @checks << '仅向本地裸仓库推送；模拟建 PR 回执丢失，连续两次恢复只创建一次 PR，按原 SHA 核验模拟 CI，预算不重置'
+  end
+
+  def verify
+    health = @http.get('/health')
+    raise 'version mismatch' unless health['x-app-version'] == @version && JSON.parse(health.body)['version'] == @version
+    @checks << "CLI、Web 健康检查与版本响应头一致：#{@version}"
+    raise 'unexpected initial state' unless state['config'].nil? && state['writable']
+    post('save', { config: CONFIG }, origin: 'https://unrelated.invalid', refused: true)
+    post('scan', { revision: 1, scheduled: true }, refused: true)
+    @checks << '拒绝跨站写入和伪造的定时触发'
+    id = SecureRandom.uuid
+    2.times do
+      result = post('save', { config: CONFIG }, id: id)
+      raise 'save replay changed revision' unless result.dig('config', 'revision') == 1 && result.dig('binding', 'base_sha') == @head
+    end
+    post('save', { config: CONFIG.merge(enabled: true) }, id: id, refused: true)
+    @checks << '同请求重放不递增修订，异参重放被拒绝'
+    item = scan
+    count = @model.requests.size
+    raise 'incorrect issue or snapshot' unless count.positive? && item.dig('issue', 'number') == 7 && item['base_sha'] == @head && item['classification'] == 'ready'
+    raise 'cache miss on unchanged input' unless scan == item && @model.requests.size == count
+    @checks << '固定基线提取简报，跳过 PR，第二次扫描命中缓存'
+    post('reject', { revision: 1, number: 7, fingerprint: 'expired', base_sha: @head }, refused: true)
+    verify_delivery(item)
+    raise 'Git state changed' unless @before == command('git', 'status', '--porcelain') && @head == command('git', 'rev-parse', 'HEAD')
+    raise 'unexpected GitHub operation' if File.exist?(File.join(@root, 'unexpected'))
+    @checks << '拒绝过期待办，保留工作区的未提交改动'
+  end
+
+  def report(error)
+    directory = File.join(ROOT, 'target/automation-verification')
+    FileUtils.mkdir_p(directory)
+    summary = { passed: !error, checks: @checks, model_calls: @model.requests.size, loopback_only: true }
+    File.write(File.join(directory, 'report.json'), JSON.pretty_generate(summary) + "\n")
+    lines = ['# 自动化本机验收', '', error ? '未通过' : '通过', '', '真实 Runtime 和 Web，使用本地 Git 仓库、模拟 GitHub 与回环模型。', '']
+    File.write(File.join(directory, 'report.md'), (lines + @checks.map { |check| "- #{check}" }).join("\n") + "\n")
+    puts JSON.generate(summary)
+  end
+
+  def stop
+    if @web
+      begin
+        Process.kill('TERM', @web)
+        Process.waitpid(@web)
+      rescue Errno::ESRCH, Errno::ECHILD
+        warn 'Fixture Web had already exited'
+      end
+    end
+    command(BIN, 'daemon', 'stop') if @started
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  $stdout.sync = true
+  stopping = false
+  %w[INT TERM].each { |sig| Signal.trap(sig) { stopping = true } }
+  Dir.mktmpdir('wd-automations-') do |dir|
+    model = AutomationModelFixture.new
+    probe = AutomationProbe.new(File.realpath(dir), model, Integer(ARGV.fetch(0)))
+    begin
+      probe.prepare
+      probe.verify
+      probe.report(false)
+      sleep 0.2 until stopping || ARGV.include?('--assert-only')
+    rescue StandardError
+      probe.report(true)
+      raise
+    ensure
+      probe.stop
+      model.close
+    end
+  end
+end

@@ -1,0 +1,89 @@
+import { useRef } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createRequestId } from "./requestId";
+import { scheduleJson, ScheduleRequestError } from "./scheduleTypes";
+import { canResume, claimed, currentDecision, isActive, type Operation, type View } from "./automationTypes";
+
+const endpoint = "/api/automations";
+const activeRefresh = 3000;
+const idleRefresh = 15000;
+const localRequest = { mode: "same-origin", redirect: "error", cache: "no-store" } as const;
+type Request = Operation & { workspace: string; request_id: string };
+
+type Failure = "denied" | "stale" | "upgrade" | "invalid" | "uncertainRequest" | "loadFailed";
+export function failureKey(error: Error, write: boolean): Failure {
+  if (error instanceof ScheduleRequestError) {
+    if ([401, 403].includes(error.status)) return "denied";
+    if ([409, 412].includes(error.status)) return "stale";
+    if (error.status === 404 || error.status === 426) return "upgrade";
+    if (write && error.status < 500 && error.status !== 408) return "invalid";
+  }
+  return write ? "uncertainRequest" : "loadFailed";
+}
+
+function matches(view: View, request: Request, readOnly: boolean) {
+  const revision = view.config?.revision ?? 0;
+  switch (request.action) {
+    case "save": return request.config.revision === revision && (!readOnly || !request.config.allow_external);
+    case "cancel_scan": return request.scan_id === view.scan?.id && isActive(view.scan.status);
+    case "scan": return request.revision === revision && !isActive(view.scan?.status ?? "");
+    case "reject": return currentDecision(view, request);
+    case "approve": return !readOnly && currentDecision(view, request) && request.base_sha === view.binding?.base_sha
+      && !claimed(view.runs, request.number) && view.items.some((item) =>
+        item.issue.number === request.number && item.classification === "ready" && !item.issue.blocked);
+    default: {
+      const run = view.runs.find((value) => value.id === request.run_id);
+      if (!run || request.revision !== revision || run.generation !== request.generation) return false;
+      if (request.action === "cancel") return isActive(run.status) || run.status === "awaiting_ci";
+      return !readOnly && run.revision === revision && (request.action === "resume" ? canResume(run) : run.status === "awaiting_ci");
+    }
+  }
+}
+
+export function useAutomation(workspace: string, workspaceReadOnly: boolean, onSuccess: (action: Operation["action"]) => void) {
+  const client = useQueryClient();
+  const key = ["automations", workspace];
+  const lock = useRef(false);
+  const query = useQuery({
+    queryKey: key, retry: false, gcTime: 0,
+    queryFn: ({ signal }) => scheduleJson<View>(`${endpoint}?${new URLSearchParams({ workspace })}`, { ...localRequest, signal }),
+    refetchInterval: ({ state: { data } }) => {
+      if (lock.current) return false;
+      return data && (isActive(data.scan?.status ?? "") || data.runs.some((run) => isActive(run.status))) ? activeRefresh : idleRefresh;
+    },
+  });
+  const mutation = useMutation({
+    retry: false, gcTime: 0, networkMode: "always",
+    mutationFn: async (request: Request) => {
+      await client.cancelQueries({ queryKey: key });
+      return scheduleJson<View>(endpoint, { ...localRequest, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+    },
+    onSuccess: async (view, request) => {
+      // A focus-triggered GET may have started while the POST was pending.
+      await client.cancelQueries({ queryKey: key });
+      client.setQueryData(key, view);
+      onSuccess(request.action);
+    },
+    onError: (error) => {
+      if (failureKey(error, true) !== "uncertainRequest") void client.invalidateQueries({ queryKey: key });
+    },
+    onSettled: () => { lock.current = false; },
+  });
+  const error = mutation.error && failureKey(mutation.error, true);
+  const uncertain = error === "uncertainRequest";
+  const readOnly = workspaceReadOnly || query.data?.writable === false;
+  const unavailable = !query.data || query.isError || error === "denied";
+  const disabled = unavailable || mutation.isPending || uncertain || error === "stale";
+  const submit = (request: Request) => {
+    const latest = client.getQueryData<View>(key);
+    if (lock.current || unavailable || !latest || !matches(latest, request, readOnly || latest.writable === false)) return;
+    lock.current = true;
+    mutation.mutate(request);
+  };
+  const operate = (payload: Operation) => {
+    if (!disabled) submit({ ...payload, workspace, request_id: createRequestId() });
+  };
+  const retry = uncertain && mutation.variables && !unavailable && query.data && matches(query.data, mutation.variables, readOnly)
+    ? () => submit(mutation.variables) : null;
+  return { query, mutation, error, disabled, readOnly, operate, retry, uncertain };
+}
