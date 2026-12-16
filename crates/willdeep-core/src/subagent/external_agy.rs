@@ -34,10 +34,16 @@ pub struct CodexSubagentConfig {
     pub model: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeSubagentConfig {
+    pub model: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalSubagentExecutor {
     Agy(AgySubagentConfig),
     Codex(CodexSubagentConfig),
+    Claude(ClaudeSubagentConfig),
 }
 
 impl ExternalSubagentExecutor {
@@ -45,6 +51,7 @@ impl ExternalSubagentExecutor {
         match self {
             Self::Agy(_) => "agy",
             Self::Codex(_) => "codex",
+            Self::Claude(_) => "claude",
         }
     }
 
@@ -52,6 +59,7 @@ impl ExternalSubagentExecutor {
         match self {
             Self::Agy(cfg) => cfg.model.as_deref(),
             Self::Codex(cfg) => cfg.model.as_deref(),
+            Self::Claude(cfg) => cfg.model.as_deref(),
         }
     }
 
@@ -59,6 +67,7 @@ impl ExternalSubagentExecutor {
         match self {
             Self::Agy(_) => resolve_agy_binary(),
             Self::Codex(_) => resolve_codex_binary(),
+            Self::Claude(_) => resolve_claude_binary(),
         }
     }
 }
@@ -91,6 +100,10 @@ pub fn resolve_agy_binary() -> Option<PathBuf> {
 
 pub fn resolve_codex_binary() -> Option<PathBuf> {
     resolve_binary_in("codex", std::env::var_os("PATH").as_deref())
+}
+
+pub fn resolve_claude_binary() -> Option<PathBuf> {
+    resolve_binary_in("claude", std::env::var_os("PATH").as_deref())
 }
 
 // Never run a relative PATH entry or a shell shim on Windows.
@@ -223,6 +236,40 @@ fn build_codex_args(config: &CodexSubagentConfig, allow_writes: bool) -> Vec<Str
     args
 }
 
+fn build_claude_args(config: &ClaudeSubagentConfig, allow_writes: bool) -> Vec<String> {
+    // Non-interactive print mode reads the prompt from stdin, disables hooks/
+    // project settings/MCP/shell tools, and bounds file edits to the staged dir.
+    let mut args = vec![
+        "--print".to_owned(),
+        "--output-format".to_owned(),
+        "json".to_owned(),
+        "--no-session-persistence".to_owned(),
+        "--disable-slash-commands".to_owned(),
+        "--strict-mcp-config".to_owned(),
+        "--setting-sources".to_owned(),
+        String::new(),
+        "--permission-mode".to_owned(),
+        if allow_writes {
+            "acceptEdits".to_owned()
+        } else {
+            "plan".to_owned()
+        },
+        "--tools".to_owned(),
+        if allow_writes {
+            "Read,Glob,Grep,Edit,Write".to_owned()
+        } else {
+            "Read,Glob,Grep".to_owned()
+        },
+        "--disallowedTools".to_owned(),
+        "Bash,WebFetch,WebSearch,Agent,Task,NotebookEdit".to_owned(),
+    ];
+    if let Some(model) = &config.model {
+        args.push("--model".to_owned());
+        args.push(model.clone());
+    }
+    args
+}
+
 fn validate_option(value: Option<&str>) -> Result<(), AgentError> {
     if let Some(value) = value
         && (value.is_empty()
@@ -269,8 +316,9 @@ fn external_command(
                 Some(remaining.as_secs().max(1)),
             )
         }
-        // A native provider's model name is not a Codex model override.
+        // A native provider's model name is not a Codex or Claude CLI model override.
         ExternalSubagentExecutor::Codex(cfg) => build_codex_args(cfg, allow_writes),
+        ExternalSubagentExecutor::Claude(cfg) => build_claude_args(cfg, allow_writes),
     };
     if !sandbox.allows_network() || sandbox.policy == crate::sandbox::SandboxPolicy::ReadOnly {
         return Err(AgentError::SubagentBlocked(
@@ -330,6 +378,21 @@ fn external_command(
         }
         command.env("CODEX_HOME", home);
     }
+    if matches!(config, ExternalSubagentExecutor::Claude(_))
+        && let Some(home) = std::env::var_os("CLAUDE_CONFIG_DIR")
+    {
+        if !Path::new(&home).is_absolute()
+            || Path::new(&home)
+                .canonicalize()
+                .ok()
+                .is_none_or(|p| p.starts_with(project))
+        {
+            return Err(AgentError::SubagentBlocked(
+                "unsafe Claude config dir".into(),
+            ));
+        }
+        command.env("CLAUDE_CONFIG_DIR", home);
+    }
     if let Some(path) = std::env::var_os("PATH") {
         let dirs = std::env::split_paths(&path)
             .filter(|dir| dir.is_absolute())
@@ -355,6 +418,7 @@ fn usage(value: &Value) -> Option<Usage> {
         ),
         cache_read_tokens: value["cached_input_tokens"]
             .as_u64()
+            .or_else(|| value["cache_read_input_tokens"].as_u64())
             .or_else(|| value["cache_read_tokens"].as_u64()),
         ..Usage::default()
     })
@@ -414,6 +478,25 @@ fn parse_codex(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
         }
     }
     Some((answer?, terminal?))
+}
+
+fn parse_claude(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
+    let parsed: Value = serde_json::from_slice(bytes).ok()?;
+    let envelope = match &parsed {
+        Value::Object(_) => &parsed,
+        Value::Array(items) => items.iter().rev().find(|item| item["type"] == "result")?,
+        _ => return None,
+    };
+    if envelope["type"] != "result"
+        || envelope["subtype"] != "success"
+        || envelope["is_error"].as_bool() == Some(true)
+    {
+        return None;
+    }
+    Some((
+        envelope["result"].as_str()?.to_owned(),
+        usage(&envelope["usage"]),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -512,6 +595,7 @@ pub(super) async fn run_external_subagent(
     let (report, usage) = match config {
         ExternalSubagentExecutor::Agy(_) => parse_agy(&output.stdout),
         ExternalSubagentExecutor::Codex(_) => parse_codex(&output.stdout),
+        ExternalSubagentExecutor::Claude(_) => parse_claude(&output.stdout),
     }
     .ok_or_else(|| {
         meter.settle(None, Outcome::Error);
@@ -674,6 +758,41 @@ mod tests {
             let event = serde_json::json!({"status": status, "response": "looks fine"});
             assert!(parse_agy(event.to_string().as_bytes()).is_none());
         }
+        for bad in [
+            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"nope"}"#,
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"nope"}"#,
+            r#"{"type":"assistant","result":"missing terminal"}"#,
+        ] {
+            assert!(parse_claude(bad.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn claude_argv_is_bounded_and_parses_result_usage() {
+        let config = ClaudeSubagentConfig {
+            model: Some("sonnet".into()),
+        };
+        let ro = build_claude_args(&config, false);
+        assert!(ro.windows(2).any(|w| w == ["--permission-mode", "plan"]));
+        assert!(ro.windows(2).any(|w| w == ["--tools", "Read,Glob,Grep"]));
+        assert!(ro.windows(2).any(|w| w == ["--model", "sonnet"]));
+        assert!(ro.iter().any(|v| v == "--strict-mcp-config"));
+        assert!(ro.iter().any(|v| v == "--no-session-persistence"));
+        let rw = build_claude_args(&config, true);
+        assert!(
+            rw.windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"])
+        );
+        assert!(
+            rw.windows(2)
+                .any(|w| w == ["--tools", "Read,Glob,Grep,Edit,Write"])
+        );
+        let raw = r#"{"type":"result","subtype":"success","is_error":false,"result":"claude-ok","usage":{"input_tokens":12,"output_tokens":4,"cache_read_input_tokens":7}}"#;
+        let (report, usage) = parse_claude(raw.as_bytes()).unwrap();
+        assert_eq!(report, "claude-ok");
+        let usage = usage.unwrap();
+        assert_eq!(usage.total_tokens, Some(16));
+        assert_eq!(usage.cache_read_tokens, Some(7));
     }
 }
 

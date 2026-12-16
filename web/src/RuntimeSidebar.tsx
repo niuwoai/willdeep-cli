@@ -10,7 +10,7 @@ import { agentDuration, isSidebarAgent } from "./runtimeAgents";
 
 // This type is descriptive only. The live parent rechecks the profile at dispatch.
 export type AgentSpawnProfile = string;
-type ReadOnlyProfile = { id: string; agy: boolean; executor?: "codex" | "agy"; model: string | null };
+type ReadOnlyProfile = { id: string; agy: boolean; executor?: "claude" | "codex" | "agy"; model: string | null };
 
 function profileName(profile: ReadOnlyProfile, t: Messages) {
   const labels = new Map([
@@ -128,7 +128,7 @@ export type AgentRun = {
   model?: string | null;
   worker?: {
     profile: string;
-    executor?: "codex" | "agy";
+    executor?: "claude" | "codex" | "agy";
     requested_tier?: string | null;
     bound_tier?: string | null;
     auto_reason?: string | null;

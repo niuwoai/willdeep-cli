@@ -10,10 +10,10 @@ window.TextEncoder = TextEncoder;
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const startup = script.lastIndexOf("\nif (typeof document !== 'undefined' && document.readyState");
 if (startup < 0) throw new Error('Config page startup boundary not found');
-window.eval(script.slice(0, startup) + '\nwindow.__wd = { parseInput, commitValue, renderControl, applyPreset, currentDefaultProvider, renderLibraries, setRuleEnabled, edits, S, Lib, renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, onKeydown, modelProviderSection };');
+window.eval(script.slice(0, startup) + '\nwindow.__wd = { parseInput, commitValue, renderControl, applyPreset, currentDefaultProvider, renderLibraries, setRuleEnabled, edits, S, Lib, renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, onKeydown, modelProviderSection, instanceNameError };');
 
 const { parseInput, commitValue, renderControl, applyPreset, currentDefaultProvider, renderLibraries, setRuleEnabled, edits, S, Lib,
-  renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, onKeydown, modelProviderSection } = window.__wd;
+  renderAll, afterRowChange, loadModels, buildEdits, onInput, onChange, onClick, onKeydown, modelProviderSection, instanceNameError } = window.__wd;
 
 let failed = 0;
 let checked = 0;
@@ -361,10 +361,10 @@ check('read-only pools disable tags, checkboxes and manual input', Array.from(po
 // should neither query WillDeep providers nor drop the user's model pool.
 const policy = key => ({ key, type: 'enum', value: 'ask', hasValue: false, options: ['off', 'ask', 'auto'],
   optionLabels: { off: '禁止使用', ask: '仅按本次明确指令', auto: '允许主模型自动派工' } });
-const binding = { key: 'external_executor', type: 'enum', value: null, hasValue: false, options: ['codex', 'agy', 'antigravity'] };
+const binding = { key: 'external_executor', type: 'enum', value: null, hasValue: false, options: ['claude', 'codex', 'agy', 'antigravity'] };
 const reviewer = 'subagents.reviewer';
 S.snapshot = { sections: [
-  section('external_agents', 'external_agents', [policy('codex'), policy('agy'), stringField('codex_model'), stringField('agy_model')]),
+  section('external_agents', 'external_agents', [policy('claude'), policy('codex'), policy('agy'), stringField('claude_model'), stringField('codex_model'), stringField('agy_model')]),
   section(reviewer, 'subagents', [binding, stringField('external_agent'), stringField('provider_profile', 'other'),
     stringField('model', 'legacy'), { key: 'models', type: 'stringArray', hasValue: true, value: ['pool-a'] }]),
   section('subagents.ops_runner', 'subagents', [binding]),
@@ -373,15 +373,16 @@ edits.clear();
 renderAll();
 check('implicit external mode names the conservative default', modelRow('external_agents', 'codex').querySelector('select').selectedOptions[0].textContent.includes('仅按本次明确指令'));
 check('default policy creates no edits and ops_runner has no executor selector', !buildEdits().length && !modelRow('subagents.ops_runner', 'external_executor'));
-check('native and both external executors appear once', options(reviewer, 'external_executor').join(',') === ',codex,agy');
+check('native and all built-in external executors appear once', options(reviewer, 'external_executor').join(',') === ',claude,codex,agy');
+change('external_agents', 'claude', 'auto');
 change('external_agents', 'codex', 'auto');
 change('external_agents', 'agy', 'off');
 change('external_agents', 'codex_model', 'private/coder');
 change(reviewer, 'external_executor', 'codex');
 check('a role can specify an external model without a provider or agy options', modelRow(reviewer).querySelector('input').value === 'legacy' &&
   !modelRow(reviewer, 'models') && !modelRow(reviewer, 'provider_profile') && !modelRow(reviewer, 'external_agent'));
-check('Codex and agy permissions persist independently of the binding', buildEdits().map(e => e.section + '.' + e.key + '=' + e.value).join(',') ===
-  'external_agents.codex=auto,external_agents.agy=off,external_agents.codex_model=private/coder,subagents.reviewer.external_executor=codex');
+check('Claude, Codex and agy permissions persist independently of the binding', buildEdits().map(e => e.section + '.' + e.key + '=' + e.value).join(',') ===
+  'external_agents.claude=auto,external_agents.codex=auto,external_agents.agy=off,external_agents.codex_model=private/coder,subagents.reviewer.external_executor=codex');
 change(reviewer, 'external_executor', 'agy');
 check('agy exposes its dedicated controls', !!modelRow(reviewer, 'external_agent'));
 change(reviewer, 'external_executor', '');
@@ -390,6 +391,7 @@ check('returning to native restores the saved pool untouched', modelRow(reviewer
 binding.value = 'antigravity'; binding.hasValue = true; renderAll();
 check('legacy agy alias remains selected without a migration edit', modelRow(reviewer, 'external_executor').querySelector('select').value === 'antigravity' &&
   !!modelRow(reviewer, 'external_agent') && !buildEdits().some(e => e.section === reviewer));
+check('adding external CLI name as a subagent profile is blocked in UI', !!instanceNameError('subagents', 'agy') && !!instanceNameError('subagents', 'claude') && !instanceNameError('subagents', 'tester'));
 
 if (failed) {
   console.error(failed + ' page check(s) failed');

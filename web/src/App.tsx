@@ -175,9 +175,9 @@ function sessionChat(detail: SessionDetail, t: Messages): ChatMessage[] {
 /// 长会话只渲染最近这么多轮；更早的留在 chat 里，用户滚到顶再放回来。
 const CHAT_WINDOW_ROUNDS = 50;
 const CHAT_WINDOW_STEP = 50;
-const CHAT_FOLLOW_DISTANCE = 80;
+const CHAT_FOLLOW_DISTANCE = 24;
 const CHAT_LATEST_BUTTON_DISTANCE = 160;
-const CHAT_LOAD_EARLIER_DISTANCE = 24;
+const CHAT_LOAD_EARLIER_DISTANCE = 800;
 
 function distanceFromBottom(viewport: HTMLElement) {
   return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
@@ -615,6 +615,7 @@ export function App() {
   const pendingStopRef = useRef(false);
   const loadSessionRef = useRef<(id: string, activeTurnId?: string | null) => Promise<void>>(async () => undefined);
   const chatViewportRef = useRef<HTMLDivElement | null>(null); const followBottomRef = useRef(true);
+  const lastChatScrollTopRef = useRef(0);
   const chatContentRef = useRef<HTMLDivElement | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   // 只影响渲染的窗口大小；会话数据仍是完整的一份。
@@ -638,7 +639,10 @@ export function App() {
   useLayoutEffect(() => {
     if (pendingChatScroll.current === null) return;
     const node = chatViewportRef.current;
-    if (node) node.scrollTop = node.scrollHeight - pendingChatScroll.current;
+    if (node) {
+      node.scrollTop = node.scrollHeight - pendingChatScroll.current;
+      lastChatScrollTopRef.current = node.scrollTop;
+    }
     pendingChatScroll.current = null;
     loadEarlierRef.current = false;
   }, [visibleChat]);
@@ -772,6 +776,11 @@ export function App() {
     });
   }
 
+  function scrollChatToBottom(viewport: HTMLElement) {
+    viewport.scrollTop = viewport.scrollHeight;
+    lastChatScrollTopRef.current = viewport.scrollTop;
+  }
+
   useLayoutEffect(() => {
     const viewport = chatViewportRef.current;
     const content = chatContentRef.current;
@@ -782,7 +791,7 @@ export function App() {
     const syncLayout = () => {
       if (viewport.dataset.emptyView === "true") return;
       // StreamingMarkdown can grow after the parent chat effect has already run.
-      if (followBottomRef.current && distanceFromBottom(viewport) > 0) viewport.scrollTop = viewport.scrollHeight;
+      if (followBottomRef.current && distanceFromBottom(viewport) > 0) scrollChatToBottom(viewport);
       setShowJumpToLatest(!followBottomRef.current && distanceFromBottom(viewport) >= CHAT_LATEST_BUTTON_DISTANCE);
     };
     syncLayout();
@@ -793,23 +802,30 @@ export function App() {
     return () => observer.disconnect();
   }, [chatScope]);
 
+  function handleChatWheel(event: React.WheelEvent<HTMLDivElement>) {
+    if (event.deltaY < 0) followBottomRef.current = false;
+  }
+
   function handleChatScroll() {
     const viewport = chatViewportRef.current;
     if (!viewport || viewport.dataset.emptyView === "true") return;
+    const currentTop = viewport.scrollTop;
+    const scrollingUp = currentTop < lastChatScrollTopRef.current - 1;
+    lastChatScrollTopRef.current = currentTop;
     const distance = distanceFromBottom(viewport);
-    const atBottom = distance < CHAT_FOLLOW_DISTANCE;
-    followBottomRef.current = atBottom;
+    const atBottom = !scrollingUp && distance < CHAT_FOLLOW_DISTANCE;
+    if (scrollingUp) followBottomRef.current = false;
+    else if (atBottom) followBottomRef.current = true;
+    else if (distance >= CHAT_FOLLOW_DISTANCE) followBottomRef.current = false;
     setShowJumpToLatest(distance >= CHAT_LATEST_BUTTON_DISTANCE);
-    if (atBottom) {
-      if (chatRounds !== CHAT_WINDOW_ROUNDS) setChatRounds(CHAT_WINDOW_ROUNDS);
-    } else if (viewport.scrollTop < CHAT_LOAD_EARLIER_DISTANCE && hiddenRounds > 0) loadEarlierChat();
+    if (!atBottom && currentTop < CHAT_LOAD_EARLIER_DISTANCE && hiddenRounds > 0) loadEarlierChat();
   }
 
   function jumpToLatestChat() {
     const viewport = chatViewportRef.current;
     if (!viewport) return;
     followBottomRef.current = true;
-    viewport.scrollTop = viewport.scrollHeight;
+    scrollChatToBottom(viewport);
     setShowJumpToLatest(false);
     focusChatViewport();
   }
@@ -954,11 +970,12 @@ export function App() {
     if (!viewport) return;
     if (viewport.dataset.emptyView === "true") {
       viewport.scrollTop = 0;
+      lastChatScrollTopRef.current = 0;
       setShowJumpToLatest(false);
       return;
     }
     if (!followBottomRef.current) return;
-    if (distanceFromBottom(viewport) > 0) viewport.scrollTop = viewport.scrollHeight;
+    if (distanceFromBottom(viewport) > 0) scrollChatToBottom(viewport);
     setShowJumpToLatest(false);
   }, [chat, activity, chatScope]);
   // 状态行的已运行时长每秒跳一格。没有状态行时不转定时器。
@@ -1395,6 +1412,7 @@ export function App() {
         });
       }
     }
+    else if (event.type === "model_request_started") setActivity(event.label || t.waitingModel);
     else setActivity(event.label || event.type);
     return { terminal: false as const };
   }
@@ -1524,6 +1542,7 @@ export function App() {
 
   function cancelWorkspaceEntry() {
     ++workspaceEntryRevision.current;
+    setLoadingSessionId("");
     workspaceApproval.cancel();
   }
 
@@ -1600,6 +1619,7 @@ export function App() {
       if (revision !== workspaceEntryRevision.current) return;
       const target = workspaces.find((item) => item.path === detail.workspace);
       if (target && (detail.workspace !== workspaceRef.current || needsWorkspaceApproval(target))) {
+        setLoadingSessionId("");
         requestWorkspaceEntry(target, { session: { id: detail.id, turnId: activeTurnId } });
         return;
       }
@@ -1607,6 +1627,7 @@ export function App() {
       workspaceApproval.cancel();
       inputSuggestion.clear(); setError(""); setRuntimeFailure(null);
       applySessionDetail(detail);
+      setLoadingSessionId("");
       if (activeTurnId) await resumeTurn(detail.id, activeTurnId);
     } catch (reason) {
       if (revision === workspaceEntryRevision.current) setError(`${t.loadFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
@@ -2275,6 +2296,7 @@ export function App() {
     const startedAt = Date.now();
     activeRunRef.current = runId;
     followBottomRef.current = true;
+    setLoadingSessionId("");
     setError(""); setRuntimeFailure(null); setActivity(t.thinking); setBusy(true);
     inputSuggestion.clear();
     const userMessageId = nextId("user");
@@ -2803,7 +2825,7 @@ export function App() {
       <div className="chat-scroll-frame">
       <Box ref={chatViewportRef} className="chat-viewport" role="region" aria-label={t.chatTranscript} tabIndex={chat.length ? 0 : undefined}
         data-empty-view={!chat.length && !loadingSessionId ? true : undefined}
-        flex="1" minH="0" overflowY="auto" pb="10" onScroll={handleChatScroll}>
+        flex="1" minH="0" overflowY="auto" pb="10" onScroll={handleChatScroll} onWheel={handleChatWheel}>
         {loadingSessionId && <Text role="status" color="var(--text-dim)" py="12" textAlign="center">{t.sessionLoading}</Text>}
         {!chat.length && !loadingSessionId && <Box className="chat-welcome" py={{ base: "4", md: "16" }}>
           <span className="welcome-icon"><MessageSquare size={25} /></span>

@@ -23,6 +23,13 @@ export function DesktopVersions({ language, version }: { language: Language; ver
 
 type Labels = ReturnType<typeof desktopText>;
 type Selection = { path: string; area: DiffArea };
+export const MAX_DISPLAY_FILES = 500;
+
+function formatOverflow(template: string, count: number, partial?: boolean) {
+  return template
+    .replace("{count}", (partial ? "≥" : "") + count)
+    .replace("{limit}", String(MAX_DISPLAY_FILES));
+}
 
 function fileCount(t: Labels, summary: ChangeSummary) {
   return (summary.trackedOnly ? t.trackedFiles : t.changedFiles).replace("{count}", (summary.partial ? "≥" : "") + summary.count);
@@ -41,9 +48,9 @@ export function DesktopChangesToggle({ language, summary, open, onToggle }: {
   const t = desktopText(language);
   // Keep the full count and path search inside the panel. Large generated
   // trees should never turn the toolbar into an untracked-file counter.
-  const compact = summary && summary.count > 999;
+  const compact = summary && summary.count > MAX_DISPLAY_FILES;
   const count = !summary ? "" : !compact ? fileCount(t, summary)
-    : summary.trackedCount > 999 ? ""
+    : summary.trackedCount > MAX_DISPLAY_FILES ? ""
     : summary.trackedCount ? fileCount(t, { ...summary, count: summary.trackedCount, trackedOnly: true })
     : t.untracked;
   const showLines = summary && summary.trackedCount > 0;
@@ -105,6 +112,10 @@ export function DesktopChangesPanel({ language, workspace, session, query, onClo
     };
   }, [snapshot, search]);
   const hasTracked = groups && (groups.staged.length > 0 || groups.unstaged.length > 0);
+  const hasVisibleTracked = groups && (
+    (groups.unstaged.length > 0 && groups.unstaged.length <= MAX_DISPLAY_FILES)
+    || (groups.staged.length > 0 && groups.staged.length <= MAX_DISPLAY_FILES)
+  );
   return <>
     <button type="button" className="desktop-changes-backdrop" aria-label={t.close} onClick={onClose} />
     <aside id="desktop-changes" className="desktop-changes" aria-label={t.changes} tabIndex={-1} ref={panel}
@@ -133,10 +144,10 @@ export function DesktopChangesPanel({ language, workspace, session, query, onClo
         {summary?.count === 0 && !summary.partial && !summary.trackedOnly && <p className="desktop-changes-message">{t.empty}</p>}
         {groups && snapshot && snapshot.summary.count > 0 && <>
           {(["unstaged", "staged"] as const).map((group) => groups[group].length > 0 && <TrackedList key={group + search}
-            t={t} rows={groups[group]} area={group} selection={selection} attributed={attributed} onSelect={setSelection} />)}
+            t={t} rows={groups[group]} area={group} search={search} partial={snapshot.summary.partial} selection={selection} attributed={attributed} onSelect={setSelection} />)}
           {!snapshot.summary.trackedOnly && <UntrackedList key={search} snapshotId={snapshot.id} t={t} workspace={workspace} session={session} updatedAt={query.dataUpdatedAt}
-            search={search} rows={groups.untracked} remote={groups.remote} total={snapshot.untrackedTotal} showEmpty={!hasTracked} />}
-          {hasTracked && !file && <p className="desktop-changes-message">{t.pickFile}</p>}
+            search={search} partial={snapshot.summary.partial} rows={groups.untracked} remote={groups.remote} total={snapshot.untrackedTotal} showEmpty={!hasTracked} />}
+          {hasVisibleTracked && !file && <p className="desktop-changes-message">{t.pickFile}</p>}
         </>}
       </div>
       {file && area && <section className="desktop-change-detail" aria-label={t.fileDiff}>
@@ -173,20 +184,23 @@ function Pager({ t, offset, count, size, more, onPage }: {
   </div>;
 }
 
-const TrackedList = memo(function TrackedList({ t, rows, area, selection, attributed, onSelect }: {
-  t: Labels; rows: ChangedFile[]; area: DiffArea; selection: Selection | null;
+const TrackedList = memo(function TrackedList({ t, rows, area, search, partial, selection, attributed, onSelect }: {
+  t: Labels; rows: ChangedFile[]; area: DiffArea; search: string; partial: boolean; selection: Selection | null;
   attributed: Set<string>; onSelect: (next: Selection) => void;
 }) {
   const title = area === "unstaged" ? t.unstagedGroup : t.staged;
   const size = 50;
   const [start, setStart] = useState(0);
   const offset = start >= rows.length ? 0 : start;
+  const tooMany = rows.length > MAX_DISPLAY_FILES;
   return <section aria-label={title}>
     <div className="desktop-changes-group">
       <h3>{title} <span>{rows.length}</span></h3>
-      <Pager t={t} offset={offset} count={rows.length} size={size} more={offset + size < rows.length} onPage={setStart} />
+      {!tooMany && <Pager t={t} offset={offset} count={rows.length} size={size} more={offset + size < rows.length} onPage={setStart} />}
     </div>
-    <ul className="desktop-changes-list">
+    {tooMany
+      ? <p className="desktop-changes-message">{formatOverflow(search ? t.tooManyMatches : t.tooManyFiles, rows.length, partial)}</p>
+      : <ul className="desktop-changes-list">
       {rows.slice(offset, offset + size).map((row) => {
         const { binary, additions, deletions } = areaStats(row, area);
         const path = row.old_path ? row.old_path + " → " + row.path : row.path;
@@ -199,12 +213,12 @@ const TrackedList = memo(function TrackedList({ t, rows, area, selection, attrib
           </button>
         </li>;
       })}
-    </ul>
+    </ul>}
   </section>;
 });
 
-const UntrackedList = memo(function UntrackedList({ t, workspace, session, snapshotId, updatedAt, search, rows, remote, total, showEmpty }: {
-  t: Labels; workspace: string; session: string; snapshotId: string; updatedAt: number; search: string;
+const UntrackedList = memo(function UntrackedList({ t, workspace, session, snapshotId, updatedAt, search, partial, rows, remote, total, showEmpty }: {
+  t: Labels; workspace: string; session: string; snapshotId: string; updatedAt: number; search: string; partial: boolean;
   rows: ChangedFile[]; remote: boolean; total: number; showEmpty: boolean;
 }) {
   const [start, setStart] = useState(0);
@@ -228,17 +242,22 @@ const UntrackedList = memo(function UntrackedList({ t, workspace, session, snaps
   </p>;
   if (needsPage && !page) return <p role="status" className="desktop-changes-message">{t.loading}</p>;
   if (!count && !page?.partial) return showEmpty ? <p className="desktop-changes-message">{t.noMatches}</p> : null;
+  const tooMany = count > MAX_DISPLAY_FILES;
   return <section aria-label={t.untracked}>
     <div className="desktop-changes-group">
       <h3>{t.untracked} <span>{count}</span></h3>
-      <Pager t={t} offset={page?.offset ?? offset} count={count} size={size}
-        more={page?.more ?? offset + size < count} onPage={setStart} />
+      {!tooMany && <Pager t={t} offset={page?.offset ?? offset} count={count} size={size}
+        more={page?.more ?? offset + size < count} onPage={setStart} />}
     </div>
-    <p className="desktop-change-scope">{t.pathsOnly}</p>
-    {page?.partial && <p className="desktop-change-scope" role="status">{t.partial}</p>}
-    <ul className="desktop-changes-list">
-      {visible.map((row) => <li key={row.path} className="desktop-untracked-path">{row.path}</li>)}
-    </ul>
+    {tooMany
+      ? <p className="desktop-changes-message">{formatOverflow(search ? t.tooManyMatches : t.tooManyUntracked, count, page?.partial ?? partial)}</p>
+      : <>
+        <p className="desktop-change-scope">{t.pathsOnly}</p>
+        {page?.partial && <p className="desktop-change-scope" role="status">{t.partial}</p>}
+        <ul className="desktop-changes-list">
+          {visible.map((row) => <li key={row.path} className="desktop-untracked-path">{row.path}</li>)}
+        </ul>
+      </>}
   </section>;
 });
 

@@ -144,10 +144,19 @@ pub(super) fn configure_worker_profiles(
             let model = settings.models.first().or(settings.model.as_ref());
             if let Some(executor) = settings.external_executor.as_deref() {
                 use willdeep_core::subagent::{
-                    AgySubagentConfig, CodexSubagentConfig, ExternalSubagentExecutor,
+                    AgySubagentConfig, ClaudeSubagentConfig, CodexSubagentConfig,
+                    ExternalSubagentExecutor,
                 };
                 // A native pool or inherited provider is never a CLI model ID.
                 let binding = match executor.trim().to_ascii_lowercase().as_str() {
+                    "claude" | "claude_code" | "claude-code" => {
+                        ExternalSubagentExecutor::Claude(ClaudeSubagentConfig {
+                            model: settings
+                                .model
+                                .clone()
+                                .or_else(|| file.external_agents.claude_model.clone()),
+                        })
+                    }
                     "codex" => ExternalSubagentExecutor::Codex(CodexSubagentConfig {
                         model: settings
                             .model

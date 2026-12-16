@@ -14,7 +14,7 @@ impl SubagentCatalog {
         let Some(fields) = definition.parameters["properties"].as_object_mut() else {
             return;
         };
-        let names: Vec<_> = [ExternalKind::Codex, ExternalKind::Agy]
+        let names: Vec<_> = [ExternalKind::Claude, ExternalKind::Codex, ExternalKind::Agy]
             .into_iter()
             .filter(|kind| self.external_agents.permits(kind.name(), false))
             .filter(|kind| {
@@ -27,7 +27,7 @@ impl SubagentCatalog {
             .collect();
         if names.is_empty() {
             fields.remove("executor");
-            definition.description.push_str(" No external CLI dispatch is available for this request. Keep work internal. Never launch external workers through a shell.");
+            definition.description.push_str(" No external CLI executor is authorized for this request. Built-in external executors (claude, codex, agy) are configured globally in WillDeep settings ([external_agents]), not per-session. Keep work internal unless the user explicitly requests one or enables auto mode in global settings. Never launch external workers through a shell.");
         } else {
             if let Some(executor) = fields.get_mut("executor") {
                 executor["enum"] = serde_json::json!(names);
@@ -79,7 +79,7 @@ impl SubagentCatalog {
                 .allows(name, crate::subagent::DelegationMode::Auto);
         if vetoed || !self.external_agents.permits(name, selected) {
             return Err(block(&format!(
-                "{name} is not authorized for this request. Respect the user's settings and instructions. Do not retry through another tool."
+                "{name} is not authorized for this request. External CLI executors (claude, codex, agy) are configured globally in WillDeep settings ([external_agents]), not per-session. Respect the user's global settings and current instructions. Do not retry through run_command."
             )));
         }
         if role.id == "ops_runner"

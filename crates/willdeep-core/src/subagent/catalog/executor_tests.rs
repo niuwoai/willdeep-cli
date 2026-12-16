@@ -26,6 +26,8 @@ case "$0" in
         echo '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}' ;;
     */agy)
         echo '{"status":"SUCCESS","response":"all done"}' ;;
+    */claude)
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"all done","usage":{"input_tokens":4,"output_tokens":2}}' ;;
     *) exit 13 ;;
 esac
 "#;
@@ -36,7 +38,7 @@ async fn external_catalog_repairs_only_after_a_real_host_check() {
     if std::env::var_os(MARKER).is_none() {
         let bin = std::env::temp_dir().join(format!("worker-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&bin).unwrap();
-        for name in ["codex", "agy"] {
+        for name in ["claude", "codex", "agy"] {
             let path = bin.join(name);
             fs::write(&path, CLI).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -60,7 +62,7 @@ async fn external_catalog_repairs_only_after_a_real_host_check() {
         return;
     }
 
-    for kind in [ExternalKind::Codex, ExternalKind::Agy] {
+    for kind in [ExternalKind::Claude, ExternalKind::Codex, ExternalKind::Agy] {
         let (catalog, background, provider, root) = fixture(false, 1);
         let catalog = catalog.with_parent_approval_mode(crate::SharedApprovalMode::new(
             crate::ApprovalMode::FullAccess,
@@ -75,7 +77,7 @@ async fn external_catalog_repairs_only_after_a_real_host_check() {
         );
         manual.manual_executor = Some(kind);
         let forbidden = SpawnAgentArgs {
-            prompt: "禁止派给 Codex 和 agy".into(),
+            prompt: "禁止派给 Claude、Codex 和 agy".into(),
             ..args("generalist")
         };
         assert!(
@@ -116,7 +118,7 @@ async fn external_catalog_repairs_only_after_a_real_host_check() {
             )
         };
         let denied = with_external_intent(
-            Some(DelegationIntent::parse("禁止派给 Codex 和 agy")),
+            Some(DelegationIntent::parse("禁止派给 Claude、Codex 和 agy")),
             enqueue(uuid::Uuid::new_v4()),
         )
         .await;

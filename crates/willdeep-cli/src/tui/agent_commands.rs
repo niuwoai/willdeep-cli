@@ -155,6 +155,7 @@ pub(super) async fn handle_agent_command(
             let mut rows = vec![];
             for profile in profiles {
                 let name = match profile.executor.as_deref() {
+                    Some("claude") => "claude · ",
                     Some("codex") => "codex · ",
                     Some("agy") => "agy · ",
                     _ if profile.agy => "agy · ",

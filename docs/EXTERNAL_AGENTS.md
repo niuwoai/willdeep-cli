@@ -1,10 +1,10 @@
-# 将子任务交给 Codex 和 Antigravity
+# 将子任务交给 Claude Code、Codex 和 Antigravity
 
-WillDeep 可以把一个有明确输入、输出和验收条件的子任务交给本机安装的 `codex` 或 `agy`。主模型负责拆解、选择工种和收回结果，WillDeep 负责检查权限、控制写入、运行验收并保存回执。外部 CLI 使用各自的登录状态和额度，可能把简报和文件内容发送给对应服务。
+WillDeep 内置支持把有明确输入、输出和验收条件的子任务交给本机安装的 `claude`（Claude Code）、`codex` 或 `agy`。权限通过 WillDeep 全局配置 `[external_agents]` 管理，无需按会话单独配置。主模型负责拆解、选择工种和收回结果，WillDeep 负责检查权限、控制写入、运行验收并保存回执。外部 CLI 使用各自的登录状态和额度，可能把简报和文件内容发送给对应服务。
 
 ## 选择允许的执行器
 
-在「设置 → 外部子代理」分别配置 Codex 和 agy。新会话读取保存的设置。
+在「设置 → 外部子代理」全局配置 Claude Code、Codex 和 agy。新会话读取保存的设置。
 
 | 设置 | 行为 |
 | --- | --- |
@@ -15,11 +15,12 @@ WillDeep 可以把一个有明确输入、输出和验收条件的子任务交�
 把授权放在请求开头，任务详情另起一行。下面几种说法可以直接使用。
 
 - 「这次只允许 Codex 做审查，禁止派给 agy。」
+- 「用 Claude Code 帮我审查代码。」
 - 「可以把任务派给 agy，禁止使用 Codex。」
 - 「这次不要使用外部子代理。」
-- 「允许使用 Codex 和 agy。并行检查解析器和配置页，主模型负责复核。」
+- 「允许使用 Claude Code、Codex 和 agy。并行检查解析器和配置页，主模型负责复核。」
 
-明确禁止在本次执行期间持续生效。仅提及工具名称、引用示例或讨论设置不构成授权。自然语言识别范围有限，建议使用上面的句式。支持原样发送消息的客户端还可以在第一行写 `/delegate codex`、`/delegate agy`、`/delegate codex,agy` 或 `/delegate none`。这组指令限制外部执行器的范围，内置执行器仍可用。
+明确禁止在本次执行期间持续生效。仅提及工具名称、引用示例或讨论设置不构成授权。支持原样发送消息的客户端还可以在第一行写 `/delegate claude`、`/delegate codex`、`/delegate agy`、`/delegate claude,codex,agy` 或 `/delegate none`。这组指令限制外部执行器的范围，内置执行器仍可用。
 
 主会话处理新的用户指令时会更新可选执行器，撤销对应的排队和运行中授权。取消不能收回已经发给外部服务的数据或撤回已经导入的文件。恢复、重放或继续历史任务不会重新获得外派许可。对结果不明确的执行，先检查已有改动，再决定是否发起新任务。
 
@@ -29,13 +30,15 @@ WillDeep 可以把一个有明确输入、输出和验收条件的子任务交�
 
 ```toml
 [external_agents]
+claude = "auto"
 codex = "auto"
 agy = "ask"
+# claude_model = "sonnet"
 # codex_model = "..."
 # agy_model = "..."
 ```
 
-如果需要让审查角色固定交给 Codex，可以在现有的 `[subagents.reviewer]` 中设置 `external_executor = "codex"`。agy 也支持旧名称 `antigravity`。绑定时优先采用角色的单个 `model`，再使用全局外部模型，留空由 CLI 选择。内置提供商和模型池会保留。固定角色不能临时改派到另一家，外部执行器受禁用或不可用时会明确报告阻断。
+如果需要让审查角色固定交给 Claude Code 或 Codex，可以在现有的 `[subagents.reviewer]` 中设置 `external_executor = "claude"` 或 `"codex"`。agy 也支持旧名称 `antigravity`。绑定时优先采用角色的单个 `model`，再使用全局外部模型，留空由 CLI 选择。内置提供商和模型池会保留。固定角色不能临时改派到另一家，外部执行器受禁用或不可用时会明确报告阻断。
 
 主模型可以在一次 `spawn_agent` 调用里单独指定执行器。以下示例假设仓库中已有独立测试和输出目录。
 

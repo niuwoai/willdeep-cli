@@ -93,7 +93,7 @@ it("requires a fresh snapshot after a conflict and does not invent a session att
   expect(await screen.findByText("+fresh")).toBeTruthy();
 });
 
-it("bounds the DOM for 87923 legacy paths and filters across all pages", async () => {
+it("hides oversized legacy untracked lists until filtered by path", async () => {
   const files = Array.from({ length: 87923 }, (_, index) => ({ kind: "untracked", path: "tmp/file-" + index }));
   const response = new Response();
   vi.spyOn(response, "json").mockResolvedValue({ git: true, snapshot: { id: "large", files } });
@@ -102,9 +102,9 @@ it("bounds the DOM for 87923 legacy paths and filters across all pages", async (
   expect(await screen.findByRole("button", { name: "工作区改动 未跟踪" })).toBe(trigger);
   expect(trigger.textContent).not.toContain("87923");
   fireEvent.click(trigger);
-  expect(screen.getAllByRole("listitem")).toHaveLength(100);
-  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-  expect(screen.getByText("tmp/file-100")).toBeTruthy();
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
+  expect(screen.getByText(/未跟踪文件过多（87923 个，超过 500 个上限）/)).toBeTruthy();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "FILE-87922" } });
   expect(await screen.findByText("tmp/file-87922")).toBeTruthy();
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
@@ -112,7 +112,7 @@ it("bounds the DOM for 87923 legacy paths and filters across all pages", async (
   expect(await screen.findByText("没有匹配的路径")).toBeTruthy();
 });
 
-it("pages and searches untracked paths on the host without requesting file contents", async () => {
+it("hides oversized host-paged untracked lists by default and still supports filtered search", async () => {
   const responses = vi.fn(async (request: string) => {
     expect(request.includes("/file?")).toBe(false);
     const query = params(request);
@@ -129,9 +129,11 @@ it("pages and searches untracked paths on the host without requesting file conte
   expect(await screen.findByText("部分统计")).toBeTruthy();
   expect(screen.getByRole("button", { name: /已跟踪 ≥1 个文件 已跟踪文件行数 \+4 −2/ })).toBeTruthy();
   expect(screen.getByText(/≥87923 个文件/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-  expect(await screen.findByText("tmp/1")).toBeTruthy();
-  expect(params(responses.mock.calls.at(-1)![0]).get("snapshot_id")).toBe("large");
+  expect(screen.queryByText("tmp/0")).toBeNull();
+  expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
+  expect(screen.getByText(/未跟踪文件过多（≥87922 个，超过 500 个上限）/)).toBeTruthy();
+  // Small tracked group remains visible alongside an oversized untracked tree.
+  expect(within(screen.getByRole("region", { name: "已暂存" })).getByText("run.txt")).toBeTruthy();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "NEEDLE" } });
   expect(await screen.findByText("deep/Needle")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
@@ -228,7 +230,7 @@ it("keeps tracked changes if the full scan fails and refreshes to the complete v
   expect(screen.getByText(other.path)).toBeTruthy();
 });
 
-it("keeps a very large tracked tree accessible without displaying a giant count on the toolbar", async () => {
+it("keeps a very large tracked tree accessible via search without rendering the giant list", async () => {
   const files = Array.from({ length: 1000 }, (_, index) => ({ ...tracked, path: "src/" + index }));
   vi.stubGlobal("fetch", vi.fn(async () => changes("many-tracked", files)));
   const trigger = workbench();
@@ -236,7 +238,11 @@ it("keeps a very large tracked tree accessible without displaying a giant count 
   expect(trigger.textContent).not.toContain("1000");
   fireEvent.click(trigger);
   expect(await screen.findByText("1000 个文件")).toBeTruthy();
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  expect(screen.getAllByText(/变动文件过多（1000 个，超过 500 个上限）/).length).toBeGreaterThan(0);
   expect(screen.getByRole("searchbox")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "src/999" } });
+  expect(await screen.findAllByText("src/999")).toHaveLength(2);
 });
 
 it("counts a mixed staged and unstaged path only once when generated files swamp the tree", async () => {

@@ -7,7 +7,7 @@ export const MAX_IMAGE_DIMENSION = 12_000;
 export const MAX_CHAT_BODY_BYTES = 1024 * 1024;
 // Leave room for the prompt and submission fields. Send and enqueue also measure the final body.
 const CHAT_BODY_RESERVE_BYTES = 8 * 1024;
-export const MAX_INLINE_PASTE_CHARACTERS = 100;
+export const MAX_INLINE_PASTE_CHARACTERS = 1024;
 
 export function chatBodyFits(body: string, reservedBytes = 0): boolean {
   return new TextEncoder().encode(body).byteLength <= MAX_CHAT_BODY_BYTES - reservedBytes;

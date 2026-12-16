@@ -677,9 +677,11 @@ const I18N_SCHEMA_EN = {
   'mcp_servers.startup_timeout_seconds': ['Startup timeout (s)', '1 to 300'],
   'mcp_servers.enabled': ['Enabled'],
   'subagents.provider_profile': ['Provider'],
-  'section.external_agents': ['External agents', 'Delegation shares the task and selected content with a locally installed third-party CLI. Off blocks even explicit requests. A veto in your current request always wins. Changes apply to new sessions.'],
+  'section.external_agents': ['External agents', 'Global WillDeep setting (no per-session setup needed): built-in support for Claude Code, Codex, and Antigravity (agy). Delegation shares the task and selected content with a locally installed CLI. Off blocks even explicit requests. A veto in your current request always wins. Changes apply to new sessions.'],
+  'external_agents.claude': ['Claude Code (claude)', 'By default, request it explicitly such as “Use Claude Code to review the code”, or switch to automatic delegation globally.'],
   'external_agents.codex': ['Codex', 'By default, start your request with an instruction such as “Use Codex to review the code”.'],
   'external_agents.agy': ['Antigravity (agy)', 'You can still say “Do not use agy” when automatic delegation is enabled.'],
+  'external_agents.claude_model': ['Claude Code model', 'Leave blank for the Claude Code CLI default.'],
   'external_agents.codex_model': ['Codex model', 'Leave blank for the Codex CLI default.'],
   'external_agents.agy_model': ['agy model', 'Leave blank for the agy CLI default.'],
   'subagents.external_executor': ['Executor', 'External agents must follow your delegation settings and current instructions.'],
@@ -755,7 +757,7 @@ function sectionDesc(sec) {
 function fieldLabel(groupID, field) { return schemaText(groupID + '.' + field.key, 0, field.label || field.key); }
 function fieldDesc(groupID, field) { return schemaText(groupID + '.' + field.key, 1, field.description || ''); }
 function optionLabel(field, value) {
-  if (lang !== 'zh' && ['codex', 'agy'].includes(field.key)) return ({ off: 'Off', ask: 'By explicit request only', auto: 'Allow automatic delegation' })[value] || value;
+  if (lang !== 'zh' && ['claude', 'codex', 'agy'].includes(field.key)) return ({ off: 'Off', ask: 'By explicit request only', auto: 'Allow automatic delegation' })[value] || value;
   const en = I18N_SCHEMA_EN['option.' + field.key + '.' + value];
   if (lang !== 'zh' && en) return en;
   const labels = field.optionLabels || {};
@@ -2093,6 +2095,8 @@ function openAddInstance(groupID) {
     onSuggest: value => {
       const input = document.getElementById('new-instance');
       input.value = value;
+      const errEl = document.getElementById('new-instance-error');
+      if (errEl) errEl.textContent = '';
       input.focus();
     },
     submitOnEnter: 'create'
@@ -2103,6 +2107,24 @@ function instanceNameError(groupID, name) {
   if (!name) return t('err.name.empty');
   if (!INSTANCE_NAME_RE.test(name)) return t('err.name.chars');
   const meta = collectionMeta(groupID);
+  const allowed = Array.isArray(meta.allowedInstances) && meta.allowedInstances.length
+    ? meta.allowedInstances
+    : groupID === 'subagents'
+      ? ['generalist', 'reviewer', 'scout', 'reader', 'deep', 'judge', 'editor', 'implementer', 'test_fixer', 'build_fixer', 'log_inspector', 'git_detective', 'tester', 'ops_runner']
+      : groupID === 'worker_tiers'
+        ? ['standard', 'advanced', 'expert']
+        : null;
+  if (allowed && allowed.indexOf(name) < 0) {
+    if (groupID === 'subagents' && ['claude', 'claude_code', 'claude-code', 'codex', 'agy', 'antigravity'].includes(name.toLowerCase())) {
+      return lang === 'zh'
+        ? '外部 CLI（claude / codex / agy）请在「外部子代理」全局配置，或在内置角色里绑定执行器，不能新建为子代理角色名。'
+        : 'Configure external CLIs (claude / codex / agy) under External agents or bind them on a built-in role; they cannot be added as [subagents.*] profiles.';
+    }
+    const choices = (meta.suggestions && meta.suggestions.length ? meta.suggestions : allowed).join(lang === 'zh' ? '、' : ', ');
+    return lang === 'zh'
+      ? '仅允许内置名称：' + choices
+      : 'Only built-in names are allowed: ' + choices;
+  }
   const section = meta.prefix + '.' + name;
   if (S.sections.has(section) && !S.removed.has(section)) return t('err.name.dup');
   if (S.removed.has(section)) return t('err.name.dup');

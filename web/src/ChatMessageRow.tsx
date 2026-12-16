@@ -40,7 +40,7 @@ export function ChatMessageRow({ role, metadata, language, children }: {
   children: ReactNode;
 }) {
   const [now, setNow] = useState(Date.now);
-  const refreshTime = () => setNow(Date.now());
+  const refreshTime = () => setNow((previous) => Date.now() - previous >= 30_000 ? Date.now() : previous);
   const labels = copy[language];
   const formats = formatters[language];
   const sentAt = metadata?.sent_at_ms;

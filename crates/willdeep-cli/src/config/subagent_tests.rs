@@ -177,24 +177,51 @@ fn custom_agent_binding_loads_without_a_toml_subagent_section() {
 fn external_permissions_are_opt_in_and_invalid_combinations_are_rejected() {
     use willdeep_core::subagent::DelegationMode;
     let file: ConfigFile = toml::from_str("version=1").unwrap();
+    assert_eq!(file.external_agents.claude, DelegationMode::Ask);
     assert_eq!(file.external_agents.codex, DelegationMode::Ask);
     assert_eq!(file.external_agents.agy, DelegationMode::Ask);
     let file: ConfigFile = toml::from_str(
-        "[external_agents]\ncodex='auto'\nagy='off'\n[subagents.reviewer]\nexternal_executor='codex'",
-    ).unwrap();
+        "[external_agents]\nclaude='auto'\ncodex='auto'\nagy='off'\n[subagents.reviewer]\nexternal_executor='claude'",
+    )
+    .unwrap();
     validate(&file, Path::new("fixture.toml")).unwrap();
+    assert_eq!(file.external_agents.claude, DelegationMode::Auto);
     assert_eq!(file.external_agents.codex, DelegationMode::Auto);
     assert_eq!(file.external_agents.agy, DelegationMode::Off);
     for bad in [
         "[external_agents]\ncodex='always'",
+        "[external_agents]\nclaude_model='--force'",
         "[external_agents]\nagy_model='--force'",
         "[external_agents]\ncodxe='off'",
         "[subagents.ops_runner]\nexternal_executor='codex'",
+        "[subagents.ops_runner]\nexternal_executor='claude'",
         "[subagents.reviewer]\nexternal_executor='codex'\nexternal_effort='high'",
+        "[subagents.reviewer]\nexternal_executor='claude'\nexternal_effort='high'",
         "[subagents.reader]\nexternal_executor='/tmp/bin'",
     ] {
         if let Ok(file) = toml::from_str::<ConfigFile>(bad) {
             assert!(validate(&file, Path::new("fixture.toml")).is_err(), "{bad}");
         }
     }
+}
+
+#[test]
+fn model_selection_loader_tolerates_unknown_subagent_profile() {
+    let dir = std::env::temp_dir().join(format!("willdeep-model-cfg-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "version = 1\ndefault_provider = 'magpie'\n[providers.magpie]\nprovider = 'openai-compatible'\nmodel = 'gpt-5'\n[subagents.agy]\nmax_turns = 10\n",
+    )
+    .unwrap();
+    assert!(LoadedConfig::load(Some(&path)).is_err());
+    let loaded = LoadedConfig::load_for_model_selection(Some(&path)).unwrap();
+    assert_eq!(loaded.file.default_provider.as_deref(), Some("magpie"));
+    assert_eq!(
+        loaded.file.providers["magpie"].model.as_deref(),
+        Some("gpt-5")
+    );
+    assert!(!loaded.file.subagents.contains_key("agy"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

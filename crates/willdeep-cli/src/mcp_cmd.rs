@@ -610,6 +610,135 @@ fn env_name(flag: &str, value: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
+fn strip_bearer_prefix(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let rest = trimmed
+        .get(..6)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer"))
+        .and_then(|_| trimmed.get(6..))?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let token = rest.trim();
+    (!token.is_empty()).then_some(token)
+}
+
+#[derive(Default)]
+struct HttpAddOptions {
+    headers: Vec<String>,
+    token: Option<String>,
+    bearer_env: Option<String>,
+    oauth: bool,
+    oauth_client_id: Option<String>,
+    oauth_client_secret_env: Option<String>,
+    oauth_scopes: Vec<String>,
+    startup_timeout_seconds: u64,
+    disabled: bool,
+}
+
+/// `command_or_url` uses `trailing_var_arg` so stdio commands can keep their own flags.
+/// For HTTP servers, users often put WillDeep flags like `--header` after the URL
+/// (matching `claude mcp add --transport http <name> <url> --header ...`); peel those
+/// flags back out here so both flag orders work.
+fn split_trailing_http_args(
+    command_or_url: &[String],
+    mut options: HttpAddOptions,
+) -> Result<(Vec<String>, HttpAddOptions)> {
+    let mut positionals = Vec::new();
+    let mut i = 0;
+    let mut literal_only = false;
+    while i < command_or_url.len() {
+        let arg = &command_or_url[i];
+        if literal_only {
+            positionals.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            literal_only = true;
+            i += 1;
+            continue;
+        }
+        let next_value = |flag: &str, index: &mut usize| -> Result<String> {
+            *index += 1;
+            command_or_url
+                .get(*index)
+                .cloned()
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        if arg == "-H" || arg == "--header" {
+            options.headers.push(next_value(arg, &mut i)?);
+        } else if let Some(value) = arg.strip_prefix("--header=") {
+            options.headers.push(value.to_owned());
+        } else if let Some(value) = arg.strip_prefix("-H").filter(|v| !v.is_empty()) {
+            options.headers.push(value.to_owned());
+        } else if arg == "--token" {
+            let value = next_value(arg, &mut i)?;
+            if options.token.replace(value).is_some() {
+                bail!("--token is given more than once");
+            }
+        } else if let Some(value) = arg.strip_prefix("--token=") {
+            if options.token.replace(value.to_owned()).is_some() {
+                bail!("--token is given more than once");
+            }
+        } else if arg == "--bearer-env" {
+            let value = next_value(arg, &mut i)?;
+            if options.bearer_env.replace(value).is_some() {
+                bail!("--bearer-env is given more than once");
+            }
+        } else if let Some(value) = arg.strip_prefix("--bearer-env=") {
+            if options.bearer_env.replace(value.to_owned()).is_some() {
+                bail!("--bearer-env is given more than once");
+            }
+        } else if arg == "--oauth" {
+            options.oauth = true;
+        } else if arg == "--oauth-client-id" {
+            let value = next_value(arg, &mut i)?;
+            if options.oauth_client_id.replace(value).is_some() {
+                bail!("--oauth-client-id is given more than once");
+            }
+        } else if let Some(value) = arg.strip_prefix("--oauth-client-id=") {
+            if options.oauth_client_id.replace(value.to_owned()).is_some() {
+                bail!("--oauth-client-id is given more than once");
+            }
+        } else if arg == "--oauth-client-secret-env" {
+            let value = next_value(arg, &mut i)?;
+            if options.oauth_client_secret_env.replace(value).is_some() {
+                bail!("--oauth-client-secret-env is given more than once");
+            }
+        } else if let Some(value) = arg.strip_prefix("--oauth-client-secret-env=") {
+            if options
+                .oauth_client_secret_env
+                .replace(value.to_owned())
+                .is_some()
+            {
+                bail!("--oauth-client-secret-env is given more than once");
+            }
+        } else if arg == "--oauth-scope" {
+            options.oauth_scopes.push(next_value(arg, &mut i)?);
+        } else if let Some(value) = arg.strip_prefix("--oauth-scope=") {
+            options.oauth_scopes.push(value.to_owned());
+        } else if arg == "--startup-timeout-seconds" {
+            let raw = next_value(arg, &mut i)?;
+            options.startup_timeout_seconds = raw
+                .parse()
+                .with_context(|| format!("invalid --startup-timeout-seconds value {raw:?}"))?;
+        } else if let Some(raw) = arg.strip_prefix("--startup-timeout-seconds=") {
+            options.startup_timeout_seconds = raw
+                .parse()
+                .with_context(|| format!("invalid --startup-timeout-seconds value {raw:?}"))?;
+        } else if arg == "--disabled" {
+            options.disabled = true;
+        } else if arg.starts_with('-') {
+            bail!("unknown flag {arg:?} for an http MCP server");
+        } else {
+            positionals.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok((positionals, options))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn add(
     config_path: Option<&Path>,
@@ -644,8 +773,8 @@ fn add(
     };
     let inferred = match kind {
         Some(explicit) => explicit,
-        None => match command_or_url {
-            [only] if looks_like_url(only) => McpTransportKind::StreamableHttp,
+        None => match command_or_url.first() {
+            Some(first) if looks_like_url(first) => McpTransportKind::StreamableHttp,
             _ => McpTransportKind::Stdio,
         },
     };
@@ -699,34 +828,74 @@ fn add(
                     "--env belongs to a stdio server; an http server reads its credentials from the environment it was started in"
                 );
             }
-            let [url] = command_or_url else {
+            let (positionals, mut http) = split_trailing_http_args(
+                command_or_url,
+                HttpAddOptions {
+                    headers: headers.to_vec(),
+                    token: token.map(str::to_owned),
+                    bearer_env: bearer_env.map(str::to_owned),
+                    oauth,
+                    oauth_client_id: oauth_client_id.map(str::to_owned),
+                    oauth_client_secret_env: oauth_client_secret_env.map(str::to_owned),
+                    oauth_scopes: oauth_scopes.to_vec(),
+                    startup_timeout_seconds,
+                    disabled,
+                },
+            )?;
+            let [url] = positionals.as_slice() else {
                 bail!("an http server takes exactly one URL, not a command and arguments");
             };
+            server.startup_timeout_seconds = http.startup_timeout_seconds;
+            server.enabled = !http.disabled;
             server.url = Some(url.clone());
-            for raw in headers {
+            for raw in &http.headers {
                 let (key, value) = parse_header(raw)?;
+                if key.eq_ignore_ascii_case("authorization")
+                    && let Some(bearer) = strip_bearer_prefix(&value)
+                {
+                    if let Some(var) = bearer
+                        .strip_prefix("${env:")
+                        .and_then(|rest| rest.strip_suffix('}'))
+                    {
+                        let env_var = env_name("--header Authorization", var)?;
+                        if http.bearer_env.replace(env_var).is_some() {
+                            bail!(
+                                "--bearer-env / Authorization Bearer env is given more than once"
+                            );
+                        }
+                    } else if http.token.replace(bearer.to_owned()).is_some() {
+                        bail!("--token / Authorization Bearer token is given more than once");
+                    }
+                    continue;
+                }
                 if server.headers.insert(key.clone(), value).is_some() {
                     bail!("--header {key} is given more than once");
                 }
             }
-            server.token = token
+            server.token = http
+                .token
+                .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
-            server.bearer_token_env = bearer_env
+            server.bearer_token_env = http
+                .bearer_env
+                .as_deref()
                 .map(|value| env_name("--bearer-env", value))
                 .transpose()?;
-            let wants_oauth = oauth
-                || oauth_client_id.is_some()
-                || oauth_client_secret_env.is_some()
-                || !oauth_scopes.is_empty();
+            let wants_oauth = http.oauth
+                || http.oauth_client_id.is_some()
+                || http.oauth_client_secret_env.is_some()
+                || !http.oauth_scopes.is_empty();
             if wants_oauth {
                 server.oauth = Some(McpOAuthConfig {
-                    client_id: oauth_client_id.map(str::to_owned),
-                    client_secret_env: oauth_client_secret_env
+                    client_id: http.oauth_client_id,
+                    client_secret_env: http
+                        .oauth_client_secret_env
+                        .as_deref()
                         .map(|value| env_name("--oauth-client-secret-env", value))
                         .transpose()?,
-                    scopes: oauth_scopes.to_vec(),
+                    scopes: http.oauth_scopes,
                 });
             }
         }
@@ -1210,6 +1379,110 @@ mod tests {
         assert_eq!(updated.startup_timeout_seconds, 42);
         assert_eq!(updated.headers.get("X-Test").map(String::as_str), Some("v"));
         assert_eq!(updated.url.as_deref(), Some("https://example.test/mcp"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn http_add_accepts_flags_after_url_and_maps_bearer_authorization_header() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            action: McpAction,
+        }
+
+        let home = scratch();
+        let config = home.join("config.toml");
+        let parsed = Wrapper::try_parse_from([
+            "mcp",
+            "add",
+            "--transport",
+            "http",
+            "tokenhub",
+            "https://hub.example.test/api/v1/mcp",
+            "--header",
+            "Authorization: Bearer test-token-123",
+            "--header",
+            "X-Region: cn",
+        ])
+        .unwrap();
+        let McpAction::Add {
+            name,
+            transport,
+            env,
+            header,
+            token,
+            bearer_env,
+            oauth,
+            oauth_client_id,
+            oauth_client_secret_env,
+            oauth_scope,
+            startup_timeout_seconds,
+            disabled,
+            command_or_url,
+        } = parsed.action
+        else {
+            panic!("expected Add");
+        };
+        add(
+            Some(&config),
+            &name,
+            transport.as_deref(),
+            &env,
+            &header,
+            token.as_deref(),
+            bearer_env.as_deref(),
+            oauth,
+            oauth_client_id.as_deref(),
+            oauth_client_secret_env.as_deref(),
+            &oauth_scope,
+            startup_timeout_seconds,
+            disabled,
+            &command_or_url,
+            Language::En,
+        )
+        .unwrap();
+        let loaded = LoadedConfig::load(Some(&config)).unwrap();
+        let server = &loaded.file.mcp_servers["tokenhub"];
+        assert_eq!(
+            server.url.as_deref(),
+            Some("https://hub.example.test/api/v1/mcp")
+        );
+        assert_eq!(server.token.as_deref(), Some("test-token-123"));
+        assert_eq!(
+            server.headers.get("X-Region").map(String::as_str),
+            Some("cn")
+        );
+        assert!(!server.headers.contains_key("Authorization"));
+
+        // Also map `${env:VAR}` bearer Authorization headers to `bearer_token_env`.
+        add(
+            Some(&config),
+            "envhub",
+            None,
+            &[],
+            &[],
+            None,
+            None,
+            false,
+            None,
+            None,
+            &[],
+            30,
+            false,
+            &[
+                "https://hub.example.test/api/v1/mcp".to_owned(),
+                "-H".to_owned(),
+                "Authorization: Bearer ${env:TOKENHUB_KEY}".to_owned(),
+            ],
+            Language::En,
+        )
+        .unwrap();
+        let loaded = LoadedConfig::load(Some(&config)).unwrap();
+        let env_server = &loaded.file.mcp_servers["envhub"];
+        assert_eq!(env_server.bearer_token_env.as_deref(), Some("TOKENHUB_KEY"));
+        assert!(env_server.token.is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

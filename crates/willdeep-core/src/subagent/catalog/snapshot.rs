@@ -55,6 +55,7 @@ fn executor_hash(profile: &SubagentProfile) -> Option<String> {
             &config.agent,
         )),
         ExternalSubagentExecutor::Codex(config) => serde_json::to_vec(&("codex", &config.model)),
+        ExternalSubagentExecutor::Claude(config) => serde_json::to_vec(&("claude", &config.model)),
     }
     .expect("executor settings contain only strings");
     Some(format!("{:x}", Sha256::digest(encoded)))

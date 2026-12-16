@@ -690,20 +690,32 @@ module WilldeepConfig
       [normalized, bad]
     end
 
-    # 只有集合实例能整节删除：静态节是 WillDeep 的固定结构，未知节本插件不碰
+    # 只有集合实例能整节删除：静态节是 WillDeep 的固定结构，未知节本插件不碰。
+    # 删除允许清理误写进 config.toml 的非法角色名（例如 [subagents.agy]），只校验实例名字符合法性。
     def remove_section_rejection(section)
       return "removeSection 需要非空的 section" unless section.is_a?(String) && !section.strip.empty?
       section = section.strip
       collection = ConfigSchema.split_collection(section)
       return "只能删除集合实例（如 providers.<id>），#{section} 不是" unless collection
-      section_rejection(section)
+      return nil if ConfigSchema.valid_instance?(collection[:instance])
+      "节名 #{section} 的实例名非法（不能含点号、方括号、引号或空白），拒绝写回"
     end
 
     # 返回 nil 表示可以写回，否则是拒绝原因
     def section_rejection(section)
       if (collection = ConfigSchema.split_collection(section))
-        return nil if ConfigSchema.valid_instance?(collection[:instance])
-        return "节名 #{section} 的实例名非法（不能含点号、方括号、引号或空白），拒绝写回"
+        instance = collection[:instance]
+        unless ConfigSchema.valid_instance?(instance)
+          return "节名 #{section} 的实例名非法（不能含点号、方括号、引号或空白），拒绝写回"
+        end
+        allowed = collection[:group][:allowed_instances]
+        if allowed && !allowed.include?(instance)
+          if collection[:group][:id] == "subagents" && ConfigSchema::EXTERNAL_CLI_NAMES.include?(instance.downcase)
+            return "不能在 [subagents.*] 中添加「#{instance}」：外部 CLI 请到全局「外部子代理」配置，或在内置角色（如 generalist、reviewer）的执行器字段中绑定"
+          end
+          return "节名 #{section} 不受支持：#{collection[:group][:title]}仅允许内置名称（#{(collection[:group][:suggestions] || allowed).join('、')}）"
+        end
+        return nil
       end
       return nil if ConfigSchema.static_groups.any? { |g| g[:section] == section }
       "schema 未收录节 #{section}，拒绝写入（未知内容不会被本插件改动）"
@@ -959,6 +971,7 @@ module WilldeepConfig
         "id" => group[:id], "prefix" => group[:prefix], "title" => group[:title],
         "description" => group[:description], "instanceHint" => group[:instanceHint],
         "suggestions" => group[:suggestions] || [],
+        "allowedInstances" => group[:allowed_instances],
         "fields" => group[:fields].map { |f| schema_field(f) }
       }
     end
