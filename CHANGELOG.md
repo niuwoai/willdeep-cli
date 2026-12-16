@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.194.0] - 2026-12-16
+### Added
+- 跨平台加密本地凭据库替代 macOS Keychain，避免升级签名变化引发系统弹窗与跨平台凭据行为不一致（PR #389）。
+- 外部子代理内置支持 Claude Code（`claude`），与 `codex`、`agy` 一起通过全局 `[external_agents]` 与配置页统一管理，不再误导为会话级配置；同时优化自然语言任务请求授权识别（#373、#391）。
+### Changed
+- Web 输入区短文本粘贴内联阈值由 100 字符提高至 1024 字符，短内容直接进输入框不再转为文本附件（#392）。
+- 工作区改动文件数超过 500 个上限时省略大列表与分页展示，保留按路径筛选能力与小规模已跟踪改动展示（#379）。
+### Fixed
+- 修复 Web / Desktop 聊天区 AI 输出区向上滚动迟滞：向上滚动/滚轮立即解除自动吸底，预加载更早轮次缓冲扩大至 800px，回底不再丢弃已加载历史，补充 `overflow-anchor: none` 并节流消息行悬停刷新（#387）。
+- 修复恢复运行中会话时「正在加载会话…」横幅在整轮期间残留的问题，并将轮次文案修正为「正在思考 · 第 N 轮」（#388）。
+- 补齐 `model_request_started`（等待模型回复）及其他运行时事件的中/英/日三语翻译（#390）。
+- 修复 `willdeep mcp add --transport http <name> <url> --header "Authorization: Bearer ..."` 参数顺序，支持将 HTTP 选项写在 URL 之后并自动映射 Bearer `Authorization` 到 `token` / `bearer_token_env`。
+- 配置页与后端校验拦截新增非法 `[subagents.*]`（如 `agy`）与 `[worker_tiers.*]` 名称，同时保留删除历史误写段落的能力；Web 模型选择器与切模型接口新增 `load_for_model_selection` 降级加载，避免无关子代理段错误阻断换模型。
+
 ## [0.193.1] - 2026-12-16
 ### Fixed
 - 对 `subagent::runner::run_subagent` 内的 `run_subagent_inner`、`run_once` 以及 `subagent::evaluation::run_isolated` 中的 `run_subagent` 异步边界显式 `Box::pin`，消除外部代理授权包装层与隔离评估栈帧叠加导致的默认 2 MiB 线程栈溢出（修复 `agent_rsi::tests::offline_pair_executes_real_workers_without_changing_installations_and_resumes_once` 在 Linux x86_64 与 aarch64 下的栈溢出失败）。

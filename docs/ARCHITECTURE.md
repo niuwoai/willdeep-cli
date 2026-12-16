@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-16 | 当前版本：v0.193.1
+> 最后更新：2026-12-16 | 当前版本：v0.194.0
+
+0.194.0 以跨平台加密本地凭据库替代 macOS Keychain；在 `willdeep-core` 外部子代理架构中新增 `ExternalKind::Claude` 与 `ExternalSubagentExecutor::Claude` 执行器并扩展自然语言任务授权；在 Web / Desktop 端补齐 `client_events` 运行事件多语映射、方向感知滚动吸底与大改动列表截断，并新增 `LoadedConfig::load_for_model_selection` 隔离无关子代理校验错误与模型切换链路；在 `mcp_cmd` 支持 HTTP 尾随选项解析与 Bearer `Authorization` 映射，并在配置页服务端与前端拦截非法 `[subagents.*]` 实例名。
 
 0.193.1 对 `subagent::runner` 中的 `run_subagent_inner`、`run_once` 以及 `subagent::evaluation::run_isolated` 中的 `run_subagent` 调用边界显式 `Box::pin`，防止外部代理授权包装层与隔离评估在默认 2 MiB 线程栈下叠加溢出。
 
