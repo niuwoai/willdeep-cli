@@ -74,7 +74,7 @@ pub async fn run(explicit_path: Option<&Path>) -> Result<bool> {
         let model = required("模型名: ")?;
         let auth = match crate::credential_api::origin(&base) {
             Ok(origin) if credentials::CAN_REMEMBER => {
-                println!("default · {origin} · API Key 将存入本机钥匙串");
+                println!("default · {origin} · API Key 将加密存入本地密钥库");
                 Authorization::Managed(hidden_key()?)
             }
             _ => {
@@ -152,7 +152,7 @@ pub(crate) async fn offer_missing_key(cli: &crate::Cli) -> Result<bool> {
         return Ok(true);
     }
     println!("{service} · {target} 尚未配置 API Key。");
-    if !prompt("按 Enter 输入并存入本机钥匙串，或输入 w 打开 Web 设置: ")?
+    if !prompt("按 Enter 输入并存入本地密钥库，或输入 w 打开 Web 设置: ")?
         .trim()
         .is_empty()
     {

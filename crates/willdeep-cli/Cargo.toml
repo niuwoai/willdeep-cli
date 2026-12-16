@@ -36,6 +36,7 @@ qrcode.workspace = true
 rcgen.workspace = true
 reqwest.workspace = true
 regex.workspace = true
+ring = "0.17"
 rust-embed.workspace = true
 ratatui.workspace = true
 ratatui-image.workspace = true
@@ -58,6 +59,3 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 willdeep-core = { path = "../willdeep-core" }
 willdeep-runtime-client.workspace = true
 willdeep-runtime-protocol.workspace = true
-
-[dev-dependencies]
-ring = "0.17"

@@ -62,7 +62,7 @@ impl ProviderEnvironment {
     }
 
     /// A provider alias cannot override an explicit profile URL. Its API key
-    /// must neither accompany requests to that URL nor mask its Keychain entry.
+    /// must neither accompany requests to that URL nor mask its local vault entry.
     /// WILLDEEP_API_BASE and WILLDEEP_API_KEY are explicit process overrides.
     pub(crate) fn allows_saved_key(&self, profile: &ProviderProfile) -> bool {
         profile.api_key_env.is_none()

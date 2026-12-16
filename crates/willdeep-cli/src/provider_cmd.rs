@@ -37,7 +37,7 @@ pub(crate) enum ProviderAction {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Move an inline HTTPS provider key into the local Keychain.
+    /// Move an inline HTTPS provider key into the local encrypted credential vault.
     MigrateKey {
         /// Profile id as in [providers.<name>].
         name: String,
@@ -89,7 +89,9 @@ pub(crate) async fn run(action: ProviderAction, config_path: Option<&Path>) -> R
                 &target,
             )
             .await?;
-            println!("Moved {name} to Keychain for {target}. Existing backups are unchanged.");
+            println!(
+                "Moved {name} to local credential vault for {target}. Existing backups are unchanged."
+            );
             Ok(())
         }
         ProviderAction::Remove { name } => remove(config_path, &name),
@@ -134,7 +136,7 @@ async fn list(config_path: Option<&Path>, json: bool) -> Result<()> {
                 .and_then(|base| crate::credential_api::origin(&base))
         {
             status = match crate::credentials::configured(&home, name, &origin).await {
-                Ok(true) => "keychain".to_owned(),
+                Ok(true) => "vault".to_owned(),
                 Ok(false) => "missing".to_owned(),
                 Err(_) => "unavailable".to_owned(),
             };

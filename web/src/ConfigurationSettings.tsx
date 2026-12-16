@@ -18,9 +18,9 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
   const reasoning = reasoningText(language);
   const secret = useRef<HTMLInputElement>(null);
   const keyHint = {
-    "zh-CN": "密钥仅存入本机钥匙串。已有密钥请在「服务密钥」中管理。",
-    en: "Keys are saved in the local Keychain. Manage existing keys in Service credentials.",
-    ja: "キーはローカルキーチェーンに保存します。既存のキーはサービスの認証情報から管理できます。",
+    "zh-CN": "密钥仅加密存入本地密钥库。已有密钥请在「服务密钥」中管理。",
+    en: "Keys are encrypted and saved in the local credential vault. Manage existing keys in Service credentials.",
+    ja: "キーはローカルの暗号化保管庫に保存します。既存のキーはサービスの認証情報から管理できます。",
   }[language];
   const unsupported = {
     "zh-CN": "本机无法保存密钥，请通过终端 willdeep provider add 配置 --api-key-env。",

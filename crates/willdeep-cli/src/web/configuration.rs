@@ -544,7 +544,7 @@ async fn save_provider(
                 "Manage the saved key in Credentials before changing the API key or service origin"
             );
         }
-        // An external editor can change the file while the keychain worker runs.
+        // An external editor can change the file while the vault worker runs.
         if std::fs::read_to_string(path)? != current {
             bail!(crate::model_routing::STALE_CONFIG_MESSAGE);
         }

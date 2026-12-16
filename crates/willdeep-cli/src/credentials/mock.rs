@@ -1,4 +1,5 @@
-//! Unit tests must never open the user's Keychain.
+//! Unit tests for credential flows use an in-memory mock store to simulate
+//! lock/unavailability errors cleanly alongside `vault::tests`.
 use super::{Scope, Secret};
 use anyhow::{Result, ensure};
 use std::collections::HashMap;

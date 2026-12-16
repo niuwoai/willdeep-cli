@@ -316,10 +316,10 @@ it("confirms an inline key migration without fetching or resending the key", asy
   });
   render(<CredentialCenter language="en" />);
   click("Service credentials");
-  fireEvent.click(await screen.findByRole("button", { name: "Move to Keychain" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Move to local vault" }));
   expect(screen.queryByLabelText("API key")).toBeNull();
   expect(writes).toEqual([]);
-  click("Move to Keychain");
+  click("Move to local vault");
   await screen.findByText("Saved");
   expect(writes).toEqual([{ action: "migrate", ...target }]);
 });

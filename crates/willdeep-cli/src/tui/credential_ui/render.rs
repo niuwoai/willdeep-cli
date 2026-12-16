@@ -122,9 +122,9 @@ impl Dialog {
                 target(&mut lines, &service.service, &service.origin);
                 lines.push(
                     lang.text(
-                        "按 Y 将明文密钥迁入钥匙串，并从当前配置移除",
-                        "Press Y to move the inline key from this file to Keychain",
-                        "Y で平文キーを設定からキーチェーンへ移動",
+                        "按 Y 将明文密钥迁入本地密钥库，并从当前配置移除",
+                        "Press Y to move the inline key from this file to the local vault",
+                        "Y で平文キーを設定からローカル保管庫へ移動",
                     )
                     .into(),
                 );
@@ -180,16 +180,16 @@ impl Dialog {
                 }
                 let mode = match &input.target {
                     Target::Save(_) => lang.text(
-                        "Enter 保存到系统钥匙串",
-                        "Enter Save in system keychain",
-                        "Enter キーチェーンに保存",
+                        "Enter 保存到本地密钥库",
+                        "Enter Save in local vault",
+                        "Enter ローカル保管庫に保存",
                     ),
                     Target::Request(_) if !input.can_remember() => {
                         lang.text("Enter 仅使用一次", "Enter Use once", "Enter 今回のみ使用")
                     }
                     Target::Request(_) if input.remember => lang.text(
-                        "Enter 使用并保存到钥匙串 · Tab 改为单次",
-                        "Enter Use and save in keychain · Tab Use once",
+                        "Enter 使用并保存到本地密钥库 · Tab 改为单次",
+                        "Enter Use and save in local vault · Tab Use once",
                         "Enter 使用して保存 · Tab 今回のみ",
                     ),
                     Target::Request(_) => lang.text(
