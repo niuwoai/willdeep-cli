@@ -5,7 +5,7 @@ import type { Language } from "./i18n";
 import "./CredentialCenter.css";
 
 const zh = {
-  migrate: "迁移到钥匙串", inline: "配置文件明文", migration: "验证钥匙串写入后，将从当前配置移除明文密钥。已有备份保持不变。",
+  migrate: "迁移到本地密钥库", inline: "配置文件明文", migration: "验证本地密钥库写入后，将从当前配置移除明文密钥。已有备份保持不变。",
   title: "服务密钥", request: "授权使用密钥", key: "密钥", cancel: "取消", close: "关闭", retry: "重试",
   intro: "密钥按服务和地址分别保存。已保存的内容不会回显。",
   private: "请核对目标地址。密钥不会写入聊天记录。",
@@ -20,7 +20,7 @@ const zh = {
   error: "操作未完成，请重试。", loadError: "无法读取服务列表。", required: "请输入密钥。",
 };
 const en: typeof zh = {
-  migrate: "Move to Keychain", inline: "Inline key", migration: "After verifying the Keychain entry, WillDeep will remove the key from this configuration. Existing backups are unchanged.",
+  migrate: "Move to local vault", inline: "Inline key", migration: "After verifying the local vault entry, WillDeep will remove the key from this configuration. Existing backups are unchanged.",
   title: "Service credentials", request: "Authorize credential use", key: "API key", cancel: "Cancel", close: "Close", retry: "Retry",
   intro: "Keys are saved separately for each service and origin. Saved values are never displayed.",
   private: "Check the destination. Your key stays out of chat history.",
@@ -35,7 +35,7 @@ const en: typeof zh = {
   error: "Action failed. Please try again.", loadError: "Could not load services.", required: "Enter a key.",
 };
 const ja: typeof zh = {
-  migrate: "キーチェーンへ移行", inline: "平文キー", migration: "キーチェーンへの保存を確認してから現在の設定から平文キーを削除します。既存のバックアップは変更しません。",
+  migrate: "ローカル保管庫へ移行", inline: "平文キー", migration: "ローカル保管庫への保存を確認してから現在の設定から平文キーを削除します。既存のバックアップは変更しません。",
   title: "サービスの認証情報", request: "キーの使用を許可", key: "API キー", cancel: "キャンセル", close: "閉じる", retry: "再試行",
   intro: "キーはサービスと接続先ごとに保存されます。保存済みの値は表示されません。",
   private: "接続先を確認してください。キーはチャット履歴に残りません。",
@@ -291,7 +291,7 @@ export function CredentialCenter({ language }: Props) {
 }
 
 // Mount once in the host shell, including while viewing a sandboxed plugin.
-// Poll only the metadata route. It does not unlock the system keychain.
+// Poll only the metadata route. It does not read the local credential vault.
 export function CredentialRequests({ language }: Props) {
   const [current, setCurrent] = useState<Pending | null>(null);
   const answered = useRef(new Set<string>());

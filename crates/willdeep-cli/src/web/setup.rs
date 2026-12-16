@@ -56,7 +56,7 @@ async fn setup_ready_with_env(
         return false;
     };
     // Match main chat's saved-key eligibility. An explicit connection override
-    // must not cause setup to approve reuse of a profile's Keychain entry.
+    // must not cause setup to approve reuse of a profile's local vault entry.
     let allow_saved_key = home.is_some()
         && profile.is_some_and(|p| env.allows_saved_key(p))
         && cli.api_base.is_none()

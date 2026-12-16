@@ -408,11 +408,14 @@ fn refused_outright(command: &str) -> Option<&'static str> {
 
     // 外泄：凭据与网络出口在同一条命令里同时出现。两半天生分居管道两侧，
     // 所以看整条，不拆段。
-    const SECRETS: [&str; 8] = [
+    const SECRETS: [&str; 11] = [
         ".ssh/id_",
         "id_rsa",
         "id_ed25519",
         ".aws/credentials",
+        ".willdeep/credentials",
+        "vault.key",
+        "vault.enc",
         "keychain",
         ".env",
         "credentials.json",

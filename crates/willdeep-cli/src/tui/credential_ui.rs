@@ -63,7 +63,7 @@ impl Controller {
     }
 
     // Called on the existing refresh tick, after the first frame. Polling
-    // talks only to the host broker. Keychain access requires an explicit action.
+    // talks only to the host broker. Local vault access requires an explicit action.
     pub(super) fn poll(&mut self, app: &mut App) {
         if let Some(dialog) = &app.credentials {
             if dialog.expired() {

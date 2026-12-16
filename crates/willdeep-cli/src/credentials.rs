@@ -11,19 +11,18 @@ use tokio::time::Instant;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[cfg(all(target_os = "macos", not(test)))]
-#[path = "credentials/keychain.rs"]
-mod store;
-#[cfg(all(not(target_os = "macos"), not(test)))]
-#[path = "credentials/ephemeral.rs"]
+#[cfg(not(test))]
+#[path = "credentials/vault.rs"]
 mod store;
 #[cfg(test)]
 #[path = "credentials/mock.rs"]
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vault;
 
-pub(crate) const CAN_REMEMBER: bool = cfg!(target_os = "macos");
+pub(crate) const CAN_REMEMBER: bool = true;
 pub(crate) const MAX_SECRET_BYTES: usize = 4096;
 const MAX_PENDING: usize = 64;
 const LIFETIME: Duration = Duration::from_secs(120);
@@ -241,13 +240,13 @@ async fn request_for(
     );
     let deadline = Instant::now() + lifetime;
     tokio::time::timeout_at(deadline, async {
-        // Validate the destination even if the OS store is unavailable.
-        // A locked keychain must never authorize replacing an unreadable item.
+        // Validate the destination even if the local vault is unavailable.
+        // An unreadable vault must never authorize replacing an existing item.
         // Only an interactive adapter can ask for a single-use credential.
         let scope = Scope::new(home, service, origin)?;
         let can_remember = match blocking(move || store::lookup(&scope)).await {
             Ok(Some(secret)) => return Ok(secret),
-            Ok(None) => CAN_REMEMBER || cfg!(test),
+            Ok(None) => CAN_REMEMBER,
             Err(_) => false,
         };
         let id = Uuid::new_v4();
@@ -291,7 +290,7 @@ async fn request_for(
     .map_err(|_| anyhow!("credential request timed out"))?
 }
 
-/// A failed Keychain operation leaves the prompt available for a one-off
+/// A failed vault operation leaves the prompt available for a one-off
 /// submission. Concurrent submissions cannot overwrite the selected account.
 struct Submission(Uuid);
 
