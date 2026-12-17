@@ -524,6 +524,8 @@ struct App {
     worktree_review: Option<crate::daemon::WorktreeReview>,
     diff_review: Option<DiffReviewState>,
     runtime_event_cursor: u64,
+    // A busy unrelated session advances the stream, not our queue state.
+    runtime_queue_cursor: Option<(uuid::Uuid, u64)>,
     runtime_follow_after: Option<u64>,
     workspace_status: String,
     workspace_git_pending: bool,

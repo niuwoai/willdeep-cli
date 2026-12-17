@@ -45,7 +45,9 @@ fn wait_for(label: &str, mut condition: impl FnMut() -> bool) {
 }
 
 #[cfg(unix)]
-fn check_steering(monitor: bool, delayed: bool) {
+fn check_steering(mode: MockMode, queued: bool) {
+    let delayed = matches!(mode, MockMode::LeadingSleepThenSuccess);
+    let truncated = matches!(mode, MockMode::IdleBackgroundThenIncomplete);
     let _serial = process_test_guard();
     let root = temporary_root();
     let home = root.join("home");
@@ -53,17 +55,15 @@ fn check_steering(monitor: bool, delayed: bool) {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
     let _guard = TestGuard::new(root.clone(), home.clone());
-    let provider = MockProvider::start_with_mode(if delayed {
-        MockMode::LeadingSleepThenSuccess
-    } else {
-        MockMode::IdleBackgroundThenSuccess { monitor }
-    });
+    let provider = MockProvider::start_with_mode(mode);
     let config = root.join("config.toml");
     write_private_config(&config, provider.api_base());
-    let settings = std::fs::read_to_string(&config)
-        .unwrap()
-        .replace("max_turns = 4", "max_turns = 1");
-    std::fs::write(&config, settings).unwrap();
+    if !truncated {
+        let settings = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("max_turns = 4", "max_turns = 1");
+        std::fs::write(&config, settings).unwrap();
+    }
     if delayed {
         // The Runtime workspace policy overrides the config's approval mode.
         // This regression tests background delivery, not OS fence availability:
@@ -144,19 +144,57 @@ fn check_steering(monitor: bool, delayed: bool) {
                 })
         },
     );
-    let params = root.join("steer.json");
-    std::fs::write(
-        &params,
-        serde_json::json!({"session_id":session_id,"message":STEERING}).to_string(),
-    )
-    .unwrap();
-    let steer = willdeep(&home)
-        .args(["api", "turn.steer", "--params-file", path_text(&params)])
-        .output()
+    if truncated {
+        let saved = store.load(session_id).unwrap();
+        assert_eq!(
+            saved
+                .messages
+                .iter()
+                .filter(|m| m.content == "partial evidence")
+                .count(),
+            3
+        );
+    }
+    let queued_id = if queued {
+        use serde_json::{Value, json};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let client = runtime_client(&home);
+        let call = |operation: &str, params: Value| {
+            runtime
+                .block_on(client.call::<_, Value>(operation, &params, Some(uuid::Uuid::new_v4())))
+                .unwrap()
+                .into_result()
+                .unwrap()
+        };
+        let turn = call(
+            "turn.submit",
+            json!({"session_id":session_id,"prompt":STEERING,
+            "turn_request_id":uuid::Uuid::new_v4(),"attachments":[],"defer_until_released":true}),
+        );
+        let pending = call(
+            "turn.queue.update",
+            json!({"session_id":session_id,
+            "action":"send_now","message_id":turn["id"]}),
+        );
+        assert_eq!(pending[0]["id"], turn["id"]);
+        assert_eq!(pending[0]["held"], false);
+        Some(turn["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+    } else {
+        let params = root.join("steer.json");
+        std::fs::write(
+            &params,
+            serde_json::json!({"session_id":session_id,"message":STEERING}).to_string(),
+        )
         .unwrap();
-    assert_success(&steer, "turn.steer");
-    let ack: serde_json::Value = serde_json::from_slice(&steer.stdout).unwrap();
-    assert_eq!(ack["data"]["delivered"], true);
+        let steer = willdeep(&home)
+            .args(["api", "turn.steer", "--params-file", path_text(&params)])
+            .output()
+            .unwrap();
+        assert_success(&steer, "turn.steer");
+        let ack: serde_json::Value = serde_json::from_slice(&steer.stdout).unwrap();
+        assert_eq!(ack["data"]["delivered"], true);
+        None
+    };
     wait_for("model reads steering before background exits", || {
         provider.captured_requests.lock().unwrap().iter().any(|r| {
             r["messages"]
@@ -195,6 +233,14 @@ fn check_steering(monitor: bool, delayed: bool) {
             .count(),
         1
     );
+    if let Some(id) = queued_id {
+        assert!(
+            saved
+                .messages
+                .iter()
+                .any(|m| m.content == STEERING && m.runtime_turn_id == Some(id))
+        );
+    }
     if delayed {
         assert_eq!(
             std::fs::read_to_string(workspace.join("automatic-once")).unwrap(),
@@ -206,17 +252,32 @@ fn check_steering(monitor: bool, delayed: bool) {
 #[cfg(unix)]
 #[test]
 fn runtime_steering_wakes_a_silent_monitor_after_the_turn_limit() {
-    check_steering(true, false);
+    check_steering(MockMode::IdleBackgroundThenSuccess { monitor: true }, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn runtime_steering_wakes_a_silent_detached_job_after_the_turn_limit() {
-    check_steering(false, false);
+    check_steering(
+        MockMode::IdleBackgroundThenSuccess { monitor: false },
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runtime_steering_reaches_a_new_request_after_three_truncations() {
+    check_steering(MockMode::IdleBackgroundThenIncomplete, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_send_now_reaches_the_model_during_incomplete_background_wait() {
+    check_steering(MockMode::IdleBackgroundThenIncomplete, true);
 }
 
 #[cfg(unix)]
 #[test]
 fn runtime_automatically_backgrounds_a_leading_sleep_and_reads_steering_before_it_finishes() {
-    check_steering(false, true);
+    check_steering(MockMode::LeadingSleepThenSuccess, false);
 }

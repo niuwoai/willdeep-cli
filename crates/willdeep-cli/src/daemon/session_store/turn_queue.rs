@@ -109,6 +109,10 @@ impl RuntimeSessionStore {
                     turn.queued_steer != Some(QueuedSteer::Uncertain),
                     "cannot edit a queued message whose delivery is uncertain"
                 );
+                anyhow::ensure!(
+                    !turn.replay_existing_user_message,
+                    "cannot edit a recovered message already saved in the conversation"
+                );
                 let expected = params
                     .expected_text
                     .as_deref()
@@ -220,7 +224,7 @@ pub(super) fn queued_message(turn: &StoredRuntimeTurn) -> QueuedTurnMessage {
         id: turn.metadata.id,
         session_id: turn.metadata.session_id,
         text: text.unwrap_or_default().to_owned(),
-        can_edit: text.is_some() && !delivery_uncertain,
+        can_edit: text.is_some() && !delivery_uncertain && !turn.replay_existing_user_message,
         delivery_uncertain,
         text_preview: text.unwrap_or_default().chars().take(240).collect(),
         image_count: turn

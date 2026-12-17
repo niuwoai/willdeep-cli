@@ -42,6 +42,238 @@ fn key(code: KeyCode) -> KeyEvent {
 }
 
 #[test]
+fn acknowledged_send_now_closes_only_the_original_panel_even_if_items_remain() {
+    for remaining in [false, true] {
+        let mut app = App::new(Vec::new(), Language::ZhCn);
+        app.input.insert("草稿");
+        app.focus = FocusPane::Sidebar;
+        let own = turn(TurnStatus::Queued);
+        app.echo_runtime_submission("priority message", &own, true, None);
+        let mut selected = message(&own, "priority message");
+        selected.held = true;
+        app.sync_runtime_queue(vec![selected.clone()]);
+        app.open_prompt_queue();
+        selected.held = false;
+        selected.priority_requested = true;
+        let rest = if remaining {
+            vec![message(&turn(TurnStatus::Queued), "next")]
+        } else {
+            vec![]
+        };
+        let mut items = vec![selected];
+        items.extend(rest.clone());
+        finish_queue_update(&mut app, QueueAction::SendNow, items);
+        app.sync_runtime_queue(rest.clone());
+        assert!(
+            app.prompt_queue.is_none(),
+            "a successful S must not leave a 0/0 dialog"
+        );
+        assert!(app.focus == FocusPane::Prompt);
+        assert_eq!(app.input.text(), "草稿");
+        assert_eq!(app.queued_prompts.len(), rest.len());
+        assert!(
+            app.pending_runtime_echoes[0].is_pending(),
+            "priority is not delivery"
+        );
+        app.open_prompt_queue();
+        app.note_runtime_input_started(own.id, "priority message");
+        assert!(
+            app.prompt_queue.is_some(),
+            "late events must not dismiss a new panel"
+        );
+        finish_queue_update(&mut app, QueueAction::Remove, vec![]);
+        assert!(app.prompt_queue.is_some());
+    }
+}
+
+#[tokio::test]
+async fn unconfirmed_send_now_keeps_panel_draft_and_pending_message() {
+    let home = std::env::temp_dir().join(format!("offline-queue-{}", uuid::Uuid::new_v4()));
+    let session = Session::new(home.clone(), None, "");
+    let mut app = App::new(Vec::new(), Language::ZhCn);
+    app.input.insert("draft");
+    let mut own = turn(TurnStatus::Queued);
+    own.session_id = session.id;
+    app.echo_runtime_submission("pending", &own, false, None);
+    app.sync_runtime_queue(vec![message(&own, "pending")]);
+    app.open_prompt_queue();
+    assert!(handle_key(key(KeyCode::Char('s')), &mut app, &session, &home).await);
+    let panel = app.prompt_queue.as_ref().unwrap();
+    assert!(panel.status.as_deref().unwrap().contains("操作未确认"));
+    assert_eq!(app.input.text(), "draft");
+    assert_eq!(app.queued_prompts[0].remote.as_ref().unwrap().id, own.id);
+    assert!(app.pending_runtime_echoes[0].is_pending());
+}
+
+#[tokio::test]
+async fn live_turn_reconciles_only_missing_ids_with_a_saved_user_message() {
+    let root = std::env::temp_dir().join(format!("queue-live-{}", uuid::Uuid::new_v4()));
+    let store = SessionStore::new(&root);
+    let mut session = Session::new(root.clone(), None, "");
+    let mut app = App::new(Vec::new(), Language::En);
+    app.begin_turn(true, "working".into());
+    app.open_prompt_queue();
+    let mut messages = vec![];
+    for i in 0..3 {
+        let mut own = turn(TurnStatus::Queued);
+        own.session_id = session.id;
+        app.echo_runtime_submission("same", &own, false, None);
+        let mut message = match i {
+            0 => Message::user("edited in another client"),
+            1 => Message::user("same"),
+            _ => Message::host_instruction("same"),
+        };
+        message.runtime_turn_id = Some(own.id);
+        session.messages.push(message);
+        messages.push(own);
+    }
+    store.save(&mut session).unwrap();
+    let ids = delivery_echo::missing_receipts(
+        store,
+        session.id,
+        app.pending_queue_ids(),
+        &messages[1..2],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ids,
+        BTreeMap::from([(messages[0].id, "edited in another client".to_owned())])
+    );
+    app.reconcile_in_turn(&ids);
+    app.reconcile_in_turn(&ids);
+    app.reconcile_runtime_deliveries(&messages);
+    assert_eq!(app.queued_user_records(), BTreeSet::from([1, 2]));
+    assert_eq!(app.transcript[0], "You: edited in another client");
+    assert_eq!(app.transcript.len(), 3);
+    assert!(app.prompt_queue.is_some());
+    assert!(app.running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn in_turn_checkpoint_clears_priority_and_queue_hint_without_a_standalone_turn() {
+    let root = std::env::temp_dir().join(format!("queue-receipt-{}", uuid::Uuid::new_v4()));
+    let store = SessionStore::new(&root);
+    let mut session = Session::new(root.clone(), None, "");
+    session.runtime_managed = true;
+    let mut app = App::new(Vec::new(), Language::ZhCn);
+    app.transcript_width = 100;
+    let mut own = turn(TurnStatus::Queued);
+    own.session_id = session.id;
+    app.echo_runtime_submission("identical", &own, false, None);
+    let mut priority = message(&own, "identical");
+    priority.priority_requested = true;
+    app.sync_runtime_queue(vec![priority.clone()]);
+    app.sync_runtime_queue(vec![]);
+    app.reconcile_runtime_deliveries(&[]);
+    let mut other = Message::user("identical");
+    other.runtime_turn_id = Some(uuid::Uuid::new_v4());
+    session.messages.push(other);
+    store.save(&mut session).unwrap();
+    runtime_ui::sync_runtime_session(&mut app, &mut session, &store).unwrap();
+    app.prepare_transcript_frame();
+    assert!(app.transcript_rows.iter().any(|row| row.contains("Ctrl+Q")));
+    let mut delivered = Message::user("updated elsewhere");
+    delivered.runtime_turn_id = Some(own.id);
+    store
+        .update(session.id, |saved| saved.messages.push(delivered))
+        .unwrap();
+    runtime_ui::sync_runtime_session(&mut app, &mut session, &store).unwrap();
+    app.sync_runtime_queue(vec![priority]);
+    app.prepare_transcript_frame();
+    assert!(!app.transcript_rows.iter().any(|row| row.contains("Ctrl+Q")));
+    assert_eq!(app.transcript, ["You: updated elsewhere"]);
+    assert!(app.queued_prompts.is_empty());
+    assert!(!app.pending_runtime_echoes[0].needs_reconciliation());
+    assert!(app.pending_runtime_echoes[0].status.outcome().is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn first_start_event_corrects_cross_client_edits_after_a_turn_snapshot() {
+    for status in [TurnStatus::Running, TurnStatus::Completed] {
+        let mut app = App::new(Vec::new(), Language::En);
+        let mut turn = turn(TurnStatus::Queued);
+        app.echo_runtime_submission("draft", &turn, false, None);
+        turn.status = status;
+        app.reconcile_runtime_deliveries(std::slice::from_ref(&turn));
+        let previous = app.pending_runtime_echoes[0].status;
+        app.note_runtime_input_started(turn.id, "edited elsewhere");
+        app.note_runtime_input_started(turn.id, "stale replay");
+        assert_eq!(app.transcript.len(), 1);
+        assert!(app.transcript[0].ends_with("edited elsewhere"));
+        assert_eq!(app.pending_runtime_echoes[0].status, previous);
+    }
+}
+
+#[test]
+fn restarted_runtime_can_requeue_started_input_only_with_matching_evidence() {
+    let mut app = App::new(Vec::new(), Language::En);
+    let mut turn = turn(TurnStatus::Queued);
+    app.echo_runtime_submission("first", &turn, false, None);
+    app.note_runtime_input_started(turn.id, "first");
+    app.runtime_event_cursor = 10;
+    let mut session = Session::new(std::env::temp_dir(), None, "restarted");
+    session.id = turn.session_id;
+    let foreign = crate::daemon::RemoteRuntimeEvent {
+        sequence: 11,
+        timestamp: 0,
+        visible: true,
+        session_id: Some(uuid::Uuid::new_v4()),
+        kind: "task.output".into(),
+        message: "unrelated".into(),
+    };
+    runtime_ui::apply_runtime_events(
+        &mut app,
+        vec![foreign],
+        &mut session,
+        &SessionStore::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string())),
+    )
+    .unwrap();
+    assert_eq!(app.runtime_event_cursor, 11);
+    let snapshot = |app: &mut App, turn: &RuntimeTurn| {
+        app.sync_queue_snapshot(
+            vec![message(turn, "recovered")],
+            std::slice::from_ref(turn),
+            Some(10),
+        );
+        app.reconcile_runtime_deliveries(std::slice::from_ref(turn));
+    };
+    snapshot(&mut app, &turn);
+    assert!(app.queued_prompts.is_empty());
+    turn.attempts = 1;
+    turn.message_start = Some(1);
+    snapshot(&mut app, &turn);
+    assert!(app.queued_prompts.is_empty());
+    turn.message_start = None;
+    app.sync_queue_snapshot(
+        vec![message(&turn, "stale")],
+        std::slice::from_ref(&turn),
+        Some(9),
+    );
+    assert!(app.queued_prompts.is_empty());
+    app.sync_queue_snapshot(vec![message(&turn, "stale")], &[], Some(10));
+    assert!(app.queued_prompts.is_empty());
+    app.sync_runtime_queue(vec![message(&turn, "stale")]);
+    assert!(app.queued_prompts.is_empty());
+    assert_eq!(app.transcript, ["You: first"]);
+    snapshot(&mut app, &turn);
+    assert_eq!(app.queued_prompts.len(), 1);
+    assert_eq!(app.queued_prompts[0].remote.as_ref().unwrap().id, turn.id);
+    assert_eq!(app.queued_user_records(), BTreeSet::from([0]));
+    assert_eq!(app.transcript, ["You: recovered"]);
+    app.note_runtime_input_started(turn.id, "recovered");
+    app.sync_runtime_queue(vec![]);
+    turn.status = TurnStatus::Completed;
+    app.reconcile_runtime_deliveries(std::slice::from_ref(&turn));
+    turn.status = TurnStatus::Queued;
+    snapshot(&mut app, &turn);
+    assert!(app.queued_prompts.is_empty());
+    assert_eq!(app.transcript.len(), 1);
+}
+
+#[test]
 fn unconfirmed_submission_retains_editor_cursor_attachments_and_request_key() {
     let mut app = App::new(Vec::new(), Language::En);
     app.input.insert("keep cursor");

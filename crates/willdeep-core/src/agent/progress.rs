@@ -78,11 +78,7 @@ impl BlockedToolTracker {
             self.blocked = None;
             return;
         }
-        let failed = is_error
-            || (call.name == "run_command"
-                && output.starts_with("exit_code:")
-                && !output.starts_with("exit_code: 0\n"));
-        if !failed {
+        if !is_error && !command_failed(call, output) {
             return;
         }
         let missing_pytest = Self::missing_pytest_key(call).filter(|_| {
@@ -102,6 +98,12 @@ impl BlockedToolTracker {
     }
 }
 
+pub(super) fn command_failed(call: &ToolCall, output: &str) -> bool {
+    call.name == "run_command"
+        && output.starts_with("exit_code:")
+        && !output.starts_with("exit_code: 0\n")
+}
+
 /// Novel successful observations are evidence; another attempt at the same error is not.
 #[derive(Default)]
 pub(super) struct ProgressTracker {
@@ -110,13 +112,7 @@ pub(super) struct ProgressTracker {
 
 impl ProgressTracker {
     pub fn observe(&mut self, call: &ToolCall, output: &str, is_error: bool) -> bool {
-        if is_error {
-            return false;
-        }
-        if call.name == "run_command"
-            && output.starts_with("exit_code:")
-            && !output.starts_with("exit_code: 0\n")
-        {
+        if is_error || command_failed(call, output) {
             return false;
         }
         let arguments = execution_arguments(call);

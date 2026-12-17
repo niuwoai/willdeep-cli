@@ -216,6 +216,23 @@ impl App {
         self.command_menu_dismissed = true;
     }
 
+    pub(super) fn finish_queue_steer(&mut self, index: usize, text: &str) {
+        let submission_order = self.queued_prompts[index].submission_order;
+        self.note_steering_delivered_with_order(
+            text,
+            self.queued_submission_time(index),
+            submission_order,
+        );
+        self.remove_queued_prompt_row(index);
+        self.queued_prompts.remove(index);
+        self.close_sent_queue();
+    }
+
+    pub(super) fn close_sent_queue(&mut self) {
+        self.prompt_queue = None;
+        self.focus = FocusPane::Prompt;
+    }
+
     pub(super) fn queue_activity(&self) -> Option<String> {
         let queued = self.queued_prompts.len();
         let delivered = self.deferred_steering.len();
@@ -930,6 +947,30 @@ mod tests {
             ["first", "first"]
         );
         assert!(!app.transcript.iter().any(|line| line.contains("second")));
+    }
+
+    #[test]
+    fn acknowledged_mouse_steer_closes_panel_and_preserves_draft_and_remaining_order() {
+        let mut app = queued_app();
+        app.focus = FocusPane::Chat;
+        app.input.insert("unfinished draft");
+        app.prompt_queue.as_mut().unwrap().selected = 1;
+        paint_queue(&mut app, 100, 30);
+        let key = click_action(&mut app, KeyCode::Char('s'));
+        assert!(app.handle_queue_key(key));
+        assert!(app.prompt_queue.is_some(), "still waiting for delivery");
+        app.finish_queue_steer(1, "second");
+        assert!(app.prompt_queue.is_none());
+        assert!(app.focus == FocusPane::Prompt);
+        assert_eq!(app.input.text(), "unfinished draft");
+        assert_eq!(
+            app.queued_prompts
+                .iter()
+                .map(|p| p.submission_order)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert_eq!(app.deferred_steering.len(), 1);
     }
 
     #[test]

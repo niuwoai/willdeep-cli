@@ -348,7 +348,14 @@ pub(super) fn apply_runtime_events(
         if event.sequence <= app.runtime_event_cursor {
             continue;
         }
+        if app
+            .runtime_queue_cursor
+            .is_none_or(|(id, _)| id != session.id)
+        {
+            app.runtime_queue_cursor = Some((session.id, app.runtime_event_cursor));
+        }
         if event.visible && event.session_id == Some(session.id) {
+            app.runtime_queue_cursor = Some((session.id, event.sequence));
             if event.kind == "session.renamed" {
                 // 后台 L1/L2 标题落盘后只读刷新内存里的标题字段，即使轮次还在跑也不与
                 // Runtime 检查点争写锁，并让 MuseTerm 在下一拍立即收到新标题。
@@ -436,6 +443,7 @@ pub(super) fn sync_runtime_session(
             app.refresh_transcript_height();
             app.scroll_from_bottom = app.scroll_from_bottom.min(app.max_scroll());
         }
+        app.reconcile_checkpoint(session);
         // 会话文件已经记下的输入，向上箭头直接从消息里读。
         app.note_prompt_history_persisted(&session.messages);
     } else {

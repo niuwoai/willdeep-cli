@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn headless_flush_cannot_replace_a_newer_foreign_session_journal() {
+    use willdeep_core::{
+        DedupPolicy, EventKernel, host_event, kernel::InterruptPolicy, kernel_store::KernelStore,
+    };
+    use willdeep_runtime_protocol::{EventPriority, EventSource};
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let store = KernelStore::new(&home);
+    let kernel = EventKernel::new();
+    let own = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    let event = |id, key: &str| {
+        host_event(
+            id,
+            EventSource::Task,
+            "job.completed",
+            EventPriority::Normal,
+            InterruptPolicy::YieldAtBoundary,
+            key.to_owned(),
+            None,
+            Some(key.into()),
+            false,
+        )
+    };
+    kernel.publish(event(other, "stale"), DedupPolicy::Once);
+    kernel.forget_session(other);
+    store.save_session(other, &[event(other, "newer")]).unwrap();
+    kernel.publish(event(own, "current"), DedupPolicy::Once);
+    flush_headless_events(&kernel, &store, own).unwrap();
+    for (id, key) in [(other, "newer"), (own, "current")] {
+        let saved = store.load_session(id).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].dedup_key.as_deref(), Some(key));
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn lifecycle_hook_configuration_accepts_gates_and_rejects_blocking_observers() {
     fn settings(event: &str, blocking: bool) -> crate::config::HookSettings {
         crate::config::HookSettings {

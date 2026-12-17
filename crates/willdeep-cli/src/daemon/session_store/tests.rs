@@ -1320,6 +1320,20 @@ fn safely_requeues_active_turn_without_deleting_a_persisted_user_message() {
     );
     assert_eq!(core_store.load(session.id).unwrap().messages.len(), 1);
     assert_eq!(restored.schedulable_sessions().unwrap(), vec![session.id]);
+    let pending = restored.queued_messages(session.id).unwrap();
+    assert_eq!(pending[0].id, turn.id);
+    assert!(!pending[0].can_edit);
+    assert!(
+        restored
+            .update_turn_queue(&willdeep_runtime_protocol::UpdateTurnQueueParams {
+                session_id: session.id,
+                action: willdeep_runtime_protocol::QueueAction::Edit,
+                message_id: Some(turn.id),
+                expected_text: Some(prompt.into()),
+                text: Some("changed during recovery".into()),
+            })
+            .is_err()
+    );
     let replay = restored.claim_next(session.id).unwrap().unwrap();
     assert!(replay.request.replay_existing_user_message);
     assert_eq!(replay.request.prompt, prompt);

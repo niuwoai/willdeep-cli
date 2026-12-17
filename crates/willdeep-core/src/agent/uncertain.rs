@@ -22,6 +22,11 @@ fn key(call: &ToolCall) -> String {
         args.sort_all_objects();
         return serde_json::json!([name, args.to_string()]).to_string();
     }
+    if call.name == "run_command"
+        && let Some(key) = ToolRegistry::command_effect_key(call)
+    {
+        return key;
+    }
     let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
         .map(|mut value| {
             // The same worker can repeat file writes or commands regardless
@@ -29,7 +34,7 @@ fn key(call: &ToolCall) -> String {
             // calls when protecting an unknown dispatch against replay.
             if let Some(arguments) = value.as_object_mut() {
                 match call.name.as_str() {
-                    "spawn_agent" | "run_command" | "monitor" => {
+                    "spawn_agent" | "monitor" => {
                         arguments.remove("run_in_background");
                         arguments.remove("label");
                         if call.name != "spawn_agent" {
@@ -150,6 +155,8 @@ pub(super) fn effect_key(call: &ToolCall) -> Option<String> {
                 | "create_worktree"
                 | "call_mcp_tool"
                 | "configuration_write"
+                | "plugin_settings_write"
+                | "board_post"
                 | "spawn_agent"
                 | "send_session_message"
                 | "start_session"
@@ -317,14 +324,26 @@ mod tests {
 
     #[test]
     fn interrupted_configuration_apply_needs_approval_but_reads_do_not() {
-        for name in ["configuration_write", "configuration_read"] {
+        for name in [
+            "configuration_write",
+            "configuration_read",
+            "plugin_settings_write",
+            "plugin_settings_read",
+        ] {
             let original = ToolCall {
                 id: "interrupted".into(),
                 name: name.into(),
-                arguments: if name == "configuration_write" {
-                    json!({"operation":"apply","params":{"plan_id":"saved-plan"}})
-                } else {
-                    json!({"operation":"snapshot","params":{}})
+                arguments: match name {
+                    "configuration_write" => {
+                        json!({"operation":"apply","params":{"plan_id":"saved-plan"}})
+                    }
+                    "plugin_settings_write" => {
+                        json!({"operation":"unset","params":{"plugin_id":"demo","key":"mode"}})
+                    }
+                    "plugin_settings_read" => {
+                        json!({"operation":"get","params":{"plugin_id":"demo"}})
+                    }
+                    _ => json!({"operation":"snapshot","params":{}}),
                 }
                 .to_string(),
             };
@@ -338,7 +357,8 @@ mod tests {
             };
             assert_eq!(
                 recovered.needs_approval(&retry),
-                name == "configuration_write"
+                name.ends_with("_write"),
+                "{name}"
             );
         }
     }
@@ -432,6 +452,74 @@ mod tests {
                 ApprovalDecision::Deny
             }
         }
+    }
+
+    #[tokio::test]
+    async fn uncertain_command_cannot_bypass_denial_with_explicit_default_preview() {
+        let root = std::env::temp_dir().join(format!("uncertain-command-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let result = root.join("result.txt");
+        std::fs::write(&result, "once").unwrap();
+        let command = "printf twice >> result.txt";
+        let original = ToolCall {
+            name: "run_command".into(),
+            id: "old".into(),
+            arguments: json!({"command":command}).to_string(),
+        };
+        let retry = ToolCall {
+            id: "new".into(),
+            arguments: json!({"command":command,"preview":false,"network":false}).to_string(),
+            ..original.clone()
+        };
+        let preview = ToolCall {
+            arguments: json!({"command":command,"preview":true}).to_string(),
+            ..original.clone()
+        };
+        assert_ne!(effect_key(&original), effect_key(&preview));
+        for (args, equivalent) in [
+            (
+                json!({"command":command, "network":null, "cwd":".", "label":"retry", "extra":false}),
+                true,
+            ),
+            (json!({"command":command, "network":true}), false),
+            (json!({"command":command, "cwd":"other"}), false),
+        ] {
+            let other = ToolCall {
+                arguments: args.to_string(),
+                ..original.clone()
+            };
+            assert_eq!(effect_key(&original) == effect_key(&other), equivalent);
+        }
+        let approval = Arc::new(Decision {
+            allow: false,
+            calls: AtomicUsize::new(0),
+        });
+        let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+            .unwrap()
+            .with_approver(approval.clone());
+        let agent = Agent::new(
+            Arc::new(Repeats {
+                calls: AtomicUsize::new(0),
+                call: retry,
+            }),
+            tools,
+            AgentConfig {
+                max_turns: 2,
+                system_prompt: "test".into(),
+                context_window: 32000,
+                token_budget: None,
+            },
+        );
+        agent
+            .run_with_history(
+                vec![Message::assistant("working", vec![original])],
+                "continue",
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(result).unwrap(), "once");
+        assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

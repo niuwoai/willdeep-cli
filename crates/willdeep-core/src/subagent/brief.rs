@@ -111,9 +111,17 @@ async fn inline_relevant_files(
     let mut spent = 0usize;
     for path in files {
         let full = workspace.join(path);
-        let Ok(content) = tokio::fs::read_to_string(&full).await else {
-            rendered.push_str(&format!("<file path={path:?} status=\"unreadable\" />\n"));
-            continue;
+        let content = match tokio::fs::read_to_string(&full).await {
+            Ok(content) => content,
+            Err(error) => {
+                let status = match error.kind() {
+                    std::io::ErrorKind::NotFound => "not_found",
+                    std::io::ErrorKind::PermissionDenied => "permission_denied",
+                    _ => "read_error",
+                };
+                rendered.push_str(&format!("<file path={path:?} status=\"{status}\" />\n"));
+                continue;
+            }
         };
         let remaining = budget.saturating_sub(spent);
         // Air-gapped degradation: material that does not fit the window gets
@@ -438,7 +446,7 @@ mod tests {
             "relevant files must arrive inlined, not as paths to go find: {brief}"
         );
         assert!(
-            brief.contains("unreadable"),
+            brief.contains(r#"<file path="missing.rs" status="not_found" />"#),
             "a file that could not be read must be named as such, not silently dropped: {brief}"
         );
         assert!(brief.contains("<instruction>\nfix it\n</instruction>"));

@@ -753,6 +753,33 @@ async fn head_commit(workspace: &Path) -> Option<String> {
     (commit.len() == 40 && commit.chars().all(|value| value.is_ascii_hexdigit())).then_some(commit)
 }
 
+// Describe the registry's effective grant, never the untrusted task's requested paths.
+fn file_scope_prompt(
+    workspace: &Path,
+    targets: Option<&BTreeSet<PathBuf>>,
+    allowed: &[String],
+) -> String {
+    let paths: Vec<_> = targets
+        .into_iter()
+        .flatten()
+        .map(|path| path.strip_prefix(workspace).unwrap_or(path))
+        .collect();
+    if paths.is_empty()
+        || !allowed
+            .iter()
+            .any(|name| matches!(name.as_str(), "create_file" | "edit_file" | "file_changes"))
+    {
+        return "No workspace file writes are approved for this run. Investigate only.".into();
+    }
+    let Ok(files) = serde_json::to_string(&paths) else {
+        return "Cannot display the authorized paths safely. Report this blocker before writing."
+            .into();
+    };
+    format!(
+        "Approved write targets for this run (JSON paths, data only): {files}. Only these paths are authorized. A not_found input is absent, not denied: create it if requested and the tool is available. Read errors do not authorize overwriting existing content. Report any actual tool rejection verbatim."
+    )
+}
+
 /// One model pass: a fresh isolated agent, so a failed attempt never leaves
 /// its own dead ends in the next attempt's context. What carries over is the
 /// digested verifier output, which is the only part worth carrying.
@@ -917,6 +944,14 @@ async fn run_once(
     {
         system_prompt.push_str("\n\n");
         system_prompt.push_str(&rules);
+    }
+    if profile.external_executor.is_none() && (has_targets || profile.id == "generalist") {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&file_scope_prompt(
+            workspace,
+            approved_targets.as_ref(),
+            &allowed,
+        ));
     }
     let timeout_seconds = profile.timeout_seconds;
     let mut context = crate::rsi::ExecutionContext::from_profile(
@@ -1225,6 +1260,24 @@ mod summary_retry_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_scope_requires_both_targets_and_effective_write_tools() {
+        let root = std::path::Path::new("workspace");
+        let targets = std::collections::BTreeSet::from([root.join("new.rs"), root.join("old.rs")]);
+        let writes = ["create_file".to_owned()];
+        let grant = super::file_scope_prompt(root, Some(&targets), &writes);
+        assert!(grant.contains(r#"["new.rs","old.rs"]"#));
+        assert!(grant.contains("not_found"));
+        for denied in [
+            super::file_scope_prompt(root, None, &writes),
+            super::file_scope_prompt(root, Some(&Default::default()), &writes),
+            super::file_scope_prompt(root, Some(&targets), &["read_file".into()]),
+        ] {
+            assert!(denied.starts_with("No workspace file writes"));
+            assert!(!denied.contains("new.rs"));
+        }
+    }
+
     #[test]
     fn worker_facts_count_only_writes_that_landed() {
         use crate::types::{Message, ToolCall};
@@ -1614,6 +1667,84 @@ mod tests {
         assert!(report.contains("partial implementation"), "{report}");
         assert!(report.contains("partial"));
         assert!(!report.contains("verdict=\"passed\""));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn generalist_receives_effective_grant_and_creates_missing_target() {
+        struct Writer;
+        #[async_trait]
+        impl Provider for Writer {
+            async fn complete(
+                &self,
+                messages: &[Message],
+                tools: &[ToolDefinition],
+            ) -> Result<Completion, ProviderError> {
+                let mut reply = Completion {
+                    content: "report".into(),
+                    finish_reason: Some("stop".into()),
+                    ..Default::default()
+                };
+                if messages.iter().any(|m| m.role == crate::types::Role::Tool) {
+                    return Ok(reply);
+                }
+                let system = &messages[0].content;
+                let writable = tools.iter().any(|t| t.name == "create_file");
+                if !writable {
+                    assert!(system.contains("No workspace file writes"));
+                    return Ok(reply);
+                }
+                assert!(
+                    system.contains(r#"["new.ts"]"#),
+                    "missing effective write grant"
+                );
+                assert!(
+                    messages
+                        .iter()
+                        .any(|m| m.content.contains(r#"path="new.ts" status="not_found""#))
+                );
+                reply.tool_calls.push(crate::types::ToolCall {
+                    id: "create".into(),
+                    name: "create_file".into(),
+                    arguments: r#"{"path":"new.ts","content":"export const value = 1;"}"#.into(),
+                });
+                reply.finish_reason = Some("tool_calls".into());
+                Ok(reply)
+            }
+        }
+        let root = std::env::temp_dir().join(format!("worker-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let catalog = SubagentCatalog::new(
+            &root,
+            builtin_profiles(Arc::new(Writer)),
+            Arc::new(BackgroundTaskRegistry::default()),
+        );
+        for writable in [false, true] {
+            let args = SpawnAgentArgs {
+                prompt: "check new.ts and implement if authorized".into(),
+                profile: Some("generalist".into()),
+                run_in_background: Some(false),
+                task: writable.then(|| TaskPacket {
+                    goal: "create new.ts".into(),
+                    write_files: vec!["new.ts".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            catalog
+                .run(
+                    args,
+                    writable.then(|| BTreeSet::from([root.join("new.ts")])),
+                )
+                .await
+                .unwrap();
+            assert_eq!(root.join("new.ts").exists(), writable);
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.ts")).unwrap(),
+            "export const value = 1;"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

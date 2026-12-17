@@ -66,6 +66,14 @@ impl App {
             .map(|item| item.id);
         self.queued_prompts.retain(|item| item.remote.is_none());
         for item in items {
+            // An older list can arrive after the corresponding receipt.
+            if self
+                .pending_runtime_echoes
+                .iter()
+                .any(|echo| echo.turn_id == item.id && !echo.is_pending())
+            {
+                continue;
+            }
             let submission_order = self.next_submission_order();
             self.queued_prompts.push_back(QueuedPrompt {
                 text: item.text.clone(),
@@ -428,7 +436,7 @@ pub(super) async fn handle_key(
     key: KeyEvent,
     app: &mut App,
     session: &Session,
-    runtime: &TuiRuntime,
+    home: &std::path::Path,
 ) -> bool {
     let Some(panel) = app.prompt_queue.as_ref() else {
         return false;
@@ -504,34 +512,27 @@ pub(super) async fn handle_key(
         text,
         expected_text: Some(remote.text.clone()),
     };
-    match crate::daemon::turn_queue::update(&runtime.home, &params).await {
-        Ok(items) => {
-            let panel = app.prompt_queue.as_mut().unwrap();
-            panel.editor = None;
-            panel.remote_edit = None;
-            app.sync_runtime_queue(items);
-            app.prompt_queue.as_mut().unwrap().show_feedback(
-                app.language
-                    .text(
-                        "Runtime 队列已更新",
-                        "Runtime queue updated",
-                        "Runtime キューを更新しました",
-                    )
-                    .to_owned(),
-                Instant::now(),
-            );
-        }
+    match crate::daemon::turn_queue::update(home, &params).await {
+        Ok(items) => finish_queue_update(app, params.action, items),
         Err(error) => {
-            if let Ok(items) = crate::daemon::turn_queue::list(&runtime.home, session.id).await {
+            if let Ok(items) = crate::daemon::turn_queue::list(home, session.id).await {
                 app.sync_runtime_queue(items);
             }
-            let detail = remote_edit_conflict(app, &remote).unwrap_or_else(|| {
+            let detail = if params.action == QueueAction::Edit {
+                remote_edit_conflict(app, &remote).unwrap_or_else(|| {
+                    app.language.text(
+                        "更新未确认；改写已保留，请刷新后重试",
+                        "Update unconfirmed; your rewrite is retained; refresh before retrying",
+                        "更新を確認できません。編集内容を保持しました。更新後に再試行してください",
+                    )
+                })
+            } else {
                 app.language.text(
-                    "更新未确认；改写已保留，请刷新后重试",
-                    "Update unconfirmed; your rewrite is retained; refresh before retrying",
-                    "更新を確認できません。編集内容を保持しました。更新後に再試行してください",
+                    "操作未确认，请先核对队列和聊天记录再重试",
+                    "Action unconfirmed. Check the queue and chat before retrying.",
+                    "操作を確認できません。再試行の前にキューとチャットを確認してください。",
                 )
-            });
+            };
             app.prompt_queue
                 .as_mut()
                 .unwrap()
@@ -539,6 +540,29 @@ pub(super) async fn handle_key(
         }
     }
     true
+}
+
+fn finish_queue_update(app: &mut App, action: QueueAction, items: Vec<QueuedTurnMessage>) {
+    let panel = app.prompt_queue.as_mut().unwrap();
+    panel.editor = None;
+    panel.remote_edit = None;
+    app.sync_runtime_queue(items);
+    // The RPC confirms release/priority, not that the model has read the text.
+    // Close only for this acknowledged action, never for a later list refresh.
+    if action == QueueAction::SendNow {
+        app.close_sent_queue();
+        return;
+    }
+    app.prompt_queue.as_mut().unwrap().show_feedback(
+        app.language
+            .text(
+                "Runtime 队列已更新",
+                "Runtime queue updated",
+                "Runtime キューを更新しました",
+            )
+            .to_owned(),
+        Instant::now(),
+    );
 }
 
 fn remote_edit_conflict(app: &App, original: &QueuedTurnMessage) -> Option<&'static str> {

@@ -25,7 +25,33 @@ pub trait OperatorQueue: Send + Sync {
 }
 
 impl Agent {
-    pub(super) fn append_queued_operator_input(
+    /// Check for actual steering before spending any remaining write recovery
+    /// allowance. Parent-only reminders and duplicate queue ACKs do not count.
+    pub(super) fn accept_late_operator_input(
+        &self,
+        messages: &mut Vec<Message>,
+        can_commit: bool,
+        persist: &mut dyn FnMut(&[Message]) -> Result<(), AgentError>,
+    ) -> Result<bool, AgentError> {
+        if self
+            .instruction_inbox
+            .as_ref()
+            .is_some_and(|inbox| inbox.has_pending_operator())
+        {
+            // The normal turn boundary drains this inbox before building the request.
+            return Ok(true);
+        }
+        let before = messages.len();
+        if can_commit {
+            self.append_queued_operator_input(messages, persist)?;
+        }
+        Ok(messages.len() > before)
+    }
+
+    /// At a model boundary (including a background wait), commit one targeted
+    /// queue entry under the active session's execution lock. The callback must
+    /// save the candidate durably before returning. Duplicate ACKs add no text.
+    pub fn append_queued_operator_input(
         &self,
         messages: &mut Vec<Message>,
         persist: &mut dyn FnMut(&[Message]) -> Result<(), AgentError>,
