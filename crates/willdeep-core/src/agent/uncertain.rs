@@ -150,6 +150,8 @@ pub(super) fn effect_key(call: &ToolCall) -> Option<String> {
                 | "create_worktree"
                 | "call_mcp_tool"
                 | "configuration_write"
+                | "plugin_settings_write"
+                | "board_post"
                 | "spawn_agent"
                 | "send_session_message"
                 | "start_session"
@@ -317,14 +319,26 @@ mod tests {
 
     #[test]
     fn interrupted_configuration_apply_needs_approval_but_reads_do_not() {
-        for name in ["configuration_write", "configuration_read"] {
+        for name in [
+            "configuration_write",
+            "configuration_read",
+            "plugin_settings_write",
+            "plugin_settings_read",
+        ] {
             let original = ToolCall {
                 id: "interrupted".into(),
                 name: name.into(),
-                arguments: if name == "configuration_write" {
-                    json!({"operation":"apply","params":{"plan_id":"saved-plan"}})
-                } else {
-                    json!({"operation":"snapshot","params":{}})
+                arguments: match name {
+                    "configuration_write" => {
+                        json!({"operation":"apply","params":{"plan_id":"saved-plan"}})
+                    }
+                    "plugin_settings_write" => {
+                        json!({"operation":"unset","params":{"plugin_id":"demo","key":"mode"}})
+                    }
+                    "plugin_settings_read" => {
+                        json!({"operation":"get","params":{"plugin_id":"demo"}})
+                    }
+                    _ => json!({"operation":"snapshot","params":{}}),
                 }
                 .to_string(),
             };
@@ -338,7 +352,8 @@ mod tests {
             };
             assert_eq!(
                 recovered.needs_approval(&retry),
-                name == "configuration_write"
+                name.ends_with("_write"),
+                "{name}"
             );
         }
     }

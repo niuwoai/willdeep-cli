@@ -90,7 +90,7 @@ async fn handle_queue_action(
     runtime: &TuiRuntime,
     agent: &Arc<Agent>,
 ) {
-    if runtime_queue::handle_key(key, app, session, runtime).await {
+    if runtime_queue::handle_key(key, app, session, &runtime.home).await {
         return;
     }
     let language = app.language;
@@ -114,24 +114,7 @@ async fn handle_queue_action(
             && !command_catalog::is_command(&text)
             && steer_running_turn(app, session, runtime, agent, &text).await
         {
-            let submission_order = app.queued_prompts[index].submission_order;
-            app.note_steering_delivered_with_order(
-                &text,
-                app.queued_submission_time(index),
-                submission_order,
-            );
-            app.remove_queued_prompt_row(index);
-            app.queued_prompts.remove(index);
-            app.prompt_queue.as_mut().unwrap().show_feedback(
-                language
-                    .text(
-                        "已送达，待模型读取",
-                        "Delivered, awaiting model read",
-                        "送達済み・モデルの読込待ち",
-                    )
-                    .to_owned(),
-                Instant::now(),
-            );
+            app.finish_queue_steer(index, &text);
         } else {
             app.prompt_queue.as_mut().unwrap().set_status(Some(language.text("暂不能插话，消息仍保留在队列中（附件和命令需等待下一轮）","Cannot steer now; message remains queued (attachments and commands wait for the next turn)","今は送達できません。添付やコマンドは次のターンを待ちます").to_owned()));
         }
@@ -755,6 +738,7 @@ pub(super) async fn event_loop(
         uuid::Uuid,
         Result<crate::daemon::RuntimeSnapshot, String>,
         Result<Vec<willdeep_runtime_protocol::RuntimeTurn>, String>,
+        Result<BTreeSet<uuid::Uuid>, String>,
     )>();
     let snapshot_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (runtime_event_tx, mut runtime_event_rx) = responsiveness::RuntimeEvents::channel();
@@ -1197,6 +1181,8 @@ pub(super) async fn event_loop(
                     let in_flight=snapshot_in_flight.clone();
                     let reconcile_deliveries = app.pending_runtime_echoes.iter()
                         .any(delivery_echo::PendingRuntimeEcho::needs_reconciliation);
+                    let pending_ids = app.pending_queue_ids();
+                    let checkpoint_store = store.clone();
                     tokio::spawn(async move {
                         // Fetch delivery authority off the UI loop alongside the
                         // snapshot. A failed/missing Turn never means "not sent".
@@ -1210,17 +1196,24 @@ pub(super) async fn event_loop(
                                 }
                             },
                         );
+                        let delivered = match &turns {
+                            Ok(turns) if !pending_ids.is_empty() => {
+                                delivery_echo::missing_receipts(checkpoint_store, session_id, pending_ids, turns)
+                                    .await.map_err(|error| format!("{error:#}").replace(&home_for_diagnostics.display().to_string(), "~"))
+                            }
+                            _ => Ok(BTreeSet::new()),
+                        };
                         let turns = turns.map_err(|error| format!("{error:#}"));
                         let result=snapshot.map_err(|error| {
                                 let home = home_for_diagnostics.display().to_string();
                                 format!("{error:#}").replace(&home, "~")
                             });
                         in_flight.store(false,std::sync::atomic::Ordering::Release);
-                        let _=tx.send((session_id, result, turns));
+                        let _=tx.send((session_id, result, turns, delivered));
                     });
                 }
             },
-            Some((snapshot_session, snapshot_result, turns))=runtime_snapshot_rx.recv()=>{
+            Some((snapshot_session, snapshot_result, turns, delivered))=runtime_snapshot_rx.recv()=>{
                 if snapshot_session != session.id {
                     continue;
                 }
@@ -1272,6 +1265,14 @@ pub(super) async fn event_loop(
                         language,
                         runtime.tx.clone(),
                     );
+                }
+                match delivered {
+                    Ok(ids) => app.reconcile_in_turn(&ids),
+                    Err(error) => {
+                        app.runtime_diagnostic.get_or_insert_with(|| format!("{}: {error}", language.text(
+                            "暂时无法核对消息送达记录", "Cannot verify message delivery yet", "メッセージの送達を確認できません"
+                        )));
+                    }
                 }
                 if app.runtime_auto_upgrade_pending && !app.running {
                     app.runtime_auto_upgrade_pending=false;

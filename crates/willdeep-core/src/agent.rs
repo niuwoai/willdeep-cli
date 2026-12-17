@@ -1428,6 +1428,7 @@ impl Agent {
                 .rev()
                 .find_map(|item| item.plan)
         });
+        let mut plan_predates_input = false;
         let historical_plan = checkpoint
             .is_new_input()
             .then(|| previous_plan.clone())
@@ -1449,6 +1450,8 @@ impl Agent {
         let mut blockers = progress::BlockedToolTracker::default();
         let mut exploration = guidance::ExplorationGuidance::default();
         let mut incomplete_responses = 0_usize;
+        let mut recovering_truncation = false;
+        let mut checked_input = messages.len();
         let verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
         let mut completion_scope = completion_scope::CompletionScope::new(
             checkpoint.verification_resumed() || uncertain::has_unknown_effect(&messages),
@@ -1477,6 +1480,25 @@ impl Agent {
             checkpoint.plan = plan.clone();
             rules.refresh().map_err(ToolError::Io)?;
             messages[0] = self.stable_system_message(&rules)?;
+            self.append_pending_instructions(&mut messages);
+            if checkpoint.can_commit_queued_input() {
+                self.append_queued_operator_input(&mut messages, &mut |candidate| {
+                    checkpoint.record(candidate, turn, input_tokens, output_tokens)
+                })?;
+            }
+            // Look at durable additions, including input received while finishing
+            // a reply. A repeated queue acknowledgement adds no new message.
+            if let Some(input) = messages[checked_input..].iter().rev().find(|message| {
+                message.role == crate::types::Role::User
+                    && message.source == Some(crate::types::MessageSource::OperatorInput)
+            }) {
+                incomplete_responses = 0;
+                self.tools.set_task_context(&input.content);
+                // Retain dependencies and running jobs for reconciliation. The
+                // model must reconfirm or replace a plan after user steering.
+                plan_predates_input = plan.is_some();
+            }
+            checked_input = messages.len();
             // Only stable rules enter summary input and its system fingerprint.
             // Live state is attached to the request tail after compression: it never
             // enters durable history or the system message, so the provider's
@@ -1487,13 +1509,20 @@ impl Agent {
                 runtime_context.push('\n');
                 runtime_context.push_str(stream_recovery::INSTRUCTION);
             }
-            if let Some(historical_plan) = &historical_plan {
+            if recovering_truncation {
+                runtime_context.push('\n');
+                runtime_context.push_str(stream_recovery::TRUNCATED);
+            }
+            if plan_predates_input {
+                runtime_context.push_str("\n[operator-steering] The previous plan predates the latest user input. Keep only compatible steps and update the plan before resuming work. Do not resume superseded work.");
+            } else if let Some(historical_plan) = &historical_plan {
                 runtime_context.push_str(&format!(
                     "\n<historical-session-plan>{}</historical-session-plan> This plan belongs to earlier work and is not the current task plan. Do not resume it without explicit agreement.",
                     serde_json::to_string(historical_plan).expect("plan serializes")
                 ));
             }
-            if self.tools.allows_agent_tool("update_plan")
+            if !plan_predates_input
+                && self.tools.allows_agent_tool("update_plan")
                 && let Some(plan) = &plan
             {
                 let state = crate::planning::Receipt::new(plan.clone(), false);
@@ -1545,12 +1574,6 @@ impl Agent {
                 runtime_context.push_str(&context);
             }
             let stable_system = messages[0].clone();
-            self.append_pending_instructions(&mut messages);
-            if checkpoint.can_commit_queued_input() {
-                self.append_queued_operator_input(&mut messages, &mut |candidate| {
-                    checkpoint.record(candidate, turn, input_tokens, output_tokens)
-                })?;
-            }
             // A new operator instruction can authorize or revoke one CLI.
             // Only refresh the schema if spawn_agent is still admitted.
             let current = crate::subagent::current_external_intent();
@@ -1874,7 +1897,7 @@ impl Agent {
                     continue;
                 }
             };
-            let response_incomplete = completion.is_incomplete();
+            recovering_truncation = completion.is_incomplete();
             // 思考型模型要求把这一轮的思维链随 assistant 消息回传，否则下一轮
             // 带着工具调用的历史会被上游整条拒掉。
             let reasoning = completion.reasoning.clone();
@@ -1966,7 +1989,7 @@ impl Agent {
                     })
                     .await;
             }
-            if response_incomplete {
+            if recovering_truncation {
                 incomplete_responses += 1;
                 // Truncated tool calls are not executable, even if their JSON happens to parse.
                 messages.push(
@@ -1978,9 +2001,19 @@ impl Agent {
                             reply_elapsed,
                         )),
                 );
-                if incomplete_responses >= MAX_INCOMPLETE_RESPONSES
-                    || completion.finish_reason.as_deref() == Some("content_filter")
-                {
+                let filtered = completion.finish_reason.as_deref() == Some("content_filter");
+                let at_limit = incomplete_responses >= MAX_INCOMPLETE_RESPONSES;
+                let new_request = at_limit
+                    && !filtered
+                    && turn < self.config.max_turns
+                    && self.accept_late_operator_input(
+                        &mut messages,
+                        checkpoint.can_commit_queued_input(),
+                        &mut |candidate| {
+                            checkpoint.record(candidate, turn, input_tokens, output_tokens)
+                        },
+                    )?;
+                if filtered || (at_limit && !new_request) {
                     return Ok(AgentOutcome {
                         final_text: content,
                         turns: turn,
@@ -1992,23 +2025,17 @@ impl Agent {
                         context_summary: None,
                     });
                 }
-                messages.push(Message::host_instruction("[response-incomplete] The provider ended the previous response before completion. No tool calls from that incomplete response were executed. Continue the outstanding work, using smaller complete steps. Do not treat the partial output as task completion."));
+                guard_replays = true;
                 continue;
             }
-            incomplete_responses = 0;
-            if guard_replays && !completion.tool_calls.is_empty() {
-                if stream_recovery::discard_replays(&messages, &mut completion.tool_calls) {
-                    messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
-                    if completion.tool_calls.is_empty() {
-                        continue;
-                    }
+            if guard_replays
+                && !completion.tool_calls.is_empty()
+                && stream_recovery::discard_replays(&messages, &mut completion.tool_calls)
+            {
+                messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
+                if completion.tool_calls.is_empty() {
+                    continue;
                 }
-                // A reconciliation read (e.g. git_status) is still part of
-                // recovery. After new work an intentional rerun can be valid.
-                guard_replays = completion
-                    .tool_calls
-                    .iter()
-                    .all(guidance::is_exploration_read);
             }
             // 预算耗尽，或收尾引导已经注入：这一轮的工具调用都不执行。收尾引导
             // 注入后 `budget_exhausted` 不再报，只看它会把收尾那一轮的工具放行。
@@ -2298,6 +2325,18 @@ impl Agent {
                 // 描述成文字；没有回退就保持原生附件，交给 Provider 处理。
                 if output.has_image_attachments() {
                     self.describe_tool_images(&call.name, &mut output).await;
+                }
+                if !is_error && call.name == "update_plan" {
+                    plan_predates_input = false;
+                }
+                // Reads and failed attempts are still reconciliation. Only a
+                // successful new effect can make an intentional rerun valid.
+                if guard_replays
+                    && !is_error
+                    && !progress::command_failed(&call, &output)
+                    && uncertain::effect_key(&call).is_some()
+                {
+                    guard_replays = false;
                 }
                 let novel_progress = progress.observe(&call, &output, is_error);
                 blockers.observe(&call, &output, is_error, novel_progress);

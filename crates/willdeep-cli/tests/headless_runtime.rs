@@ -2743,6 +2743,7 @@ enum MockMode {
     FederationReplyAfterFirstWait(&'static str, &'static str),
     Success,
     IncompleteThenSuccess,
+    BackgroundJobThenIncomplete,
     Status(u16),
     DelayedSuccess(Duration),
     /// 第一轮请求一个注定失败的工具（读不存在的文件），之后正常收尾。
@@ -2903,6 +2904,7 @@ async fn mock_provider_response(
         | MockMode::FederationReplySequence(..)
         | MockMode::FederationReplyAfterFirstWait(..)
         | MockMode::IncompleteThenSuccess
+        | MockMode::BackgroundJobThenIncomplete
         | MockMode::DelayedSuccess(_)
         | MockMode::FailingToolThenSuccess
         | MockMode::BackgroundJobThenSuccess { .. }
@@ -2921,6 +2923,8 @@ async fn mock_provider_response(
         serde_json::json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"delegate-diagnosis","type":"function","function":{"name":"spawn_agent","arguments":serde_json::json!({"profile":"scout","prompt":"Inspect the task without editing files and report your diagnosis","run_in_background":false}).to_string()}}]},"finish_reason":"tool_calls"}]}).to_string()
     } else if matches!(state.mode, MockMode::FailingToolThenSuccess) && request_index == 0 {
         r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"read_missing","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"definitely-missing.txt\"}"}}]},"finish_reason":"tool_calls"}]}"#.to_owned()
+    } else if matches!(state.mode, MockMode::BackgroundJobThenIncomplete) {
+        local_partial::background_response(&body, request_index)
     } else if let MockMode::BackgroundJobThenSuccess { preview } = state.mode {
         detached_background::response(&body, request_index, preview)
     } else if matches!(state.mode, MockMode::MonitorThenSuccess) {

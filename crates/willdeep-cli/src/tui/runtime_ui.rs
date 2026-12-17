@@ -436,6 +436,7 @@ pub(super) fn sync_runtime_session(
             app.refresh_transcript_height();
             app.scroll_from_bottom = app.scroll_from_bottom.min(app.max_scroll());
         }
+        app.reconcile_checkpoint(session);
         // 会话文件已经记下的输入，向上箭头直接从消息里读。
         app.note_prompt_history_persisted(&session.messages);
     } else {

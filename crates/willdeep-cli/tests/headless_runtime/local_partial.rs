@@ -1,5 +1,68 @@
 use super::*;
 
+pub(super) fn background_response(body: &[u8], index: usize) -> String {
+    let request = String::from_utf8_lossy(body);
+    if index == 0
+        || request.contains("<verdict>")
+        || request.matches("partial evidence").count() >= 3
+    {
+        return detached_background::response(body, index, false);
+    }
+    serde_json::json!({
+        "choices": [{"message": {"content": "partial evidence"}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+    })
+    .to_string()
+}
+
+#[test]
+fn background_receipt_does_not_restart_an_incomplete_local_run() {
+    let _serial = process_test_guard();
+    let root = temporary_root();
+    let home = root.join("home");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let provider = MockProvider::start_with_mode(MockMode::BackgroundJobThenIncomplete);
+    let config = root.join("config.toml");
+    write_private_config(&config, provider.api_base());
+    let _guard = TestGuard::new(root, home.clone());
+    let output = willdeep(&home)
+        .args([
+            "run",
+            "--local",
+            "--config",
+            path_text(&config),
+            "--workspace",
+            path_text(&workspace),
+            "--output",
+            "json",
+            "start the job in the background",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["stop_reason"], "incomplete");
+    let jobs = willdeep_core::DetachedJobStore::new(&home).list();
+    assert_eq!(jobs.len(), 1);
+    let id = result["session_id"].as_str().unwrap().parse().unwrap();
+    let events = willdeep_core::kernel_store::KernelStore::new(&home)
+        .load_session(id)
+        .unwrap();
+    let key = format!("job:{}", jobs[0].id);
+    assert!(events.iter().any(|e| e.dedup_key.as_ref() == Some(&key)
+        && e.delivery.state == willdeep_runtime_protocol::kernel_event::DeliveryState::Pending));
+    let requests = provider.captured_requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| !r.to_string().contains("<verdict>"))
+            .count(),
+        4
+    );
+}
+
 #[test]
 fn local_partial_returns_nonzero_and_keeps_resumable_json() {
     let _serial = process_test_guard();

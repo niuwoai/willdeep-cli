@@ -26,6 +26,8 @@ pub(super) enum DeliveryStatus {
     Queued,
     Held,
     Started,
+    /// Checkpointed as input to an existing turn, not a completed task.
+    Delivered,
     Completed,
     Partial,
     Failed,
@@ -69,7 +71,7 @@ impl DeliveryStatus {
             Self::Failed => Some(TurnOutcome::Failed),
             Self::Interrupted => Some(TurnOutcome::Interrupted),
             Self::Cancelled => Some(TurnOutcome::Cancelled),
-            Self::Unconfirmed | Self::Queued | Self::Held | Self::Started => None,
+            Self::Unconfirmed | Self::Queued | Self::Held | Self::Started | Self::Delivered => None,
         }
     }
 
@@ -78,7 +80,7 @@ impl DeliveryStatus {
     pub(super) fn symbol(self) -> &'static str {
         match self {
             Self::Unconfirmed => "?",
-            Self::Queued | Self::Held | Self::Started => "",
+            Self::Queued | Self::Held | Self::Started | Self::Delivered => "",
             Self::Completed => "✓",
             Self::Partial => "◒",
             Self::Failed => "✗",
@@ -90,7 +92,7 @@ impl DeliveryStatus {
     pub(super) fn color(self) -> Color {
         match self {
             Self::Unconfirmed | Self::Queued | Self::Held | Self::Partial => Color::Yellow,
-            Self::Started => Color::Cyan,
+            Self::Started | Self::Delivered => Color::Cyan,
             Self::Completed => Color::Green,
             Self::Failed => Color::Red,
             Self::Interrupted | Self::Cancelled => Color::DarkGray,
@@ -114,7 +116,7 @@ impl DeliveryStatus {
                 "Runtime accepted and held the message; it will not auto-send · release with S in Ctrl+Q",
                 "Runtime が受信して保留しました。自動送信しません · Ctrl+Q の S で解除",
             ),
-            Self::Started => language.text("消息已发出", "Message sent", "送信済み"),
+            Self::Started | Self::Delivered => language.text("消息已发出", "Message sent", "送信済み"),
             Self::Completed => self.symbol(),
             Self::Partial => language.text(
                 "Runtime 已结束此轮，但任务仅部分完成",
@@ -152,8 +154,8 @@ impl PendingRuntimeEcho {
     fn advance(&mut self, next: DeliveryStatus) {
         // An event may precede its queue snapshot, and a terminal receipt may
         // precede replay of the start event. Neither may roll the state back.
-        if self.status.is_terminal()
-            || (self.status == DeliveryStatus::Started && next.is_pending())
+        if (self.status.is_terminal() && self.status != DeliveryStatus::Delivered)
+            || (!self.is_pending() && next.is_pending())
         {
             return;
         }
@@ -181,7 +183,95 @@ impl PendingRuntimeEcho {
     }
 }
 
+/// In-turn steering replaces the queued Turn with a receipt, so turn.list
+/// intentionally omits it. Use the same durable evidence as Runtime recovery.
+fn checkpoint_ids(session: &Session) -> BTreeSet<uuid::Uuid> {
+    session
+        .messages
+        .iter()
+        .filter(|message| {
+            message.role == willdeep_core::Role::User
+                && message.source == Some(willdeep_core::types::MessageSource::OperatorInput)
+        })
+        .filter_map(|message| message.runtime_turn_id)
+        .collect()
+}
+
+/// Only read the local checkpoint on a gap, never on the terminal event thread.
+pub(super) async fn missing_receipts(
+    store: SessionStore,
+    session_id: uuid::Uuid,
+    mut pending: BTreeSet<uuid::Uuid>,
+    turns: &[RuntimeTurn],
+) -> Result<BTreeSet<uuid::Uuid>> {
+    for turn in turns {
+        pending.remove(&turn.id);
+    }
+    if pending.is_empty() {
+        return Ok(pending);
+    }
+    tokio::task::spawn_blocking(move || {
+        let session = store.load(session_id)?;
+        anyhow::ensure!(session.id == session_id, "checkpoint session mismatch");
+        Ok(checkpoint_ids(&session)
+            .intersection(&pending)
+            .copied()
+            .collect())
+    })
+    .await?
+}
+
 impl App {
+    pub(super) fn pending_queue_ids(&self) -> BTreeSet<uuid::Uuid> {
+        self.pending_runtime_echoes
+            .iter()
+            .filter(|echo| echo.status.is_queued() && !echo.turn_id.is_nil())
+            .map(|echo| echo.turn_id)
+            .collect()
+    }
+
+    pub(super) fn reconcile_checkpoint(&mut self, session: &Session) {
+        // Without a turn list, restrict this fallback to priority inputs that
+        // can join an active turn. Ordinary queued turns still need their outcome.
+        let priority: BTreeSet<_> = self
+            .pending_runtime_echoes
+            .iter()
+            .filter(|echo| {
+                echo.status.is_queued() && echo.priority_requested && !echo.independence_confirmed
+            })
+            .map(|echo| echo.turn_id)
+            .collect();
+        if !priority.is_empty() {
+            self.reconcile_in_turn(
+                &checkpoint_ids(session)
+                    .intersection(&priority)
+                    .copied()
+                    .collect(),
+            );
+        }
+    }
+
+    pub(super) fn reconcile_in_turn(&mut self, delivered: &BTreeSet<uuid::Uuid>) {
+        if delivered.is_empty() {
+            return;
+        }
+        for index in 0..self.pending_runtime_echoes.len() {
+            let echo = &mut self.pending_runtime_echoes[index];
+            if echo.status.is_queued()
+                && delivered.contains(&echo.turn_id)
+                && !self.queued_prompts.iter().any(|item| {
+                    item.remote
+                        .as_ref()
+                        .is_some_and(|item| item.id == echo.turn_id)
+                })
+            {
+                echo.advance(DeliveryStatus::Delivered);
+                self.render_runtime_echo(index);
+            }
+        }
+        self.clear_started_delivery_notice();
+    }
+
     /// A lost RPC response does not prove rejection. Keep its request identity
     /// eligible for the existing background Turns query, including held input.
     pub(super) fn note_runtime_submission_unconfirmed(

@@ -814,6 +814,15 @@ pub(crate) async fn execute_noninteractive(
             .event_sink
             .emit(willdeep_core::AgentEvent::BackgroundWait { waiting: false })
             .await;
+        // Re-entering the Agent would give the same request a fresh truncation
+        // allowance. Keep the receipts pending for the next explicit input.
+        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete {
+            let pending = built.kernel.session_events(session.id);
+            if !pending.is_empty() {
+                built.kernel_store.save_session(session.id, &pending)?;
+            }
+            break;
+        }
         waiting_background = false;
         outcome = built
             .agent
@@ -828,6 +837,9 @@ pub(crate) async fn execute_noninteractive(
                 session.context_summary.clone(),
             )
             .await?;
+        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete {
+            present_partial_outcome(&mut outcome, language);
+        }
         *session = store.load_baselined(session.id)?;
         willdeep_core::checkpoint::apply_execution_history(
             session,

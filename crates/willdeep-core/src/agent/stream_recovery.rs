@@ -1,10 +1,12 @@
 use crate::provider::ProviderError;
 use crate::types::{Message, MessageSource, Role, ToolCall};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub(super) const MAX_RECOVERIES: usize = 2;
-pub(super) const INSTRUCTION: &str = "[stream-recovery] The previous model response was interrupted. Continue the current task from the saved conversation and tool results. The partial text has already been delivered. Continue where it stopped without restating it or treating it as proof of completion. No tool calls from the interrupted response were executed. Do not repeat completed operations. Inspect saved results and reconcile uncertain effects before retrying any operation.";
+pub(super) const INSTRUCTION: &str = "[stream-recovery] The previous model response was interrupted. Follow the latest user request and discard any superseded plan. Continue only relevant unfinished work. The partial text has already been delivered. Do not restate it or treat it as proof of completion. No tool calls from the interrupted response were executed. Do not repeat completed operations. Inspect saved results and reconcile uncertain effects before retrying any operation.";
+
+pub(super) const TRUNCATED: &str = "[response-incomplete] The previous response was cut off. Its tool calls did not run. Follow the latest user request. Discard any superseded plan, even if earlier work is unfinished. Use existing results and take a smaller complete step. Do not repeat completed operations or treat partial output as proof of completion.";
 
 pub(super) const REPLAY_SKIPPED: &str = "[stream-recovery] The repeated tool calls already have results in the saved history and were not run again. Continue from those results or report the remaining work.";
 
@@ -23,9 +25,10 @@ pub(super) fn checkpoint_resume(history: &[Message]) -> bool {
 /// durable transcript, even when the request used a compacted history.
 /// A missing or uncertain receipt still takes the explicit approval path.
 pub(super) fn discard_replays(history: &[Message], calls: &mut Vec<ToolCall>) -> bool {
-    let mut saved_ids = HashSet::new();
-    let mut effects = HashSet::new();
-    let mut batch = HashSet::new();
+    // An ID pairs a receipt with its own batch only. Providers can reuse
+    // the same ID for a different operation in a subsequent response.
+    let mut effects = HashMap::new();
+    let mut batch = HashMap::new();
     for (index, message) in history.iter().enumerate().rev() {
         if message.source == Some(MessageSource::OperatorInput)
             && !checkpoint_resume(&history[..index])
@@ -34,32 +37,29 @@ pub(super) fn discard_replays(history: &[Message], calls: &mut Vec<ToolCall>) ->
         }
         if message.role == Role::Tool {
             if let Some(id) = message.tool_call_id.as_deref() {
-                saved_ids.insert(id);
-                if !message
-                    .content
-                    .starts_with(super::uncertain::UNKNOWN_RESULT)
-                    && !message.content.starts_with("tool error:")
-                {
-                    batch.insert(id);
-                }
+                batch.insert(id, message.content.as_str());
             }
             continue;
         }
         if message.role == Role::Assistant {
-            effects.extend(
-                message
-                    .tool_calls
-                    .iter()
-                    .filter(|call| batch.contains(call.id.as_str()))
-                    .filter_map(super::uncertain::effect_key),
-            );
+            for call in message.tool_calls.iter().rev() {
+                if let Some(key) = super::uncertain::effect_key(call) {
+                    // Walk backwards so a later unknown receipt still reaches approval.
+                    effects.entry(key).or_insert_with(|| {
+                        batch.get(call.id.as_str()).is_some_and(|text| {
+                            !text.starts_with(super::uncertain::UNKNOWN_RESULT)
+                                && !text.starts_with("tool error:")
+                                && !super::progress::command_failed(call, text)
+                        })
+                    });
+                }
+            }
         }
         batch.clear();
     }
     let before = calls.len();
     calls.retain(|call| {
-        !saved_ids.contains(call.id.as_str())
-            && !super::uncertain::effect_key(call).is_some_and(|key| effects.contains(&key))
+        super::uncertain::effect_key(call).is_none_or(|key| effects.get(&key) != Some(&true))
     });
     calls.len() != before
 }

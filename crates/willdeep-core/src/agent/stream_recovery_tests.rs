@@ -62,6 +62,16 @@ impl Fixture {
         max_turns: usize,
         token_budget: Option<u64>,
     ) -> (Agent, Arc<Script>) {
+        self.agent_with_window(replies, max_turns, token_budget, 32_000)
+    }
+
+    fn agent_with_window(
+        &self,
+        replies: Vec<Result<Completion, ProviderError>>,
+        max_turns: usize,
+        token_budget: Option<u64>,
+        context_window: u64,
+    ) -> (Agent, Arc<Script>) {
         let provider = Arc::new(Script {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
@@ -74,7 +84,7 @@ impl Fixture {
                 max_turns,
                 token_budget,
                 system_prompt: "test".into(),
-                context_window: 32_000,
+                context_window,
             },
         );
         (agent, provider)
@@ -252,6 +262,229 @@ async fn stream_recovery_backoff_can_be_cancelled_without_another_request() {
     assert_eq!(attempts.load(Ordering::Relaxed), 0);
 }
 
+fn truncated() -> Completion {
+    let mut partial = completion("partial");
+    partial.finish_reason = Some("length".into());
+    partial
+}
+
+#[tokio::test]
+async fn truncation_delivers_late_queue_input_once_and_retires_the_old_plan() {
+    use crate::checkpoint::{CheckpointSink, RunCheckpoint};
+
+    struct Queue {
+        id: uuid::Uuid,
+        provider: Arc<Script>,
+        saved: AtomicUsize,
+    }
+    impl OperatorQueue for Queue {
+        fn deliver(&self, commit: &mut QueuedInputCommit<'_>) -> Result<(), AgentError> {
+            // A lost acknowledgement redelivers the same UUID at every boundary.
+            if self.provider.calls.load(Ordering::SeqCst) >= 4 {
+                commit(self.id, "only start the server")?;
+                assert!(self.saved.load(Ordering::SeqCst) > 0);
+            }
+            Ok(())
+        }
+    }
+    impl CheckpointSink for Queue {
+        fn save(&self, snapshot: &RunCheckpoint) -> Result<(), String> {
+            if snapshot
+                .messages
+                .iter()
+                .any(|m| m.runtime_turn_id == Some(self.id))
+            {
+                self.saved.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new();
+    let mut plan = completion("");
+    plan.tool_calls.push(ToolCall {
+        id: "plan".into(),
+        name: "update_plan".into(),
+        arguments: r#"{"steps":[{"id":"edit","title":"Edit the old page"}]}"#.into(),
+    });
+    let replies = std::iter::once(Ok(plan))
+        .chain((0..6).map(|_| Ok(truncated())))
+        .collect();
+    let (agent, provider) = fixture.agent(replies, 9, None);
+    let queue = Arc::new(Queue {
+        id: uuid::Uuid::new_v4(),
+        provider: provider.clone(),
+        saved: 0.into(),
+    });
+    agent
+        .instruction_inbox()
+        .unwrap()
+        .with_operator_queue(queue.clone())
+        .unwrap();
+    let outcome = agent
+        .run_checkpointed(vec![], Message::user("edit the page"), Some(queue.as_ref()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(outcome.turns, 7);
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        requests[1]
+            .last()
+            .unwrap()
+            .content
+            .contains("<session-plan>")
+    );
+    for request in &requests[4..] {
+        assert_eq!(
+            request
+                .iter()
+                .filter(|m| m.runtime_turn_id == Some(queue.id))
+                .count(),
+            1
+        );
+        assert!(!request.last().unwrap().content.contains("<session-plan>"));
+    }
+}
+
+#[tokio::test]
+async fn basalt_overflow_tightens_to_the_window_or_conservative_fallback() {
+    let fixture = Fixture::new();
+    for (configured, expected) in [(262_144, 131_072), (131_072, 98_304)] {
+        let error = ProviderError::Http {
+            status: reqwest::StatusCode::BAD_REQUEST,
+            body: "request exceeds the context window: prompt (129944 tokens) + max tokens (1870) exceeds the context (131072); Send a smaller max_tokens (at most 1120 here)".into(),
+            retry_after: None,
+        };
+        let (agent, provider) =
+            fixture.agent_with_window(vec![Err(error), Ok(completion("ok"))], 2, None, configured);
+        assert_eq!(agent.run("answer").await.unwrap().final_text, "ok");
+        assert_eq!(agent.effective_context_window(), expected);
+        let requests = provider.requests.lock().unwrap();
+        assert!(
+            requests[1]
+                .last()
+                .unwrap()
+                .content
+                .contains(&format!("{expected} tokens"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn truncation_does_not_repost_after_an_intervening_status_query() {
+    let fixture = Fixture::new();
+    let board = Arc::new(crate::board::Board::in_memory());
+    let post = |id: &str| ToolCall {
+        id: id.into(),
+        name: "board_post".into(),
+        arguments: r#"{"kind":"fact","text":"checked"}"#.into(),
+    };
+    let mut first = completion("");
+    first.tool_calls.push(post("first"));
+    let mut mixed = completion("");
+    mixed.tool_calls.push(post("second"));
+    mixed.tool_calls.push(ToolCall {
+        id: "status".into(),
+        name: "tool_status".into(),
+        arguments: "{}".into(),
+    });
+    let mut replay = completion("");
+    replay.tool_calls.push(post("third"));
+    let (mut agent, _) = fixture.agent(
+        vec![
+            Ok(first),
+            Ok(truncated()),
+            Ok(mixed),
+            Ok(replay),
+            Ok(completion("done")),
+        ],
+        5,
+        None,
+    );
+    agent.tools = agent.tools.with_board(board.clone(), "parent");
+    let result = agent.run("post once").await.unwrap();
+    assert_eq!(board.read("observer", None).len(), 1);
+    assert!(
+        result
+            .messages
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some("status")
+                && !m.content.starts_with("tool error:"))
+    );
+}
+
+#[tokio::test]
+async fn truncation_respects_turn_token_and_content_filter_stops() {
+    let fixture = Fixture::new();
+    let (agent, _) = fixture.agent(vec![Ok(truncated())], 1, None);
+    assert_eq!(
+        agent.run("a").await.unwrap().stop_reason,
+        AgentStopReason::MaxTurns
+    );
+    let (agent, _) = fixture.agent(vec![Ok(truncated()), Ok(truncated())], 9, Some(12));
+    assert!(matches!(
+        agent.run("b").await,
+        Err(AgentError::TokenBudgetExceeded { used: 12, .. })
+    ));
+    let mut filtered = truncated();
+    filtered.finish_reason = Some("content_filter".into());
+    let (agent, _) = fixture.agent(vec![Ok(filtered)], 9, None);
+    assert_eq!(
+        agent.run("c").await.unwrap().stop_reason,
+        AgentStopReason::Incomplete
+    );
+}
+
+#[tokio::test]
+async fn length_recovery_skips_a_completed_write_with_a_new_call_id() {
+    let fixture = Fixture::new();
+    let mut first = completion("");
+    first.tool_calls.push(ToolCall {
+        id: "first".into(),
+        name: "create_file".into(),
+        arguments: r#"{"path":"once.txt","content":"saved"}"#.into(),
+    });
+    let mut replay = first.clone();
+    replay.tool_calls[0].id = "repeated".into();
+    let mut denied = completion("");
+    denied.tool_calls.push(ToolCall {
+        id: "denied".into(),
+        name: "create_file".into(),
+        arguments: "{}".into(),
+    });
+    let (agent, _) = fixture.agent(
+        vec![
+            Ok(first),
+            Ok(truncated()),
+            Ok(denied),
+            Ok(replay),
+            Ok(completion("done")),
+        ],
+        5,
+        None,
+    );
+    let result = agent.run("create once.txt").await.unwrap();
+    assert_eq!(result.final_text, "done");
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("once.txt")).unwrap(),
+        "saved"
+    );
+    let receipts: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .collect();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0].tool_call_id.as_deref(), Some("first"));
+    assert!(receipts[1].content.starts_with("tool error:"));
+    assert!(
+        result
+            .messages
+            .iter()
+            .any(|m| m.content == stream_recovery::REPLAY_SKIPPED)
+    );
+}
+
 #[tokio::test]
 async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_calls() {
     let fixture = Fixture::new();
@@ -350,6 +583,43 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
             .count(),
         1
     );
+}
+
+#[test]
+fn recovery_matches_successful_effects_even_when_ids_collide() {
+    let command = |id: &str, name: &str| ToolCall {
+        id: id.into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({"command": name}).to_string(),
+    };
+    let mut history = vec![Message::user("run checks")];
+    for (id, output) in [
+        ("done", "exit_code: 0\n"),
+        ("failed", "exit_code: 1\n"),
+        ("blocked", "tool error: denied"),
+        ("unknown", super::uncertain::UNKNOWN_RESULT),
+    ] {
+        let call = command(id, id);
+        history.push(Message::assistant("", vec![call.clone()]));
+        history.push(Message::tool(&call, output));
+    }
+    let mut proposed = vec![
+        command("new", "done"),
+        command("done", "different"),
+        command("retry", "failed"),
+        command("blocked", "blocked"),
+        command("unknown", "unknown"),
+    ];
+    assert!(stream_recovery::discard_replays(&history, &mut proposed));
+    assert_eq!(
+        proposed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        ["done", "retry", "blocked", "unknown"]
+    );
+    let unknown = super::uncertain::UncertainCalls::recover(&mut history);
+    assert!(unknown.needs_approval(&proposed[3]));
+    history.push(Message::user("repeat the first check"));
+    let mut next = vec![command("done", "done")];
+    assert!(!stream_recovery::discard_replays(&history, &mut next));
 }
 
 #[test]

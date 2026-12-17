@@ -25,6 +25,31 @@ pub trait OperatorQueue: Send + Sync {
 }
 
 impl Agent {
+    /// At the truncation limit only an actual steering message can keep the run
+    /// open. Leave parent-only reminders pending and ignore duplicate queue ACKs.
+    pub(super) fn accept_late_operator_input(
+        &self,
+        messages: &mut Vec<Message>,
+        can_commit: bool,
+        persist: &mut dyn FnMut(&[Message]) -> Result<(), AgentError>,
+    ) -> Result<bool, AgentError> {
+        if self.instruction_inbox.as_ref().is_some_and(|inbox| {
+            inbox.pending.lock().is_ok_and(|pending| {
+                pending
+                    .iter()
+                    .any(|item| matches!(item, AgentInstruction::Operator(_)))
+            })
+        }) {
+            // The normal turn boundary drains this inbox before building the request.
+            return Ok(true);
+        }
+        let before = messages.len();
+        if can_commit {
+            self.append_queued_operator_input(messages, persist)?;
+        }
+        Ok(messages.len() > before)
+    }
+
     pub(super) fn append_queued_operator_input(
         &self,
         messages: &mut Vec<Message>,
