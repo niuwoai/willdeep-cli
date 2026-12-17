@@ -185,7 +185,10 @@ impl PendingRuntimeEcho {
 
 /// In-turn steering replaces the queued Turn with a receipt, so turn.list
 /// intentionally omits it. Use the same durable evidence as Runtime recovery.
-fn checkpoint_ids(session: &Session) -> BTreeSet<uuid::Uuid> {
+fn checkpoint_inputs(
+    session: &Session,
+    pending: &BTreeSet<uuid::Uuid>,
+) -> BTreeMap<uuid::Uuid, String> {
     session
         .messages
         .iter()
@@ -193,7 +196,11 @@ fn checkpoint_ids(session: &Session) -> BTreeSet<uuid::Uuid> {
             message.role == willdeep_core::Role::User
                 && message.source == Some(willdeep_core::types::MessageSource::OperatorInput)
         })
-        .filter_map(|message| message.runtime_turn_id)
+        .filter_map(|message| {
+            let id = message.runtime_turn_id.filter(|id| pending.contains(id))?;
+            let text = willdeep_core::conversation::visible_user_text(&message.content);
+            Some((id, text.to_owned()))
+        })
         .collect()
 }
 
@@ -203,20 +210,17 @@ pub(super) async fn missing_receipts(
     session_id: uuid::Uuid,
     mut pending: BTreeSet<uuid::Uuid>,
     turns: &[RuntimeTurn],
-) -> Result<BTreeSet<uuid::Uuid>> {
+) -> Result<BTreeMap<uuid::Uuid, String>> {
     for turn in turns {
         pending.remove(&turn.id);
     }
     if pending.is_empty() {
-        return Ok(pending);
+        return Ok(BTreeMap::new());
     }
     tokio::task::spawn_blocking(move || {
         let session = store.load(session_id)?;
         anyhow::ensure!(session.id == session_id, "checkpoint session mismatch");
-        Ok(checkpoint_ids(&session)
-            .intersection(&pending)
-            .copied()
-            .collect())
+        Ok(checkpoint_inputs(&session, &pending))
     })
     .await?
 }
@@ -242,29 +246,26 @@ impl App {
             .map(|echo| echo.turn_id)
             .collect();
         if !priority.is_empty() {
-            self.reconcile_in_turn(
-                &checkpoint_ids(session)
-                    .intersection(&priority)
-                    .copied()
-                    .collect(),
-            );
+            self.reconcile_in_turn(&checkpoint_inputs(session, &priority));
         }
     }
 
-    pub(super) fn reconcile_in_turn(&mut self, delivered: &BTreeSet<uuid::Uuid>) {
+    pub(super) fn reconcile_in_turn(&mut self, delivered: &BTreeMap<uuid::Uuid, String>) {
         if delivered.is_empty() {
             return;
         }
         for index in 0..self.pending_runtime_echoes.len() {
             let echo = &mut self.pending_runtime_echoes[index];
             if echo.status.is_queued()
-                && delivered.contains(&echo.turn_id)
+                && let Some(text) = delivered.get(&echo.turn_id)
                 && !self.queued_prompts.iter().any(|item| {
                     item.remote
                         .as_ref()
                         .is_some_and(|item| item.id == echo.turn_id)
                 })
             {
+                // Another client may have edited this exact ID before steering.
+                echo.text.clone_from(text);
                 echo.advance(DeliveryStatus::Delivered);
                 self.render_runtime_echo(index);
             }
@@ -424,6 +425,41 @@ impl App {
         });
         self.render_runtime_echo(self.pending_runtime_echoes.len() - 1);
         self.note_prompt_submitted(&text);
+    }
+
+    /// On restart Runtime can return an unexecuted turn to the editable queue.
+    /// A queue response alone cannot distinguish that from a late snapshot.
+    pub(super) fn sync_queue_snapshot(
+        &mut self,
+        items: Vec<QueuedTurnMessage>,
+        turns: &[RuntimeTurn],
+        sequence: Option<u64>,
+    ) {
+        if !items.is_empty() && sequence.is_some_and(|seq| seq >= self.runtime_event_cursor) {
+            for turn in turns.iter().filter(|turn| {
+                turn.status == TurnStatus::Queued
+                    && turn.attempts > 0
+                    && turn.active_task_id.is_none()
+                    && turn.started_at.is_none()
+                    && turn.completed_at.is_none()
+                    && turn.message_start.is_none()
+                    && turn.message_end.is_none()
+            }) {
+                if items
+                    .iter()
+                    .any(|item| item.id == turn.id && item.session_id == turn.session_id)
+                    && let Some(echo) = self.pending_runtime_echoes.iter_mut().find(|echo| {
+                        echo.status == DeliveryStatus::Started
+                            && echo.turn_id == turn.id
+                            && (echo.request_id.is_nil() || echo.request_id == turn.request_id)
+                    })
+                {
+                    echo.status = DeliveryStatus::Queued;
+                    echo.positioned = false;
+                }
+            }
+        }
+        self.sync_runtime_queue(items);
     }
 
     /// Queue presence is authoritative for editable text/flags, never absence.

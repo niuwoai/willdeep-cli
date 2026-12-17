@@ -32,6 +32,13 @@ fn key(call: &ToolCall) -> String {
                     "spawn_agent" | "run_command" | "monitor" => {
                         arguments.remove("run_in_background");
                         arguments.remove("label");
+                        // CommandArgs defaults preview to false. A real preview
+                        // has different execution semantics and keeps its key.
+                        if call.name == "run_command"
+                            && arguments.get("preview").and_then(|v| v.as_bool()) == Some(false)
+                        {
+                            arguments.remove("preview");
+                        }
                         if call.name != "spawn_agent" {
                             arguments.remove("timeout_seconds");
                         }
@@ -447,6 +454,60 @@ mod tests {
                 ApprovalDecision::Deny
             }
         }
+    }
+
+    #[tokio::test]
+    async fn uncertain_command_cannot_bypass_denial_with_explicit_default_preview() {
+        let root = std::env::temp_dir().join(format!("uncertain-command-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let result = root.join("result.txt");
+        std::fs::write(&result, "once").unwrap();
+        let command = "printf twice >> result.txt";
+        let original = ToolCall {
+            name: "run_command".into(),
+            id: "old".into(),
+            arguments: json!({"command":command}).to_string(),
+        };
+        let retry = ToolCall {
+            id: "new".into(),
+            arguments: json!({"command":command,"preview":false}).to_string(),
+            ..original.clone()
+        };
+        let preview = ToolCall {
+            arguments: json!({"command":command,"preview":true}).to_string(),
+            ..original.clone()
+        };
+        assert_ne!(effect_key(&original), effect_key(&preview));
+        let approval = Arc::new(Decision {
+            allow: false,
+            calls: AtomicUsize::new(0),
+        });
+        let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+            .unwrap()
+            .with_approver(approval.clone());
+        let agent = Agent::new(
+            Arc::new(Repeats {
+                calls: AtomicUsize::new(0),
+                call: retry,
+            }),
+            tools,
+            AgentConfig {
+                max_turns: 2,
+                system_prompt: "test".into(),
+                context_window: 32000,
+                token_budget: None,
+            },
+        );
+        agent
+            .run_with_history(
+                vec![Message::assistant("working", vec![original])],
+                "continue",
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(result).unwrap(), "once");
+        assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

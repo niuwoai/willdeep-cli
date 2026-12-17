@@ -61,6 +61,57 @@ fn background_receipt_does_not_restart_an_incomplete_local_run() {
             .count(),
         4
     );
+    drop(requests);
+    for (prompt, expected) in [("receive saved result", 1), ("check again", 0)] {
+        let before = provider.captured_requests.lock().unwrap().len();
+        let resumed = willdeep(&home)
+            .args([
+                "run",
+                "--local",
+                "--config",
+                path_text(&config),
+                "--workspace",
+                path_text(&workspace),
+                "--session",
+                &id.to_string(),
+                "--output",
+                "json",
+                prompt,
+            ])
+            .output()
+            .unwrap();
+        assert_success(&resumed, "resume after background receipt");
+        let events = willdeep_core::kernel_store::KernelStore::new(&home)
+            .load_session(id)
+            .unwrap();
+        let receipt = events
+            .iter()
+            .find(|e| e.dedup_key.as_ref() == Some(&key))
+            .unwrap();
+        assert_eq!(
+            receipt.delivery.state,
+            willdeep_runtime_protocol::kernel_event::DeliveryState::Handled
+        );
+        let captured = provider.captured_requests.lock().unwrap();
+        let messages = captured[before..]
+            .iter()
+            .find(|r| !r.to_string().contains("<verdict>"))
+            .unwrap()["messages"]
+            .as_array()
+            .unwrap();
+        let start = messages
+            .iter()
+            .rposition(|m| m["content"] == prompt)
+            .unwrap();
+        let notice = format!("<background-task-notification>\n  id: {}", jobs[0].id);
+        assert_eq!(
+            messages[start..]
+                .iter()
+                .filter(|m| m["content"].as_str().is_some_and(|s| s.contains(&notice)))
+                .count(),
+            expected
+        );
+    }
 }
 
 #[test]

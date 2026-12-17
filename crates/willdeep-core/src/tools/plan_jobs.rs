@@ -27,15 +27,33 @@ impl ToolRegistry {
     }
 
     pub(crate) fn started_plan_job(&self, output: &str) -> Option<String> {
-        let id = output
+        let id = Self::started_job_id(output)?;
+        self.plan_job_status(id).map(|_| id.to_owned())
+    }
+
+    pub(crate) fn background_command_failed(&self, output: &str) -> bool {
+        // Foreground stdout can itself contain a job notice. Only inspect the
+        // launch receipt, and require a failed job owned by this session.
+        let notice = if command_wait::notice_wait_seconds(output).is_some() {
+            output.lines().nth(1)
+        } else {
+            output.lines().next()
+        };
+        notice
+            .and_then(Self::started_job_id)
+            .and_then(|id| self.plan_job_status(id))
+            == Some(StepStatus::Failed)
+    }
+
+    fn started_job_id(output: &str) -> Option<&str> {
+        output
             .lines()
             .find_map(|line| {
                 line.strip_prefix("Background job started: ")
                     .or_else(|| line.strip_prefix("Background task started: "))
             })?
             .split([' ', '.'])
-            .next()?;
-        self.plan_job_status(id).map(|_| id.to_owned())
+            .next()
     }
 
     /// Read execution evidence, not model-authored notes or notification text.
