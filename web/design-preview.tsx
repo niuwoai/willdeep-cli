@@ -7,7 +7,6 @@ import { AgentLibrary } from "./src/AgentLibrary";
 import { PluginRail, type RailSelection } from "./src/PluginRail";
 import { agentText } from "./src/agentLibraryMessages";
 import { messages, type Language } from "./src/i18n";
-import { scheduleText } from "./src/scheduleMessages";
 import { allowAgentNavigation } from "./src/agentNavigation";
 import "./src/theme.css";
 import "./src/styles.css";
@@ -50,7 +49,7 @@ export function Preview() {
   const trackDirty=useCallback((value:boolean)=>{dirty.current=value;},[]);
   const [selection,setSelection] = useState<RailSelection>({kind:location.hash === "#agents" ? "agents" : "agent-experiments"});
   const navigate = (next: RailSelection) => {if (next.kind === selection.kind || !allowAgentNavigation(dirty.current,language)) return; setSelection(next); history.replaceState(null,"",next.kind === "agents" ? "#agents" : "#agent-experiments");};
-  return <div className="design-fixture-shell"><PluginRail entries={[]} selection={selection} messages={messages[language]} brandLabel={agentText("brand",language)} schedulesLabel={scheduleText("title",language)} agentsLabel={agentText("title",language)} experimentsLabel={agentText("experimentTitle",language)} agentsGroupLabel={agentText("navigationGroup",language)} onSelect={navigate} /><AgentLibrary language={language} mode={selection.kind === "agents" ? "library" : "experiments"} onDirty={trackDirty} onNavigate={mode=>navigate({kind:mode === "library" ? "agents" : "agent-experiments"})} onTrial={()=>undefined} /></div>;
+  return <div className="design-fixture-shell"><PluginRail entries={[]} selection={selection} messages={messages[language]} brandLabel={agentText("brand",language)} language={language} agentsLabel={agentText("title",language)} experimentsLabel={agentText("experimentTitle",language)} agentsGroupLabel={agentText("navigationGroup",language)} onSelect={navigate} /><AgentLibrary language={language} mode={selection.kind === "agents" ? "library" : "experiments"} onDirty={trackDirty} onNavigate={mode=>navigate({kind:mode === "library" ? "agents" : "agent-experiments"})} onTrial={()=>undefined} /></div>;
 }
 const queryClient = new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
 createRoot(document.getElementById("root")!).render(<QueryClientProvider client={queryClient}><ChakraProvider value={defaultSystem}><Preview /></ChakraProvider></QueryClientProvider>);

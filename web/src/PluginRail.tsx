@@ -3,20 +3,21 @@
 
 import { Box, Flex, Portal, Text } from "@chakra-ui/react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Clock, FlaskConical, Globe, Library, Plug, Settings2, Terminal, Users, Waypoints } from "lucide-react";
+import { Clock, FlaskConical, Globe, Library, Plug, Settings2, Terminal, Users, Waypoints, Workflow } from "lucide-react";
+import { automationText } from "./automationMessages";
 import brandIcon from "./assets/willdeep-app-icon.png";
 
-import type { Messages } from "./i18n";
+import type { Language, Messages } from "./i18n";
 import { PluginIcon, SfIcon } from "./sfSymbols";
 import { MAX_PINNED_DESTINATIONS, shownInRail, type PluginDestinationView, type PluginView } from "./plugins";
 
-export type RailSelection = { kind: "conversation" } | { kind: "agents" } | { kind: "agent-experiments" } | { kind: "schedules" } | { kind: "federation" } | { kind: "intake" } | { kind: "mcp" } | { kind: "mcp-servers" } | { kind: "cli" } | { kind: "configuration" } | { kind: "center" } | { kind: "plugin"; qualifiedId: string };
+export type RailSelection = { kind: "conversation" } | { kind: "agents" } | { kind: "agent-experiments" } | { kind: "schedules" } | { kind: "automations" } | { kind: "federation" } | { kind: "intake" } | { kind: "mcp" } | { kind: "mcp-servers" } | { kind: "cli" } | { kind: "configuration" } | { kind: "center" } | { kind: "plugin"; qualifiedId: string };
 
 type Props = {
   entries: Array<{ plugin: PluginView; destination: PluginDestinationView }>;
   selection: RailSelection;
   messages: Messages;
-  schedulesLabel: string;
+  language: Language;
   agentsLabel?: string;
   experimentsLabel?: string;
   agentsGroupLabel?: string;
@@ -28,7 +29,8 @@ type Props = {
 type OpenMenu = "configuration" | "plugins" | null;
 type ButtonOptions = { current?: boolean; expanded?: boolean; controls?: string };
 
-export function PluginRail({ entries, selection, messages, schedulesLabel, agentsLabel, experimentsLabel, agentsGroupLabel, brandLabel, showCli = false, onSelect }: Props) {
+export function PluginRail({ entries, selection, messages, language, agentsLabel, experimentsLabel, agentsGroupLabel, brandLabel, showCli = false, onSelect }: Props) {
+  const schedule = automationText(language);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const configurationTriggerRef = useRef<HTMLDivElement>(null);
   const configurationMenuRef = useRef<HTMLDivElement>(null);
@@ -39,7 +41,7 @@ export function PluginRail({ entries, selection, messages, schedulesLabel, agent
   const menuEntries = entries.filter(({ destination }) => !pinnedIds.has(destination.qualified_id));
   const activeId = selection.kind === "plugin" ? selection.qualifiedId : null;
   const configurationActive = selection.kind === "configuration" || selection.kind === "intake" || selection.kind === "mcp" || selection.kind === "mcp-servers" || selection.kind === "cli"
-    || selection.kind === "agents" || selection.kind === "agent-experiments" || selection.kind === "schedules" || selection.kind === "federation";
+    || selection.kind === "agents" || selection.kind === "agent-experiments" || selection.kind === "schedules" || selection.kind === "automations" || selection.kind === "federation";
   const pluginsActive = selection.kind === "center" || (selection.kind === "plugin" && !pinnedIds.has(selection.qualifiedId));
 
   const closeMenus = useCallback(() => setOpenMenu(null), []);
@@ -146,7 +148,8 @@ export function PluginRail({ entries, selection, messages, schedulesLabel, agent
           <Box id="rail-configuration-menu" ref={configurationMenuRef} className="rail-configuration-menu" role="group" aria-label={messages.configEntry}>
             <Text className="rail-configuration-heading">{messages.configEntry}</Text>
             {menuItem("configuration-page", messages.configTitle, <Settings2 size={16} />, selection.kind === "configuration", () => onSelect({ kind: "configuration" }))}
-            {menuItem("schedules", schedulesLabel, <Clock size={16} />, selection.kind === "schedules", () => onSelect({ kind: "schedules" }))}
+            {menuItem("schedules", schedule("title"), <Clock size={16} />, selection.kind === "schedules", () => onSelect({ kind: "schedules" }))}
+            {menuItem("automations", schedule("automations"), <Workflow size={16} />, selection.kind === "automations", () => onSelect({ kind: "automations" }))}
             {menuItem("federation", messages.federationEntry, <Waypoints size={16} />, selection.kind === "federation", () => onSelect({ kind: "federation" }))}
             {menuItem("intake", messages.intakeEntry, <Globe size={16} />, selection.kind === "intake", () => onSelect({ kind: "intake" }))}
             {menuItem("mcp", messages.mcpAccess, <Plug size={16} />, selection.kind === "mcp", () => onSelect({ kind: "mcp" }))}
