@@ -2032,8 +2032,19 @@ impl EventSink for TerminalSink {
                 output,
                 is_error,
             } => {
-                let status = if is_error { "error" } else { "done" };
-                eprintln!("[tool:{status}] {}\n{}", call.name, compact_output(&output));
+                if !is_error
+                    && call.name == "show_image"
+                    && let Some(images) = willdeep_core::tools::show_image::extract_delivered_images(
+                        &output, is_error,
+                    )
+                {
+                    for image in images {
+                        eprintln!("[image] {} — {}", image.title, image.path);
+                    }
+                } else {
+                    let status = if is_error { "error" } else { "done" };
+                    eprintln!("[tool:{status}] {}\n{}", call.name, compact_output(&output));
+                }
             }
             AgentEvent::Usage { usage, .. } => {
                 if let Some(total) = usage.total_tokens {
@@ -2390,6 +2401,14 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                     willdeep_core::tools::command_wait::notice_wait_seconds(&output)
             {
                 value["background_delay_seconds"] = seconds.into();
+            }
+            if !is_error
+                && call.name == "show_image"
+                && let Some(images) =
+                    willdeep_core::tools::show_image::extract_delivered_images(&output, is_error)
+            {
+                value["delivered_images"] =
+                    serde_json::to_value(images).expect("delivered images serialize");
             }
             if let Some(object) = value.as_object_mut() {
                 if let Some(detail) = tool_detail(&call.name, &call.arguments) {

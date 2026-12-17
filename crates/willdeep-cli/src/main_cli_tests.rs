@@ -79,6 +79,44 @@ fn only_failed_tools_carry_their_command_and_output() {
 }
 
 #[test]
+fn show_image_tool_completed_carries_structured_delivered_images_only_on_success() {
+    let call = willdeep_core::ToolCall {
+        id: "call-show".to_owned(),
+        name: "show_image".to_owned(),
+        arguments: r#"{"images":[{"path":"after.png","title":"修改后"}]}"#.to_owned(),
+    };
+    let ok = agent_event_json(AgentEvent::ToolCompleted {
+        call: call.clone(),
+        output: serde_json::json!({
+            "tool": "show_image",
+            "status": "delivered",
+            "note": "registered",
+            "images": [{
+                "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "title": "修改后",
+                "path": "/tmp/after.png",
+                "media_type": "image/png",
+                "width": 100,
+                "height": 80,
+                "bytes": 1024,
+                "sha256": "sha256:abc"
+            }]
+        })
+        .to_string(),
+        is_error: false,
+    });
+    assert_eq!(ok["delivered_images"][0]["title"], "修改后");
+    assert_eq!(ok["delivered_images"][0]["path"], "/tmp/after.png");
+
+    let failed = agent_event_json(AgentEvent::ToolCompleted {
+        call,
+        output: "image file not found".to_owned(),
+        is_error: true,
+    });
+    assert!(failed.get("delivered_images").is_none());
+}
+
+#[test]
 fn mcp_add_parses_transport_and_oauth_flags_around_name_and_url() {
     for argv in [
         vec![

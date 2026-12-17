@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-17 | 当前版本：v0.196.0-rc1
+> 最后更新：2026-12-18 | 当前版本：v0.196.0-rc2
+
+0.196.0-rc2 将 `external_agy` 与 `external_cmd` 对 `agy` 的调用切换为 `--input-format stream-json --output-format stream-json` NDJSON 协议，修复裸 `--print` 被 Go flag 解析误吞后续参数的问题并拒绝 `print_timeout`/`error` 伪成功信封。新增主会话专用 `show_image` 工具，校验工作区与 `browser.artifact_dir` 图片后经 `tool_completed.delivered_images` 路由至前台 TUI，由 `gallery::merged_gallery_images` 合并草稿与只读结果图（预留粘贴槽位、忽略只读 `delete` 帧、支持 SSH 远端路径标注与失败降级）。新增 `tools::museterm_lease::LeaseManager` 与 `LeaseScopeGuard`，按 `ToolRegistry`、任务作用域和 `McpRegistry::tool_route` 连接实例维护 `renew_tab_control` 心跳、`resume_tab_control` 原子自然过期恢复（禁重放、禁回退 `takeover_tab`）与退出清理。
 
 0.196.0-rc1 的内置配置页和终端共用 `[ui].attachment_shortcut` 枚举，启动时加载。修饰键组合在各面板的单字母命令前处理。
 

@@ -228,8 +228,11 @@ fn agy_and_antigravity_alias_run_in_sandboxed_print_mode() {
     assert_eq!(receipt["executor"], "agy");
     assert_eq!(receipt["status"], "completed");
     let stdout = receipt["stdout"].as_str().unwrap();
-    assert!(stdout.contains("--print --sandbox --disable-slash-commands --output-format text --mode plan --model gemini-4-pro --effort high --print-timeout 5s"), "{stdout}");
-    assert!(stdout.contains("prompt=inspect project"), "{stdout}");
+    assert!(stdout.contains("--input-format stream-json --output-format stream-json --sandbox --disable-slash-commands --mode plan --model gemini-4-pro --effort high --print-timeout 5s"), "{stdout}");
+    assert!(
+        stdout.contains("\"event\":\"user\"") && stdout.contains("inspect project"),
+        "{stdout}"
+    );
     assert!(stdout.contains("API_KEY=[REDACTED]"), "{stdout}");
     assert!(!stdout.contains("secret-fixture"), "{stdout}");
     std::fs::remove_dir_all(dir).unwrap();

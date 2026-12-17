@@ -36,10 +36,12 @@ mod handoff;
 mod host_tools;
 mod integration_status;
 mod lsp;
+mod museterm_lease;
 mod output;
 mod peer_sessions;
 mod plan_jobs;
 mod search;
+pub mod show_image;
 mod view_image;
 pub use browser::BrowserConfig;
 pub use file_changes::{read_workspace_artifact, read_workspace_preview};
@@ -298,6 +300,8 @@ pub struct ToolRegistry {
     mcp: Arc<McpRegistry>,
     /// Optional server allowlist for a scoped worker. `None` keeps every server.
     mcp_allowlist: Option<Arc<BTreeSet<String>>>,
+    /// Per-registry MuseTerm terminal lease renewal and safe recovery manager.
+    museterm_leases: museterm_lease::LeaseManager,
     /// 已启用、已审批插件的声明工具（`contributes.tools`）。它们直接进每回合工具表，
     /// 名字带插件前缀，模型像调内置工具一样调。见 [`crate::plugin::declared_tools`]。
     declared_tools: Option<Arc<dyn crate::plugin::DeclaredToolSource>>,
@@ -459,6 +463,7 @@ impl ToolRegistry {
             skills: Arc::new(SkillCatalog::default()),
             mcp: Arc::new(McpRegistry::default()),
             mcp_allowlist: None,
+            museterm_leases: museterm_lease::LeaseManager::default(),
             declared_tools: None,
             web: None,
             background: Arc::new(BackgroundTaskRegistry::default()),
@@ -941,6 +946,7 @@ impl ToolRegistry {
                 }),
             ),
             view_image::definition(),
+            show_image::definition(),
             definition(
                 "list_directory",
                 "List the immediate entries of a workspace directory with their type. Read-only.",
@@ -1181,6 +1187,7 @@ impl ToolRegistry {
     }
 
     pub async fn execute(&self, call: &ToolCall) -> Result<ToolOutput, ToolError> {
+        self.museterm_leases.note_activity();
         // This fixed, read-only diagnostic never enters lifecycle hooks or MCP
         // name discovery: either could execute code while inspecting status.
         if call.name == "tool_status" {
@@ -1272,12 +1279,13 @@ impl ToolRegistry {
                     return Err(ToolError::UnknownTool(args.name));
                 }
                 self.require_mcp_approval(&args.name).await?;
-                self.await_external_call(&args.name, self.mcp.call(&args.name, args.arguments))
+                self.call_mcp_with_lease_tracking(&args.name, args.arguments)
                     .await
             }
             "search_files" => self.search_files(parse(call)?).await,
             "grep_files" => self.grep_files(parse(call)?).await,
             "read_file" => self.read_file(parse(call)?).await,
+            "show_image" => self.show_image(parse(call)?).await,
             "file_changes" => self.file_changes(call).await,
             "lsp" => self.lsp(call).await,
             "ast_grep" => self.ast_grep(parse(call)?).await,
@@ -1331,8 +1339,7 @@ impl ToolRegistry {
                             tool: call.name.clone(),
                             source,
                         })?;
-                self.await_external_call(name, self.mcp.call(name, arguments))
-                    .await
+                self.call_mcp_with_lease_tracking(name, arguments).await
             }
             name => Err(ToolError::UnknownTool(name.to_owned())),
         }

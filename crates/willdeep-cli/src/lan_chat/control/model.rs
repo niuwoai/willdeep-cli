@@ -30,6 +30,7 @@ const OPTIONAL_READ_TOOLS: &[&str] = &["read_screen", "read_history", "read_comm
 const OPTIONAL_WRITE_TOOLS: &[&str] = &[
     "takeover_tab",
     "renew_tab_control",
+    "resume_tab_control",
     "release_tab",
     "send_text",
     "send_key",
@@ -41,6 +42,7 @@ const ALL_OPTIONAL_TOOLS: &[&str] = &[
     "wait_tab",
     "takeover_tab",
     "renew_tab_control",
+    "resume_tab_control",
     "release_tab",
     "send_text",
     "send_key",
@@ -54,6 +56,7 @@ const TAB_SCOPED_TOOLS: &[&str] = &[
     "bind_agent",
     "takeover_tab",
     "renew_tab_control",
+    "resume_tab_control",
     "release_tab",
     "send_text",
     "send_key",
@@ -83,7 +86,7 @@ Playbook for operating the bound tab (when can_control_terminal is true):
 - To switch directories: send_text(tab: UUID, text: \"cd <dir>\\r\") -> wait_tab(tab: UUID, seconds: 2) -> verify prompt/directory.
 - To launch a CLI agent (agy, codex, claude, willdeep): cd if requested -> send_text(tab: UUID, text: \"<agent_cmd>\\r\") -> wait_tab(tab: UUID, seconds: 5) (repeat wait_tab if TUI is still starting) -> verify the agent TUI prompt is ready.
 - To chat with an already-running CLI agent (agy/codex/claude/willdeep): send_text with the user's prompt -> send_key(tab: UUID, key: \"enter\") -> wait_tab(tab: UUID, seconds: 8) to inspect output/progress. If the agent is still thinking, wait once more or summarize current progress clearly.
-- Lease handling: if an input call reports the lease was released due to agent_attached after launching an agent, call read_screen/wait_tab to confirm the agent is ready, then call takeover_tab again if you still need to send input. If released due to human_unlock, STOP sending input and ask the user before retaking control.
+- Lease handling: if an input or renew call reports natural expiry (release_reason=lease_expired, previous_owner_matches=true, human_intervened=false, can_auto_reacquire=true), call resume_tab_control(tab: UUID, lease_id: optional) once, then call read_screen/read_commands before deciding the next step — never blindly replay a command whose outcome is uncertain. If released due to agent_attached after launching an agent, call read_screen/wait_tab to confirm the agent is ready, then call takeover_tab again if you still need to send input. If released due to human_unlock or human_input (human_intervened=true), STOP sending input and ask the user before retaking control.
 - Always call release_tab(tab: UUID) once your actions for this turn are finished so the Mac keyboard stays unlocked.";
 const MODEL_ROUNDS: usize = 14;
 const TOOLS_PER_ROUND: usize = 12;
@@ -122,6 +125,7 @@ pub(super) type ProgressSink = Arc<dyn Fn(String) + Send + Sync>;
 fn progress_label_for_tool(name: &str) -> &'static str {
     match name {
         "takeover_tab" | "renew_tab_control" => "正在接管终端控制权…",
+        "resume_tab_control" => "正在恢复终端控制权…",
         "send_text" => "正在向终端输入指令…",
         "send_key" => "正在向终端发送按键…",
         "wait_tab" => "正在等待终端 / Agent 响应…",
@@ -854,7 +858,7 @@ async fn dispatch(
     }
     match tools.call(&call.name, arguments).await {
         Ok(result) => {
-            if call.name == "takeover_tab" {
+            if matches!(call.name.as_str(), "takeover_tab" | "resume_tab_control") {
                 *took_control = true;
             } else if call.name == "release_tab" {
                 *took_control = false;
@@ -1162,6 +1166,7 @@ done
         for write in [
             "takeover_tab",
             "renew_tab_control",
+            "resume_tab_control",
             "release_tab",
             "send_text",
             "send_key",

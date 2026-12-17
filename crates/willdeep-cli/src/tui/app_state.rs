@@ -39,8 +39,11 @@ impl App {
             activity_rect: Rect::default(),
             attachments: Vec::new(),
             sent_attachments: Vec::new(),
+            result_images: Vec::new(),
+            delivered_image_ids: HashSet::new(),
             gallery_staged: HashSet::new(),
             gallery_blobbed: HashSet::new(),
+            gallery_blob_failed: HashSet::new(),
             viewed_attachment: Vec::new(),
             selected_attachment: 0,
             attachment_panel: None,
@@ -338,6 +341,11 @@ impl App {
         self.tools_expanded = false;
         self.attachments.clear();
         self.sent_attachments.clear();
+        self.result_images.clear();
+        self.delivered_image_ids.clear();
+        self.gallery_staged.clear();
+        self.gallery_blobbed.clear();
+        self.gallery_blob_failed.clear();
         self.viewed_attachment.clear();
         self.publish_gallery();
         self.attachment_panel = None;

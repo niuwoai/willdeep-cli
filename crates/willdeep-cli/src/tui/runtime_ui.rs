@@ -918,6 +918,17 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                 {
                     workflow_ui::update(&mut app.transcript, run, false);
                 }
+                if !is_error
+                    && name == "show_image"
+                    && let Some(images) = value.get("delivered_images").and_then(|raw| {
+                        serde_json::from_value::<
+                            Vec<willdeep_core::tools::show_image::DeliveredImage>,
+                        >(raw.clone())
+                        .ok()
+                    })
+                {
+                    app.deliver_result_images(images);
+                }
                 app.record_progress(format!(
                     "Runtime · {} {name}",
                     if is_error {
@@ -1366,6 +1377,39 @@ mod background_queue_tests {
         assert!(!app.waiting_background);
         assert!(app.queued_prompt_ready());
         assert_eq!(app.queued_prompts.len(), 1);
+    }
+
+    #[test]
+    fn runtime_show_image_event_delivers_results_and_deduplicates_replays() {
+        let mut app = App::new(Vec::new(), Language::En);
+        let id = uuid::Uuid::new_v4();
+        let event = serde_json::json!({
+            "type": "tool_completed",
+            "id": "call_1",
+            "name": "show_image",
+            "is_error": false,
+            "delivered_images": [{
+                "id": id.to_string(),
+                "title": "修改后",
+                "path": "/tmp/after.png",
+                "media_type": "image/png",
+                "width": 800,
+                "height": 600,
+                "bytes": 4096,
+                "sha256": "sha256:abc"
+            }]
+        });
+        let raw = format!("task_id=test {event}");
+        apply_runtime_output(&mut app, &raw);
+        apply_runtime_output(&mut app, &raw);
+        assert_eq!(app.result_images.len(), 1);
+        assert_eq!(app.result_images[0].id, id);
+        assert_eq!(app.result_images[0].title, "修改后");
+        assert!(
+            app.transcript
+                .iter()
+                .any(|line| line.contains("/tmp/after.png"))
+        );
     }
 }
 

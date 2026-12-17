@@ -572,13 +572,18 @@ fn handle_gallery(
             let Ok(uuid) = uuid::Uuid::parse_str(&id) else {
                 return;
             };
+            // 只读结果图不允许经由终端 delete 帧删除，也不回发 remove，同时保留草稿与结果。
+            if app.result_images.iter().any(|item| item.id == uuid) {
+                return;
+            }
             if let Some(index) = app.attachments.iter().position(|item| item.id == uuid) {
                 app.attachments.remove(index);
+                app.gallery_staged.remove(&uuid);
+                app.gallery_blobbed.remove(&uuid);
                 app.selected_attachment = app
                     .selected_attachment
                     .min(app.attachments.len().saturating_sub(1));
-                let images = crate::gallery::gallery_images(&app.attachments);
-                let _ = crate::gallery::announce_list(out, &images);
+                app.publish_gallery_to(out);
             }
             // 草稿里已经没有这张图也要回 `remove`：终端那一列可能挂着上一个进程留下的
             // 缩略图，不回它就一直留着，点删除看起来毫无反应。
@@ -2536,6 +2541,7 @@ pub(super) async fn event_loop(
                 },
                 UiMessage::Agent(AgentEvent::ToolCompleted{call,output,is_error})=>{if !is_error && call.name=="rename_instance" {app.load_assistant_name();}
                     if !is_error && call.name=="update_plan" {append_plan_result(&mut app.transcript, &output);}
+                    if !is_error && call.name=="show_image" && let Some(images)=willdeep_core::tools::show_image::extract_delivered_images(&output, is_error) {app.deliver_result_images(images);}
                     if !is_error && call.name=="workflow_control" && let Ok(value)=serde_json::from_str::<serde_json::Value>(&output) && let Some(run)=value.get("workflow").and_then(|run|serde_json::from_value(run.clone()).ok()) {workflow_ui::update(&mut app.transcript,run,false);}
                     if !is_error && call.name=="run_command" && let Some(seconds)=willdeep_core::tools::command_wait::notice_wait_seconds(&output){app.note_delayed_command(seconds);}app.record_progress(format!("{} {}",if is_error{language.text("失败","Failed","失敗")}else{language.text("已完成","Finished","完了")},call.name));app.tools.completed(&call.name,is_error);if call.name=="ask_user" && let Some(ask_user)=willdeep_core::conversation::ask_user_completion(&call.arguments,&output,is_error){app.note_ask_user_completed(Some(&call.id),&ask_user);}else{app.note_tool_call_completed(Some(&call.id),&call.name,crate::tool_detail(&call.name,&call.arguments).as_deref(),willdeep_core::conversation::tool_expansion(&call.name,&call.arguments),is_error,tool_visuals::receipt(&call.name,&output,is_error).as_ref());}
                     if matches!(call.name.as_str(),"create_file"|"edit_file"|"file_changes"|"lsp"|"run_command"|"create_worktree"){app.workspace_git_pending=true;}},
@@ -2934,5 +2940,49 @@ mod gallery_request_tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("list;[]"), "{text:?}");
         assert!(text.contains(&format!("remove;{id}")), "{text:?}");
+    }
+
+    /// 补充回归（#402）：收到针对只读结果 ID 的 delete 帧时，保留结果和草稿，不回发 remove。
+    #[test]
+    fn deleting_a_readonly_result_id_keeps_results_and_drafts_without_sending_remove() {
+        let mut app = App::new(Vec::new(), Language::En);
+        let draft_id = uuid::Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let result_id = uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        app.attachments.push(crate::editor::DraftAttachment {
+            id: draft_id,
+            message: willdeep_core::MessageAttachment::Image {
+                name: "draft.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                data: String::new(),
+                width: 1,
+                height: 1,
+            },
+        });
+        app.result_images.push(crate::gallery::GalleryResultImage {
+            id: result_id,
+            title: "修改后".to_owned(),
+            path: std::path::PathBuf::from("/tmp/after.png"),
+            media_type: "image/png".to_owned(),
+            width: 100,
+            height: 80,
+            bytes: 1024,
+        });
+        let mut out = Vec::new();
+        handle_gallery(
+            &mut app,
+            crate::gallery::GalleryRequest::Delete {
+                id: result_id.to_string(),
+            },
+            &mut out,
+        );
+        assert_eq!(app.attachments.len(), 1);
+        assert_eq!(app.attachments[0].id, draft_id);
+        assert_eq!(app.result_images.len(), 1);
+        assert_eq!(app.result_images[0].id, result_id);
+        assert!(
+            out.is_empty(),
+            "read-only result delete must not emit remove or list frames: {:?}",
+            String::from_utf8_lossy(&out)
+        );
     }
 }
