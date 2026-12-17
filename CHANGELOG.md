@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.196.0-rc2] - 2026-12-18
+### Added
+- 新增主会话专用的 `show_image` 工具交付结果图与截图（#402）：校验工作区或浏览器产物路径、实际图片格式、体积与像素上限并分配独立 ID，不附带进下一轮模型上下文；MuseTerm 终端自动在右侧图库展示只读缩略图（`mutable=false`），普通终端逐张显示标题与可复制路径（SSH 显式标明远端路径）。草稿与结果图隔离合并、12 张上限内预留新粘贴槽位、切换会话不串图，且拒绝针对只读结果 ID 的 `delete` 帧并不回发 `remove`。
+- MuseTerm MCP 终端租约由 Runtime 按任务作用域与原连接实例自动续租（每 60 秒或按剩余租期折半静默调用 `renew_tab_control`，不发 PTY 输入也不刷聊天记录），任务结束/取消只释放仍持有的租约并内置停滞与撤权保护；自然过期且宿主原子确认无人介入时仅调用一次 `resume_tab_control` 恢复并提示先读屏核对状态，绝不自动重放被阻断的输入或回退无条件 `takeover_tab`（#403）。
+
+### Fixed
+- 修复 `agy` 外部子代理与 `willdeep external agy` 传裸 `--print` 参数导致 `agy` 误吞 `--sandbox` 并 0 秒 `exit status: 2` 退出、进而触发 `generalist` 熔断的问题：改为 `--input-format stream-json --output-format stream-json` 经 stdin 传递 NDJSON `user` 事件，移除无效的 `unsandboxed(*)` 拒绝规则，并解析终态 `result` 事件同时拒绝 `print_timeout` / `error` 结果。
+
 ## [0.196.0-rc1] - 2026-12-17
 ### Added
 - TUI 默认按 `Ctrl+K` 管理草稿附件。「设置 → 模型配置 → 终端 UI」可改为 `Alt+K` 或 `F3`，重新打开终端客户端后生效。`F3` 和 `/attachments` 仍可用。内置配置插件更新至 `0.8.0-rc1`。
