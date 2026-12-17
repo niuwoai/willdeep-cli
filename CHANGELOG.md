@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.195.0-rc2] - 2026-12-17
+### Changed
+- 内置短剧工坊升至 `0.63.0-rc1`。生成队列增加分页、筛选和清理，视频任务与后台任务改用 SQLite。首次读取会导入旧队列并保留原 JSON；新版新增任务不会写回旧版（[PR 400](https://github.com/niuwoai/willdeep-cli/pull/400)）。
+- 插件中心将每个插件的配置放在独立设置页。主会话可通过工具读取和更新已声明的插件设置，密钥值在读取结果、审批摘要和写入回执中隐藏（[PR 396](https://github.com/niuwoai/willdeep-cli/pull/396)）。
+### Fixed
+- 修复「设置」菜单缺少「自动化」入口的问题。现在可以直接打开 GitHub Issue 自动化，也可从「定时任务」页签切换。刷新、前进和后退会恢复对应页面，离开未保存的配置前会提示确认（[PR 399](https://github.com/niuwoai/willdeep-cli/pull/399)）。
+- 从定时任务的运行历史打开会话时，先确认是否放弃未保存的任务修改。取消后保留草稿，不加载目标会话。
+
 ## [0.195.0-rc1] - 2026-12-17
 ### Added
 - 本机 Web / Desktop 新增 GitHub Issue 自动化试点。支持按固定提交手动或定时巡检，分页生成简报并复用未变化的判断（[PR 397](https://github.com/niuwoai/willdeep-cli/pull/397)）。
