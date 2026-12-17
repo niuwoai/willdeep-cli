@@ -216,26 +216,32 @@ class BackgroundTools
 
   def status(arguments)
     ids = requested_ids(arguments)
-    jobs = @runner.store.jobs
-    jobs = jobs.select { |job| ids.include?(job["id"]) } unless ids.empty?
-    %w[dramaID episodeID kind].each do |key|
-      value = arguments[key].to_s
-      jobs = jobs.select { |job| job[key].to_s == value } unless value.empty?
-    end
     state = arguments["state"].to_s
-    unless state.empty?
-      return failure("invalid_state", "state must be one of #{STATE_FILTERS.join(', ')}.") unless STATE_FILTERS.include?(state)
-
-      jobs = jobs.select { |job| state_matches?(job, state) }
+    if !state.empty? && !STATE_FILTERS.include?(state)
+      return failure("invalid_state", "state must be one of #{STATE_FILTERS.join(', ')}.")
     end
-    counts = Hash.new(0)
-    jobs.each { |job| counts[job["state"]] += 1 }
+
     limit = bounded(arguments["limit"], 1, MAX_STATUS_LIMIT, STATUS_LIMIT)
     include_items = arguments["includeItems"] != false
-    result = { "ok" => true, "jobs" => jobs.first(limit).map { |job| view(job, include_items: include_items) }, "counts" => counts,
-               "total" => jobs.length, "workers" => @runner.worker_count }
-    missing = ids - jobs.map { |job| job["id"] }
-    result["missing"] = missing unless missing.empty?
+    queried = @runner.store.query_jobs(
+      ids: ids,
+      drama_id: arguments["dramaID"],
+      episode_id: arguments["episodeID"],
+      kind: arguments["kind"],
+      state: state,
+      limit: limit
+    )
+    result = {
+      "ok" => true,
+      "jobs" => queried["jobs"].map { |job| view(job, include_items: include_items) },
+      "counts" => queried["counts"],
+      "total" => queried["total"],
+      "workers" => @runner.worker_count
+    }
+    unless ids.empty?
+      missing = ids - queried["matchedIDs"]
+      result["missing"] = missing unless missing.empty?
+    end
     result
   end
 
@@ -298,7 +304,7 @@ class BackgroundTools
 
   # drama.get_progress 用：这部剧还在排队或在跑的后台任务。
   def active_for(drama_id)
-    @runner.store.jobs.select { |job| job["dramaID"] == drama_id.to_s && BackgroundJobStore::ACTIVE_STATES.include?(job["state"]) }
+    @runner.store.active_for_drama(drama_id)
            .map { |job| job.slice("id", "kind", "state", "episodeID", "label", "progress") }
   end
 

@@ -197,6 +197,12 @@
         "handler": {"type": "mcpTool", "server": "video-studio", "tool": "video.remove"}
       },
       {
+        "id": "video.prune",
+        "titleKey": "command.video.prune",
+        "icon": "sf:trash.slash",
+        "handler": {"type": "mcpTool", "server": "video-studio", "tool": "video.prune"}
+      },
+      {
         "id": "video.settings",
         "titleKey": "command.settings",
         "icon": "sf:gearshape",

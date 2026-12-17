@@ -1,8 +1,8 @@
 # Bundled short-drama studio
 
-Source: local willdeep-video-studio development snapshot, captured 2026-10-25.
-Base commit: 65354d2; includes uncommitted full-series production infrastructure and built UI.
-Package version: 0.53.0-rc27 (local development candidate, not released).
-Runtime snapshot SHA-256 (sorted relative path + NUL + file bytes + NUL): 182907dba5fdf690184c7c6aa07d1b5fcfc034baaee082ad6500893b33fa4db8.
+Source: willdeep-video-studio runtime snapshot, 2026-12-17.
+Base commit: 7c621c0d17f907400c4ce5795ff72c4f1eb41e82 (SQLite queues, pagination and pruning).
+Bundled version: 0.63.0-rc1. The upstream snapshot reused 0.62.0-rc1; this build versions the manifest, server and rebuilt UI together so installed copies remain immutable. Bundle-specific changes: batched settings upsert, refusal to prune without a verified shot inventory, and updated package documentation.
+Runtime snapshot SHA-256 (176 files, sorted relative path + NUL + file bytes + NUL): 1436db227b2c40a154d097e69462ec66b3c5ad2d3d70c0a4494f1b5883e088cd.
 
 Only runtime manifests, schemas, MCP definition, server, skills, built UI and package documentation are included. No production data, credentials or build caches are included. Installation requires the existing explicit permissions and enablement policy.

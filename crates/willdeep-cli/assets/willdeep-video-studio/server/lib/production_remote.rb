@@ -89,7 +89,7 @@ class ProductionRemote
     external = reservation.dig("receipt", "external_id")
     require!(!external || !known || external == known, "production_external_id_conflict")
     unless music
-      job = @video_store.jobs.find { |entry| entry["requestID"] == id }
+      job = @video_store.find_by_request_id(id)
       if job && !job["remoteID"].to_s.empty?
         require!(!known || known == job["remoteID"], "production_external_id_conflict")
         known = job["remoteID"]

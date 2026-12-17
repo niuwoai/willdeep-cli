@@ -66,7 +66,7 @@ module ToolI18n
     "drama.set_clip_trim" => "设置成片裁剪", "video.status" => "查看视频服务状态", "video.create_draft" => "创建视频草稿",
     "video.list" => "列出视频任务", "video.generate" => "生成视频", "video.refresh" => "刷新视频任务",
     "video.refresh_active" => "刷新进行中的视频", "video.retry" => "重试视频任务", "video.download" => "下载成片",
-    "video.remove" => "移入回收站", "video.restore" => "从回收站恢复", "video.settings" => "修改视频设置",
+    "video.remove" => "移入回收站", "video.restore" => "从回收站恢复", "video.prune" => "清理旧队列记录", "video.settings" => "修改视频设置",
     "video.pick_reference" => "选择参考图", "video.prepare_playback" => "准备播放", "video.reveal_output" => "在访达中显示成片",
     "drama.list_assets" => "列出资产", "drama.get_asset" => "读取资产", "drama.save_asset" => "保存资产",
     "drama.archive_asset" => "归档资产", "drama.record_asset_media" => "登记资产图片", "drama.select_asset_media" => "选定资产图片",

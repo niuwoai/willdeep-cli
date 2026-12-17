@@ -18,6 +18,8 @@ class VideoService
   FILTER_STATES = %w[all draft active completed failed recycle].freeze
   MAX_PROMPT_BYTES = 12_000
   MAX_TITLE_BYTES = 300
+  MAX_LIST_LIMIT = 500
+  COMPACT_OMIT_KEYS = %w[request referenceSnapshot directives directivesSkipped dialogueAudio lastPollError].freeze
   SOURCE_METADATA = %w[dramaID episodeID shotID generationMode combo referenceSnapshot syntheticVoice directives dialogueAudio].freeze
 
   # dramas：DramaService，给带 shotID 的提交展开参考包用。可以不给（旧调用方与
@@ -33,8 +35,7 @@ class VideoService
     @dramas = dramas
     @directives = directives
     @pacing = pacing
-    @store.jobs.each do |job|
-      next unless job["state"] == "submitting" && job["remoteID"].to_s.empty?
+    @store.interrupted_submissions.each do |job|
       @store.update_job(job["id"], "state" => "failed", "ambiguousSubmission" => true,
                         "error" => { "message" => "Submission was interrupted. Verify the provider before retrying." })
     end
@@ -50,7 +51,7 @@ class VideoService
       "outputDirectory" => adapter.output_directory,
       "storePath" => @store.path,
       "settings" => @store.settings,
-      "counts" => counts(@store.jobs)
+      "counts" => @store.counts
     }
   rescue VideoProviderError => error
     { "ok" => false, "error" => error.as_json, "settings" => @store.settings }
@@ -75,17 +76,68 @@ class VideoService
   def list(arguments)
     filter = arguments["status"].to_s
     filter = "all" unless FILTER_STATES.include?(filter)
-    query = clipped(arguments["query"], 300).downcase
-    jobs = @store.jobs.select { |job| matches_filter?(job, filter) }
-    jobs = jobs.select { |job| searchable_text(job).downcase.include?(query) } unless query.empty?
+    query = clipped(arguments["query"], 300)
+    drama_id = optional_string(arguments["dramaID"], 200)
+    episode_id = optional_string(arguments["episodeID"], 200)
+    shot_id = optional_string(arguments["shotID"], 200)
+    limit = positive_bounded_integer(arguments["limit"], 1, MAX_LIST_LIMIT)
+    offset = [optional_integer(arguments["offset"]).to_i, 0].max
+    compact = boolean(arguments["compact"])
+
+    queried = @store.query_jobs(
+      status: filter,
+      query: query,
+      drama_id: drama_id,
+      episode_id: episode_id,
+      shot_id: shot_id,
+      limit: limit,
+      offset: offset
+    )
+    presented = queried["jobs"].map do |job|
+      item = with_media_path(job)
+      compact ? compact_job(item) : item
+    end
+    total = queried["total"].to_i
     {
       "ok" => true,
-      "jobs" => jobs.map { |job| with_media_path(job) },
-      "counts" => counts(@store.jobs),
+      "jobs" => presented,
+      "total" => total,
+      "offset" => offset,
+      "limit" => limit,
+      "hasMore" => limit ? (offset + presented.length < total) : false,
+      "counts" => @store.counts(drama_id: drama_id),
       "settings" => @store.settings,
       "provider" => safe_provider_status,
       # 已完成却还没下载到本地的条数：页面据此补下载、Agent 据此决定要不要调 video.download。
-      "pendingDownloads" => undownloaded_jobs.length
+      "pendingDownloads" => @store.pending_download_count
+    }
+  end
+
+  def prune(arguments = {}, background_store: nil)
+    older_than_days = arguments.key?("olderThanDays") ? integer_or(arguments["olderThanDays"], VideoStore::DEFAULT_PRUNE_DAYS).clamp(0, 3_650) : VideoStore::DEFAULT_PRUNE_DAYS
+    include_completed = arguments.key?("includeCompleted") ? boolean(arguments["includeCompleted"]) : true
+    clear_failed = arguments.key?("clearFailed") ? boolean(arguments["clearFailed"]) : true
+    clear_recycled = arguments.key?("clearRecycled") ? boolean(arguments["clearRecycled"]) : true
+    protected_ids = selected_video_ids
+    return failure("drama_service_unavailable", "Cannot verify selected videos; no jobs were pruned.") unless protected_ids
+
+    result = @store.prune_jobs(
+      older_than_days: older_than_days,
+      include_completed: include_completed,
+      clear_failed: clear_failed,
+      clear_recycled: clear_recycled,
+      protected_ids: protected_ids
+    )
+    bg_removed = background_store ? background_store.prune_old_jobs(older_than_days: older_than_days) : 0
+    {
+      "ok" => true,
+      "removed" => result["removed"],
+      "backgroundRemoved" => bg_removed,
+      "protectedSkipped" => result["protectedSkipped"],
+      "remaining" => result["remaining"],
+      "olderThanDays" => older_than_days,
+      "counts" => @store.counts,
+      "pendingDownloads" => @store.pending_download_count
     }
   end
 
@@ -142,7 +194,7 @@ class VideoService
   def generate(arguments, production: nil, review_only: false)
     request_id = optional_string(arguments["requestID"])
     if request_id
-      existing = @store.jobs.find { |job| job["requestID"] == request_id }
+      existing = @store.find_by_request_id(request_id)
       return { "ok" => true, "job" => with_media_path(existing), "deduplicated" => true } if existing
     end
 
@@ -215,12 +267,10 @@ class VideoService
     # Backing-off jobs should not monopolize all 20 polling slots. Prioritize
     # the least recently updated tasks so large batches make progress fairly.
     now = Time.now.utc.iso8601
-    jobs = @store.jobs.select do |job|
-      ACTIVE_STATES.include?(job["state"]) && !job["remoteID"].to_s.empty? && job["nextPollAt"].to_s <= now
-    end.sort_by { |job| job["updatedAt"].to_s }
+    jobs = @store.active_pollable_jobs(now: now, limit: 20)
     # 每个任务单独兜底：refresh_job 只 rescue 了 VideoProviderError，一个任务
     # 抛别的异常会让这一整批 20 个刷新全废。
-    refreshed = jobs.first(20).map do |job|
+    refreshed = jobs.map do |job|
       begin
         refresh_job(job)["job"] || job
       rescue StandardError => error
@@ -231,7 +281,7 @@ class VideoService
     # 已完成却没下载到本地的任务（进程在下载途中被宿主结束、机器休眠都会造成）
     # 此前永远停在「已完成、无文件、无错误」：轮询只看活动任务，页面上就是一块
     # 空白。自动下载开着时在这里顺手补上，一次最多补几条，别让一次刷新卡太久。
-    recovered = pending_downloads.first(MAX_RECOVERED_DOWNLOADS).map do |job|
+    recovered = pending_downloads(limit: MAX_RECOVERED_DOWNLOADS).map do |job|
       begin
         download_if_ready(job) || job
       rescue StandardError => error
@@ -239,7 +289,7 @@ class VideoService
         job
       end
     end
-    { "ok" => true, "jobs" => refreshed + recovered, "counts" => counts(@store.jobs), "pendingDownloads" => undownloaded_jobs.length }
+    { "ok" => true, "jobs" => refreshed + recovered, "counts" => @store.counts, "pendingDownloads" => @store.pending_download_count }
   end
 
   MAX_RECOVERED_DOWNLOADS = 3
@@ -247,15 +297,12 @@ class VideoService
   REFRESHABLE_DOWNLOAD_STATUSES = [400, 401, 403].freeze
 
   # 已完成、有直链、本地没文件、也没记过下载错误的任务。
-  def undownloaded_jobs
-    @store.jobs.select do |job|
-      job["state"] == "completed" && !job["outputURL"].to_s.empty? && job["outputPath"].to_s.empty? &&
-        job["downloadError"].nil? && job["deletedAt"].to_s.empty?
-    end
+  def undownloaded_jobs(limit: nil)
+    @store.undownloaded_jobs(limit: limit)
   end
 
-  def pending_downloads
-    @store.settings["autoDownload"] ? undownloaded_jobs : []
+  def pending_downloads(limit: nil)
+    @store.settings["autoDownload"] ? undownloaded_jobs(limit: limit) : []
   end
 
   def retry(arguments)
@@ -280,7 +327,7 @@ class VideoService
     return failure("active_job", "An active video cannot be moved to the recycle bin.") if ACTIVE_STATES.include?(job["state"])
 
     updated = @store.update_job(job["id"], "deletedAt" => Time.now.utc.iso8601)
-    { "ok" => true, "job" => with_media_path(updated || job), "counts" => counts(@store.jobs) }
+    { "ok" => true, "job" => with_media_path(updated || job), "counts" => @store.counts }
   end
 
   def restore(arguments)
@@ -288,7 +335,7 @@ class VideoService
     return failure("not_found", "Video job was not found.") unless job
 
     updated = @store.update_job(job["id"], "deletedAt" => nil)
-    { "ok" => true, "job" => with_media_path(updated || job), "counts" => counts(@store.jobs) }
+    { "ok" => true, "job" => with_media_path(updated || job), "counts" => @store.counts }
   end
 
   def download(arguments)
@@ -802,6 +849,44 @@ class VideoService
     Integer(value)
   rescue ArgumentError, TypeError
     fallback.to_i
+  end
+
+  def compact_job(job)
+    return job unless job.is_a?(Hash)
+
+    job.reject { |key, _| COMPACT_OMIT_KEYS.include?(key) }
+  end
+
+  def selected_video_ids
+    return nil unless @dramas
+
+    listed = @dramas.list
+    return nil unless listed.is_a?(Hash) && listed["ok"] && listed["dramas"].is_a?(Array)
+
+    ids = []
+    listed["dramas"].each do |drama|
+      return nil unless drama.is_a?(Hash) && drama["episodes"].is_a?(Array)
+      drama["episodes"].each do |episode|
+        return nil unless episode.is_a?(Hash) && episode["shots"].is_a?(Array)
+        episode["shots"].each do |shot|
+          return nil unless shot.is_a?(Hash)
+          selected = shot["selectedVideoID"].to_s
+          ids << selected unless selected.empty?
+        end
+      end
+    end
+    ids.uniq
+  rescue StandardError => error
+    warn "video-studio: could not verify selected videos before pruning (#{error.class})"
+    nil
+  end
+
+  def positive_bounded_integer(value, minimum, maximum)
+    return nil if value.nil? || value.to_s.strip.empty?
+
+    Integer(value).clamp(minimum, maximum)
+  rescue ArgumentError, TypeError
+    nil
   end
 
   def optional_integer(value)

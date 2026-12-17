@@ -60,7 +60,7 @@ require_relative "lib/clip_trim"
 require_relative "lib/image_qa"
 
 # 与插件清单、ui/package.json 一致；scripts/version_test.rb 断言三处相同。
-SERVER_VERSION = "0.62.0-rc1"
+SERVER_VERSION = "0.63.0-rc1"
 
 # Match the plugin default for standalone MCP clients, preserving explicit
 # import-only and ACE-Step configurations as well as manual per-episode choices.
@@ -1042,12 +1042,31 @@ TOOLS = [
   },
   {
     name: "video.list",
-    description: "List locally persisted video drafts and asynchronous jobs.",
+    description: "List locally persisted video drafts and asynchronous jobs. Supports status/dramaID/episodeID/shotID/query filtering, limit/offset pagination, and compact projection.",
     inputSchema: {
       type: "object",
       properties: {
-        status: { type: "string", enum: %w[all draft active completed failed] },
-        query: { type: "string" }
+        status: { type: "string", enum: %w[all draft active completed failed recycle] },
+        query: { type: "string" },
+        dramaID: { type: "string" },
+        episodeID: { type: "string" },
+        shotID: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: VideoService::MAX_LIST_LIMIT },
+        offset: { type: "integer", minimum: 0 },
+        compact: { type: "boolean" }
+      }
+    }
+  },
+  {
+    name: "video.prune",
+    description: "Prune old video queue records and terminal background jobs from the local SQLite ledger. Active tasks and videos currently selected by any drama shot are always kept.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        olderThanDays: { type: "integer", minimum: 0, maximum: 3650, description: "Remove records older than this many days (default 30)." },
+        includeCompleted: { type: "boolean", description: "Also remove unselected completed jobs older than olderThanDays (default true)." },
+        clearFailed: { type: "boolean", description: "Remove failed/cancelled records (default true)." },
+        clearRecycled: { type: "boolean", description: "Remove recycled records (default true)." }
       }
     }
   },
@@ -1295,6 +1314,7 @@ def dispatch_tool(name, arguments, transport)
   when "video.status" then SERVICE.status
   when "video.create_draft" then SERVICE.create_draft(arguments)
   when "video.list" then SERVICE.list(arguments)
+  when "video.prune" then SERVICE.prune(arguments, background_store: JOB_RUNNER.store)
   when "video.generate" then SERVICE.generate(arguments)
   when "video.refresh" then SERVICE.refresh(arguments)
   when "video.refresh_active" then SERVICE.refresh_active

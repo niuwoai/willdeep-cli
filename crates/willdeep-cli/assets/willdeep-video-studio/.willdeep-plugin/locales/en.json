@@ -182,6 +182,7 @@
   "command.drama.setClipTrim": "Trim a shot's clip",
   "command.drama.saveMetadata": "Save the drama's aspect ratio and episode length",
   "command.video.restore": "Restore a video from the recycle bin",
+  "command.video.prune": "Prune old video queue records",
   "command.episode.composePlan": "Plan the episode final cut",
   "command.episode.saveComposeSettings": "Save compose settings",
   "command.episode.compose": "Compose the episode",
