@@ -141,13 +141,7 @@ pub(crate) fn build_agy_args(
     } else {
         "plan"
     };
-    let mut deny = vec![
-        "command(*)",
-        "unsandboxed(*)",
-        "mcp(*)",
-        "read_url(*)",
-        "execute_url(*)",
-    ];
+    let mut deny = vec!["command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"];
     if effective_mode == "plan" {
         deny.push("write_file(*)");
     }
@@ -157,11 +151,12 @@ pub(crate) fn build_agy_args(
         "permissions": {"deny": deny},
     });
     let mut args = vec![
-        "--print".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
         "--sandbox".to_owned(),
         "--disable-slash-commands".to_owned(),
-        "--output-format".to_owned(),
-        "json".to_owned(),
         "--mode".to_owned(),
         effective_mode.to_owned(),
         "--settings".to_owned(),
@@ -476,9 +471,27 @@ fn usage(value: &Value) -> Option<Usage> {
     })
 }
 
-fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
-    let envelope: Value = serde_json::from_slice(bytes).ok()?;
+fn agy_stream_input(prompt: &str) -> Vec<u8> {
+    let mut line = serde_json::json!({
+        "event": "user",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": prompt}],
+        },
+    })
+    .to_string();
+    line.push('\n');
+    line.into_bytes()
+}
+
+fn parse_agy_result_envelope(envelope: &Value) -> Option<(String, Option<Usage>)> {
     if envelope["status"] != "SUCCESS" || !(envelope["error"].is_null() || envelope["error"] == "")
+    {
+        return None;
+    }
+    if envelope["finished_reason"]
+        .as_str()
+        .is_some_and(|reason| matches!(reason, "print_timeout" | "error"))
     {
         return None;
     }
@@ -486,6 +499,29 @@ fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
         envelope["response"].as_str()?.to_owned(),
         usage(&envelope["usage"]),
     ))
+}
+
+fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
+    if let Ok(envelope) = serde_json::from_slice::<Value>(bytes)
+        && envelope.get("event").is_none()
+    {
+        return parse_agy_result_envelope(&envelope);
+    }
+    let mut terminal = None;
+    for line in std::str::from_utf8(bytes).ok()?.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if terminal.is_some() {
+            return None;
+        }
+        let event: Value = serde_json::from_str(line).ok()?;
+        match event["event"].as_str()? {
+            "result" => terminal = Some(parse_agy_result_envelope(&event["result"])?),
+            _ => {}
+        }
+    }
+    terminal
 }
 
 fn parse_codex(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
@@ -625,9 +661,15 @@ pub(super) async fn run_external_subagent(
     });
     sink.emit(AgentEvent::TurnStarted { turn: 1 }).await;
     sink.emit(AgentEvent::ModelRequestStarted).await;
+    let stdin_payload = match config {
+        ExternalSubagentExecutor::Agy(_) => agy_stream_input(&prompt),
+        ExternalSubagentExecutor::Codex(_) | ExternalSubagentExecutor::Claude(_) => {
+            prompt.into_bytes()
+        }
+    };
     let output = crate::execution::run_piped_command(
         command,
-        prompt.as_bytes(),
+        &stdin_payload,
         remaining()?,
         MAX_TRANSCRIPT_BYTES,
     )
@@ -794,15 +836,17 @@ mod tests {
         };
         let readonly_args = build_agy_args(&cfg, None, false, Some(60));
         for pair in [
+            ["--input-format", "stream-json"],
+            ["--output-format", "stream-json"],
             ["--mode", "plan"],
             ["--model", "gemini-4-pro"],
             ["--effort", "high"],
             ["--agent", "research"],
             ["--print-timeout", "60s"],
-            ["--output-format", "json"],
         ] {
             assert!(readonly_args.windows(2).any(|w| w == pair));
         }
+        assert!(!readonly_args.iter().any(|arg| arg == "--print"));
         assert!(readonly_args.contains(&"--sandbox".to_owned()));
         assert!(readonly_args.contains(&"--disable-slash-commands".to_owned()));
         let settings = readonly_args
@@ -814,6 +858,7 @@ mod tests {
         for rule in ["command(*)", "mcp(*)", "write_file(*)"] {
             assert!(denied.iter().any(|v| v == rule));
         }
+        assert!(!denied.iter().any(|v| v == "unsandboxed(*)"));
         let write_args = build_agy_args(&cfg, None, true, Some(60));
         assert!(
             write_args
@@ -912,7 +957,20 @@ mod tests {
         for status in ["WAITING", "INTERRUPTED", "ERROR", "RUNNING", "CANCELED"] {
             let event = serde_json::json!({"status": status, "response": "looks fine"});
             assert!(parse_agy(event.to_string().as_bytes()).is_none());
+            let stream = serde_json::json!({"event": "result", "result": event});
+            assert!(parse_agy(stream.to_string().as_bytes()).is_none());
         }
+        let timed_out_stream = serde_json::json!({
+            "event": "result",
+            "result": {"status": "SUCCESS", "response": "partial", "finished_reason": "print_timeout"}
+        });
+        assert!(parse_agy(timed_out_stream.to_string().as_bytes()).is_none());
+        let trailing_stream = format!(
+            "{}\n{}\n",
+            serde_json::json!({"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}),
+            serde_json::json!({"event": "step_update"})
+        );
+        assert!(parse_agy(trailing_stream.as_bytes()).is_none());
         for bad in [
             r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"nope"}"#,
             r#"{"type":"result","subtype":"success","is_error":true,"result":"nope"}"#,
@@ -1024,14 +1082,19 @@ mod process_tests {
     async fn executes_agy_subagent_and_redacts_credentials() {
         let fixture = Fixture::new(
             r#"cat >stdin.txt
-printf '%s\n' '{"status":"SUCCESS","response":"report\nAPI_KEY=super-secret-value","usage":{"input_tokens":17,"output_tokens":6}}'"#,
+printf '%s\n' '{"event":"init","conversation_id":"test"}'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"report\nAPI_KEY=super-secret-value","usage":{"input_tokens":17,"output_tokens":6}}}'"#,
         );
         let executor = ExternalSubagentExecutor::Agy(AgySubagentConfig::default());
         let (report, facts) = fixture.run(&executor, 10).await.unwrap();
         assert_eq!(facts.turns, 1);
         assert_eq!(report, "report\nAPI_KEY=[REDACTED]");
+        let stdin_raw = std::fs::read_to_string(fixture.dir.join("stdin.txt")).unwrap();
+        let stdin_json: Value = serde_json::from_str(stdin_raw.trim()).unwrap();
+        assert_eq!(stdin_json["event"], "user");
+        assert_eq!(stdin_json["message"]["role"], "user");
         assert_eq!(
-            std::fs::read_to_string(fixture.dir.join("stdin.txt")).unwrap(),
+            stdin_json["message"]["content"][0]["text"],
             "BOUNDARY\n\nTASK_BRIEF"
         );
     }
