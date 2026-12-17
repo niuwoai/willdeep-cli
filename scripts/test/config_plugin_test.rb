@@ -82,6 +82,34 @@ Dir.mktmpdir("willdeep-config-test") do |dir|
     end
   end
 
+  check(failures, "attachment shortcut round-trips without stealing reserved keys") do
+    file = File.join(dir, "shortcut.toml")
+    File.write(file, SAMPLE + "\n[ui]\nmode = \"compact\"\n")
+    read_field = lambda do
+      sections = box.call("config.snapshot", "path" => file).fetch("sections")
+      ui = sections.find { |section| section["name"] == "ui" }
+      ui.fetch("fields").find { |field| field["key"] == "attachment_shortcut" }
+    end
+    field = read_field.call
+    assert_equal("default", field.fetch("source"), "shortcut source")
+    assert_equal("Ctrl+K", field.fetch("value"), "default shortcut")
+    assert_equal(%w[Ctrl+K Alt+K F3], field.fetch("options"), "shortcut choices")
+    save = lambda do |value|
+      box.call("config.apply", "path" => file, "confirm" => true,
+               "edits" => [{ "op" => "set", "section" => "ui", "key" => "attachment_shortcut", "value" => value }])
+    end
+    %w[Alt+K F3 Ctrl+K].each do |value|
+      raise "shortcut refused" unless save.call(value)["ok"]
+      assert_equal(value, read_field.call.fetch("value"), "saved shortcut")
+      raise "changed UI mode" unless File.read(file).include?('mode = "compact"')
+    end
+    before = File.read(file)
+    %w[Ctrl+Q Ctrl+X k].each do |value|
+      raise "reserved key accepted" if save.call(value)["ok"]
+      assert_equal(before, File.read(file), "rejected key must not change file")
+    end
+  end
+
   check(failures, "default model projection") do
     snapshot = box.call("config.snapshot", args)
     root = snapshot["sections"].find { |section| section["name"] == "" }

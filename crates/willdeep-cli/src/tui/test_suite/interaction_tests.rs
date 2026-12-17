@@ -1081,6 +1081,10 @@ fn terminal_agent_detail_exposes_clickable_retry_model_and_diff_actions() {
         created_at: 1,
         completed_at: Some(2),
     });
+    for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        assert!(app.handle_attachment_shortcut(KeyEvent::new(KeyCode::Char('k'), modifiers)));
+        assert!(app.attachment_panel.is_none() && app.agent_detail.is_some());
+    }
     let backend = ratatui::backend::TestBackend::new(100, 32);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
@@ -1149,7 +1153,8 @@ fn help_opens_globally_but_question_mark_remains_typable_in_a_prompt() {
 fn help_documents_current_focus_and_sidebar_shortcuts() {
     assert_eq!(focus_label(FocusPane::Sidebar, Language::ZhCn), "状态栏");
     assert_eq!(focus_label(FocusPane::Activity, Language::ZhCn), "活动");
-    let help = help_content(Language::ZhCn);
+    let help = help_content(Language::ZhCn, crate::config::AttachmentShortcut::default());
+    assert!(help.contains("Ctrl+K 管理附件"));
     assert!(help.contains("Ctrl+W"));
     assert!(help.contains("Enter 详情"));
     assert!(help.contains("K 停止"));

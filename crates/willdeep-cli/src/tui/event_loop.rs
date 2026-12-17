@@ -1526,6 +1526,7 @@ pub(super) async fn event_loop(
                         }
                         continue;
                     }
+                    if app.handle_attachment_shortcut(key) { continue; }
                     if human_gate_ui::handle_key(&mut app, key) { continue; }
                     if child_session_proposals::handle_key(&mut app, runtime, session.id, key).await { continue; }
                     if app.handle_prompt_selection_key(key) {
@@ -1894,10 +1895,6 @@ pub(super) async fn event_loop(
                     if app.handle_help_key(key) {continue;}
                     if key.code == KeyCode::F(2) {
                         app.toggle_composer_expanded();
-                        continue;
-                    }
-                    if key.code == KeyCode::F(3) {
-                        app.open_attachments(super::attachment_panel::Target::Draft);
                         continue;
                     }
                     if key.modifiers.contains(KeyModifiers::CONTROL)&&key.code==KeyCode::Char('p'){
@@ -2452,7 +2449,7 @@ pub(super) async fn event_loop(
                                     if let Some(goal)=runtime_ui::goal_command_to_start(&prompt) {
                                         match runtime_ui::submit_turn(&mut app,session,store,runtime,goal.to_owned(),submission_record).await {
                                             Ok(())=>{},
-                                            Err(error)=>{submitted_draft.restore(&mut app);app.append_transcript(format!("Error: {}: {}",language.text("提交 Runtime 轮次失败","Submit Runtime turn failed","Runtime ターンの送信に失敗"),runtime_ui::submission_error(language,&error)));},
+                                            Err(error)=>{submitted_draft.restore(&mut app);app.append_transcript(format!("Error: {}: {}",language.text("提交 Runtime 轮次失败","Submit Runtime turn failed","Runtime ターンの送信に失敗"),runtime_ui::submission_error(&app,&error)));},
                                         }
                                     }
                                     continue;
@@ -2466,7 +2463,7 @@ pub(super) async fn event_loop(
                             let PromptExecution::Runtime(remote_prompt)=prompt_execution(&prompt) else {unreachable!("local prompts were handled above")};
                             match runtime_ui::submit_turn(&mut app,session,store,runtime,remote_prompt,submission_record).await {
                                 Ok(())=>{},
-                                Err(error)=>{submitted_draft.restore(&mut app);app.append_transcript(format!("Error: {}: {}",language.text("提交 Runtime 轮次失败","Submit Runtime turn failed","Runtime ターンの送信に失敗"),runtime_ui::submission_error(language,&error)));},
+                                Err(error)=>{submitted_draft.restore(&mut app);app.append_transcript(format!("Error: {}: {}",language.text("提交 Runtime 轮次失败","Submit Runtime turn failed","Runtime ターンの送信に失敗"),runtime_ui::submission_error(&app,&error)));},
                             }
                         }
                         // 走到这里说明没有任何弹层、焦点在输入框：Esc 就是「停下当前这轮」。

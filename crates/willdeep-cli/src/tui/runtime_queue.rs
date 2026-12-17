@@ -409,7 +409,7 @@ fn finish_input_submission(
             let message = format!(
                 "{}: {}",
                 delivery_echo::DeliveryStatus::Unconfirmed.feedback(app.language),
-                super::runtime_ui::submission_error(app.language, error)
+                super::runtime_ui::submission_error(app, error)
             );
             app.transcript[row] =
                 terminal_safe_text(&format!("Error: {message}\n{}", app.input.text()));
