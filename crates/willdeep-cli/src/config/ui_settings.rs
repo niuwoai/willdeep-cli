@@ -57,11 +57,32 @@ impl InputSuggestionColor {
     }
 }
 
-/// Terminal presentation only; never changes task or approval settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum AttachmentShortcut {
+    #[default]
+    #[serde(rename = "Ctrl+K")]
+    CtrlK,
+    #[serde(rename = "Alt+K")]
+    AltK,
+    F3,
+}
+
+impl AttachmentShortcut {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CtrlK => "Ctrl+K",
+            Self::AltK => "Alt+K",
+            Self::F3 => "F3",
+        }
+    }
+}
+
+/// Terminal preferences only; never change task or approval settings.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     pub mode: UiMode,
+    pub attachment_shortcut: AttachmentShortcut,
     pub compact_status_line: bool,
     pub show_thinking: bool,
     pub check_updates: bool,
@@ -96,6 +117,7 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             mode: UiMode::Full,
+            attachment_shortcut: AttachmentShortcut::default(),
             compact_status_line: true,
             show_thinking: true,
             check_updates: true,
@@ -238,6 +260,28 @@ mod tests {
         let config: ConfigFile = toml::from_str("[ui]\nmode = 'compact'").unwrap();
         assert_eq!(config.ui.mode, UiMode::Compact);
         assert!(config.ui.compact_status_line);
+    }
+
+    #[test]
+    fn attachment_shortcut_defaults_and_rejects_conflicts() {
+        for old_config in ["", "[ui]\nmode = 'compact'"] {
+            let config: ConfigFile = toml::from_str(old_config).unwrap();
+            assert_eq!(config.ui.attachment_shortcut, AttachmentShortcut::CtrlK);
+        }
+        for name in ["Ctrl+K", "Alt+K", "F3"] {
+            let (config, unknown) = crate::config::parse_config_text_with_ignored(&format!(
+                "[ui]\nattachment_shortcut = '{name}'"
+            ))
+            .unwrap();
+            assert!(unknown.is_empty());
+            assert_eq!(config.ui.attachment_shortcut.label(), name);
+        }
+        for reserved in ["Ctrl+Q", "Ctrl+X", "k"] {
+            assert!(
+                toml::from_str::<ConfigFile>(&format!("[ui]\nattachment_shortcut = '{reserved}'"))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
