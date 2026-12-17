@@ -738,6 +738,9 @@ pub(crate) async fn execute_noninteractive(
         outcome.context_summary.as_ref(),
     );
     store.save(session)?;
+    // A resumed request can consume the last pending notification and exit
+    // without ever entering a second model loop. Persist its ACK now.
+    flush_headless_events(built)?;
     let mut waiting_background = false;
     loop {
         // 「还在跑」必须在取结果**之前**看：任务先改状态、再投结果（监视器先发
@@ -816,11 +819,13 @@ pub(crate) async fn execute_noninteractive(
             .await;
         // Re-entering the Agent would give the same request a fresh truncation
         // allowance. Keep the receipts pending for the next explicit input.
-        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete {
-            let pending = built.kernel.session_events(session.id);
-            if !pending.is_empty() {
-                built.kernel_store.save_session(session.id, &pending)?;
-            }
+        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete
+            && !built
+                .agent
+                .instruction_inbox()
+                .is_some_and(|inbox| inbox.has_pending_operator())
+        {
+            flush_headless_events(built)?;
             break;
         }
         waiting_background = false;
@@ -847,7 +852,7 @@ pub(crate) async fn execute_noninteractive(
             outcome.context_summary.as_ref(),
         );
         store.save(session)?;
-        willdeep_core::kernel_store::flush(&built.kernel, &built.kernel_store);
+        flush_headless_events(built)?;
     }
     if options.defer_title {
         // 持久 Runtime 的轮次终态不等待标题模型。通知使用本轮保存的标题。
@@ -891,6 +896,17 @@ pub(crate) async fn execute_noninteractive(
         turns: outcome.turns,
         compressed: false,
     })
+}
+
+fn flush_headless_events(built: &BuiltHarness) -> Result<()> {
+    let failures = willdeep_core::kernel_store::flush(&built.kernel, &built.kernel_store);
+    if let Some((session, error)) = failures.first() {
+        bail!(
+            "failed to persist events for {} session(s), first failure for {session}: {error}",
+            failures.len()
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn partial_outcome_status_text(

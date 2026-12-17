@@ -108,6 +108,15 @@ impl AgentInstructionInbox {
             .unwrap_or(false)
     }
 
+    /// Only a real operator message can start a new request after truncation.
+    pub fn has_pending_operator(&self) -> bool {
+        self.pending.lock().is_ok_and(|pending| {
+            pending
+                .iter()
+                .any(|item| matches!(item, AgentInstruction::Operator(_)))
+        })
+    }
+
     fn enqueue(&self, wrap: fn(String) -> AgentInstruction, text: String) -> bool {
         let text = text.trim();
         if text.is_empty() || text.len() > MAX_INSTRUCTION_BYTES {
@@ -2030,7 +2039,11 @@ impl Agent {
             }
             if guard_replays
                 && !completion.tool_calls.is_empty()
-                && stream_recovery::discard_replays(&messages, &mut completion.tool_calls)
+                && stream_recovery::discard_replays(
+                    &messages,
+                    &mut completion.tool_calls,
+                    &self.tools,
+                )
             {
                 messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
                 if completion.tool_calls.is_empty() {

@@ -738,7 +738,7 @@ pub(super) async fn event_loop(
         uuid::Uuid,
         Result<crate::daemon::RuntimeSnapshot, String>,
         Result<Vec<willdeep_runtime_protocol::RuntimeTurn>, String>,
-        Result<BTreeSet<uuid::Uuid>, String>,
+        Result<BTreeMap<uuid::Uuid, String>, String>,
     )>();
     let snapshot_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (runtime_event_tx, mut runtime_event_rx) = responsiveness::RuntimeEvents::channel();
@@ -1201,7 +1201,7 @@ pub(super) async fn event_loop(
                                 delivery_echo::missing_receipts(checkpoint_store, session_id, pending_ids, turns)
                                     .await.map_err(|error| format!("{error:#}").replace(&home_for_diagnostics.display().to_string(), "~"))
                             }
-                            _ => Ok(BTreeSet::new()),
+                            _ => Ok(BTreeMap::new()),
                         };
                         let turns = turns.map_err(|error| format!("{error:#}"));
                         let result=snapshot.map_err(|error| {
@@ -1233,7 +1233,7 @@ pub(super) async fn event_loop(
                 museterm.runtime_snapshot(&snapshot, session.id, app.runtime_event_cursor, app.running);
                 if let Some((id, items)) = snapshot.queue
                     && id == session.id {
-                    app.sync_runtime_queue(items);
+                    app.sync_queue_snapshot(items, turns.as_deref().unwrap_or_default(), snapshot.event_sequence);
                 }
                 if let Ok(turns) = turns {
                     app.reconcile_runtime_deliveries(&turns);

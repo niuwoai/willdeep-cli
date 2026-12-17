@@ -585,6 +585,123 @@ async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_ca
     );
 }
 
+fn discard_replays(history: &[Message], calls: &mut Vec<ToolCall>) -> bool {
+    let fixture = Fixture::new();
+    let tools = ToolRegistry::new(&fixture.0, ApprovalMode::FullAccess).unwrap();
+    stream_recovery::discard_replays(history, calls, &tools)
+}
+
+#[test]
+fn recovery_skips_only_the_same_answered_question() {
+    let question = ToolCall {
+        id: "q".into(),
+        name: "ask_user".into(),
+        arguments: r#"{"question":"Which?","options":["A","B"]}"#.into(),
+    };
+    let replay = ToolCall {
+        arguments: r#"{ "options":["A","B"],"question":"Which?" }"#.into(),
+        ..question.clone()
+    };
+    for (receipt, answered) in [
+        ("<user_answer>A</user_answer>", true),
+        ("tool error: skipped", false),
+    ] {
+        let mut history = vec![
+            Message::user("choose"),
+            Message::assistant("", vec![question.clone()]),
+            Message::tool(&question, receipt),
+        ];
+        let mut calls = vec![
+            replay.clone(),
+            ToolCall {
+                id: "other".into(),
+                ..question.clone()
+            },
+            ToolCall {
+                arguments: r#"{"question":"Next?"}"#.into(),
+                ..question.clone()
+            },
+        ];
+        assert_eq!(discard_replays(&history, &mut calls), answered);
+        assert_eq!(calls.len(), if answered { 2 } else { 3 });
+        assert_eq!(calls.last().unwrap().arguments, r#"{"question":"Next?"}"#);
+        history.push(Message::user("ask again"));
+        assert!(!discard_replays(&history, &mut vec![replay.clone()]));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recovery_allows_retry_only_for_failed_owned_background_commands() {
+    for (owner, exit, retry) in [
+        ("current", "7", true),
+        ("current", "0", false),
+        ("other", "7", false),
+        ("current", "", false),
+    ] {
+        let fixture = Fixture::new();
+        let jobs = Arc::new(crate::DetachedJobStore::new(&fixture.0).with_owner("current"));
+        let dir = jobs.directory().join("job_retry");
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = crate::DetachedJob {
+            id: "job_retry".into(),
+            command: "printf retried".into(),
+            label: "test".into(),
+            workspace: fixture.0.clone(),
+            pid: std::process::id(),
+            started_marker: None,
+            created_at: 0,
+            owner: Some(owner.into()),
+            preview: false,
+        };
+        std::fs::write(dir.join("meta.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+        if !exit.is_empty() {
+            std::fs::write(dir.join("exit"), exit).unwrap();
+        }
+        let initial = ToolCall {
+            name: "run_command".into(),
+            id: "start".into(),
+            arguments: r#"{"command":"printf retried","run_in_background":true}"#.into(),
+        };
+        let mut proposed = completion("");
+        proposed.tool_calls.push(ToolCall {
+            id: "retry".into(),
+            arguments: r#"{"command":"printf retried"}"#.into(),
+            ..initial.clone()
+        });
+        let (mut agent, _) = fixture.agent(
+            vec![Ok(truncated()), Ok(proposed), Ok(completion("done"))],
+            3,
+            None,
+        );
+        agent.tools = ToolRegistry::new(&fixture.0, ApprovalMode::FullAccess)
+            .unwrap()
+            .with_detached_jobs(jobs);
+        let result = agent
+            .run_with_history(
+                vec![
+                    Message::user("run check"),
+                    Message::assistant("", vec![initial.clone()]),
+                    Message::tool(&initial, "Background job started: job_retry (pid 1)."),
+                    Message::assistant("exit_code: 7", vec![]),
+                    crate::checkpoint::CheckpointMetadata::default()
+                        .recovery_notice()
+                        .unwrap(),
+                ],
+                "resume",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.messages.iter().any(
+                |m| m.tool_call_id.as_deref() == Some("retry") && m.content.contains("retried")
+            ),
+            retry,
+            "{owner} exit={exit}"
+        );
+    }
+}
+
 #[test]
 fn recovery_matches_successful_effects_even_when_ids_collide() {
     let command = |id: &str, name: &str| ToolCall {
@@ -610,7 +727,7 @@ fn recovery_matches_successful_effects_even_when_ids_collide() {
         command("blocked", "blocked"),
         command("unknown", "unknown"),
     ];
-    assert!(stream_recovery::discard_replays(&history, &mut proposed));
+    assert!(discard_replays(&history, &mut proposed));
     assert_eq!(
         proposed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
         ["done", "retry", "blocked", "unknown"]
@@ -619,7 +736,7 @@ fn recovery_matches_successful_effects_even_when_ids_collide() {
     assert!(unknown.needs_approval(&proposed[3]));
     history.push(Message::user("repeat the first check"));
     let mut next = vec![command("done", "done")];
-    assert!(!stream_recovery::discard_replays(&history, &mut next));
+    assert!(!discard_replays(&history, &mut next));
 }
 
 #[test]
@@ -682,7 +799,7 @@ fn stream_recovery_filters_only_receipted_effects_of_the_active_task() {
             r#"{"command":"publish","cwd":"other"}"#,
         ),
     ];
-    assert!(stream_recovery::discard_replays(&history, &mut proposed));
+    assert!(discard_replays(&history, &mut proposed));
     assert_eq!(
         proposed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
         ["one", "four", "five", "six", "seven"]

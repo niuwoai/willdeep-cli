@@ -21,10 +21,25 @@ pub(super) fn checkpoint_resume(history: &[Message]) -> bool {
     })
 }
 
+// Only an exact replay of an answered question is redundant. A new question
+// with a reused ID, or a deliberate follow-up with a new ID, is still valid.
+fn replay_key(call: &ToolCall) -> Option<String> {
+    if call.name != "ask_user" {
+        return super::uncertain::effect_key(call);
+    }
+    let mut args = call.parsed_arguments().ok()?;
+    args.sort_all_objects();
+    Some(serde_json::json!([call.name, call.id, args]).to_string())
+}
+
 /// A new generation usually allocates fresh IDs. Check receipts in the
 /// durable transcript, even when the request used a compacted history.
 /// A missing or uncertain receipt still takes the explicit approval path.
-pub(super) fn discard_replays(history: &[Message], calls: &mut Vec<ToolCall>) -> bool {
+pub(super) fn discard_replays(
+    history: &[Message],
+    calls: &mut Vec<ToolCall>,
+    tools: &crate::ToolRegistry,
+) -> bool {
     // An ID pairs a receipt with its own batch only. Providers can reuse
     // the same ID for a different operation in a subsequent response.
     let mut effects = HashMap::new();
@@ -43,15 +58,11 @@ pub(super) fn discard_replays(history: &[Message], calls: &mut Vec<ToolCall>) ->
         }
         if message.role == Role::Assistant {
             for call in message.tool_calls.iter().rev() {
-                if let Some(key) = super::uncertain::effect_key(call) {
-                    // Walk backwards so a later unknown receipt still reaches approval.
-                    effects.entry(key).or_insert_with(|| {
-                        batch.get(call.id.as_str()).is_some_and(|text| {
-                            !text.starts_with(super::uncertain::UNKNOWN_RESULT)
-                                && !text.starts_with("tool error:")
-                                && !super::progress::command_failed(call, text)
-                        })
-                    });
+                if let Some(key) = replay_key(call) {
+                    // A missing or unknown result masks older successes.
+                    effects
+                        .entry(key)
+                        .or_insert_with(|| batch.get(call.id.as_str()).copied());
                 }
             }
         }
@@ -59,7 +70,17 @@ pub(super) fn discard_replays(history: &[Message], calls: &mut Vec<ToolCall>) ->
     }
     let before = calls.len();
     calls.retain(|call| {
-        super::uncertain::effect_key(call).is_none_or(|key| effects.get(&key) != Some(&true))
+        let Some(text) = replay_key(call).and_then(|key| effects.get(&key).copied().flatten())
+        else {
+            return true;
+        };
+        if call.name == "ask_user" {
+            return !(text.starts_with("<user_answer>") && text.ends_with("</user_answer>"));
+        }
+        text.starts_with(super::uncertain::UNKNOWN_RESULT)
+            || text.starts_with("tool error:")
+            || super::progress::command_failed(call, text)
+            || (call.name == "run_command" && tools.background_command_failed(text))
     });
     calls.len() != before
 }

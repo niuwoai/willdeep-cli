@@ -118,10 +118,10 @@ async fn live_turn_reconciles_only_missing_ids_with_a_saved_user_message() {
         let mut own = turn(TurnStatus::Queued);
         own.session_id = session.id;
         app.echo_runtime_submission("same", &own, false, None);
-        let mut message = if i == 2 {
-            Message::host_instruction("same")
-        } else {
-            Message::user("same")
+        let mut message = match i {
+            0 => Message::user("edited in another client"),
+            1 => Message::user("same"),
+            _ => Message::host_instruction("same"),
         };
         message.runtime_turn_id = Some(own.id);
         session.messages.push(message);
@@ -136,11 +136,15 @@ async fn live_turn_reconciles_only_missing_ids_with_a_saved_user_message() {
     )
     .await
     .unwrap();
-    assert_eq!(ids, BTreeSet::from([messages[0].id]));
+    assert_eq!(
+        ids,
+        BTreeMap::from([(messages[0].id, "edited in another client".to_owned())])
+    );
     app.reconcile_in_turn(&ids);
     app.reconcile_in_turn(&ids);
     app.reconcile_runtime_deliveries(&messages);
     assert_eq!(app.queued_user_records(), BTreeSet::from([1, 2]));
+    assert_eq!(app.transcript[0], "You: edited in another client");
     assert_eq!(app.transcript.len(), 3);
     assert!(app.prompt_queue.is_some());
     assert!(app.running);
@@ -170,7 +174,7 @@ fn in_turn_checkpoint_clears_priority_and_queue_hint_without_a_standalone_turn()
     runtime_ui::sync_runtime_session(&mut app, &mut session, &store).unwrap();
     app.prepare_transcript_frame();
     assert!(app.transcript_rows.iter().any(|row| row.contains("Ctrl+Q")));
-    let mut delivered = Message::user("identical");
+    let mut delivered = Message::user("updated elsewhere");
     delivered.runtime_turn_id = Some(own.id);
     store
         .update(session.id, |saved| saved.messages.push(delivered))
@@ -179,11 +183,59 @@ fn in_turn_checkpoint_clears_priority_and_queue_hint_without_a_standalone_turn()
     app.sync_runtime_queue(vec![priority]);
     app.prepare_transcript_frame();
     assert!(!app.transcript_rows.iter().any(|row| row.contains("Ctrl+Q")));
-    assert_eq!(app.transcript, ["You: identical"]);
+    assert_eq!(app.transcript, ["You: updated elsewhere"]);
     assert!(app.queued_prompts.is_empty());
     assert!(!app.pending_runtime_echoes[0].needs_reconciliation());
     assert!(app.pending_runtime_echoes[0].status.outcome().is_none());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restarted_runtime_can_requeue_started_input_only_with_matching_evidence() {
+    let mut app = App::new(Vec::new(), Language::En);
+    let mut turn = turn(TurnStatus::Queued);
+    app.echo_runtime_submission("first", &turn, false, None);
+    app.note_runtime_input_started(turn.id, "first");
+    app.runtime_event_cursor = 10;
+    let snapshot = |app: &mut App, turn: &RuntimeTurn| {
+        app.sync_queue_snapshot(
+            vec![message(turn, "recovered")],
+            std::slice::from_ref(turn),
+            Some(10),
+        );
+        app.reconcile_runtime_deliveries(std::slice::from_ref(turn));
+    };
+    snapshot(&mut app, &turn);
+    assert!(app.queued_prompts.is_empty());
+    turn.attempts = 1;
+    turn.message_start = Some(1);
+    snapshot(&mut app, &turn);
+    assert!(app.queued_prompts.is_empty());
+    turn.message_start = None;
+    app.sync_queue_snapshot(
+        vec![message(&turn, "stale")],
+        std::slice::from_ref(&turn),
+        Some(9),
+    );
+    assert!(app.queued_prompts.is_empty());
+    app.sync_queue_snapshot(vec![message(&turn, "stale")], &[], Some(10));
+    assert!(app.queued_prompts.is_empty());
+    app.sync_runtime_queue(vec![message(&turn, "stale")]);
+    assert!(app.queued_prompts.is_empty());
+    assert_eq!(app.transcript, ["You: first"]);
+    snapshot(&mut app, &turn);
+    assert_eq!(app.queued_prompts.len(), 1);
+    assert_eq!(app.queued_prompts[0].remote.as_ref().unwrap().id, turn.id);
+    assert_eq!(app.queued_user_records(), BTreeSet::from([0]));
+    assert_eq!(app.transcript, ["You: recovered"]);
+    app.note_runtime_input_started(turn.id, "recovered");
+    app.sync_runtime_queue(vec![]);
+    turn.status = TurnStatus::Completed;
+    app.reconcile_runtime_deliveries(std::slice::from_ref(&turn));
+    turn.status = TurnStatus::Queued;
+    snapshot(&mut app, &turn);
+    assert!(app.queued_prompts.is_empty());
+    assert_eq!(app.transcript.len(), 1);
 }
 
 #[test]

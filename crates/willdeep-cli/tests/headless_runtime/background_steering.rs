@@ -45,7 +45,9 @@ fn wait_for(label: &str, mut condition: impl FnMut() -> bool) {
 }
 
 #[cfg(unix)]
-fn check_steering(monitor: bool, delayed: bool) {
+fn check_steering(mode: MockMode) {
+    let delayed = matches!(mode, MockMode::LeadingSleepThenSuccess);
+    let truncated = matches!(mode, MockMode::IdleBackgroundThenIncomplete);
     let _serial = process_test_guard();
     let root = temporary_root();
     let home = root.join("home");
@@ -53,17 +55,15 @@ fn check_steering(monitor: bool, delayed: bool) {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
     let _guard = TestGuard::new(root.clone(), home.clone());
-    let provider = MockProvider::start_with_mode(if delayed {
-        MockMode::LeadingSleepThenSuccess
-    } else {
-        MockMode::IdleBackgroundThenSuccess { monitor }
-    });
+    let provider = MockProvider::start_with_mode(mode);
     let config = root.join("config.toml");
     write_private_config(&config, provider.api_base());
-    let settings = std::fs::read_to_string(&config)
-        .unwrap()
-        .replace("max_turns = 4", "max_turns = 1");
-    std::fs::write(&config, settings).unwrap();
+    if !truncated {
+        let settings = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("max_turns = 4", "max_turns = 1");
+        std::fs::write(&config, settings).unwrap();
+    }
     if delayed {
         // The Runtime workspace policy overrides the config's approval mode.
         // This regression tests background delivery, not OS fence availability:
@@ -144,6 +144,17 @@ fn check_steering(monitor: bool, delayed: bool) {
                 })
         },
     );
+    if truncated {
+        let saved = store.load(session_id).unwrap();
+        assert_eq!(
+            saved
+                .messages
+                .iter()
+                .filter(|m| m.content == "partial evidence")
+                .count(),
+            3
+        );
+    }
     let params = root.join("steer.json");
     std::fs::write(
         &params,
@@ -206,17 +217,23 @@ fn check_steering(monitor: bool, delayed: bool) {
 #[cfg(unix)]
 #[test]
 fn runtime_steering_wakes_a_silent_monitor_after_the_turn_limit() {
-    check_steering(true, false);
+    check_steering(MockMode::IdleBackgroundThenSuccess { monitor: true });
 }
 
 #[cfg(unix)]
 #[test]
 fn runtime_steering_wakes_a_silent_detached_job_after_the_turn_limit() {
-    check_steering(false, false);
+    check_steering(MockMode::IdleBackgroundThenSuccess { monitor: false });
+}
+
+#[cfg(unix)]
+#[test]
+fn runtime_steering_reaches_a_new_request_after_three_truncations() {
+    check_steering(MockMode::IdleBackgroundThenIncomplete);
 }
 
 #[cfg(unix)]
 #[test]
 fn runtime_automatically_backgrounds_a_leading_sleep_and_reads_steering_before_it_finishes() {
-    check_steering(false, true);
+    check_steering(MockMode::LeadingSleepThenSuccess);
 }

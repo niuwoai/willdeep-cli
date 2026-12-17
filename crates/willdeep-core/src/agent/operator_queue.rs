@@ -33,13 +33,11 @@ impl Agent {
         can_commit: bool,
         persist: &mut dyn FnMut(&[Message]) -> Result<(), AgentError>,
     ) -> Result<bool, AgentError> {
-        if self.instruction_inbox.as_ref().is_some_and(|inbox| {
-            inbox.pending.lock().is_ok_and(|pending| {
-                pending
-                    .iter()
-                    .any(|item| matches!(item, AgentInstruction::Operator(_)))
-            })
-        }) {
+        if self
+            .instruction_inbox
+            .as_ref()
+            .is_some_and(|inbox| inbox.has_pending_operator())
+        {
             // The normal turn boundary drains this inbox before building the request.
             return Ok(true);
         }
