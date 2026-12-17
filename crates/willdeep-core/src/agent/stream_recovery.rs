@@ -8,7 +8,7 @@ pub(super) const INSTRUCTION: &str = "[stream-recovery] The previous model respo
 
 pub(super) const TRUNCATED: &str = "[response-incomplete] The previous response was cut off. Its tool calls did not run. Follow the latest user request. Discard any superseded plan, even if earlier work is unfinished. Use existing results and take a smaller complete step. Do not repeat completed operations or treat partial output as proof of completion.";
 
-pub(super) const REPLAY_SKIPPED: &str = "[stream-recovery] The repeated tool calls already have results in the saved history and were not run again. Continue from those results or report the remaining work.";
+pub(super) const REPLAY_SKIPPED: &str = "[stream-recovery] Repeated tool calls with saved results or duplicate retries in this batch were skipped. Use the available results or report the remaining work.";
 
 pub(super) fn delay(attempt: usize) -> Duration {
     Duration::from_secs(1 << attempt.saturating_sub(1).min(1))
@@ -69,11 +69,20 @@ pub(super) fn discard_replays(
         batch.clear();
     }
     let before = calls.len();
+    let mut retries = std::collections::HashSet::new();
     calls.retain(|call| {
-        let Some(text) = replay_key(call).and_then(|key| effects.get(&key).copied().flatten())
-        else {
+        let Some(key) = replay_key(call) else {
             return true;
         };
+        let Some(receipt) = effects.get(&key) else {
+            return true;
+        };
+        // A single failed or uncertain launch cannot authorize two copies in
+        // the same model response. Fresh commands outside recovery are untouched.
+        if call.name == "run_command" && !retries.insert(key) {
+            return false;
+        }
+        let Some(text) = *receipt else { return true };
         if call.name == "ask_user" {
             return !(text.starts_with("<user_answer>") && text.ends_with("</user_answer>"));
         }

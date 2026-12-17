@@ -157,6 +157,17 @@ pub(in crate::daemon) struct RuntimeOperatorQueue {
 
 impl OperatorQueue for RuntimeOperatorQueue {
     fn deliver(&self, commit: &mut QueuedInputCommit<'_>) -> Result<(), AgentError> {
+        // Idle background waits check frequently. Avoid locking or parsing the
+        // child ledger unless there is a target, then recheck under all locks.
+        let targeted = self
+            .sessions
+            .turns_lock()
+            .map_err(|error| AgentError::Checkpoint(format!("inspect priority input: {error:#}")))?
+            .values()
+            .any(|turn| turn.queued_steer == Some(QueuedSteer::Target(self.turn_id)));
+        if !targeted {
+            return Ok(());
+        }
         let mut checkpoint_saved = false;
         let result = self.sessions.children.transaction(|ledger| {
             let sessions = self.sessions.lock()?;
@@ -333,7 +344,8 @@ pub(super) fn active_steer_target(
 
 pub(super) fn eligible_text(turn: &StoredRuntimeTurn) -> Option<&str> {
     let text = turn.prompt.trim();
-    if turn.attachments.is_empty()
+    if !turn.replay_existing_user_message
+        && turn.attachments.is_empty()
         && !text.is_empty()
         && !text.starts_with('/')
         && !text.starts_with(willdeep_runtime_protocol::ATTACHED_CONTEXT_HEADER)

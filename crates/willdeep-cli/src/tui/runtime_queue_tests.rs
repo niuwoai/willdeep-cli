@@ -191,12 +191,47 @@ fn in_turn_checkpoint_clears_priority_and_queue_hint_without_a_standalone_turn()
 }
 
 #[test]
+fn first_start_event_corrects_cross_client_edits_after_a_turn_snapshot() {
+    for status in [TurnStatus::Running, TurnStatus::Completed] {
+        let mut app = App::new(Vec::new(), Language::En);
+        let mut turn = turn(TurnStatus::Queued);
+        app.echo_runtime_submission("draft", &turn, false, None);
+        turn.status = status;
+        app.reconcile_runtime_deliveries(std::slice::from_ref(&turn));
+        let previous = app.pending_runtime_echoes[0].status;
+        app.note_runtime_input_started(turn.id, "edited elsewhere");
+        app.note_runtime_input_started(turn.id, "stale replay");
+        assert_eq!(app.transcript.len(), 1);
+        assert!(app.transcript[0].ends_with("edited elsewhere"));
+        assert_eq!(app.pending_runtime_echoes[0].status, previous);
+    }
+}
+
+#[test]
 fn restarted_runtime_can_requeue_started_input_only_with_matching_evidence() {
     let mut app = App::new(Vec::new(), Language::En);
     let mut turn = turn(TurnStatus::Queued);
     app.echo_runtime_submission("first", &turn, false, None);
     app.note_runtime_input_started(turn.id, "first");
     app.runtime_event_cursor = 10;
+    let mut session = Session::new(std::env::temp_dir(), None, "restarted");
+    session.id = turn.session_id;
+    let foreign = crate::daemon::RemoteRuntimeEvent {
+        sequence: 11,
+        timestamp: 0,
+        visible: true,
+        session_id: Some(uuid::Uuid::new_v4()),
+        kind: "task.output".into(),
+        message: "unrelated".into(),
+    };
+    runtime_ui::apply_runtime_events(
+        &mut app,
+        vec![foreign],
+        &mut session,
+        &SessionStore::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string())),
+    )
+    .unwrap();
+    assert_eq!(app.runtime_event_cursor, 11);
     let snapshot = |app: &mut App, turn: &RuntimeTurn| {
         app.sync_queue_snapshot(
             vec![message(turn, "recovered")],

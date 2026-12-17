@@ -126,7 +126,7 @@ impl DetachedJobStore {
         removed
     }
 
-    fn notice_status(&self, job: &DetachedJob, state: JobState) -> Option<NoticeStatus> {
+    pub(crate) fn notice_status(&self, job: &DetachedJob, state: JobState) -> Option<NoticeStatus> {
         let exit_code = match state {
             JobState::Running => return None,
             JobState::Vanished => return Some(NoticeStatus::Vanished),

@@ -31,6 +31,25 @@ impl ToolRegistry {
         self.plan_job_status(id).map(|_| id.to_owned())
     }
 
+    // Use the executor's decoder and defaults, not optional hints or ignored fields.
+    pub(crate) fn command_effect_key(call: &ToolCall) -> Option<String> {
+        let args: CommandArgs = parse(call).ok()?;
+        let cwd = args
+            .cwd
+            .as_deref()
+            .filter(|dir| !matches!(*dir, "" | "." | "./"));
+        Some(
+            serde_json::json!([
+                call.name,
+                args.command,
+                cwd,
+                args.preview,
+                args.network.unwrap_or(false)
+            ])
+            .to_string(),
+        )
+    }
+
     pub(crate) fn background_command_failed(&self, output: &str) -> bool {
         // Foreground stdout can itself contain a job notice. Only inspect the
         // launch receipt, and require a failed job owned by this session.
@@ -39,10 +58,30 @@ impl ToolRegistry {
         } else {
             output.lines().next()
         };
-        notice
-            .and_then(Self::started_job_id)
-            .and_then(|id| self.plan_job_status(id))
-            == Some(StepStatus::Failed)
+        let Some(line) = notice else { return false };
+        let Some(id) = Self::started_job_id(line).or_else(|| handoff::adopted_job_id(line)) else {
+            return false;
+        };
+        // Plan failures include manual stops. Recovery must never undo a stop
+        // or auto-restart a preview at the end of its lifetime.
+        if let Some(jobs) = &self.detached_jobs
+            && let Some(job) = jobs.get(id)
+        {
+            use crate::background_notice::NoticeStatus;
+            return jobs.owns(&job)
+                && matches!(
+                    jobs.notice_status(&job, jobs.state(&job)),
+                    Some(NoticeStatus::Failed | NoticeStatus::LaunchFailed)
+                );
+        }
+        self.background.snapshots().iter().any(|task| {
+            task.id == id
+                && task.kind == BackgroundTaskKind::Shell
+                && matches!(
+                    task.status,
+                    BackgroundTaskStatus::Failed | BackgroundTaskStatus::LaunchFailed
+                )
+        })
     }
 
     fn started_job_id(output: &str) -> Option<&str> {

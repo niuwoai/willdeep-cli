@@ -135,6 +135,7 @@ impl App {
             worktree_review: None,
             diff_review: None,
             runtime_event_cursor: 0,
+            runtime_queue_cursor: None,
             runtime_follow_after: None,
             workspace_status: String::new(),
             workspace_git_pending: false,

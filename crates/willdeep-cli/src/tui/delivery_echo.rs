@@ -365,13 +365,13 @@ impl App {
             if let Some(record) = self.pending_runtime_echoes[index].record {
                 self.move_transcript_row_to_end(record);
             }
-            self.pending_runtime_echoes[index].positioned = true;
-        }
-        let echo = &mut self.pending_runtime_echoes[index];
-        if echo.is_pending() {
+            // A status snapshot has no body. The first ordered start event is
+            // authoritative even when Running or Completed was observed first.
+            let echo = &mut self.pending_runtime_echoes[index];
+            echo.positioned = true;
             echo.text = willdeep_core::conversation::visible_user_text(text).to_owned();
         }
-        echo.advance(DeliveryStatus::Started);
+        self.pending_runtime_echoes[index].advance(DeliveryStatus::Started);
         self.render_runtime_echo(index);
         self.clear_started_delivery_notice();
         true
@@ -435,7 +435,15 @@ impl App {
         turns: &[RuntimeTurn],
         sequence: Option<u64>,
     ) {
-        if !items.is_empty() && sequence.is_some_and(|seq| seq >= self.runtime_event_cursor) {
+        let cursor = self
+            .runtime_queue_cursor
+            .filter(|(session_id, _)| {
+                items
+                    .first()
+                    .is_some_and(|item| item.session_id == *session_id)
+            })
+            .map_or(self.runtime_event_cursor, |(_, seq)| seq);
+        if !items.is_empty() && sequence.is_some_and(|seq| seq >= cursor) {
             for turn in turns.iter().filter(|turn| {
                 turn.status == TurnStatus::Queued
                     && turn.attempts > 0

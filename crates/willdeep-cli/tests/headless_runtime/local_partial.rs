@@ -1,7 +1,22 @@
 use super::*;
 
+const FAIL_AFTER_ACK: &str = "check saved receipt before provider failure";
+
+pub(super) fn fail_after_ack(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    text.contains(FAIL_AFTER_ACK)
+        && text.contains("read-after-ack")
+        && !text.contains("check again")
+}
+
 pub(super) fn background_response(body: &[u8], index: usize) -> String {
     let request = String::from_utf8_lossy(body);
+    if request.contains(FAIL_AFTER_ACK)
+        && !request.contains("check again")
+        && !request.contains("<verdict>")
+    {
+        return serde_json::json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"read-after-ack","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"missing.txt\"}"}}]},"finish_reason":"tool_calls"}]}).to_string();
+    }
     if index == 0
         || request.contains("<verdict>")
         || request.matches("partial evidence").count() >= 3
@@ -17,6 +32,15 @@ pub(super) fn background_response(body: &[u8], index: usize) -> String {
 
 #[test]
 fn background_receipt_does_not_restart_an_incomplete_local_run() {
+    check_saved_receipt(false);
+}
+
+#[test]
+fn acknowledged_receipt_survives_a_later_provider_failure() {
+    check_saved_receipt(true);
+}
+
+fn check_saved_receipt(fail: bool) {
     let _serial = process_test_guard();
     let root = temporary_root();
     let home = root.join("home");
@@ -62,7 +86,12 @@ fn background_receipt_does_not_restart_an_incomplete_local_run() {
         4
     );
     drop(requests);
-    for (prompt, expected) in [("receive saved result", 1), ("check again", 0)] {
+    let first = if fail {
+        FAIL_AFTER_ACK
+    } else {
+        "receive saved result"
+    };
+    for (prompt, expected) in [(first, 1), ("check again", 0)] {
         let before = provider.captured_requests.lock().unwrap().len();
         let resumed = willdeep(&home)
             .args([
@@ -80,7 +109,18 @@ fn background_receipt_does_not_restart_an_incomplete_local_run() {
             ])
             .output()
             .unwrap();
-        assert_success(&resumed, "resume after background receipt");
+        if prompt == FAIL_AFTER_ACK {
+            assert!(!resumed.status.success());
+            let saved = willdeep_core::SessionStore::new(&home).load(id).unwrap();
+            assert!(
+                saved
+                    .messages
+                    .iter()
+                    .any(|m| m.tool_call_id.as_deref() == Some("read-after-ack"))
+            );
+        } else {
+            assert_success(&resumed, "resume after background receipt");
+        }
         let events = willdeep_core::kernel_store::KernelStore::new(&home)
             .load_session(id)
             .unwrap();
