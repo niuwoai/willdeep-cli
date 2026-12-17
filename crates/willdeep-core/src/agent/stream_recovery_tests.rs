@@ -435,6 +435,237 @@ async fn truncation_respects_turn_token_and_content_filter_stops() {
     );
 }
 
+#[test]
+fn recovery_requires_a_write_receipt_not_a_preview_or_read() {
+    let saved = r#"{"files_touched":["module.ts"]}"#;
+    assert!(stream_recovery::WriteRecovery::default().observe_write("file_changes", saved));
+    assert!(!stream_recovery::WriteRecovery::default().observe_write("read_file", saved));
+    assert!(
+        !stream_recovery::WriteRecovery::default()
+            .observe_write("file_changes", r#"{"files_touched":[]}"#)
+    );
+    assert!(!stream_recovery::WriteRecovery::default().observe_write("edit_file", "invalid"));
+}
+
+fn create_part(id: &str) -> Completion {
+    let mut write = completion("");
+    write.tool_calls.push(ToolCall {
+        id: id.into(),
+        name: "create_file".into(),
+        arguments: serde_json::json!({"path":format!("{id}.ts"),"content":"export {};"})
+            .to_string(),
+    });
+    write
+}
+
+#[tokio::test]
+async fn queued_steering_retires_the_previous_requests_write_reserve() {
+    use crate::checkpoint::{CheckpointSink, RunCheckpoint};
+
+    struct LateInput(Arc<Script>, uuid::Uuid);
+    impl OperatorQueue for LateInput {
+        fn deliver(&self, commit: &mut QueuedInputCommit<'_>) -> Result<(), AgentError> {
+            if self.0.calls.load(Ordering::SeqCst) > MAX_INCOMPLETE_RESPONSES {
+                commit(self.1, "stop writing and explain")?;
+            }
+            Ok(())
+        }
+    }
+    impl CheckpointSink for LateInput {
+        fn save(&self, _: &RunCheckpoint) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let fixture = Fixture::new();
+    let mut script = vec![Ok(create_part("previous"))];
+    script.extend((0..2 * MAX_INCOMPLETE_RESPONSES).map(|_| Ok(truncated())));
+    let (agent, provider) = fixture.agent(script, 12, None);
+    let queue = Arc::new(LateInput(provider.clone(), uuid::Uuid::new_v4()));
+    agent
+        .instruction_inbox()
+        .unwrap()
+        .with_operator_queue(queue.clone())
+        .unwrap();
+    let result = agent
+        .run_checkpointed(vec![], Message::user("write parts"), Some(queue.as_ref()))
+        .await
+        .unwrap();
+    assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(result.turns, 1 + 2 * MAX_INCOMPLETE_RESPONSES);
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        requests[MAX_INCOMPLETE_RESPONSES]
+            .iter()
+            .any(|m| m.content.contains("[write-recovery]"))
+    );
+    for request in &requests[1 + MAX_INCOMPLETE_RESPONSES..] {
+        assert_eq!(
+            request
+                .iter()
+                .filter(|m| m.runtime_turn_id == Some(queue.1))
+                .count(),
+            1
+        );
+        assert!(
+            !request
+                .iter()
+                .any(|m| m.content.contains("[write-recovery]"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_create_and_empty_promises_do_not_buy_length_retries() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("existing.ts"), "original").unwrap();
+    let (agent, _) = fixture.agent(
+        vec![
+            Ok(truncated()),
+            Ok(create_part("existing")),
+            Ok(truncated()),
+            Ok(truncated()),
+        ],
+        9,
+        None,
+    );
+    let result = agent.run("create a new file").await.unwrap();
+    assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(result.turns, 1 + MAX_INCOMPLETE_RESPONSES);
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("existing.ts")).unwrap(),
+        "original"
+    );
+
+    let mut script = vec![Ok(create_part("landed"))];
+    script.extend((0..MAX_INCOMPLETE_RESPONSES).map(|_| Ok(completion("我会写完剩余模块。"))));
+    let (agent, _) = fixture.agent(script, 9, None);
+    let result = agent.run("write parts").await.unwrap();
+    assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(result.turns, 1 + MAX_INCOMPLETE_RESPONSES);
+}
+
+#[tokio::test]
+async fn recovery_continues_after_three_cutoffs_without_a_fake_operator_message() {
+    let fixture = Fixture::new();
+    let (agent, provider) = fixture.agent(
+        vec![
+            Ok(create_part("first")),
+            Ok(truncated()),
+            Ok(truncated()),
+            Ok(truncated()),
+            Ok(truncated()),
+            Ok(create_part("second")),
+            Ok(completion("done")),
+        ],
+        8,
+        None,
+    );
+    let result = agent.run("create both files").await.unwrap();
+    assert_eq!(result.final_text, "done");
+    assert!(fixture.0.join("second.ts").is_file());
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        requests[4]
+            .iter()
+            .any(|m| m.content.contains("[write-recovery]") && m.content.contains("first.ts"))
+    );
+    assert_eq!(
+        result
+            .messages
+            .iter()
+            .filter(|m| m.source == Some(crate::types::MessageSource::OperatorInput))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn recovery_reserve_is_shared_and_does_not_override_filters() {
+    let fixture = Fixture::new();
+    let mut script = vec![Ok(create_part("one"))];
+    script.extend((0..3).map(|_| Ok(truncated())));
+    script.push(Ok(create_part("two")));
+    script.extend((0..4).map(|_| Ok(truncated())));
+    let (agent, _) = fixture.agent(script, 14, None);
+    let result = agent.run("write parts").await.unwrap();
+    assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(result.turns, 9);
+    let mut filtered = truncated();
+    filtered.finish_reason = Some("content_filter".into());
+    let (agent, _) = fixture.agent(vec![Ok(create_part("three")), Ok(filtered)], 8, None);
+    let result = agent.run("write parts").await.unwrap();
+    assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(result.turns, 2);
+}
+
+#[tokio::test]
+async fn recovery_requires_action_after_a_promise_and_credits_a_landed_edit() {
+    let fixture = Fixture::new();
+    let mut write = completion("");
+    write.tool_calls.push(ToolCall {
+        id: "deliver".into(),
+        name: "create_file".into(),
+        arguments: r#"{"path":"module.ts","content":"export const ok = true;"}"#.into(),
+    });
+    let mut cutoff = truncated();
+    cutoff.usage = Some(Usage {
+        output_tokens: Some(1120),
+        ..Default::default()
+    });
+    let (agent, provider) = fixture.agent(
+        vec![
+            Ok(cutoff),
+            Ok(completion("直接写完所有剩余模块，编译验证，启动游戏。")),
+            Ok(write),
+            Ok(truncated()),
+            Ok(completion("文件已创建，未运行测试。")),
+        ],
+        6,
+        None,
+    );
+    let result = agent.run("继续写啊").await.unwrap();
+    assert_eq!(result.final_text, "文件已创建，未运行测试。");
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("module.ts")).unwrap(),
+        "export const ok = true;"
+    );
+    let requests = provider.requests.lock().unwrap();
+    for request in &requests[1..=2] {
+        assert!(
+            request
+                .iter()
+                .any(|m| m.content.contains(stream_recovery::SMALL_STEP)
+                    && m.content.contains("1120 output tokens"))
+        );
+    }
+    assert!(
+        !requests[3]
+            .iter()
+            .any(|m| m.content.contains(stream_recovery::SMALL_STEP))
+    );
+}
+
+#[tokio::test]
+async fn repeated_promises_after_cutoff_are_bounded_and_not_success() {
+    let fixture = Fixture::new();
+    let (agent, _) = fixture.agent(vec![Ok(truncated()),
+        Ok(completion("好，我直接一口气把所有剩余模块全部写完，然后编译验证、启动 dev server。不再分步骤了。")),
+        Ok(completion("直接写完所有剩余模块，然后编译验证启动。")),
+    ], 8, None);
+    let result = agent.run("继续写啊").await.unwrap();
+    assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+    assert_eq!(result.turns, MAX_INCOMPLETE_RESPONSES);
+    for text in [
+        "已写完并验证。",
+        "我会写完，但需要你先授权。",
+        "继续写完吗？",
+        "I will build it once access is granted: blocked.",
+    ] {
+        assert!(!stream_recovery::plan_only(text));
+    }
+}
+
 #[tokio::test]
 async fn length_recovery_skips_a_completed_write_with_a_new_call_id() {
     let fixture = Fixture::new();

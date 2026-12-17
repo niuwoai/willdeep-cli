@@ -1460,6 +1460,7 @@ impl Agent {
         let mut exploration = guidance::ExplorationGuidance::default();
         let mut incomplete_responses = 0_usize;
         let mut recovering_truncation = false;
+        let mut write_recovery = stream_recovery::WriteRecovery::default();
         let mut checked_input = messages.len();
         let verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
         let mut completion_scope = completion_scope::CompletionScope::new(
@@ -1502,6 +1503,7 @@ impl Agent {
                     && message.source == Some(crate::types::MessageSource::OperatorInput)
             }) {
                 incomplete_responses = 0;
+                write_recovery = stream_recovery::WriteRecovery::default();
                 self.tools.set_task_context(&input.content);
                 // Retain dependencies and running jobs for reconciliation. The
                 // model must reconfirm or replace a plan after user steering.
@@ -1522,6 +1524,7 @@ impl Agent {
                 runtime_context.push('\n');
                 runtime_context.push_str(stream_recovery::TRUNCATED);
             }
+            write_recovery.guide(&mut runtime_context, incomplete_responses);
             if plan_predates_input {
                 runtime_context.push_str("\n[operator-steering] The previous plan predates the latest user input. Keep only compatible steps and update the plan before resuming work. Do not resume superseded work.");
             } else if let Some(historical_plan) = &historical_plan {
@@ -1998,7 +2001,27 @@ impl Agent {
                     })
                     .await;
             }
-            if recovering_truncation {
+            // A stop containing only another promise after a cutoff is not delivery.
+            // Share the existing retry budget; never relax tool or content filters.
+            let wrapping_up =
+                self.goal_continuation.as_ref().is_some_and(|goal| {
+                    goal.budget_exhausted().is_some() || goal.wrap_up_pending()
+                }) || finishing_notice
+                    || self
+                        .tools
+                        .remaining_execution_time()
+                        .zip(self.time_budget)
+                        .is_some_and(|(remaining, budget)| remaining <= budget / 5);
+            let stalled_recovery = (incomplete_responses > 0 || write_recovery.has_writes())
+                && completion.tool_calls.is_empty()
+                && completion.finish_reason.as_deref() == Some("stop")
+                && !wrapping_up
+                && stream_recovery::plan_only(&content);
+            if recovering_truncation || stalled_recovery {
+                if recovering_truncation {
+                    write_recovery
+                        .record_cutoff(reply_usage.as_ref().and_then(|usage| usage.output_tokens));
+                }
                 incomplete_responses += 1;
                 // Truncated tool calls are not executable, even if their JSON happens to parse.
                 messages.push(
@@ -2022,7 +2045,16 @@ impl Agent {
                             checkpoint.record(candidate, turn, input_tokens, output_tokens)
                         },
                     )?;
-                if filtered || (at_limit && !new_request) {
+                let resume_write = at_limit
+                    && !new_request
+                    && !wrapping_up
+                    && turn < self.config.max_turns
+                    && matches!(
+                        completion.finish_reason.as_deref(),
+                        Some("length" | "max_tokens")
+                    )
+                    && write_recovery.take_retry();
+                if filtered || (at_limit && !new_request && !resume_write) {
                     return Ok(AgentOutcome {
                         final_text: content,
                         turns: turn,
@@ -2352,6 +2384,11 @@ impl Agent {
                     guard_replays = false;
                 }
                 let novel_progress = progress.observe(&call, &output, is_error);
+                // A landed, distinct edit starts a new unit of work. Directory
+                // scans, failed writes and repeated calls cannot buy retries.
+                if novel_progress && write_recovery.observe_write(&call.name, &output.text) {
+                    incomplete_responses = 0;
+                }
                 blockers.observe(&call, &output, is_error, novel_progress);
                 if novel_progress {
                     tools_since_check = tools_since_check.saturating_add(1);

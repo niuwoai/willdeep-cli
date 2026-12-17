@@ -25,8 +25,8 @@ pub trait OperatorQueue: Send + Sync {
 }
 
 impl Agent {
-    /// At the truncation limit only an actual steering message can keep the run
-    /// open. Leave parent-only reminders pending and ignore duplicate queue ACKs.
+    /// Check for actual steering before spending any remaining write recovery
+    /// allowance. Parent-only reminders and duplicate queue ACKs do not count.
     pub(super) fn accept_late_operator_input(
         &self,
         messages: &mut Vec<Message>,

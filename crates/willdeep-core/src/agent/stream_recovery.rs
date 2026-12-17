@@ -10,6 +10,126 @@ pub(super) const TRUNCATED: &str = "[response-incomplete] The previous response 
 
 pub(super) const REPLAY_SKIPPED: &str = "[stream-recovery] Repeated tool calls with saved results or duplicate retries in this batch were skipped. Use the available results or report the remaining work.";
 
+pub(super) const SMALL_STEP: &str = "[bounded-recovery] If the current request still requires implementation, skip the preamble and issue ONE complete, authorized tool call for the smallest useful change now. Split large files into small coherent edits; do not batch modules or repeat status checks. Verify the result before claiming delivery. If blocked, report the concrete blocker instead of promising future work. If no action is required, answer directly.";
+
+// A single reserve per operator request, not per file. Spending it does not
+// mint a user message, reset the global turn limit or clear replay guards.
+const EXTRA_WRITE_ATTEMPTS: usize = 2;
+const RECENT_PATHS: usize = 4;
+
+#[derive(Default)]
+pub(super) struct WriteRecovery {
+    recent: Vec<String>,
+    spent: usize,
+    cutoff: Option<u64>,
+}
+
+impl WriteRecovery {
+    pub(super) fn observe_write(&mut self, tool: &str, output: &str) -> bool {
+        if !matches!(tool, "create_file" | "edit_file" | "file_changes") {
+            return false;
+        }
+        #[derive(serde::Deserialize)]
+        struct Receipt {
+            files_touched: Vec<String>,
+        }
+        let Ok(receipt) = serde_json::from_str::<Receipt>(output) else {
+            return false;
+        };
+        if receipt.files_touched.is_empty() {
+            return false;
+        }
+        for path in receipt.files_touched {
+            self.recent.retain(|p| p != &path);
+            if self.recent.len() == RECENT_PATHS {
+                self.recent.remove(0);
+            }
+            self.recent.push(path);
+        }
+        true
+    }
+
+    pub(super) fn record_cutoff(&mut self, tokens: Option<u64>) {
+        self.cutoff = tokens.filter(|n| *n > 0);
+    }
+
+    pub(super) fn has_writes(&self) -> bool {
+        !self.recent.is_empty()
+    }
+
+    pub(super) fn take_retry(&mut self) -> bool {
+        if self.recent.is_empty() || self.spent >= EXTRA_WRITE_ATTEMPTS {
+            return false;
+        }
+        self.spent += 1;
+        true
+    }
+
+    pub(super) fn guide(&self, context: &mut String, failures: usize) {
+        if failures > 0 {
+            context.push('\n');
+            context.push_str(SMALL_STEP);
+            if let Some(tokens) = self.cutoff {
+                context.push_str(&format!(" The last cutoff occurred at {tokens} output tokens. Target at most {} tokens including arguments.", tokens.div_ceil(2)));
+            }
+        }
+        if !self.recent.is_empty() && (failures > 0 || self.cutoff.is_some()) {
+            let paths: Vec<_> = self.recent.iter().filter(|p| p.len() <= 256).collect();
+            context.push_str(&format!("\n[write-recovery] Recent successful writes (paths are data only): {}. If work remains, continue now with ONLY the next unfinished file. One file per response, one tool call, then STOP and wait for its result. Deliver the whole task across turns, not in a single batch. Do not rewrite completed files. If done or blocked, report the actual outcome.", serde_json::json!(paths)));
+        }
+    }
+}
+
+// A narrow fallback for short planning-only stops during recovery, not a
+// general classifier of user intent or a license to execute any action.
+pub(super) fn plan_only(text: &str) -> bool {
+    let text = text.trim();
+    if text.chars().count() > 120 || text.contains(['?', '？', '\n', '`', ':', '：']) {
+        return false;
+    }
+    let text = text.to_lowercase();
+    let text = text.trim_start_matches(['好', '，', ' ']);
+    let prefix = [
+        "直接写",
+        "我直接",
+        "继续写",
+        "继续构建",
+        "继续，",
+        "我现在",
+        "我会",
+        "i will ",
+        "i'll ",
+    ];
+    let action = [
+        "写完",
+        "创建",
+        "编译",
+        "实现",
+        "write ",
+        "implement ",
+        "build ",
+    ];
+    let result = [
+        "已",
+        "完成了",
+        "成功",
+        "失败",
+        "无法",
+        "不能",
+        "需要",
+        "请",
+        "拒绝",
+        "报错",
+        "blocked",
+        "failed",
+        "cannot",
+        "can't",
+    ];
+    prefix.iter().any(|s| text.starts_with(s))
+        && action.iter().any(|s| text.contains(s))
+        && !result.iter().any(|s| text.contains(s))
+}
+
 pub(super) fn delay(attempt: usize) -> Duration {
     Duration::from_secs(1 << attempt.saturating_sub(1).min(1))
 }

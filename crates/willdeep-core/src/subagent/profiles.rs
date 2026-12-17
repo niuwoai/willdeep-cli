@@ -166,7 +166,7 @@ pub fn builtin_profiles(worker: Arc<dyn Provider>) -> Vec<SubagentProfile> {
                     "list_mcp_tools",
                     "call_mcp_tool",
                 ],
-                prompt: "Your trade is INVESTIGATION, and you are the fallback worker when no narrower trade fits. Follow evidence across files and state what you could not confirm. You may write only the files that were approved for this run; without an approved set you have no write tools at all.",
+                prompt: "You are the generalist worker. Investigate read-only tasks. For requested implementation with approved targets, make the changes with file tools, one small complete change at a time. A plan or board note is not implementation. Report actual changes, checks and blockers; do not infer a write denial from a missing file.",
                 max_turns: 12,
                 // 默认基础档预算。整个会话窗口是专家档兑现的东西，不是这个
                 // 职责与生俱来的——否则「调查」这个名字就等于一张免费的贵模型券。
