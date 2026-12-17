@@ -58,7 +58,9 @@ import { accessLabel, isDangerousAccess, type WorkspaceAccess } from "./accessMo
 import { permissionsText } from "./permissionsMessages";
 import { modelText } from "./modelMessages";
 import { scheduleText } from "./scheduleMessages";
+import { automationText } from "./automationMessages";
 import { PluginRail, type RailSelection } from "./PluginRail";
+import { railFromHash, useRailHistory } from "./useRailHistory";
 import { PluginSidebar } from "./PluginSidebar";
 import { fetchPlugins, isPluginRunnable, orderedDestinations, pluginRevision, type PluginFailureView, type PluginView } from "./plugins";
 import { PluginCommandPalette, PluginMenuPopup } from "./PluginMenus";
@@ -270,38 +272,6 @@ async function mutate(url: string, init: RequestInit) {
 }
 
 function nextId(prefix: string) { return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
-
-// 一级入口写进 URL hash，刷新和分享链接都能回到同一个目的地。
-function railFromHash(): RailSelection {
-  const hash = window.location.hash.replace(/^#/, "");
-  if (hash === "agents") return { kind: "agents" };
-  if (hash === "agent-experiments") return { kind: "agent-experiments" };
-  if (hash === "schedules") return { kind: "schedules" };
-  if (hash === "federation") return { kind: "federation" };
-  if (hash === "intake") return { kind: "intake" };
-  if (hash === "mcp") return { kind: "mcp" };
-  if (hash === "mcp-servers") return { kind: "mcp-servers" };
-  if (hash === "cli") return { kind: "cli" };
-  if (hash === "configuration") return { kind: "configuration" };
-  if (hash === "plugins") return { kind: "center" };
-  const plugin = hash.startsWith("plugin/") ? hash.slice("plugin/".length) : "";
-  return plugin ? { kind: "plugin", qualifiedId: decodeURIComponent(plugin) } : { kind: "conversation" };
-}
-
-function hashForRail(selection: RailSelection): string {
-  if (selection.kind === "agents") return "#agents";
-  if (selection.kind === "agent-experiments") return "#agent-experiments";
-  if (selection.kind === "schedules") return "#schedules";
-  if (selection.kind === "federation") return "#federation";
-  if (selection.kind === "intake") return "#intake";
-  if (selection.kind === "mcp") return "#mcp";
-  if (selection.kind === "mcp-servers") return "#mcp-servers";
-  if (selection.kind === "cli") return "#cli";
-  if (selection.kind === "configuration") return "#configuration";
-  if (selection.kind === "center") return "#plugins";
-  if (selection.kind === "plugin") return `#plugin/${encodeURIComponent(selection.qualifiedId)}`;
-  return "";
-}
 
 function clipboardImageFile(clipboard: DataTransfer): File | null {
   const file = Array.from(clipboard.files).find((candidate) => candidate.type.startsWith("image/"));
@@ -706,26 +676,19 @@ export function App() {
     if (rail.kind === "plugin" && pluginsQuery.isSuccess && !activePlugin) setRail({ kind: showSetup ? "center" : "conversation" });
   }, [rail, activePlugin, pluginsQuery.isSuccess, showSetup]);
 
-  useEffect(() => {
-    const target = hashForRail(rail);
-    if (window.location.hash !== target) {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${target}`);
+  const trackScheduleDirty = useCallback((dirty: boolean) => { scheduleDirtyRef.current = dirty; }, []);
+  const selectRail = useCallback((next: RailSelection) => {
+    if (!allowAgentNavigation(agentDirtyRef.current, language)) return false;
+    if (scheduleDirtyRef.current && (rail.kind === "schedules" || rail.kind === "automations")) {
+      const prompt = rail.kind === "automations" ? automationText(language)("discardDraft") : scheduleText("discard", language);
+      if (!window.confirm(prompt)) return false;
     }
-  }, [rail]);
-  useEffect(() => {
-    const onHashChange = () => {
-      const next = railFromHash();
-      if (hashForRail(next) === hashForRail(rail)) return;
-      if (!allowAgentNavigation(agentDirtyRef.current, language) ||
-          (rail.kind === "schedules" && scheduleDirtyRef.current && !window.confirm(scheduleText("discard", language)))) {
-        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hashForRail(rail)}`); return;
-      }
-      scheduleDirtyRef.current = false;
-      setRail(next);
-    };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, [rail, language]);
+    scheduleDirtyRef.current = false;
+    setPluginSelectedItem(null);
+    setRail(next);
+    return true;
+  }, [rail.kind, language]);
+  const navigateRail = useRailHistory(rail, selectRail);
 
   const navigateToDestination = useCallback((qualifiedId: string) => {
     setPluginSelectedItem(null);
@@ -2386,7 +2349,7 @@ export function App() {
   // 一级入口栏之后，右侧要么是对话（原有侧栏 + 聊天），要么是一个插件目的地
   // （它的配套侧栏 + 页面），要么是插件中心。入口、侧栏与中央页永远来自
   // 同一个 descriptor，不会出现入口属于 A、侧栏属于 B 的半切换状态。
-  const railNav = <PluginRail entries={pluginEntries} selection={rail} messages={t} brandLabel={agentText("brand", language)} schedulesLabel={scheduleText("title", language)} agentsLabel={agentText("title", language)} experimentsLabel={agentText("experimentTitle", language)} agentsGroupLabel={agentText("navigationGroup", language)} showCli={isDesktop} onSelect={(next) => { if (hashForRail(next) === hashForRail(rail)) return; if (!allowAgentNavigation(agentDirtyRef.current, language)) return; if (rail.kind === "schedules" && scheduleDirtyRef.current && !window.confirm(scheduleText("discard", language))) return; scheduleDirtyRef.current = false; setPluginSelectedItem(null); setRail(next); }} />;
+  const railNav = <PluginRail entries={pluginEntries} selection={rail} messages={t} brandLabel={agentText("brand", language)} language={language} agentsLabel={agentText("title", language)} experimentsLabel={agentText("experimentTitle", language)} agentsGroupLabel={agentText("navigationGroup", language)} showCli={isDesktop} onSelect={navigateRail} />;
   const setupGuide = <>
     <CredentialRequests language={language} />
     {workspaceApproval.pending && <WorkspaceApprovalGuide key={workspaceApproval.pending.revision} path={workspaceApproval.pending.workspace.path} language={language} messages={t} onSave={workspaceApproval.apply} onCancel={cancelWorkspaceEntry} />}
@@ -2401,8 +2364,12 @@ export function App() {
     return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<AgentLibrary mode={rail.kind === "agents" ? "library" : "experiments"} onDirty={trackAgentDirty} onNavigate={mode => setRail({kind:mode === "library" ? "agents" : "agent-experiments"})} language={language} onTrial={(text) => { setPrompt(text); setRail({ kind: "conversation" }); }} />{pluginOverlays}</Flex></Box>;
   }
 
-  if (rail.kind === "schedules") {
-    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<ScheduleManager onDirty={(value) => { scheduleDirtyRef.current = value; }} workspaces={workspaces} workspace={workspace} language={language} messages={t} onOpenSession={(id, turnId) => { if (busy) { setError(scheduleText("sessionSwitchBusy", language)); setRail({ kind: "conversation" }); return; } setRail({ kind: "conversation" }); void loadSessionRef.current(id, turnId ?? null); }} />{pluginOverlays}</Flex></Box>;
+  if (rail.kind === "schedules" || rail.kind === "automations") {
+    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<ScheduleManager page={rail.kind} onNavigate={(kind) => navigateRail({ kind })} onDirty={trackScheduleDirty} workspaces={workspaces} workspace={workspace} language={language} messages={t} onOpenSession={(id, turnId) => {
+      if (!navigateRail({ kind: "conversation" })) return;
+      if (busy) { setError(scheduleText("sessionSwitchBusy", language)); return; }
+      void loadSessionRef.current(id, turnId ?? null);
+    }} />{pluginOverlays}</Flex></Box>;
   }
 
   if (rail.kind === "federation") {
