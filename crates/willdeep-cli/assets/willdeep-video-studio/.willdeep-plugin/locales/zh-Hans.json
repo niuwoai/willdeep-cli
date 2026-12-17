@@ -182,6 +182,7 @@
   "command.drama.setClipTrim": "裁剪镜头成片",
   "command.drama.saveMetadata": "保存短剧画幅与单集时长",
   "command.video.restore": "从回收站恢复视频",
+  "command.video.prune": "清理旧的视频队列记录",
   "command.episode.composePlan": "查看本集成片计划",
   "command.episode.saveComposeSettings": "保存成片合成设置",
   "command.episode.compose": "合成本集成片",
