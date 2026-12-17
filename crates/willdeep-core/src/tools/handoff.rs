@@ -9,6 +9,14 @@ use crate::execution::CaptureHandoff;
 
 use super::ToolRegistry;
 
+pub(super) fn adopted_job_id(line: &str) -> Option<&str> {
+    let (timeout, job) = line
+        .strip_prefix("Command did not complete within its ")?
+        .split_once("-second timeout and was moved to the background (job ")?;
+    timeout.parse::<u64>().ok()?;
+    job.strip_suffix(").")
+}
+
 impl ToolRegistry {
     pub(super) fn adopt_timed_out_command(
         &self,
@@ -99,6 +107,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(event.snapshot.status, BackgroundTaskStatus::TimedOut);
+        assert_eq!(
+            adopted_job_id(notice.lines().next().unwrap()),
+            Some(event.snapshot.id.as_str())
+        );
+        assert!(!registry.background_command_failed(&notice));
         let output = registry.background.full_output(&event.snapshot.id).unwrap();
         assert!(
             output.contains("before") && output.contains("after"),

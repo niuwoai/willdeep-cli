@@ -48,7 +48,10 @@ impl Agent {
         Ok(messages.len() > before)
     }
 
-    pub(super) fn append_queued_operator_input(
+    /// At a model boundary (including a background wait), commit one targeted
+    /// queue entry under the active session's execution lock. The callback must
+    /// save the candidate durably before returning. Duplicate ACKs add no text.
+    pub fn append_queued_operator_input(
         &self,
         messages: &mut Vec<Message>,
         persist: &mut dyn FnMut(&[Message]) -> Result<(), AgentError>,

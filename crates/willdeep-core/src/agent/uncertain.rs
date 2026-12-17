@@ -22,6 +22,11 @@ fn key(call: &ToolCall) -> String {
         args.sort_all_objects();
         return serde_json::json!([name, args.to_string()]).to_string();
     }
+    if call.name == "run_command"
+        && let Some(key) = ToolRegistry::command_effect_key(call)
+    {
+        return key;
+    }
     let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
         .map(|mut value| {
             // The same worker can repeat file writes or commands regardless
@@ -29,16 +34,9 @@ fn key(call: &ToolCall) -> String {
             // calls when protecting an unknown dispatch against replay.
             if let Some(arguments) = value.as_object_mut() {
                 match call.name.as_str() {
-                    "spawn_agent" | "run_command" | "monitor" => {
+                    "spawn_agent" | "monitor" => {
                         arguments.remove("run_in_background");
                         arguments.remove("label");
-                        // CommandArgs defaults preview to false. A real preview
-                        // has different execution semantics and keeps its key.
-                        if call.name == "run_command"
-                            && arguments.get("preview").and_then(|v| v.as_bool()) == Some(false)
-                        {
-                            arguments.remove("preview");
-                        }
                         if call.name != "spawn_agent" {
                             arguments.remove("timeout_seconds");
                         }
@@ -470,7 +468,7 @@ mod tests {
         };
         let retry = ToolCall {
             id: "new".into(),
-            arguments: json!({"command":command,"preview":false}).to_string(),
+            arguments: json!({"command":command,"preview":false,"network":false}).to_string(),
             ..original.clone()
         };
         let preview = ToolCall {
@@ -478,6 +476,20 @@ mod tests {
             ..original.clone()
         };
         assert_ne!(effect_key(&original), effect_key(&preview));
+        for (args, equivalent) in [
+            (
+                json!({"command":command, "network":null, "cwd":".", "label":"retry", "extra":false}),
+                true,
+            ),
+            (json!({"command":command, "network":true}), false),
+            (json!({"command":command, "cwd":"other"}), false),
+        ] {
+            let other = ToolCall {
+                arguments: args.to_string(),
+                ..original.clone()
+            };
+            assert_eq!(effect_key(&original) == effect_key(&other), equivalent);
+        }
         let approval = Arc::new(Decision {
             allow: false,
             calls: AtomicUsize::new(0),

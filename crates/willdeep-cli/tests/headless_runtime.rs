@@ -2890,6 +2890,7 @@ async fn mock_provider_response(
         tokio::time::sleep(delay).await;
     }
     let status = match state.mode {
+        MockMode::BackgroundJobThenIncomplete if local_partial::fail_after_ack(&body) => 403,
         MockMode::DeferredHumanWait => 200,
         MockMode::Status(status) => status,
         MockMode::Success

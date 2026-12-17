@@ -630,6 +630,80 @@ fn recovery_skips_only_the_same_answered_question() {
     }
 }
 
+#[test]
+fn recovery_retries_a_failed_job_once_but_never_restarts_a_stopped_job() {
+    let fixture = Fixture::new();
+    let jobs = Arc::new(crate::DetachedJobStore::new(&fixture.0).with_owner("current"));
+    let tools = ToolRegistry::new(&fixture.0, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_detached_jobs(jobs.clone());
+    let mut counts = Vec::new();
+    for (id, exit, preview, receipt) in [
+        (
+            "job_stopped",
+            137,
+            false,
+            "Background job started: job_stopped (pid 1).",
+        ),
+        (
+            "job_failed",
+            7,
+            false,
+            "Background job started: job_failed (pid 1).",
+        ),
+        (
+            "job_preview",
+            7,
+            true,
+            "Background job started: job_preview (pid 1).",
+        ),
+        (
+            "job_timeout",
+            7,
+            false,
+            "Command did not complete within its 10-second timeout and was moved to the background (job job_timeout).",
+        ),
+        (
+            "job_stdout",
+            7,
+            false,
+            "exit_code: 0\nBackground job started: job_stdout (pid 1).",
+        ),
+    ] {
+        let dir = jobs.directory().join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = crate::DetachedJob {
+            id: id.into(),
+            command: "serve".into(),
+            label: "test".into(),
+            workspace: fixture.0.clone(),
+            pid: std::process::id(),
+            started_marker: None,
+            created_at: 0,
+            owner: Some("current".into()),
+            preview,
+        };
+        std::fs::write(dir.join("meta.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+        std::fs::write(dir.join("exit"), exit.to_string()).unwrap();
+        let call = |id: &str| ToolCall {
+            name: "run_command".into(),
+            id: id.into(),
+            arguments:
+                serde_json::json!({"command":"serve","preview":preview,"run_in_background":true})
+                    .to_string(),
+        };
+        let history = [
+            Message::user("check"),
+            Message::assistant("", vec![call("start")]),
+            Message::tool(&call("start"), receipt),
+        ];
+        let mut calls = vec![call("retry"), call("duplicate")];
+        super::stream_recovery::discard_replays(&history, &mut calls, &tools);
+        counts.push(calls.len());
+    }
+    assert_eq!(counts, [0, 1, 1, 1, 0]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn recovery_allows_retry_only_for_failed_owned_background_commands() {
