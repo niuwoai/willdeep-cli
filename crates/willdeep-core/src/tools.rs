@@ -40,6 +40,7 @@ mod output;
 mod peer_sessions;
 mod plan_jobs;
 mod search;
+pub mod show_image;
 mod view_image;
 pub use browser::BrowserConfig;
 pub use file_changes::{read_workspace_artifact, read_workspace_preview};
@@ -941,6 +942,7 @@ impl ToolRegistry {
                 }),
             ),
             view_image::definition(),
+            show_image::definition(),
             definition(
                 "list_directory",
                 "List the immediate entries of a workspace directory with their type. Read-only.",
@@ -1278,6 +1280,7 @@ impl ToolRegistry {
             "search_files" => self.search_files(parse(call)?).await,
             "grep_files" => self.grep_files(parse(call)?).await,
             "read_file" => self.read_file(parse(call)?).await,
+            "show_image" => self.show_image(parse(call)?).await,
             "file_changes" => self.file_changes(call).await,
             "lsp" => self.lsp(call).await,
             "ast_grep" => self.ast_grep(parse(call)?).await,
