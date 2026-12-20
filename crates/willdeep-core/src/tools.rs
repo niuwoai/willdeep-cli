@@ -1107,6 +1107,8 @@ impl ToolRegistry {
             lsp::definition(),
             ast_grep::definition(),
             browser::definition(),
+            search::image_definition(),
+            browser::download_definition(),
             integration_status::definition(),
         ]);
         tools.extend(self.monitors.as_ref().map(|_| monitor::definition()));
@@ -1282,6 +1284,8 @@ impl ToolRegistry {
             "lsp" => self.lsp(call).await,
             "ast_grep" => self.ast_grep(parse(call)?).await,
             "browser" => self.browser(parse(call)?).await,
+            "browser_search_images" => self.image_search(parse(call)?).await,
+            "download_image" => self.browser_download_image(parse(call)?).await,
             "tool_status" => self.integration_status(call).await,
             "list_directory" => self.list_directory(parse(call)?).await,
             "git_status" => self.git_status().await,

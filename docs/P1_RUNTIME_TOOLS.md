@@ -1,6 +1,6 @@
 # Runtime 工具：结构查询、语义预览、浏览器与独立搜索
 
-> 开发版本：0.188.2。本文记录共享 Runtime 的接口、配置和限制。设计来源见 [P1 决策](decisions/2026-11-17-p1-runtime-tools.md)与 [TypeScript 配置边界](decisions/2026-11-18-typescript-lsp-config-boundary.md)；既有工具验收见 [0.152.0-rc3 记录](verification/0.152.0-rc3/p0-p1-closeout.md)，各候选版本的实际测试与安装结果分别记录，不跨版本复用验收结论。尚未公开发布。
+> 开发版本：0.197.0-rc1。本文记录共享 Runtime 的接口、配置和限制。设计来源见 [P1 决策](decisions/2026-11-17-p1-runtime-tools.md)与 [TypeScript 配置边界](decisions/2026-11-18-typescript-lsp-config-boundary.md)；既有工具验收见 [0.152.0-rc3 记录](verification/0.152.0-rc3/p0-p1-closeout.md)，各候选版本的实际测试与安装结果分别记录，不跨版本复用验收结论。尚未公开发布。
 
 CLI、TUI 和 Web 中的模型使用同一个工具注册表，沿用 Runtime 审批、取消与权限。工具配置存在、依赖路径存在和真实连接可用是三个不同状态。
 
@@ -66,7 +66,7 @@ SearXNG 请求为 `GET <api_base>/search?q=…&format=json`，保留配置的路
 
 ## 受控浏览器
 
-浏览器默认关闭，明确配置 Node 24 及 Chrome 的绝对路径。工具不安装浏览器，也不附着用户日常 profile。产物目录必须预先存在。
+浏览器默认关闭，明确配置 Node 24 及 Chrome 的绝对路径。工具不安装浏览器，也不附着用户日常 profile。产物目录必须预先存在。当前 `browser` 仅支持 headless CDP 的固定动作，`browser_search_images` 只返回候选元数据，`download_image` 是独立的公网下载动作。浏览器页面导航、图片搜索和图片下载分别受策略与审批约束，不能用一次导航审批替代下载审批。
 
 ```toml
 [browser]
@@ -80,7 +80,7 @@ timeout_seconds = 30
 
 来源必须是精确、规范的 HTTP(S) origin，不包含路径、结尾斜杠、查询、片段或凭据。示例回环地址仅用于本地合成验收，生产配置应替换为需要访问的来源。
 
-固定 `action` 为 `status`、`open`、`snapshot`、`fill`、`click`、`screenshot`、`assert`、`close`。没有任意 JavaScript、上传、下载或用户 profile 参数。`open` 接受 `url`；快照返回宿主生成的元素 `ref`，输入、点击与文本断言使用该引用。页面代次变化或旧引用失效时应重新快照，不能猜引用。
+固定 `action` 为 `status`、`open`、`snapshot`、`fill`、`click`、`screenshot`、`assert`、`close`。没有任意 JavaScript、上传、下载或用户 profile 参数。图片搜索使用独立工具 `browser_search_images`，图片下载使用独立工具 `download_image`，二者不通过页面脚本或 Chrome 默认下载绕过宿主边界。`open` 接受 `url`；快照返回宿主生成的元素 `ref`，输入、点击与文本断言使用该引用。页面代次变化或旧引用失效时应重新快照，不能猜引用。
 
 ```json
 {"action":"open","url":"http://127.0.0.1:19851"}
@@ -99,6 +99,8 @@ timeout_seconds = 30
 超时或取消销毁所属桥和 Chrome 进程树，清理不依赖调用方 Tokio Runtime 继续运行。切到只读后，父 Registry 仍可用严格无附加字段的 `close` 释放自己已有的浏览器；这不开放其他动作、Worker 或委派会话。缺失回执的副作用不自动重试。
 
 浏览器当前要求有效 OS 围栏为关闭状态；不能保留强制 OS 围栏时明确拒绝启动。CDP 请求拦截、页面 CSP 与 Chrome 启动限制控制导航和页面请求，不构成 Chrome 全进程网络隔离。浏览器暂不向 Worker 开放。
+
+图片下载先审批，再逐跳校验 HTTP(S)、无凭据 URL、公网 DNS、同源重定向、Content-Type、实际图片格式、10 MiB 字节上限和 1 亿像素上限。文件名由宿主生成，使用受控 artifact 目录，不覆盖已有文件，并返回来源 URL、最终 URL、SHA-256、MIME、尺寸与字节数。搜索结果只作为不可信候选，不能自动触发下载。
 
 ## 项目模型策略
 

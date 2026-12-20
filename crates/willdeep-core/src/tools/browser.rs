@@ -16,6 +16,7 @@ use transport::Bridge;
 mod artifact;
 mod cleanup;
 mod config;
+mod download;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -223,6 +224,12 @@ impl Arguments {
     }
 }
 
+pub(super) use download::DownloadImageArgs;
+
+pub(super) fn download_definition() -> ToolDefinition {
+    download::definition()
+}
+
 pub(super) fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "browser".into(),
@@ -271,6 +278,55 @@ impl ToolRegistry {
             && args
                 .timeout_seconds
                 .is_none_or(|seconds| (1..=config::MAX_TIMEOUT_SECONDS).contains(&seconds))
+    }
+
+    pub(super) async fn browser_download_image(
+        &self,
+        args: DownloadImageArgs,
+    ) -> Result<String, ToolError> {
+        if self.approval_mode() == ApprovalMode::ReadOnly {
+            return Err(ToolError::ReadOnlyPolicy(
+                "download_image writes a workspace artifact".into(),
+            ));
+        }
+        if !self.browser.config.enabled {
+            return Err(browser_error(
+                "browser is disabled; enable the controlled browser configuration first",
+            ));
+        }
+        if args.url.len() > 8192
+            || args.url.chars().any(char::is_control)
+            || args.url.contains('\\')
+        {
+            return Err(browser_error(
+                "download_image URL is too long or contains invalid characters",
+            ));
+        }
+        let url = reqwest::Url::parse(args.url.trim())
+            .map_err(|_| browser_error("download_image URL is invalid"))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(browser_error(
+                "download_image accepts only absolute HTTP(S) URLs",
+            ));
+        }
+        if url
+            .as_str()
+            .split('/')
+            .nth(2)
+            .is_some_and(|authority| authority.contains('@'))
+        {
+            return Err(browser_error(
+                "download_image URL cannot contain credentials",
+            ));
+        }
+        let description = crate::judge::redact_credentials(&format!(
+            "download image\nsource: {}\nThe image is fetched without browser cookies and written to a host-generated artifact.",
+            url
+        ));
+        if !self.allowed_by_full_access(&description) {
+            self.require_approval(&description, false).await?;
+        }
+        download::download(&self.browser.config, args).await
     }
 
     /// Dispatch only from the shared execute path; Value is parsed strictly here.

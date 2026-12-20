@@ -407,6 +407,10 @@ MCP 客户端三条路共用同一套连接规则：`${pluginRoot}` / `${setting
   不是一套新的工具协议。
 - 只读会话与子 Agent 不带这些工具（与 `call_mcp_tool` 同一收口）。
 
+### 浏览器自动化插件的安全边界
+
+浏览器自动化插件使用外部 MCP 或 plugin backend 时，不继承内置 `browser` 的安全边界。插件清单中的 `process.execute`、`network.access`、`workspace.write` 以及其他能力仍按现有逐项声明和审批执行，未声明的能力必须拒绝。`process.execute`、MCP stdio 子进程和 hooks 不构成 macOS Seatbelt 或 Linux bubblewrap 隔离，因此浏览器插件不能把这些后端描述为完整 OS 沙箱，也不能借 browser 后端绕过用户 profile、脚本执行、网络访问或桌面控制的独立审查要求。
+
 ### 插件 MCP 网关
 
 契约见 [decisions/2026-09-26-plugin-mcp-gateway.md](decisions/2026-09-26-plugin-mcp-gateway.md)。
