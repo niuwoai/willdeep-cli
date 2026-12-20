@@ -1,10 +1,10 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-20 | 当前版本：v0.196.0-rc1
+> 最后更新：2026-12-20 | 当前版本：v0.197.0-rc1
 
 自动化控制台按本地 Workspace 隔离多个项目的查询缓存、错误、Issue 指纹、基线 SHA、运行 ID 和审批草案。跨项目总览只消费脱敏摘要，项目详情才允许在该项目边界内执行巡检与授权动作。
 
-0.196.0-rc1 的内置配置页和终端共用 `[ui].attachment_shortcut` 枚举，启动时加载。修饰键组合在各面板的单字母命令前处理。
+0.197.0-rc1 的内置配置页和终端共用 `[ui].attachment_shortcut` 枚举，启动时加载。修饰键组合在各面板的单字母命令前处理。
 
 TUI 将队列操作确认与消息送达分开处理。`send_now` 持久化成功或本地插话被接收时关闭管理面板。对 `turn.list` 缺失的待发 ID，后台读取同会话检查点，按 `User`、`OperatorInput` 和 `runtime_turn_id` 核对。消息已离队且有对应记录时撤下待发提示，不标记任务完成。核对失败保留待发状态。
 
@@ -240,7 +240,7 @@ macOS 发行构建固定使用 `macos-26-intel`，以同一 macOS 主版本的 I
 
 ## 边界
 
-当前实现以同一个 Agent Runtime 支撑一次性 CLI、TUI 与内嵌 Web 模式。子 Agent、后台任务与常驻 Runtime Daemon 均已接入，任务在 Daemon 进程内执行并可跨客户端断连恢复（见 [Runtime Daemon 与工作区](RUNTIME_DAEMON.md)）。P1 浏览器使用共享 Registry 的受控 Node/CDP 桥，默认关闭；启动的端口发现、WebSocket 与 CDP 初始化共享配置派生的单调时间预算，预留有界诊断返回时间。Chrome 标准错误持续排空，启动前缀最多 8 KiB 且只转成固定原因标签，成功后清除捕获；诊断不复制原始日志或端点。Computer Use/AX 控制仍在后续范围内。
+当前实现以同一个 Agent Runtime 支撑一次性 CLI、TUI 与内嵌 Web 模式。子 Agent、后台任务与常驻 Runtime Daemon 均已接入，任务在 Daemon 进程内执行并可跨客户端断连恢复（见 [Runtime Daemon 与工作区](RUNTIME_DAEMON.md)）。P1 浏览器使用共享 Registry 的受控 Node/CDP 桥，默认关闭；启动的端口发现、WebSocket 与 CDP 初始化共享配置派生的单调时间预算，预留有界诊断返回时间。Chrome 标准错误持续排空，启动前缀最多 8 KiB 且只转成固定原因标签，成功后清除捕获；诊断不复制原始日志或端点。Computer Use/AX 控制仍在后续范围内。Xedit 的 macOS helper 不属于 Rust/Linux Browser Use 实现。Playwright/Puppeteer/PinchTab 只作为用户自行安装的可选 MCP/plugin backend，MCP 子进程不继承 WillDeep OS 围栏。
 
 `daemon.lock` 是带身份的 JSON 租约，文件存在本身不代表活跃进程，也不是持有中的文件系统锁。Runtime 在创建心跳后的正常退出和可返回错误路径中，统一取消并等待同一个心跳任务结束，再按现有归属检查清理自有状态；仅调用 `abort` 无法中断正在执行的同步原子写入。心跳的预期取消不构成错误，其他任务失败保留上下文，主体已有错误时不被次生清理错误覆盖。进程强杀或不可返回的异常仍依赖原有租约恢复机制。
 
@@ -285,7 +285,7 @@ TypeScript 配置校验与服务端读取采用同一边界：有界工作区配
 
 `lsp.rename_preview` 先发现编辑目标，逐个打开同步并保留文本后再发最终请求；版本化 `documentChanges` 精确匹配 URI 和同步版本。固定 TypeScript 服务的原生 `changes` 仅按请求前同步快照绑定，不补造服务端版本；Rust 仍要求版本化响应。未知目标、未同步别名、快照变化或非法编辑整批拒绝，宿主转换成绑定 SHA-256 的 `file_changes` 一次性预览，不执行服务端 applyEdit。`ast_grep` 通过固定外部可执行文件、私有空配置及 stdin 快照做结构查询，有界原始输出与 UTF-8 字节范围绑定宿主 SHA-256；不开放改写或自定义解析器。
 
-`browser` 持有独占 Node/CDP 桥与独立 Chrome profile，审批绑定动作和页面代次，ref 与截图路径由宿主生成。固定 DOM 操作使用独立执行环境，在线 status 探测浏览器及页面；Unix 截图持有目录句柄，阻塞写入在专用线程完成，最终检查后才提交，取消清理未提交产物。其他平台暂拒绝截图落盘。超时/取消清理所属进程树，清理线程不依赖调用方 Tokio Runtime；父 Registry 切只读后仍可严格调用自身 close。当前只供父 Registry，要求有效 OS sandbox 为 Off。来源拦截属于页面导航/请求控制，不是全进程网络隔离。`[search]` 独立选择 SearXNG 或兼容 SomeIm，审批先于 DNS、禁代理和跳转、固定地址，响应流限 1 MiB；私网开关不放宽 `web_fetch`。`tool_status` 和 doctor 使用离线配置投影，不联系 CDP/语言服务/搜索服务。具体协议见[Runtime 工具指南](P1_RUNTIME_TOOLS.md)。
+`browser` 持有独占 Node/CDP 桥与独立 Chrome profile，审批绑定动作和页面代次，ref 与截图路径由宿主生成。`browser_search_images` 复用独立搜索后端，仅返回经过结构校验的图片候选。`download_image` 由 Rust 宿主发起独立网络审批，逐跳校验公网地址、响应 MIME、图片格式、大小和像素，再写入宿主生成的 artifact 路径。固定 DOM 操作使用独立执行环境，在线 status 探测浏览器及页面；Unix 截图持有目录句柄，阻塞写入在专用线程完成，最终检查后才提交，取消清理未提交产物。其他平台暂拒绝截图落盘。超时/取消清理所属进程树，清理线程不依赖调用方 Tokio Runtime；父 Registry 切只读后仍可严格调用自身 close。当前只供父 Registry，要求有效 OS sandbox 为 Off。来源拦截属于页面导航/请求控制，不是全进程网络隔离。`[search]` 独立选择 SearXNG 或兼容 SomeIm，审批先于 DNS、禁代理和跳转、固定地址，响应流限 1 MiB；私网开关不放宽 `web_fetch`。`tool_status` 和 doctor 使用离线配置投影，不联系 CDP/语言服务/搜索服务。具体协议见[Runtime 工具指南](P1_RUNTIME_TOOLS.md)。
 
 `tool_status` 同时投影 LSP、AST、浏览器、搜索与 MCP 配置，以统一 `permission.state/reason` 区分策略允许、运行期检查、待审批和禁止。该入口跳过 Hooks 与动态工具发现，不启动进程、连接服务或读取 OAuth 凭据文件；MCP 只保留脱敏配置摘要及既有请求观察，未知认证保持未知。只读委派与 doctor 使用配置专用 Registry；doctor 同时检查 LSP 配置和依赖，而非只看路径。
 

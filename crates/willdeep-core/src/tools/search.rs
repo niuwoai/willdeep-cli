@@ -74,7 +74,7 @@ impl SearchSettings {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Backend {
     Searxng,
     SomeIm,
@@ -187,9 +187,120 @@ impl ToolRegistry {
         ))
         .await?;
         let source = endpoint.url.origin().ascii_serialization();
-        let bytes = transport::request(&endpoint, query, count, SEARCH_TIMEOUT).await?;
+        let bytes = transport::request(&endpoint, query, count, false, SEARCH_TIMEOUT).await?;
         response::format_results(&bytes, endpoint.backend, &source, count, endpoint.key)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImageSearchArgs {
+    query: String,
+    count: Option<usize>,
+}
+
+pub(super) fn image_definition() -> crate::types::ToolDefinition {
+    crate::types::ToolDefinition {
+        name: "browser_search_images".into(),
+        description: "Search configured image indexes and return bounded candidate metadata. Search does not download or open images. Each candidate includes an image URL and source URL for a later, separately approved download_image call.".into(),
+        parameters: json!({
+            "type":"object", "additionalProperties":false, "required":["query"],
+            "properties":{"query":{"type":"string","maxLength":MAX_QUERY_BYTES},"count":{"type":"integer","minimum":1,"maximum":MAX_COUNT}}
+        }),
+    }
+}
+
+impl ToolRegistry {
+    pub(super) async fn image_search(&self, args: ImageSearchArgs) -> Result<String, ToolError> {
+        let query = args.query.trim();
+        if query.is_empty() || query.len() > MAX_QUERY_BYTES {
+            return Err(failure(
+                "invalid_query",
+                "query must contain 1 to 16384 UTF-8 bytes",
+            ));
+        }
+        let endpoint = self.search_endpoint()?;
+        if endpoint.backend != Backend::Searxng {
+            return Err(failure(
+                "unsupported_backend",
+                "image search currently requires backend=searxng",
+            ));
+        }
+        let count = args.count.unwrap_or(DEFAULT_COUNT).clamp(1, MAX_COUNT);
+        self.require_network_read_approval(&format!(
+            "search images using searxng at {} for: {query}",
+            endpoint.url.origin().ascii_serialization()
+        ))
+        .await?;
+        let bytes = transport::request(&endpoint, query, count, true, SEARCH_TIMEOUT).await?;
+        format_image_results(&bytes, count)
+    }
+}
+
+fn format_image_results(body: &[u8], count: usize) -> Result<String, ToolError> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| failure("malformed_response", "image search response is not JSON"))?;
+    let items = value
+        .get("images")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| failure("malformed_response", "image search response lacks images"))?;
+    let mut results = Vec::new();
+    for item in items.iter().take(count) {
+        let object = item
+            .as_object()
+            .ok_or_else(|| failure("malformed_response", "image result is not an object"))?;
+        let image_url = object
+            .get("img_src")
+            .or_else(|| object.get("image_url"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| failure("malformed_response", "image result lacks image URL"))?;
+        let source_url = object
+            .get("url")
+            .or_else(|| object.get("source_url"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| failure("malformed_response", "image result lacks source URL"))?;
+        let image_url = checked_image_url(image_url)?;
+        let source_url = checked_image_url(source_url)?;
+        let thumbnail_url = object
+            .get("thumbnail_src")
+            .or_else(|| object.get("thumbnail_url"))
+            .and_then(serde_json::Value::as_str)
+            .map(checked_image_url)
+            .transpose()?;
+        results.push(json!({
+            "title": object.get("title").and_then(serde_json::Value::as_str).unwrap_or("").chars().take(400).collect::<String>(),
+            "image_url": image_url,
+            "source_url": source_url,
+            "thumbnail_url": thumbnail_url,
+            "mime": object.get("mime").and_then(serde_json::Value::as_str),
+            "width": object.get("width").and_then(serde_json::Value::as_u64),
+            "height": object.get("height").and_then(serde_json::Value::as_u64),
+            "engine": object.get("engine").and_then(serde_json::Value::as_str),
+        }));
+    }
+    Ok(json!({"backend":"searxng","returned_count":results.len(),"received_count":items.len(),"truncated":items.len()>count,"results":results}).to_string())
+}
+
+fn checked_image_url(raw: &str) -> Result<String, ToolError> {
+    if raw.len() > 8192 || raw.chars().any(char::is_control) || raw.contains('\\') {
+        return Err(failure("malformed_response", "image result URL is invalid"));
+    }
+    let url = reqwest::Url::parse(raw)
+        .map_err(|_| failure("malformed_response", "image result URL is invalid"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || url
+            .as_str()
+            .split('/')
+            .nth(2)
+            .is_some_and(|authority| authority.contains('@'))
+    {
+        return Err(failure(
+            "malformed_response",
+            "image result URL must be credential-free HTTP(S)",
+        ));
+    }
+    Ok(url.to_string())
 }
 
 fn parse_endpoint(base: &str, backend: Backend) -> Result<reqwest::Url, ToolError> {
@@ -273,5 +384,19 @@ mod tests {
         assert!(parse_endpoint("https://search.invalid/#key", Backend::Searxng).is_err());
         let url = parse_endpoint("https://some.invalid/v1", Backend::SomeIm).unwrap();
         assert_eq!(url.path(), "/api/v1/customer/web-search");
+    }
+
+    #[test]
+    fn image_results_are_bounded_and_reject_credentials() {
+        let body = br#"{"images":[{"title":"star","img_src":"https://images.example/star.jpg","url":"https://source.example/page","thumbnail_src":"https://images.example/thumb.jpg","width":1200,"height":800}]}"#;
+        let value: serde_json::Value =
+            serde_json::from_str(&format_image_results(body, 8).unwrap()).unwrap();
+        assert_eq!(value["returned_count"], 1);
+        assert_eq!(
+            value["results"][0]["image_url"],
+            "https://images.example/star.jpg"
+        );
+        let bad = br#"{"images":[{"title":"x","img_src":"https://u:p@example.org/a.jpg","url":"https://source.example"}]}"#;
+        assert!(format_image_results(bad, 8).is_err());
     }
 }

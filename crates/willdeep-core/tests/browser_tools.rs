@@ -89,6 +89,33 @@ async fn shared_execute_reports_disabled_browser_without_ready_claim() {
             .iter()
             .any(|definition| definition.name == "browser")
     );
+    assert!(
+        registry
+            .definitions()
+            .iter()
+            .any(|definition| definition.name == "browser_search_images")
+    );
+    assert!(
+        registry
+            .definitions()
+            .iter()
+            .any(|definition| definition.name == "download_image")
+    );
+    for name in ["browser_search_images", "download_image"] {
+        let error = registry
+            .execute(&ToolCall {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name.into(),
+                arguments: if name == "browser_search_images" {
+                    json!({"query":"star"}).to_string()
+                } else {
+                    json!({"url":"https://example.org/image.jpg"}).to_string()
+                },
+            })
+            .await
+            .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
 }
 
 #[tokio::test]

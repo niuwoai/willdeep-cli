@@ -172,7 +172,7 @@ willdeep run --output json "总结当前风险"        # 无头自动化：稳�
 | 想让小模型干活，又怕它糊弄 | 子 Agent 的验证命令由 Runtime 亲自跑，退出码是唯一裁决；删掉测试变绿的算作弊 |
 | 任务动辄半小时，不想守着终端 | 常驻 Daemon 在自己进程里跑，关 CLI、断 SSH、刷新浏览器都不掉；手机上能批审批 |
 
-**不适合：** 追求大众终端 Agent 的极致手感、需要 Computer Use / Browser Use、要多用户的 Web 服务。这些赛道我们不抢，细节见[边界](#边界)。
+**不适合：** 追求大众终端 Agent 的极致手感、需要桌面级 Computer Use、要多用户的 Web 服务。这些赛道我们不抢，细节见[边界](#边界)。受控的 headless Browser Use 已提供，能力和平台边界见[浏览器自动化](docs/BROWSER_AUTOMATION.md)。
 
 ---
 
@@ -245,7 +245,7 @@ on_error = "deny"
 | | |
 |---|---|
 | **模型** | Chat Completions · Responses · Anthropic Messages · some.im |
-| **工具** | 文件搜索/读写/精确编辑 · Git 状态/Diff/Blame · Shell · 后台 Job · Web 搜索与抓取 |
+| **工具** | 文件搜索/读写/精确编辑 · Git 状态/Diff/Blame · Shell · 后台 Job · Web 搜索与抓取 · 受控 headless 浏览器 · 图片候选搜索与受控下载 |
 | **界面** | Ratatui TUI · React Web · 手机中继 · NDJSON 自动化输出 |
 | **扩展** | `SKILL.md` 技能 · MCP（stdio 与 Streamable HTTP，远程服务 OAuth 登录） · 项目上下文文件 · 插件（与 macOS 版共享插件包） |
 | **协作** | 持久 Session/Turn · 历史会话检索 · Fork 与归档 · 多工作区 · 子 Agent 树 · 接住 macOS 版交接的会话 |
@@ -322,7 +322,7 @@ on_error = "deny"
 - **Hooks 只有三个触发点。** `pre_tool` / `post_tool` / `approval_resolved`，其中 `approval_resolved` 还没接线；hook 只能放行或拦截，改不了参数。
 - **MCP 不接服务端主动请求。** `sampling/*`、`roots/*` 和 GET 事件流一律不处理：宿主没有替远端代发模型请求的授权。
 - **检查点只到轮次粒度，只认 git 仓库。** 一轮之内逐个工具的改动仍靠 `/diff` 的归属记录；不是 git 仓库的工作区只能回对话。
-- **不含 Computer Use 与 Browser Use。**
+- **不含跨平台桌面 Computer Use。** macOS 原生 Computer Use 由 Xedit 独立 helper 提供。WillDeep 已有受控 headless CDP Browser Use，当前支持固定页面动作和 PNG 截图，不读取用户浏览器登录态。图片搜索、下载和平台边界见[浏览器自动化](docs/BROWSER_AUTOMATION.md)。
 - **Web 模式是单用户模式，没有应用层鉴权。** 见下方安全须知。
 
 大众终端 Agent 那条赛道我们不抢。要的是私有化、主权、异构小模型编排这一段。

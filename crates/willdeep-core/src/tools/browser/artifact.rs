@@ -94,6 +94,47 @@ impl Artifacts {
         .await
     }
 
+    pub(super) async fn save_download(
+        &self,
+        bytes: Vec<u8>,
+        mime: &str,
+        source_url: &str,
+    ) -> Result<Value, String> {
+        let directory = self.directory.clone();
+        let mime = mime.to_owned();
+        let source_url = source_url.to_owned();
+        tokio::task::spawn_blocking(move || {
+            directory.validate_path()?;
+            let image = image::load_from_memory(&bytes)
+                .map_err(|_| "downloaded image failed format validation")?;
+            let (width, height) = image::GenericImageView::dimensions(&image);
+            let extension = match mime.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => return Err("downloaded image MIME is unsupported".into()),
+            };
+            let name = format!("image-{}.{}", uuid::Uuid::new_v4(), extension);
+            let mut file = directory.create_file(&name)?;
+            file.write_all(&bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| format!("write downloaded image: {e}"))?;
+            directory.validate_path()?;
+            Ok(json!({
+                "path": directory.path.join(&name),
+                "source_url": source_url,
+                "sha256": format!("sha256:{:x}", Sha256::digest(&bytes)),
+                "mime": mime,
+                "width": width,
+                "height": height,
+                "bytes": bytes.len(),
+            }))
+        })
+        .await
+        .map_err(|e| format!("download image writer failed: {e}"))?
+    }
+
     async fn save_using(
         &self,
         encoded: String,

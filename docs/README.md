@@ -44,6 +44,7 @@
 | 文档 | 内容 |
 |---|---|
 | [Runtime 工具配置与边界](P1_RUNTIME_TOOLS.md) | 语义重命名、AST、浏览器、独立搜索、项目模型策略及 Goal 执行证据 |
+| [浏览器自动化](BROWSER_AUTOMATION.md) | 当前 CDP 能力、图片搜索下载边界、平台矩阵、外部 Playwright/Puppeteer/PinchTab 后端 |
 | [0.152.0-rc3 P0/P1、TUI 与工具展示验收](verification/0.152.0-rc3/p0-p1-closeout.md)（[JSON](verification/0.152.0-rc3/p0-p1-closeout.json)） | 当前逐项状态、固定二进制组合验收、真实三端与四套 PTY、差异空白保真及脱敏边界 |
 | [0.152.0-rc2 历史整合验收](verification/0.152.0-rc2/p0-p1-closeout.md)（[JSON](verification/0.152.0-rc2/p0-p1-closeout.json)） | 工程与六类、三端九例通过；保留工具展示夹具误判和后续 diff 空白缺陷，最终组合由 rc3 接续 |
 | [0.152.0-rc1 历史整合验收](verification/0.152.0-rc1/p0-p1-closeout.md)（[JSON](verification/0.152.0-rc1/p0-p1-closeout.json)） | 工具展示、显式续跑与 Thought 修复的阶段记录，保留全量失败和修复经过 |

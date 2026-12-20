@@ -12,9 +12,10 @@ pub(super) async fn request(
     endpoint: &Endpoint<'_>,
     query: &str,
     count: usize,
+    images: bool,
     timeout: Duration,
 ) -> Result<Vec<u8>, ToolError> {
-    tokio::time::timeout(timeout, exchange(endpoint, query, count, timeout))
+    tokio::time::timeout(timeout, exchange(endpoint, query, count, images, timeout))
         .await
         .map_err(|_| failure("timeout", "search request exceeded its deadline"))?
 }
@@ -23,6 +24,7 @@ async fn exchange(
     endpoint: &Endpoint<'_>,
     query: &str,
     count: usize,
+    images: bool,
     timeout: Duration,
 ) -> Result<Vec<u8>, ToolError> {
     let host = endpoint
@@ -56,9 +58,14 @@ async fn exchange(
         .build()
         .map_err(|_| failure("transport", "cannot construct the search HTTP client"))?;
     let request = match endpoint.backend {
-        Backend::Searxng => client
-            .get(endpoint.url.clone())
-            .query(&[("q", query), ("format", "json")]),
+        Backend::Searxng => {
+            let params = if images {
+                vec![("q", query), ("format", "json"), ("categories", "images")]
+            } else {
+                vec![("q", query), ("format", "json")]
+            };
+            client.get(endpoint.url.clone()).query(&params)
+        }
         Backend::SomeIm => client.post(endpoint.url.clone()).json(&serde_json::json!({
             "query": query,
             "count": count,
@@ -260,7 +267,7 @@ mod tests {
         };
         let (closed, result) = tokio::join!(
             server,
-            request(&endpoint, "fixture", 8, Duration::from_millis(100))
+            request(&endpoint, "fixture", 8, false, Duration::from_millis(100))
         );
         match closed {
             Ok(count) => assert_eq!(count, 0),

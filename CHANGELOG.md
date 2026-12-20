@@ -1,8 +1,11 @@
 # Changelog
 
-## [0.196.0-rc1] - 2026-12-17
+## [0.197.0-rc1] - 2026-12-20
 ### Added
 - 自动化控制台支持多个本地项目并行巡检，提供项目总览、项目切换和按项目隔离的 Issue 待办、运行历史、刷新与授权状态。
+- 补齐浏览器自动化文档，明确现有 headless CDP 工具、Xedit macOS Computer Use 的边界、Linux/macOS 平台矩阵和可选外部 Playwright/Puppeteer/PinchTab 后端约束。
+- 收窄首发浏览器支持承诺为 macOS/Linux headless，补充 Windows 原生执行证据和 artifact 落盘能力缺失、版本 preflight 时机、外部后端不继承内置安全边界，以及插件 MCP stdio 不构成完整 OS 沙箱的说明。
+- 新增 `browser_search_images` 和 `download_image`。图片搜索只返回结构化候选，下载单独审批，执行公网 DNS、同源重定向、MIME、格式、大小、像素和 artifact 路径校验，并记录最终请求 URL。
 - TUI 默认按 `Ctrl+K` 管理草稿附件。「设置 → 模型配置 → 终端 UI」可改为 `Alt+K` 或 `F3`，重新打开终端客户端后生效。`F3` 和 `/attachments` 仍可用。内置配置插件更新至 `0.8.0-rc1`。
 
 ### Fixed
