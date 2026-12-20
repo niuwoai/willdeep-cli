@@ -50,6 +50,7 @@ mod tests {
             reference("file", "README.md"),
             reference("agent", "reviewer"),
             reference("mcp", "search"),
+            reference("external", "agy"),
         ];
         let matches = visible_references(&peers, &entries, "zEbRa");
         assert_eq!(matches.len(), 1);
@@ -59,6 +60,7 @@ mod tests {
             ("file:README", "file"),
             ("agent:reviewer", "agent"),
             ("mcp:search", "mcp"),
+            ("external:agy", "external"),
         ] {
             let matches = visible_references(&peers, &entries, query);
             assert_eq!(matches.len(), 1, "{query}");
@@ -76,7 +78,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.kind)
                 .collect::<Vec<_>>(),
-            ["mcp", "agent", "file"]
+            ["external", "mcp", "agent", "file"]
         );
     }
 }
@@ -89,7 +91,7 @@ fn visible_references(
     let mut matches = crate::composer_references::reference_matches(query);
     let mut references = Vec::new();
     // 群成员在最前；每类先按统一规则过滤，再截取候选，保留原始插入协议。
-    for kind in ["peer", "mcp", "agent", "file"] {
+    for kind in ["peer", "external", "mcp", "agent", "file"] {
         references.extend(
             peers
                 .iter()

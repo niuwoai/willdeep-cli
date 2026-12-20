@@ -201,7 +201,7 @@ pub(crate) fn check_external_command(command: &str) -> Result<(), crate::tools::
     });
     if DIRECT.is_match(command) {
         return Err(crate::tools::ToolError::ApprovalDenied(
-            "Use spawn_agent with a built-in external executor (claude, codex, agy) instead of running external CLIs via shell. Configure global external agent permissions in WillDeep settings ([external_agents]), not per-session.".into(),
+            "Direct external CLI invocation detected. Do not retry it through run_command or a shell wrapper. Call spawn_agent with the matching executor field (for example, executor=\"agy\") so global [external_agents] permissions, request intent, file boundaries, verifier and audit checks apply. Configure those permissions in WillDeep settings, not per-session.".into(),
         ));
     }
     Ok(())
@@ -251,6 +251,16 @@ mod tests {
         ] {
             assert!(check_external_command(command).is_ok(), "{command}");
         }
+    }
+
+    #[test]
+    fn direct_cli_rejection_explains_the_structured_recovery_path() {
+        let error = check_external_command("agy --print 'inspect logs'").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("spawn_agent"));
+        assert!(message.contains("executor=\"agy\""));
+        assert!(message.contains("file boundaries"));
+        assert!(message.contains("Do not retry it through run_command"));
     }
 
     #[tokio::test]

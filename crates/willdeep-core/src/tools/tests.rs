@@ -4,6 +4,35 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn external_dispatch_contract_is_visible_in_tool_schemas() {
+    let root =
+        std::env::temp_dir().join(format!("external-dispatch-schema-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let registry = ToolRegistry::new(&root, ApprovalMode::Strict).unwrap();
+    let definitions = registry.definitions();
+    let spawn = definitions
+        .iter()
+        .find(|definition| definition.name == "spawn_agent")
+        .unwrap();
+    let executor = spawn.parameters["properties"]["executor"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(executor.contains("global [external_agents]"));
+    assert!(executor.contains("@external:<name>"));
+    assert!(executor.contains("Never launch the same CLI with run_command"));
+    let run_command = definitions
+        .iter()
+        .find(|definition| definition.name == "run_command")
+        .unwrap();
+    assert!(
+        run_command
+            .description
+            .contains("Dispatch those CLIs with `spawn_agent`")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn run_command_contract_guides_labels_without_breaking_legacy_calls() {
     let root = std::env::temp_dir().join(format!("command-label-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();

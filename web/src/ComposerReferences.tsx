@@ -1,17 +1,17 @@
 import { useEffect, useRef } from "react";
-import { AtSign, Bot, FileText, Plug, Sparkles, X } from "lucide-react";
+import { AtSign, Bot, FileText, Plug, Sparkles, Terminal, X } from "lucide-react";
 import type { DraftReference } from "./composerDraft";
 import type { Messages } from "./i18n";
 import type { Reference } from "./useComposerReferences";
 import "./composerReferences.css";
 
-const referenceIcons = { peer: AtSign, mcp: Plug, agent: Bot, file: FileText, skill: Sparkles };
+const referenceIcons = { peer: AtSign, external: Terminal, mcp: Plug, agent: Bot, file: FileText, skill: Sparkles };
 
 export function ComposerReferenceChips({ items, messages: t, remove }: {
   items: DraftReference[]; messages: Messages; remove: (id: string) => void;
 }) {
   if (!items.length) return null;
-  const labels = { peer: t.referenceMembers, mcp: t.referenceMcp, agent: t.agents, file: t.referenceFiles, skill: t.skills };
+  const labels = { peer: t.referenceMembers, external: t.referenceExternal, mcp: t.referenceMcp, agent: t.agents, file: t.referenceFiles, skill: t.skills };
   return <ul className="composer-reference-list" aria-label={t.references}>
     {items.map((item) => {
       const Icon = referenceIcons[item.kind];
@@ -31,9 +31,9 @@ export function ComposerReferences({ entries, selected, loading, messages: t, ch
   useEffect(() => {
     menuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [entries, selected]);
-  const labels = { peer: t.referenceMembers, mcp: t.referenceMcp, agent: t.agents, file: t.referenceFiles };
+  const labels = { peer: t.referenceMembers, external: t.referenceExternal, mcp: t.referenceMcp, agent: t.agents, file: t.referenceFiles };
   return <div ref={menuRef} className="suggestions reference-suggestions" role="listbox" aria-label={t.references}>
-    {(["peer", "mcp", "agent", "file"] as const).map((kind) => {
+    {(["peer", "external", "mcp", "agent", "file"] as const).map((kind) => {
       const group = entries.filter((entry) => entry.kind === kind);
       return group.length > 0 && <div key={kind} role="group" aria-label={labels[kind]}>
         <div className="suggestion-title">{labels[kind]}</div>

@@ -1398,6 +1398,74 @@ async fn snapshot_failure_stops_before_provider_but_unsupported_workspaces_can_a
 }
 
 #[tokio::test]
+async fn explicit_external_target_reaches_the_runtime_request_as_a_hard_route() {
+    let provider = RecordingProvider::new(&["done"]);
+    let root = std::env::temp_dir().join(format!(
+        "willdeep-explicit-external-route-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).expect("workspace");
+    let agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(&root, ApprovalMode::ReadOnly).unwrap(),
+        AgentConfig {
+            max_turns: 1,
+            system_prompt: "system".into(),
+            context_window: 32_000,
+            token_budget: None,
+        },
+    );
+    agent.run("@agy inspect the requested files").await.unwrap();
+    let requests = provider.requests.lock().expect("requests");
+    assert!(requests[0].iter().any(|message| {
+        message.source == Some(crate::types::MessageSource::HostInstruction)
+            && message
+                .content
+                .contains("<external-dispatch-required executors=\"agy\">")
+            && message.content.contains("call spawn_agent")
+    }));
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn autonomous_external_dispatch_gate_accepts_bounded_reads_only() {
+    let root = std::env::temp_dir().join(format!(
+        "willdeep-auto-dispatch-gate-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(root.join("crates/willdeep-core/src/subagent")).unwrap();
+    for path in [
+        "Cargo.toml",
+        "README.md",
+        "crates/willdeep-core/src/subagent/external_policy.rs",
+    ] {
+        let file = root.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(file, "fixture").unwrap();
+    }
+
+    let prompt = "请检查当前工作区的 Cargo.toml、README.md 和 crates/willdeep-core/src/subagent/external_policy.rs，并回答三个问题。这个任务只读，不要编辑文件，不要运行写入命令。";
+    let files = external_read_files(&root, prompt);
+    assert_eq!(
+        files,
+        vec![
+            "Cargo.toml",
+            "README.md",
+            "crates/willdeep-core/src/subagent/external_policy.rs"
+        ]
+    );
+    assert!(!has_write_intent(prompt));
+    assert!(!has_command_intent(prompt));
+    assert!(has_write_intent("检查 README.md，然后修改 README.md"));
+    assert!(has_command_intent("运行命令 cargo test --workspace"));
+    assert!(!has_command_intent("只读检查，不要运行命令"));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn without_a_goal_a_plain_reply_still_finishes_immediately() {
     let provider = RecordingProvider::new(&["done", "should never be requested"]);
     let agent = Agent::new(
