@@ -331,7 +331,11 @@ pub fn redact_credentials(command: &str) -> String {
             && !value.is_empty()
             && key_looks_sensitive(key)
         {
-            output.push(format!("{key}=[REDACTED]"));
+            if is_safe_credential_placeholder(value) {
+                output.push(token.to_owned());
+            } else {
+                output.push(format!("{key}=[REDACTED]"));
+            }
             continue;
         }
         let flag = token.trim_start_matches('-');
@@ -379,6 +383,14 @@ pub fn redact_credentials_preserving_layout(text: &str) -> String {
     output
 }
 
+fn is_safe_credential_placeholder(value: &str) -> bool {
+    let value = value
+        .trim()
+        .trim_matches(['"', '\''])
+        .trim_end_matches([';', ',']);
+    matches!(value, "..." | "…" | "<...>" | "[REDACTED]" | "YOUR_API_KEY")
+}
+
 /// Scrub named credentials in shell results before they enter model-visible
 /// text. A quoted value can have embedded spaces or escaped quotes, so hide
 /// the remainder of its line. Keep the normal diagnostic layout unchanged.
@@ -389,11 +401,17 @@ pub(crate) fn redact_shell_output(text: &str) -> std::borrow::Cow<'_, str> {
             r#"(?im)((?:^|[\s,{;])["']?(?:[a-z0-9]+[_-])*"#,
             r#"(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|signing[_-]?key|"#,
             r#"hmac[_-]?key|secret(?:[_-]?(?:access[_-]?)?key)?|password|passwd|"#,
-            r#"token|authorization|cookie)["']?[ \t]*(?:=>|=|:)[ \t]*)[^\r\n]+"#
+            r#"token|authorization|cookie)["']?[ \t]*(?:=>|=|:)[ \t]*)([^\r\n]+)"#
         ))
         .expect("shell credential pattern")
     });
-    ASSIGNMENT.replace_all(text, "$1[REDACTED]")
+    ASSIGNMENT.replace_all(text, |captures: &regex::Captures<'_>| {
+        if is_safe_credential_placeholder(&captures[2]) {
+            captures[0].to_owned()
+        } else {
+            format!("{}[REDACTED]", &captures[1])
+        }
+    })
 }
 
 pub(crate) fn key_looks_sensitive(key: &str) -> bool {
@@ -439,6 +457,10 @@ mod tests {
     fn shell_output_masks_assignments_including_quoted_maps_and_preserves_diagnostics() {
         let diagnostic = "  PATH=/tmp/a   b\r\ntoken_count: 46\nsession: 3\n";
         assert_eq!(redact_shell_output(diagnostic), diagnostic);
+        assert_eq!(
+            redact_shell_output("export SOMEIM_API_KEY=...\n"),
+            "export SOMEIM_API_KEY=...\n"
+        );
         for line in [
             "export SERVICE_API_KEY=fake value with spaces",
             r#"{"PATH"=>"/tmp", "EXAMPLE_MCP_TOKEN"=>"fake value"}"#,

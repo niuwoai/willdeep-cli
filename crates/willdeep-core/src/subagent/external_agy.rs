@@ -157,7 +157,6 @@ pub(crate) fn build_agy_args(
         "permissions": {"deny": deny},
     });
     let mut args = vec![
-        "--print".to_owned(),
         "--sandbox".to_owned(),
         "--disable-slash-commands".to_owned(),
         "--output-format".to_owned(),
@@ -342,6 +341,7 @@ fn external_command(
     config: &ExternalSubagentExecutor,
     fallback_model: Option<&str>,
     access: ExternalAccess,
+    prompt: &str,
     remaining: Duration,
 ) -> Result<Command, AgentError> {
     validate_option(config.model())?;
@@ -376,6 +376,13 @@ fn external_command(
         return Err(AgentError::SubagentBlocked(
             "external CLI not allowed by the inherited sandbox".into(),
         ));
+    }
+    if matches!(config, ExternalSubagentExecutor::Agy(_)) {
+        // agy 1.6 treats --print as an option with a required prompt value. Keep
+        // the prompt out of the reusable option template and append it after all
+        // flags so a following option cannot be consumed as the prompt.
+        args.push("--print".to_owned());
+        args.push(prompt.to_owned());
     }
     let mut command = if sandbox.policy.is_enforcing() {
         let spec = crate::sandbox::SandboxSpec::new(sandbox.policy, [workspace.to_owned()])
@@ -586,6 +593,11 @@ pub(super) async fn run_external_subagent(
         }
         Ok(remaining)
     };
+    let prompt = if system_prompt.trim().is_empty() {
+        brief.to_owned()
+    } else {
+        format!("{system_prompt}\n\n{brief}")
+    };
     let command = external_command(
         binary,
         workspace,
@@ -594,13 +606,9 @@ pub(super) async fn run_external_subagent(
         config,
         fallback_model,
         access,
+        &prompt,
         remaining()?,
     )?;
-    let prompt = if system_prompt.trim().is_empty() {
-        brief.to_owned()
-    } else {
-        format!("{system_prompt}\n\n{brief}")
-    };
 
     use crate::usage_ledger::{ModelCall, Outcome, UsageKind};
     if let Some(scope) = ledger {
@@ -851,6 +859,7 @@ mod tests {
                     &config,
                     None,
                     ExternalAccess::StagedFiles { allow_writes: true },
+                    "",
                     Duration::from_secs(30),
                 )
                 .is_err()

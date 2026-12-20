@@ -36,16 +36,36 @@ fn named_executors(text: &str) -> u8 {
         .fold(0, |bits, name| bits | executor_bit(name))
 }
 
+fn mentioned_executors(text: &str) -> u8 {
+    static MENTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)@(?:external:)?(claude_code|claude-code|claude|codex|agy|antigravity)(?:[^A-Za-z0-9_-]|$)")
+            .unwrap()
+    });
+    MENTION.captures_iter(text).fold(0, |bits, capture| {
+        bits | executor_bit(&capture[1].to_ascii_lowercase())
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DelegationIntent {
     granted: u8,
     denied: u8,
+    explicit: u8,
 }
 
 impl DelegationIntent {
     pub(super) fn steer(&mut self, update: Self) {
         self.denied |= update.denied;
         self.granted |= update.granted;
+        self.explicit |= update.explicit;
+        self.explicit &= !self.denied;
+    }
+
+    pub(crate) fn explicit_executors(&self) -> Vec<&'static str> {
+        [(CODEX, "codex"), (AGY, "agy"), (CLAUDE, "claude")]
+            .into_iter()
+            .filter_map(|(bit, name)| (self.explicit & bit != 0).then_some(name))
+            .collect()
     }
 
     pub fn allows(&self, executor: &str, mode: DelegationMode) -> bool {
@@ -90,15 +110,15 @@ impl DelegationIntent {
                 .unwrap_or(0);
             intent.granted = bits;
             intent.denied = ALL & !bits;
-        } else if !HARD_AMBIGUOUS.is_match(first) {
+        } else {
             let first_prose = prose.lines().next().unwrap_or_default();
             let line_clauses: Vec<&str> = clauses(first_prose).collect();
             let question_like = QUESTION_MARK.is_match(first);
             let has_task_request = line_clauses
                 .iter()
                 .any(|clause| TASK_REQUEST.is_match(clause));
-            if !question_like || has_task_request {
-                for clause in line_clauses {
+            if !HARD_AMBIGUOUS.is_match(first) && (!question_like || has_task_request) {
+                for clause in &line_clauses {
                     if veto(clause) != 0 {
                         continue;
                     }
@@ -107,6 +127,21 @@ impl DelegationIntent {
                     };
                     intent.granted |= named_executors(&captures["names"]);
                 }
+            }
+            // An explicit executor mention is a request-local delegation signal, but only
+            // after the full clause veto pass below. Quoted/examples/conditionals remain
+            // ambiguous, and a negation always wins over this grant. Inspect only the
+            // clause that contains the mention so a later question such as "是否包含"
+            // inside the requested work does not suppress an explicit @ target.
+            let mention_is_ambiguous = line_clauses.iter().any(|clause| {
+                mentioned_executors(clause) != 0
+                    && HARD_AMBIGUOUS.is_match(clause)
+                    && !TASK_REQUEST.is_match(clause)
+            });
+            if (!question_like || has_task_request) && !mention_is_ambiguous {
+                let mentioned = mentioned_executors(first);
+                intent.granted |= mentioned;
+                intent.explicit |= mentioned;
             }
         }
         for clause in clauses(&prose) {
@@ -122,6 +157,7 @@ impl DelegationIntent {
                 }
             }
         }
+        intent.explicit &= !intent.denied;
         intent
     }
 }
@@ -139,7 +175,7 @@ fn clauses(input: &str) -> impl Iterator<Item = &str> {
 // turn an Ask setting into unattended execution.
 static HARD_AMBIGUOUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"["“”‘「『>`]|(?:^|\s)'|如果|假如|假设|是否|例如|示例|举例|例子|示范|演示|意思|语法|如何|怎么|\b(if|unless|whether|example|hypothetical|quote)\b"#,
+        r#"["“”‘「『>`]|(?:^|\s)'|如果|假如|假设|是否|例如|示例|举例|例子|示范|演示|意思|语法|如何|怎么|只是|仅仅|讨论对象|提到|\b(if|unless|whether|example|hypothetical|quote|just discussing|mention)\b"#,
     )
     .unwrap()
 });
@@ -159,6 +195,7 @@ static GRANT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)^
         (?P<action>
+            (?:(?:但|但是|而且)\s*)?
             (?:(?:哥们|兄弟|麻烦|你好|嗨|嘿)\s*)?
             (?:这次|本次|本轮|现在)?\s*
             (?:请|你(?:现在)?(?:能|可以|能不能|可不可以|帮我)?|帮我|帮忙|能不能|可不可以|可以)?\s*
@@ -282,6 +319,54 @@ mod tests {
             ("Use codex-helper", 0),
             ("Use codex.md for setup", 0),
             ("用 agy2", 0),
+        ] {
+            assert_eq!(allowed(text, DelegationMode::Ask), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn explicit_at_mentions_grant_only_the_mentioned_executor() {
+        for (text, expected) in [
+            ("@agy 检查日志", AGY),
+            ("@external:claude 实现功能", CLAUDE),
+            ("@codex @agy 对比方案", CODEX | AGY),
+            ("@agy 检查 README 是否包含路由说明", AGY),
+            ("@ChatGPT 检查日志", 0),
+            ("@claude 只是讨论对象", 0),
+            ("如果需要再派给 Claude", 0),
+        ] {
+            assert_eq!(allowed(text, DelegationMode::Ask), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn explicit_at_targets_are_exposed_only_for_hard_routing() {
+        assert_eq!(
+            DelegationIntent::parse("@agy 检查日志").explicit_executors(),
+            vec!["agy"]
+        );
+        assert_eq!(
+            DelegationIntent::parse("@codex @claude 对比方案").explicit_executors(),
+            vec!["codex", "claude"]
+        );
+        assert!(
+            DelegationIntent::parse("@claude 只是讨论对象")
+                .explicit_executors()
+                .is_empty()
+        );
+        assert!(
+            DelegationIntent::parse("@agy 但不要派给 agy")
+                .explicit_executors()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn negation_overrides_explicit_at_mentions() {
+        for (text, expected) in [
+            ("@agy 但不要派给 agy", 0),
+            ("@claude 不要派给 Claude，但允许 Codex", CODEX),
+            ("@agy 不要让任何外部 Agent 接手", 0),
         ] {
             assert_eq!(allowed(text, DelegationMode::Ask), expected, "{text}");
         }

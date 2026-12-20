@@ -1,8 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-20 | 当前版本：v0.197.0-rc1
+> 最后更新：2026-12-21 | 当前版本：v0.198.0-rc1
 
-0.197.0-rc1 支持 GitHub Issue 自动化的多项目控制台，跨项目展示脱敏状态总览，进入详情后按本地 Workspace 隔离 Issue 待办、运行历史、巡检和授权；推送、PR、合并和发版仍需分别授权。
+0.198.0-rc1 支持 GitHub Issue 自动化的多项目控制台，并支持在输入框通过显式 @agy、@codex 或 @claude 请求外部执行器派工；全局 `[external_agents] = "auto"` 会让主模型优先走 `spawn_agent(executor=...)`，不能通过 Shell 直接启动 CLI。否定、示例和条件表达优先阻止派工，跨项目展示脱敏状态总览，进入详情后按本地 Workspace 隔离 Issue 待办、运行历史、巡检和授权；推送、PR、合并和发版仍需分别授权。
 
 浏览器能力已从“没有 Browser Use”修正为受控的 headless CDP Browser Use。Runtime 使用隔离 profile 和固定动作协议，支持页面打开、快照、填充、点击、断言和截图，不读取用户浏览器登录态。跨平台桌面 Computer Use 仍是 Xedit 的独立 macOS helper 能力。图片搜索和下载按独立审批与受控 artifact 路径实现，详见 [浏览器自动化](docs/BROWSER_AUTOMATION.md)。
 

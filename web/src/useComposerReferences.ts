@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export type Reference = { kind: "peer" | "mcp" | "agent" | "file"; name: string; value: string };
+export type Reference = { kind: "peer" | "external" | "mcp" | "agent" | "file"; name: string; value: string };
 export function referenceQuery(text: string, cursor: number) {
   const match = text.slice(0, cursor).match(/(?:^|\s)@([^\s@"]*)$/u);
   if (!match) return;

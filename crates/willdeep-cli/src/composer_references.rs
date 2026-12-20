@@ -50,6 +50,7 @@ pub(crate) fn collect(
             }
         }
     }
+    entries.extend(external_references(&config.external_agents));
     for id in willdeep_core::subagent::PUBLIC_SUBAGENT_IDS {
         entries.push(Reference {
             kind: "agent",
@@ -69,13 +70,32 @@ pub(crate) fn collect(
     Ok(entries)
 }
 
+fn external_references(settings: &willdeep_core::subagent::ExternalAgents) -> Vec<Reference> {
+    use willdeep_core::subagent::{
+        DelegationMode, resolve_agy_binary, resolve_claude_binary, resolve_codex_binary,
+    };
+    [
+        ("agy", settings.agy, resolve_agy_binary()),
+        ("codex", settings.codex, resolve_codex_binary()),
+        ("claude", settings.claude, resolve_claude_binary()),
+    ]
+    .into_iter()
+    .filter(|(_, mode, binary)| *mode != DelegationMode::Off && binary.is_some())
+    .map(|(name, _, _)| Reference {
+        kind: "external",
+        name: name.to_owned(),
+        value: format!("@external:{name}"),
+    })
+    .collect()
+}
+
 /// Share name/value and explicit type matching across ordinary candidates and group peers.
 /// Normalize the query once, before filtering or limiting either set of candidates.
 pub(crate) fn reference_matches(query: &str) -> impl FnMut(&Reference) -> bool {
     let query = query.to_lowercase();
     move |entry| {
         let (kind, search) = match query.split_once(':') {
-            Some((kind @ ("mcp" | "agent" | "file"), search)) => (Some(kind), search),
+            Some((kind @ ("mcp" | "agent" | "file" | "external"), search)) => (Some(kind), search),
             _ => (None, query.as_str()),
         };
         kind.is_none_or(|kind| entry.kind == kind)
