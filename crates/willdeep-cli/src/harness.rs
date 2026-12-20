@@ -730,7 +730,7 @@ pub(crate) async fn execute_noninteractive(
         ),
         Err(error) => turn_telemetry.finish(crate::telemetry::global(), Err(error)),
     }
-    let mut outcome = run_result?;
+    let mut outcome = finish_headless_run(built, run_result)?;
     present_partial_outcome(&mut outcome, language);
     willdeep_core::checkpoint::apply_execution_history(
         session,
@@ -771,10 +771,15 @@ pub(crate) async fn execute_noninteractive(
         // S/turn.steer must also wake a parent whose model loop has already
         // returned. Leave the inbox intact until run_checkpointed consumes it;
         // task cancellation must still be able to hand undelivered text back.
-        let instruction_wake = built
-            .agent
-            .instruction_inbox()
-            .is_some_and(|inbox| inbox.has_pending());
+        // S targets a durable queue, not the direct turn.steer inbox. Commit
+        // under the queue lock before waking: a stale target, cancellation or
+        // duplicate receipt must not give an incomplete request a fresh run.
+        let queued_input =
+            (waiting_background || running) && commit_waiting_input(&built.agent, store, session)?;
+        let inbox = built.agent.instruction_inbox();
+        let operator_wake =
+            queued_input || inbox.as_ref().is_some_and(|i| i.has_pending_operator());
+        let instruction_wake = operator_wake || inbox.is_some_and(|i| i.has_pending());
         let workflow_wake = built.agent.workflow_reports_pending()?;
         if events.is_empty()
             && finished_jobs == 0
@@ -814,20 +819,43 @@ pub(crate) async fn execute_noninteractive(
             .event_sink
             .emit(willdeep_core::AgentEvent::BackgroundWait { waiting: false })
             .await;
+        // Re-entering the Agent would give the same request a fresh truncation
+        // allowance. Keep the receipts pending for the next explicit input.
+        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete && !operator_wake {
+            flush_headless_events(&built.kernel, &built.kernel_store, session.id)?;
+            break;
+        }
         waiting_background = false;
-        outcome = built
+        let mut history = session.messages.clone();
+        let input = if queued_input {
+            history.pop().context("missing committed priority input")?
+        } else {
+            willdeep_core::Message::host_instruction(if instruction_wake {
+                INSTRUCTION_WAKE_PROMPT
+            } else {
+                KERNEL_WAKE_PROMPT
+            })
+        };
+        let input_checkpoint = (queued_input && !built.goal.is_active())
+            .then(|| checkpointer.for_new_input())
+            .transpose()?;
+        let sink = input_checkpoint
+            .as_ref()
+            .map(|s| s as &dyn willdeep_core::checkpoint::CheckpointSink)
+            .unwrap_or(&checkpointer);
+        let result = built
             .agent
             .run_checkpointed_with_summary(
-                session.messages.clone(),
-                willdeep_core::Message::host_instruction(if instruction_wake {
-                    INSTRUCTION_WAKE_PROMPT
-                } else {
-                    KERNEL_WAKE_PROMPT
-                }),
-                Some(&checkpointer),
+                history,
+                input,
+                Some(sink),
                 session.context_summary.clone(),
             )
-            .await?;
+            .await;
+        outcome = finish_headless_run(built, result)?;
+        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete {
+            present_partial_outcome(&mut outcome, language);
+        }
         *session = store.load_baselined(session.id)?;
         willdeep_core::checkpoint::apply_execution_history(
             session,
@@ -835,7 +863,6 @@ pub(crate) async fn execute_noninteractive(
             outcome.context_summary.as_ref(),
         );
         store.save(session)?;
-        willdeep_core::kernel_store::flush(&built.kernel, &built.kernel_store);
     }
     if options.defer_title {
         // 持久 Runtime 的轮次终态不等待标题模型。通知使用本轮保存的标题。
@@ -879,6 +906,54 @@ pub(crate) async fn execute_noninteractive(
         turns: outcome.turns,
         compressed: false,
     })
+}
+
+fn commit_waiting_input(
+    agent: &Agent,
+    store: &willdeep_core::SessionStore,
+    session: &mut willdeep_core::Session,
+) -> Result<bool> {
+    let mut messages = std::mem::take(&mut session.messages);
+    let before = messages.len();
+    let result = agent.append_queued_operator_input(&mut messages, &mut |candidate| {
+        session.messages = candidate.to_vec();
+        store
+            .save(session)
+            .map_err(|error| willdeep_core::AgentError::Checkpoint(error.to_string()))
+    });
+    session.messages = messages;
+    Ok(result? && session.messages.len() > before)
+}
+
+fn finish_headless_run(
+    built: &BuiltHarness,
+    result: Result<willdeep_core::AgentOutcome, willdeep_core::AgentError>,
+) -> Result<willdeep_core::AgentOutcome> {
+    // A later provider error can follow a checkpointed and ACKed tool round.
+    // Persist that ACK too, without hiding the original failure if both fail.
+    let saved = flush_headless_events(&built.kernel, &built.kernel_store, built.session_id);
+    match (result, saved) {
+        (Err(error), Err(save)) => Err(error).context(format!("{save:#}")),
+        (outcome, saved) => {
+            saved?;
+            Ok(outcome?)
+        }
+    }
+}
+
+fn flush_headless_events(
+    kernel: &willdeep_core::EventKernel,
+    store: &willdeep_core::kernel_store::KernelStore,
+    session: uuid::Uuid,
+) -> Result<()> {
+    // This private kernel restored other sessions but only owns this execution.
+    // A global eviction must never overwrite another process's newer journal.
+    if kernel.take_dirty_sessions().contains(&session) {
+        store
+            .save_session(session, &kernel.session_events(session))
+            .with_context(|| format!("persist headless events for session {session}"))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn partial_outcome_status_text(

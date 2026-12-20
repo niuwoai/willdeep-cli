@@ -102,11 +102,14 @@ impl App {
     }
 
     fn note_gallery_preview_error(&mut self, error: &str) {
-        let hint = self.language.text(
-            "右侧图片预览暂不可用。按 F3 查看草稿附件。",
-            "Sidebar image preview unavailable. Press F3 to view draft attachments.",
-            "サイドバーで画像をプレビューできません。F3 で下書きの添付を確認してください。",
-        );
+        let hint = self
+            .language
+            .text(
+                "右侧图片预览暂不可用。按 {key} 查看草稿附件。",
+                "Sidebar image preview unavailable. Press {key} to view draft attachments.",
+                "サイドバーで画像をプレビューできません。{key} で下書きの添付を確認してください。",
+            )
+            .replace("{key}", self.ui.attachment_shortcut.label());
         self.notice = Some(format!("{hint} ({error})"));
     }
 
@@ -141,6 +144,35 @@ impl App {
             scroll: 0,
             confirm_clear: false,
         });
+    }
+
+    /// Handle modified K before panels that use plain K to stop tasks or reorder items.
+    pub(super) fn handle_attachment_shortcut(&mut self, key: KeyEvent) -> bool {
+        use crate::config::AttachmentShortcut;
+        let shortcut = match (key.code, key.modifiers) {
+            (KeyCode::F(3), KeyModifiers::NONE) => AttachmentShortcut::F3,
+            (KeyCode::Char('k' | 'K'), KeyModifiers::CONTROL) => AttachmentShortcut::CtrlK,
+            (KeyCode::Char('k' | 'K'), KeyModifiers::ALT) => AttachmentShortcut::AltK,
+            (KeyCode::Char('k' | 'K'), mods)
+                if mods.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
+                return true;
+            }
+            _ => return false,
+        };
+        if (shortcut == AttachmentShortcut::F3 || shortcut == self.ui.attachment_shortcut)
+            && !self.has_open_overlay()
+            && self.permission_picker.is_none()
+            && self.prompt_history.is_none()
+            && !(self.approval.is_some() && self.approval_view.focused)
+            && !self.native_selection_mode
+            && !self.selection_mode
+        {
+            self.open_attachments(Target::Draft);
+        }
+        true
     }
 
     pub(super) fn open_attachments(&mut self, target: Target) {
@@ -547,6 +579,98 @@ mod tests {
         app.gallery_staged.insert(terminal_id);
         assert!(app.pending_gallery_blobs().is_empty());
     }
+    #[test]
+    fn shortcuts_respect_panels_selection_and_draft_contents() {
+        use crate::config::AttachmentShortcut;
+        let mut app = App::new(Vec::new(), Language::En);
+        app.input.insert("draft");
+        app.input.left();
+        app.attachments = vec![text("first"), text("second")];
+        let ctrl_k = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        let alt_k = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT);
+        assert!(!app.handle_attachment_shortcut(key(KeyCode::Char('k'))));
+        assert!(
+            !app.handle_attachment_shortcut(KeyEvent::new(
+                KeyCode::Char('q'),
+                KeyModifiers::CONTROL
+            ))
+        );
+        assert!(app.handle_attachment_shortcut(ctrl_k));
+        assert!(
+            app.attachment_panel
+                .as_ref()
+                .is_some_and(|panel| panel.target == Target::Draft)
+        );
+        app.handle_attachment_key(key(KeyCode::Down));
+        app.handle_attachment_key(key(KeyCode::Char('e')));
+        app.attachment_paste("!");
+        assert!(app.handle_attachment_shortcut(ctrl_k));
+        let panel = app.attachment_panel.as_ref().unwrap();
+        assert_eq!(panel.selected, 1);
+        assert_eq!(panel.editor.as_ref().unwrap().text(), "second!");
+        app.handle_attachment_key(key(KeyCode::Esc));
+        app.handle_attachment_key(key(KeyCode::Esc));
+        app.ui.attachment_shortcut = AttachmentShortcut::AltK;
+        assert!(app.handle_attachment_shortcut(ctrl_k));
+        assert!(app.attachment_panel.is_none());
+        assert!(app.handle_attachment_shortcut(alt_k));
+        assert!(app.attachment_panel.is_some());
+        app.handle_attachment_key(key(KeyCode::Esc));
+        app.open_prompt_queue();
+        assert!(app.handle_attachment_shortcut(alt_k));
+        assert!(app.attachment_panel.is_none() && app.prompt_queue.is_some());
+        app.prompt_queue = None;
+        app.selection_mode = true;
+        assert!(app.handle_attachment_shortcut(alt_k));
+        assert!(app.attachment_panel.is_none() && app.selection_mode);
+        app.selection_mode = false;
+        assert!(app.handle_attachment_shortcut(key(KeyCode::F(3))));
+        assert!(app.attachment_panel.is_some());
+        app.handle_attachment_key(key(KeyCode::Esc));
+        app.input.insert("!");
+        assert_eq!(app.input.text(), "draf!t");
+        assert!(
+            matches!(&app.attachments[1].message, MessageAttachment::Text { content, .. } if content == "second")
+        );
+    }
+
+    #[test]
+    fn attachment_shortcut_is_visible_in_both_layouts_help_and_errors() {
+        use crate::config::{AttachmentShortcut, UiMode};
+        let session = Session::new(PathBuf::from("."), None, "");
+        let error = anyhow::Error::new(willdeep_runtime_client::ClientError::PayloadTooLarge);
+        for language in [Language::ZhCn, Language::En, Language::Ja] {
+            let mut app = App::new(Vec::new(), language);
+            app.attachments = vec![text("one")];
+            for shortcut in [
+                AttachmentShortcut::CtrlK,
+                AttachmentShortcut::AltK,
+                AttachmentShortcut::F3,
+            ] {
+                app.ui.attachment_shortcut = shortcut;
+                let label = shortcut.label();
+                for mode in [UiMode::Full, UiMode::Compact] {
+                    app.ui.mode = mode;
+                    let mut terminal =
+                        Terminal::new(ratatui::backend::TestBackend::new(100, 32)).unwrap();
+                    draw(&mut terminal, &mut app, &SkillCatalog::default(), &session).unwrap();
+                    let screen = terminal
+                        .backend()
+                        .buffer()
+                        .content()
+                        .iter()
+                        .map(|cell| cell.symbol())
+                        .collect::<String>();
+                    assert!(screen.contains(label), "missing {label} in {mode:?}");
+                }
+                assert!(help_content(language, shortcut).contains(label));
+                assert!(runtime_ui::submission_error(&app, &error).contains(label));
+                app.note_gallery_preview_error("fixture");
+                assert!(app.notice.take().unwrap().contains(label));
+            }
+        }
+    }
+
     #[test]
     fn moving_and_deleting_same_named_files_preserves_identity() {
         let mut app = App::new(Vec::new(), Language::En);

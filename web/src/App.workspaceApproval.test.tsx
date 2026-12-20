@@ -16,6 +16,7 @@ import type { WorkspaceAccess } from "./accessModes";
 import type { WorkspaceSummary } from "./workspaceApprovalApi";
 import type { RuntimeActivity, RuntimeGate } from "./RuntimeSidebar";
 import { queueText } from "./queueMessages";
+import { newSchedule } from "./scheduleTypes";
 import { appendSelectionQuote } from "./useChatSelection";
 import type { Reference } from "./useComposerReferences";
 import type { PluginView } from "./plugins";
@@ -53,7 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
+function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -136,6 +137,18 @@ function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./
     }
     if (url === "/api/projects") return Response.json({ writable: true, projects: options.projects ?? workspaces.map((folder) => ({ id: folder.id, name: folder.name, revision: 0, folders: [folder] })) });
     if (url === "/api/workspaces") return Response.json(workspaces);
+    if (url === "/api/schedules") return Response.json({ tasks: options.scheduleHistory ? [{
+      task: { ...newSchedule(first.path, "UTC"), id: "daily", name: "每日巡检", enabled: true, revision: 1 },
+    }] : [], writable: true });
+    if (url.startsWith("/api/schedules/daily/history")) {
+      const run = { id: "run", scheduled_at: 1, started_at: 2, finished_at: 3, trigger: "manual", status: "completed", session_id: restored.id, snapshot: {} };
+      return Response.json(url.endsWith("/run") ? run : { runs: [run], next_cursor: null });
+    }
+    if (url === "/api/schedules/deleted") return Response.json([]);
+    if (url === "/api/schedules/timezones") return Response.json(["UTC"]);
+    if (url.startsWith("/api/schedules/models?")) return Response.json({ models: [] });
+    if (url.startsWith("/api/automations?")) return Response.json({ config: null, binding: null, items: [], runs: [], scan: null });
+    if (url === "/api/settings/model-routing") return Response.json({ providers: [] });
     if (url === "/api/sessions") return Response.json([...sessions, ...(fork ? [fork] : [])]);
     if (fork && url === `/api/sessions/${fork.id}`) return Response.json({ ...fork, messages: [] });
     if (/^\/api\/sessions\/[^/]+\/children\/proposals$/.test(url)) return Response.json({ proposals, can_delegate: options.canDelegate });
@@ -167,6 +180,134 @@ function mount(options: { workspaces?: WorkspaceSummary[]; projects?: import("./
 
 function state() { return JSON.parse(screen.getByTestId("approval-state").textContent ?? "{}") as { override: WorkspaceAccess | null; workspaceAccess: WorkspaceAccess; sessionId: string | null }; }
 async function ready(path = "/first") { await waitFor(() => expect(document.querySelector(".project-head.current .project-toggle")?.getAttribute("title")).toBe(path)); }
+
+function openSettings() {
+  fireEvent.click(screen.getByRole("button", { name: t.configEntry }));
+  return within(screen.getByRole("group", { name: t.configEntry }));
+}
+
+it("从设置直达自动化，菜单和页签切换共用一次草稿确认", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { requests, posts } = mount();
+  await ready();
+  fireEvent.click(openSettings().getByRole("button", { name: "自动化" }));
+  const remote = await screen.findByLabelText("Git 远端");
+  expect(location.hash).toBe("#automations");
+  expect(requests).not.toContain("/api/schedules");
+  fireEvent.change(remote, { target: { value: "upstream" } });
+  const menu = openSettings();
+  expect(menu.getByRole("button", { name: "自动化" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(menu.getByRole("button", { name: "自动化" }));
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(openSettings().getByRole("button", { name: "定时任务" }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(screen.getByDisplayValue("upstream")).toBe(remote);
+  expect(location.hash).toBe("#automations");
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(location.hash).toBe("#schedules");
+  expect(screen.getByRole("heading", { name: "定时任务" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  expect((await screen.findByLabelText("Git 远端") as HTMLInputElement).value).toBe("");
+  expect(location.hash).toBe("#automations");
+  expect(posts).toEqual([]);
+});
+
+it("定时任务草稿也受自动化入口保护，取消后不读取自动化配置", async () => {
+  window.history.replaceState(null, "", "/#schedules");
+  const { requests } = mount();
+  const create = screen.getByRole("button", { name: "新建任务" });
+  await waitFor(() => expect(create.matches(":disabled")).toBe(false));
+  fireEvent.click(create);
+  fireEvent.change(screen.getByLabelText("任务名称"), { target: { value: "未保存的计划" } });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(openSettings().getByRole("button", { name: "自动化" }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(screen.getByDisplayValue("未保存的计划")).toBeTruthy();
+  expect(location.hash).toBe("#schedules");
+  expect(requests.some(url => url.startsWith("/api/automations"))).toBe(false);
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  await screen.findByLabelText("Git 远端");
+  expect(location.hash).toBe("#automations");
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
+it("从运行历史打开会话也要先确认放弃定时任务草稿", async () => {
+  window.history.replaceState(null, "", "/#schedules");
+  const { requests } = mount({ scheduleHistory: true, sessions: [restored] });
+  fireEvent.click(await screen.findByRole("button", { name: /每日巡检/ }));
+  fireEvent.change(screen.getByLabelText("任务名称"), { target: { value: "未保存的计划" } });
+  fireEvent.click(screen.getByRole("button", { name: "运行历史" }));
+  fireEvent.click(await screen.findByRole("button", { name: /手动触发/ }));
+  const open = await screen.findByRole("button", { name: "打开运行会话" });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(open);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(location.hash).toBe("#schedules");
+  expect(screen.getByDisplayValue("未保存的计划")).toBeTruthy();
+  expect(requests).not.toContain("/api/sessions/restored");
+  confirm.mockReturnValue(true);
+  fireEvent.click(open);
+  await waitFor(() => expect(requests).toContain("/api/sessions/restored"));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(location.hash).toBe("");
+});
+
+it("自动化深链接和浏览器前进后退保持页签、草稿与查询参数一致", async () => {
+  window.history.replaceState(null, "", "/?view=local#automations");
+  mount();
+  await screen.findByLabelText("Git 远端");
+  fireEvent.click(openSettings().getByRole("button", { name: "定时任务" }));
+  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.change(await screen.findByLabelText("Git 远端"), { target: { value: "draft" } });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  window.history.back();
+  await waitFor(() => { expect(confirm).toHaveBeenCalledTimes(1); expect(location.hash).toBe("#automations"); });
+  expect(screen.getByDisplayValue("draft")).toBeTruthy();
+  confirm.mockReturnValue(true);
+  window.history.back();
+  await screen.findByRole("heading", { name: "定时任务" });
+  expect(location.hash).toBe("#schedules");
+  window.history.forward();
+  await screen.findByLabelText("Git 远端");
+  expect(location.hash).toBe("#automations");
+  expect(location.search).toBe("?view=local");
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
+it("跨过两个相同的自动化地址后，取消前进仍回到原记录", async () => {
+  window.history.replaceState(null, "", "/#automations");
+  mount();
+  await screen.findByLabelText("Git 远端");
+  const firstEntry = history.state;
+  fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  await screen.findByLabelText("Git 远端");
+  window.history.go(-2);
+  await waitFor(() => expect(history.state).toEqual(firstEntry));
+  fireEvent.change(screen.getByLabelText("Git 远端"), { target: { value: "draft" } });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  window.history.forward();
+  await waitFor(() => { expect(confirm).toHaveBeenCalledTimes(1); expect(history.state).toEqual(firstEntry); });
+  expect(screen.getByDisplayValue("draft")).toBeTruthy();
+});
+
+it("手动切换地址取消后，下一次后退不会停在重复的自动化记录", async () => {
+  window.history.replaceState(null, "", "/#schedules");
+  mount();
+  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.change(await screen.findByLabelText("Git 远端"), { target: { value: "draft" } });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  window.location.hash = "#configuration";
+  await waitFor(() => { expect(confirm).toHaveBeenCalledTimes(1); expect(location.hash).toBe("#automations"); });
+  expect(screen.getByDisplayValue("draft")).toBeTruthy();
+  confirm.mockReturnValue(true);
+  window.history.back();
+  await screen.findByRole("heading", { name: "定时任务" });
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
 
 const inlineProposal: ChildProposal = {
   id: "inline-fixture-proposal", created_at: 10, dismissed: false,

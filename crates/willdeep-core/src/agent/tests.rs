@@ -418,7 +418,8 @@ async fn repeated_truncation_is_partial_instead_of_success_or_an_infinite_loop()
 
 struct InterleavedTruncation {
     calls: std::sync::atomic::AtomicUsize,
-    steer: Option<Arc<AgentInstructionInbox>>,
+    inbox: Arc<AgentInstructionInbox>,
+    steer_at: Option<usize>,
 }
 
 #[async_trait]
@@ -429,12 +430,13 @@ impl Provider for InterleavedTruncation {
         _: &[ToolDefinition],
     ) -> Result<Completion, ProviderError> {
         let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if call == 3
-            && let Some(inbox) = &self.steer
-        {
-            assert!(inbox.push_operator("only start the server".into()));
+        if call == 2 {
+            assert!(self.inbox.push("parent reminder".into()));
         }
-        if call >= 4 && self.steer.is_some() {
+        if self.steer_at == Some(call) {
+            assert!(self.inbox.push_operator("only start the server".into()));
+        }
+        if self.steer_at.is_some_and(|at| call > at) {
             assert!(
                 messages
                     .iter()
@@ -462,12 +464,13 @@ impl Provider for InterleavedTruncation {
 
 #[tokio::test]
 async fn truncation_survives_reads_but_new_operator_input_gets_a_fresh_budget() {
-    for (steer, expected) in [(false, 5), (true, 7)] {
+    for (steer_at, expected) in [(None, 5), (Some(3), 7), (Some(4), 8)] {
         let inbox = Arc::new(AgentInstructionInbox::default());
         let agent = Agent::new(
             Arc::new(InterleavedTruncation {
                 calls: 0.into(),
-                steer: steer.then(|| inbox.clone()),
+                inbox: inbox.clone(),
+                steer_at,
             }),
             registry("interleaved-truncation"),
             AgentConfig {
@@ -480,7 +483,7 @@ async fn truncation_survives_reads_but_new_operator_input_gets_a_fresh_budget() 
         .with_instruction_inbox(inbox);
         let result = agent.run("edit the page").await.unwrap();
         assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
-        assert_eq!(result.turns, expected, "steer={steer}");
+        assert_eq!(result.turns, expected, "steer_at={steer_at:?}");
     }
 }
 

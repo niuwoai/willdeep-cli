@@ -6,7 +6,7 @@ use rust_embed::RustEmbed;
 use willdeep_core::plugin::{PluginHost, installed_versions};
 
 pub(crate) const ID: &str = "willdeep-video-studio";
-pub(crate) const VERSION: &str = "0.62.0-rc1";
+pub(crate) const VERSION: &str = "0.63.0-rc1";
 
 #[derive(RustEmbed)]
 #[folder = "assets/willdeep-video-studio"]
@@ -68,6 +68,9 @@ mod tests {
                 .is_file()
         );
         for module in [
+            "sqlite_db",
+            "video_store",
+            "background_job_store",
             "studio_service",
             "studio_generation",
             "studio_assets",
@@ -106,6 +109,7 @@ mod tests {
         }
         let manifest = package.manifest.as_ref().unwrap();
         for command in [
+            "video.prune",
             "production.start",
             "studio.list",
             "studio.upload",

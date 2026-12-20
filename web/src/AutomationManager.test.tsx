@@ -3,8 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AutomationManager } from "./AutomationManager";
-import { ScheduleManager } from "./ScheduleManager";
-import { messages, type Language } from "./i18n";
+import type { Language } from "./i18n";
 import {
   canResume, newAutomation, parseArgv, repositoryLink, safePath, safeText,
   type Approval, type Item, type Operation, type Run, type View,
@@ -40,11 +39,9 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-function setup(language: Language = "zh-CN", throughSchedules = false) {
+function setup(language: Language = "zh-CN") {
   const props = { language, workspace, workspaces, onDirty: dirty };
-  render(<QueryClientProvider client={client}>{throughSchedules
-    ? <ScheduleManager {...props} messages={messages[language]} onOpenSession={vi.fn()} />
-    : <AutomationManager {...props} />}</QueryClientProvider>);
+  render(<QueryClientProvider client={client}><AutomationManager {...props} /></QueryClientProvider>);
 }
 async function begin() {
   setup();
@@ -90,14 +87,12 @@ beforeEach(() => {
 afterEach(() => { cleanup(); client.clear(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe("工作区与设置", () => {
-  it("复用定时任务页面，离开草稿需确认，按已登记目录请求", async () => {
+  it("多项目切换时离开草稿需确认，按已登记目录请求", async () => {
     workspaceViews[workspaces[1].path] = { ...view, binding: { ...binding, repo: "example/beta" }, items: [] };
-    setup("en", true); click("Automations");
+    setup("en");
     await screen.findByText("Sample issue");
     expect(fetch).toHaveBeenCalledWith("/api/automations?workspace=%2Fwork%2Fa+%231%26b", expect.objectContaining({ mode: "same-origin", redirect: "error" }));
     click("Configuration"); change("Git remote", "upstream");
-    confirm.mockReturnValueOnce(false); click("Scheduled tasks");
-    expect(screen.getByDisplayValue("upstream")).toBeTruthy();
     confirm.mockReturnValueOnce(false); change("Local repository", workspaces[1].path);
     expect(screen.getByDisplayValue("upstream")).toBeTruthy();
     change("Local repository", workspaces[1].path);

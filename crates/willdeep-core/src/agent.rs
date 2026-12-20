@@ -108,6 +108,15 @@ impl AgentInstructionInbox {
             .unwrap_or(false)
     }
 
+    /// Only a real operator message can start a new request after truncation.
+    pub fn has_pending_operator(&self) -> bool {
+        self.pending.lock().is_ok_and(|pending| {
+            pending
+                .iter()
+                .any(|item| matches!(item, AgentInstruction::Operator(_)))
+        })
+    }
+
     fn enqueue(&self, wrap: fn(String) -> AgentInstruction, text: String) -> bool {
         let text = text.trim();
         if text.is_empty() || text.len() > MAX_INSTRUCTION_BYTES {
@@ -1428,6 +1437,7 @@ impl Agent {
                 .rev()
                 .find_map(|item| item.plan)
         });
+        let mut plan_predates_input = false;
         let historical_plan = checkpoint
             .is_new_input()
             .then(|| previous_plan.clone())
@@ -1449,6 +1459,8 @@ impl Agent {
         let mut blockers = progress::BlockedToolTracker::default();
         let mut exploration = guidance::ExplorationGuidance::default();
         let mut incomplete_responses = 0_usize;
+        let mut recovering_truncation = false;
+        let mut write_recovery = stream_recovery::WriteRecovery::default();
         let mut checked_input = messages.len();
         let verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
         let mut completion_scope = completion_scope::CompletionScope::new(
@@ -1478,6 +1490,26 @@ impl Agent {
             checkpoint.plan = plan.clone();
             rules.refresh().map_err(ToolError::Io)?;
             messages[0] = self.stable_system_message(&rules)?;
+            self.append_pending_instructions(&mut messages);
+            if checkpoint.can_commit_queued_input() {
+                self.append_queued_operator_input(&mut messages, &mut |candidate| {
+                    checkpoint.record(candidate, turn, input_tokens, output_tokens)
+                })?;
+            }
+            // Look at durable additions, including input received while finishing
+            // a reply. A repeated queue acknowledgement adds no new message.
+            if let Some(input) = messages[checked_input..].iter().rev().find(|message| {
+                message.role == crate::types::Role::User
+                    && message.source == Some(crate::types::MessageSource::OperatorInput)
+            }) {
+                incomplete_responses = 0;
+                write_recovery = stream_recovery::WriteRecovery::default();
+                self.tools.set_task_context(&input.content);
+                // Retain dependencies and running jobs for reconciliation. The
+                // model must reconfirm or replace a plan after user steering.
+                plan_predates_input = plan.is_some();
+            }
+            checked_input = messages.len();
             // Only stable rules enter summary input and its system fingerprint.
             // Live state is attached to the request tail after compression: it never
             // enters durable history or the system message, so the provider's
@@ -1488,13 +1520,21 @@ impl Agent {
                 runtime_context.push('\n');
                 runtime_context.push_str(stream_recovery::INSTRUCTION);
             }
-            if let Some(historical_plan) = &historical_plan {
+            if recovering_truncation {
+                runtime_context.push('\n');
+                runtime_context.push_str(stream_recovery::TRUNCATED);
+            }
+            write_recovery.guide(&mut runtime_context, incomplete_responses);
+            if plan_predates_input {
+                runtime_context.push_str("\n[operator-steering] The previous plan predates the latest user input. Keep only compatible steps and update the plan before resuming work. Do not resume superseded work.");
+            } else if let Some(historical_plan) = &historical_plan {
                 runtime_context.push_str(&format!(
                     "\n<historical-session-plan>{}</historical-session-plan> This plan belongs to earlier work and is not the current task plan. Do not resume it without explicit agreement.",
                     serde_json::to_string(historical_plan).expect("plan serializes")
                 ));
             }
-            if self.tools.allows_agent_tool("update_plan")
+            if !plan_predates_input
+                && self.tools.allows_agent_tool("update_plan")
                 && let Some(plan) = &plan
             {
                 let state = crate::planning::Receipt::new(plan.clone(), false);
@@ -1546,21 +1586,6 @@ impl Agent {
                 runtime_context.push_str(&context);
             }
             let stable_system = messages[0].clone();
-            self.append_pending_instructions(&mut messages);
-            if checkpoint.can_commit_queued_input() {
-                self.append_queued_operator_input(&mut messages, &mut |candidate| {
-                    checkpoint.record(candidate, turn, input_tokens, output_tokens)
-                })?;
-            }
-            // Durable history only grows here. Host nudges and tool receipts
-            // must not refresh the truncation allowance for the same request.
-            if messages[checked_input..]
-                .iter()
-                .any(|message| message.source == Some(crate::types::MessageSource::OperatorInput))
-            {
-                incomplete_responses = 0;
-            }
-            checked_input = messages.len();
             // A new operator instruction can authorize or revoke one CLI.
             // Only refresh the schema if spawn_agent is still admitted.
             let current = crate::subagent::current_external_intent();
@@ -1884,7 +1909,7 @@ impl Agent {
                     continue;
                 }
             };
-            let response_incomplete = completion.is_incomplete();
+            recovering_truncation = completion.is_incomplete();
             // 思考型模型要求把这一轮的思维链随 assistant 消息回传，否则下一轮
             // 带着工具调用的历史会被上游整条拒掉。
             let reasoning = completion.reasoning.clone();
@@ -1976,7 +2001,27 @@ impl Agent {
                     })
                     .await;
             }
-            if response_incomplete {
+            // A stop containing only another promise after a cutoff is not delivery.
+            // Share the existing retry budget; never relax tool or content filters.
+            let wrapping_up =
+                self.goal_continuation.as_ref().is_some_and(|goal| {
+                    goal.budget_exhausted().is_some() || goal.wrap_up_pending()
+                }) || finishing_notice
+                    || self
+                        .tools
+                        .remaining_execution_time()
+                        .zip(self.time_budget)
+                        .is_some_and(|(remaining, budget)| remaining <= budget / 5);
+            let stalled_recovery = (incomplete_responses > 0 || write_recovery.has_writes())
+                && completion.tool_calls.is_empty()
+                && completion.finish_reason.as_deref() == Some("stop")
+                && !wrapping_up
+                && stream_recovery::plan_only(&content);
+            if recovering_truncation || stalled_recovery {
+                if recovering_truncation {
+                    write_recovery
+                        .record_cutoff(reply_usage.as_ref().and_then(|usage| usage.output_tokens));
+                }
                 incomplete_responses += 1;
                 // Truncated tool calls are not executable, even if their JSON happens to parse.
                 messages.push(
@@ -1988,9 +2033,28 @@ impl Agent {
                             reply_elapsed,
                         )),
                 );
-                if incomplete_responses >= MAX_INCOMPLETE_RESPONSES
-                    || completion.finish_reason.as_deref() == Some("content_filter")
-                {
+                let filtered = completion.finish_reason.as_deref() == Some("content_filter");
+                let at_limit = incomplete_responses >= MAX_INCOMPLETE_RESPONSES;
+                let new_request = at_limit
+                    && !filtered
+                    && turn < self.config.max_turns
+                    && self.accept_late_operator_input(
+                        &mut messages,
+                        checkpoint.can_commit_queued_input(),
+                        &mut |candidate| {
+                            checkpoint.record(candidate, turn, input_tokens, output_tokens)
+                        },
+                    )?;
+                let resume_write = at_limit
+                    && !new_request
+                    && !wrapping_up
+                    && turn < self.config.max_turns
+                    && matches!(
+                        completion.finish_reason.as_deref(),
+                        Some("length" | "max_tokens")
+                    )
+                    && write_recovery.take_retry();
+                if filtered || (at_limit && !new_request && !resume_write) {
                     return Ok(AgentOutcome {
                         final_text: content,
                         turns: turn,
@@ -2003,27 +2067,20 @@ impl Agent {
                     });
                 }
                 guard_replays = true;
-                messages.push(Message::host_instruction(
-                    "[response-incomplete] The previous response was cut off. Its tool calls did not run. \
-                     Follow the latest user request. Discard any superseded plan, even if earlier work is unfinished. \
-                     Use existing results and take a smaller complete step. Do not repeat completed operations \
-                     or treat partial output as proof of completion.",
-                ));
                 continue;
             }
-            if guard_replays && !completion.tool_calls.is_empty() {
-                if stream_recovery::discard_replays(&messages, &mut completion.tool_calls) {
-                    messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
-                    if completion.tool_calls.is_empty() {
-                        continue;
-                    }
+            if guard_replays
+                && !completion.tool_calls.is_empty()
+                && stream_recovery::discard_replays(
+                    &messages,
+                    &mut completion.tool_calls,
+                    &self.tools,
+                )
+            {
+                messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
+                if completion.tool_calls.is_empty() {
+                    continue;
                 }
-                // A reconciliation read (e.g. git_status) is still part of
-                // recovery. After new work an intentional rerun can be valid.
-                guard_replays = completion
-                    .tool_calls
-                    .iter()
-                    .all(guidance::is_exploration_read);
             }
             // 预算耗尽，或收尾引导已经注入：这一轮的工具调用都不执行。收尾引导
             // 注入后 `budget_exhausted` 不再报，只看它会把收尾那一轮的工具放行。
@@ -2314,7 +2371,24 @@ impl Agent {
                 if output.has_image_attachments() {
                     self.describe_tool_images(&call.name, &mut output).await;
                 }
+                if !is_error && call.name == "update_plan" {
+                    plan_predates_input = false;
+                }
+                // Reads and failed attempts are still reconciliation. Only a
+                // successful new effect can make an intentional rerun valid.
+                if guard_replays
+                    && !is_error
+                    && !progress::command_failed(&call, &output)
+                    && uncertain::effect_key(&call).is_some()
+                {
+                    guard_replays = false;
+                }
                 let novel_progress = progress.observe(&call, &output, is_error);
+                // A landed, distinct edit starts a new unit of work. Directory
+                // scans, failed writes and repeated calls cannot buy retries.
+                if novel_progress && write_recovery.observe_write(&call.name, &output.text) {
+                    incomplete_responses = 0;
+                }
                 blockers.observe(&call, &output, is_error, novel_progress);
                 if novel_progress {
                     tools_since_check = tools_since_check.saturating_add(1);

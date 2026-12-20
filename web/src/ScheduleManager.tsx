@@ -20,21 +20,20 @@ type ScheduleManagerProps = {
   workspaces: ScheduleWorkspace[]; workspace: string; language: Language; messages: Messages; onOpenSession: (id: string, turnId?: string | null) => void; onDirty: (value: boolean) => void;
 };
 
-export function ScheduleManager(props: ScheduleManagerProps) {
-  const [automations, setAutomations] = useState(false);
-  const dirty = useRef(false);
+type SchedulePage = "schedules" | "automations";
+
+export function ScheduleManager({ page, onNavigate, ...props }: ScheduleManagerProps & {
+  page: SchedulePage;
+  onNavigate: (page: SchedulePage) => void;
+}) {
+  const automations = page === "automations";
   const t = automationText(props.language);
-  const onDirty = (value: boolean) => { dirty.current = value; props.onDirty(value); };
-  const select = (next: boolean) => {
-    if (next === automations || (dirty.current && !window.confirm(t("discardDraft")))) return;
-    onDirty(false); setAutomations(next);
-  };
   return <main className="schedule-manager">
     <nav className="auto-switch">
-      <button aria-pressed={!automations} onClick={() => select(false)}>{t("title")}</button>
-      <button aria-pressed={automations} onClick={() => select(true)}>{t("automations")}</button>
+      <button aria-pressed={!automations} onClick={() => onNavigate("schedules")}>{t("title")}</button>
+      <button aria-pressed={automations} onClick={() => onNavigate("automations")}>{t("automations")}</button>
     </nav>
-    {automations ? <AutomationManager {...props} onDirty={onDirty} /> : <ScheduledTasks {...props} onDirty={onDirty} />}
+    {automations ? <AutomationManager {...props} /> : <ScheduledTasks {...props} />}
   </main>;
 }
 

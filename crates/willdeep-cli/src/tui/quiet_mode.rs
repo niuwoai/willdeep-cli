@@ -158,7 +158,8 @@ pub(super) fn render(
             .collect::<Vec<_>>()
             .join("  ");
         frame.render_widget(
-            Paragraph::new(format!("F3 · {items}")).style(style),
+            Paragraph::new(format!("{} · {items}", app.ui.attachment_shortcut.label()))
+                .style(style),
             areas[2],
         );
     }

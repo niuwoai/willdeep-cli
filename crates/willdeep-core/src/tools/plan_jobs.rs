@@ -27,15 +27,72 @@ impl ToolRegistry {
     }
 
     pub(crate) fn started_plan_job(&self, output: &str) -> Option<String> {
-        let id = output
+        let id = Self::started_job_id(output)?;
+        self.plan_job_status(id).map(|_| id.to_owned())
+    }
+
+    // Use the executor's decoder and defaults, not optional hints or ignored fields.
+    pub(crate) fn command_effect_key(call: &ToolCall) -> Option<String> {
+        let args: CommandArgs = parse(call).ok()?;
+        let cwd = args
+            .cwd
+            .as_deref()
+            .filter(|dir| !matches!(*dir, "" | "." | "./"));
+        Some(
+            serde_json::json!([
+                call.name,
+                args.command,
+                cwd,
+                args.preview,
+                args.network.unwrap_or(false)
+            ])
+            .to_string(),
+        )
+    }
+
+    pub(crate) fn background_command_failed(&self, output: &str) -> bool {
+        // Foreground stdout can itself contain a job notice. Only inspect the
+        // launch receipt, and require a failed job owned by this session.
+        let notice = if command_wait::notice_wait_seconds(output).is_some() {
+            output.lines().nth(1)
+        } else {
+            output.lines().next()
+        };
+        let Some(line) = notice else { return false };
+        let Some(id) = Self::started_job_id(line).or_else(|| handoff::adopted_job_id(line)) else {
+            return false;
+        };
+        // Plan failures include manual stops. Recovery must never undo a stop
+        // or auto-restart a preview at the end of its lifetime.
+        if let Some(jobs) = &self.detached_jobs
+            && let Some(job) = jobs.get(id)
+        {
+            use crate::background_notice::NoticeStatus;
+            return jobs.owns(&job)
+                && matches!(
+                    jobs.notice_status(&job, jobs.state(&job)),
+                    Some(NoticeStatus::Failed | NoticeStatus::LaunchFailed)
+                );
+        }
+        self.background.snapshots().iter().any(|task| {
+            task.id == id
+                && task.kind == BackgroundTaskKind::Shell
+                && matches!(
+                    task.status,
+                    BackgroundTaskStatus::Failed | BackgroundTaskStatus::LaunchFailed
+                )
+        })
+    }
+
+    fn started_job_id(output: &str) -> Option<&str> {
+        output
             .lines()
             .find_map(|line| {
                 line.strip_prefix("Background job started: ")
                     .or_else(|| line.strip_prefix("Background task started: "))
             })?
             .split([' ', '.'])
-            .next()?;
-        self.plan_job_status(id).map(|_| id.to_owned())
+            .next()
     }
 
     /// Read execution evidence, not model-authored notes or notification text.

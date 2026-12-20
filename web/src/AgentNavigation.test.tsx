@@ -17,7 +17,7 @@ function Workspace() {
   const track=useCallback((value:boolean)=>{dirty.current=value;},[]);
   const [selection,setSelection]=useState<RailSelection>({kind:"agent-experiments"});
   const navigate=(next:RailSelection)=>{if(next.kind !== selection.kind && allowAgentNavigation(dirty.current,"zh-CN")) setSelection(next);};
-  return <><PluginRail entries={[]} selection={selection} messages={messages["zh-CN"]} schedulesLabel="Fixture" agentsLabel={agentText("title","zh-CN")} experimentsLabel={agentText("experimentTitle","zh-CN")} onSelect={navigate}/><AgentLibrary language="zh-CN" mode={selection.kind === "agents" ? "library" : "experiments"} onDirty={track} onTrial={()=>undefined} onNavigate={mode=>setSelection({kind:mode === "library" ? "agents" : "agent-experiments"})}/></>;
+  return <><PluginRail entries={[]} selection={selection} messages={messages["zh-CN"]} language="zh-CN" agentsLabel={agentText("title","zh-CN")} experimentsLabel={agentText("experimentTitle","zh-CN")} onSelect={navigate}/><AgentLibrary language="zh-CN" mode={selection.kind === "agents" ? "library" : "experiments"} onDirty={track} onTrial={()=>undefined} onNavigate={mode=>setSelection({kind:mode === "library" ? "agents" : "agent-experiments"})}/></>;
 }
 it("connects candidate dirty state to the real rail gate, then clears it after save",async()=>{
   const item={package:{definition:{definition_id:"user/review",version:"1.0.0",name:{en:"Reviewer"},instructions:"Original",purpose:"Review",base_role:"reviewer"},sha256:"a".repeat(64),signature:null},scope:"local",compatible:true,optional_skills_missing:[],installation:{origin:"local",enabled:true,pinned:false,dirty:false,binding:{provider_profile:null,model:null}}};

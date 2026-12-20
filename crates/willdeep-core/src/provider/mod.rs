@@ -627,12 +627,20 @@ impl ProviderError {
 /// 先匹配上限的说法，才不会把请求体积当成窗口。
 fn context_limit_from(body: &str) -> Option<u64> {
     use std::sync::LazyLock;
+    // Basalt lists the prompt and output reservation before the actual window.
+    // Never let a partial diagnostic fall through to the generic number match.
+    static BASALT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)exceeds\s+the\s+context[\s_]+window\s*:\s*prompt\s*\(")
+            .expect("valid Basalt prefix")
+    });
+    static WINDOW: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)exceeds\s+the\s+context\s*\(\s*(\d{3,9})\s*\)")
+            .expect("valid Basalt window")
+    });
     static PATTERNS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
         [
             r"(?i)>\s*(\d{3,9})\s*maximum",
             r"(?i)maximum\s+(?:context\s+)?(?:length|window|size)[^0-9\n]{0,32}(\d{3,9})",
-            // Basalt names the prompt and reply first, then the actual window.
-            r"(?i)max tokens \(\d+\) exceeds the context \((\d{3,9})\)",
             r"(?i)exceed\w*[^0-9\n]{0,48}(\d{3,9})",
             r"(?i)context\s+(?:length|window|size)[^0-9\n]{0,32}(\d{3,9})",
             r"(?i)max_model_len[^0-9\n]{0,32}(\d{3,9})",
@@ -641,13 +649,17 @@ fn context_limit_from(body: &str) -> Option<u64> {
         .map(|pattern| regex::Regex::new(pattern).expect("valid context limit pattern"))
         .collect()
     });
-    PATTERNS.iter().find_map(|pattern| {
+    let extract = |pattern: &regex::Regex, text: &str| {
         pattern
-            .captures(body)
+            .captures(text)
             .and_then(|captures| captures.get(1))
             .and_then(|value| value.as_str().parse::<u64>().ok())
             .filter(|limit| (1_000..=10_000_000).contains(limit))
-    })
+    };
+    if let Some(prefix) = BASALT.find(body) {
+        return extract(&WINDOW, &body[prefix.end()..]);
+    }
+    PATTERNS.iter().find_map(|pattern| extract(pattern, body))
 }
 
 #[async_trait]
@@ -964,6 +976,18 @@ mod tests {
             (
                 "request exceeds the context window: prompt (129944 tokens) + max tokens (1870) exceeds the context (131072); Send a smaller max_tokens (at most 1120 here)",
                 Some(131_072),
+            ),
+            (
+                "request exceeds the context window: prompt (129944 tokens) + max_tokens (1870) exceeds the context (131072)",
+                Some(131_072),
+            ),
+            (
+                "request exceeds the context window: prompt (129944 tokens) + max tokens (1870)",
+                None,
+            ),
+            (
+                "request exceeds the context window: prompt (129944 tokens) + max tokens (1870) exceeds the context (0)",
+                None,
             ),
             (
                 "the request exceeds the available context size, try increasing it",

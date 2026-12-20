@@ -99,7 +99,7 @@ AI 策划和内容审片接收导演要求与经验。补镜、重拍和候选�
 
 ## 安装与配置
 
-1. 运行 `ruby scripts/package.rb`，在 WillDeep 插件中心选择生成的 `build/willdeep-video-studio-0.62.0-rc1.zip`。安装包只包含运行文件，不含前端开发依赖和设计稿。
+1. 本版随 WillDeep 内置，插件版本为 `0.63.0-rc1`。升级时保留旧版目录，不覆盖同版本安装，也不会自动授予新权限。
 2. 审核插件声明的进程、网络、凭据、AI 聊天、图片生成、Provider 读取和技能读取权限后安装。
 3. 如需调用视频生成，在插件设置中填写 `Video API Key`。该字段为 `secret`，由宿主安全存储，不写入任务文件或页面。
 4. 默认 API Base 为 `https://hub.tsingfly.com`，默认视频模型为 `MiniMax-H3`，默认输出目录为 `~/Movies/WillDeep Video Studio`。
@@ -145,7 +145,8 @@ ruby scripts/standalone_pipeline_test.rb build/ci/standalone_report.md build/ci/
 
 ## 数据与安全边界
 
-- 数据都落在宿主按 pluginID 分的同一个目录 `~/Library/Application Support/WillDeep/plugin-data/willdeep-video-studio/`（独立运行用 `VIDEO_STUDIO_DATA_DIR` 指定）：任务 `jobs.json`（最多 500 条）、短剧 `dramas.json`（最多 100 部，含资产与参考包）、历史 `history/`、生成的图片与音频 `generated-images/`。旧版本的 `plugin-data/video-studio/jobs.json` 会在首次启动时复制过来，原文件保留不删。在 willdeep-rs 的 Web 宿主里，用到的媒体还会在 `~/.willdeep/plugin-media/willdeep-video-studio/` 里出现一份硬链接（即宿主下发媒体用的目录）。
+- 数据都落在宿主按 pluginID 分的同一个目录 `~/Library/Application Support/WillDeep/plugin-data/willdeep-video-studio/`（独立运行用 `VIDEO_STUDIO_DATA_DIR` 指定）：视频任务 `jobs.sqlite3`、后台任务 `background-jobs.sqlite3`、短剧 `dramas.json`（最多 100 部，含资产与参考包）、历史 `history/`、生成的图片与音频 `generated-images/`。旧版本的 `plugin-data/video-studio/jobs.json` 会在首次启动时复制过来，原文件保留不删。在 willdeep-rs 的 Web 宿主里，用到的媒体还会在 `~/.willdeep/plugin-media/willdeep-video-studio/` 里出现一份硬链接（即宿主下发媒体用的目录）。
+- 首次访问队列时从 `jobs.json` 和 `background-jobs.json` 导入旧记录，保留原文件；新记录只写入 SQLite。请勿同时运行新旧插件。回退前先停止插件并完整备份数据目录（含 SQLite、WAL 和 SHM）；旧版只能看到升级前的 JSON 快照，不能据此重复提交已运行的任务。
 - 候选图与音频只记文件名，绝对路径与页面 URL 在读出时按媒体目录派生；旧存档里的绝对路径照常认。
 - 出图、配音的直连密钥只通过环境变量进入 MCP 进程（`VIDEO_STUDIO_IMAGE_API_KEY`、`VIDEO_STUDIO_TTS_API_KEY`），不写入任何存档，工具结果也不返回。WillDeep 内出图优先借宿主凭据；宿主宣告 `willdeep/audio/synthesize` 时配音也优先由宿主代管，不另配 key。
 - 存档读不出来时插件拒绝写入并原样保留文件，不会按空档覆盖。遇到 `-32002` 错误请先去看那个 JSON 文件。

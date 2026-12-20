@@ -27,7 +27,7 @@ it("pins default and explicitly pinned destinations, including order zero, witho
   manual.destinations[0].show_in_rail = true;
   const plugins = [fixturePlugin("Ordinary", false), manual, fixturePlugin("Default", true), { ...fixturePlugin("Disabled", true), enabled: false }];
   const renderRail = (items: PluginView[], selection: RailSelection) => <ChakraProvider value={defaultSystem}><PluginRail
-    entries={orderedDestinations(items)} selection={selection} messages={text} schedulesLabel="定时任务" onSelect={select}
+    entries={orderedDestinations(items)} selection={selection} messages={text} language="zh-CN" onSelect={select}
   /></ChakraProvider>;
   const view = render(renderRail(plugins, { kind: "plugin", qualifiedId: "Manual:home" }));
   const nav = screen.getByRole("navigation");
@@ -65,7 +65,7 @@ it("removes pinned and menu destinations while an enabled plugin upgrade awaits 
   });
   const selection: RailSelection = { kind: "plugin", qualifiedId: "Fixture:home" };
   const rail = (plugins: PluginView[]) => <ChakraProvider value={defaultSystem}><PluginRail
-    entries={orderedDestinations(plugins)} selection={selection} messages={text} schedulesLabel="Schedules" onSelect={select}
+    entries={orderedDestinations(plugins)} selection={selection} messages={text} language="en" onSelect={select}
   /></ChakraProvider>;
   const view = render(rail([plugin]));
   const toggle = screen.getByRole("button", { name: text.pluginSectionTitle });
@@ -88,7 +88,7 @@ it.each<Language>(["zh-CN", "en", "ja"])("keeps configuration destinations under
     entries={[]}
     selection={{ kind: "agent-experiments" }}
     messages={text}
-    schedulesLabel="Fixture schedule"
+    language={language}
     brandLabel={agentText("brand", language)}
     agentsLabel={agentText("title", language)}
     experimentsLabel={agentText("experimentTitle", language)}
@@ -109,7 +109,10 @@ it.each<Language>(["zh-CN", "en", "ja"])("keeps configuration destinations under
   expect(configuration.getAttribute("aria-expanded")).toBe("true");
   expect(plugins.getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByRole("button", { name: text.configTitle })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Fixture schedule" })).toBeTruthy();
+  const labels = { "zh-CN": ["定时任务", "自动化"], en: ["Scheduled tasks", "Automations"], ja: ["定期タスク", "自動化"] };
+  const [scheduled, automations] = labels[language];
+  expect(screen.getByRole("button", { name: scheduled })).toBeTruthy();
+  expect(screen.getByRole("button", { name: automations })).toBeTruthy();
   expect(screen.getByRole("button", { name: text.federationEntry })).toBeTruthy();
   expect(screen.getByRole("button", { name: text.intakeEntry })).toBeTruthy();
   expect(screen.getByRole("button", { name: text.mcpAccess })).toBeTruthy();
@@ -122,6 +125,10 @@ it.each<Language>(["zh-CN", "en", "ja"])("keeps configuration destinations under
   fireEvent.click(experiment);
   expect(select).toHaveBeenLastCalledWith({ kind: "agent-experiments" });
   expect(screen.queryByRole("group", { name: text.configEntry })).toBeNull();
+  fireEvent.click(configuration);
+  fireEvent.click(screen.getByRole("button", { name: automations }));
+  expect(select).toHaveBeenLastCalledWith({ kind: "automations" });
+  expect(screen.queryByRole("group", { name: text.configEntry })).toBeNull();
   expect(screen.getByRole("img", { name: agentText("brand", language) })).toBeTruthy();
 });
 
@@ -129,20 +136,21 @@ it("shows the command-line entry only in the desktop shell, after MCP access", (
   const text = messages["zh-CN"];
   const select = vi.fn();
   const view = render(<ChakraProvider value={defaultSystem}><PluginRail
-    entries={[]} selection={{ kind: "conversation" }} messages={text} schedulesLabel="定时任务" showCli onSelect={select}
+    entries={[]} selection={{ kind: "conversation" }} messages={text} language="zh-CN" showCli onSelect={select}
   /></ChakraProvider>);
   fireEvent.click(screen.getByRole("button", { name: text.configEntry }));
   const menu = screen.getByRole("group", { name: text.configEntry });
   const labels = within(menu).getAllByRole("button").map(button => button.textContent);
   expect(labels.indexOf("定时任务")).toBe(labels.indexOf(text.configTitle) + 1);
-  expect(labels.indexOf(text.federationEntry)).toBe(labels.indexOf("定时任务") + 1);
+  expect(labels.indexOf("自动化")).toBe(labels.indexOf("定时任务") + 1);
+  expect(labels.indexOf(text.federationEntry)).toBe(labels.indexOf("自动化") + 1);
   expect(labels.indexOf(text.intakeEntry)).toBe(labels.indexOf(text.federationEntry) + 1);
   expect(labels.indexOf(text.mcpServersEntry)).toBe(labels.indexOf(text.mcpAccess) + 1);
   expect(labels.indexOf(text.cliEntry)).toBe(labels.indexOf(text.mcpServersEntry) + 1);
   fireEvent.click(within(menu).getByRole("button", { name: text.cliEntry }));
   expect(select).toHaveBeenLastCalledWith({ kind: "cli" });
   view.rerender(<ChakraProvider value={defaultSystem}><PluginRail
-    entries={[]} selection={{ kind: "cli" }} messages={text} schedulesLabel="定时任务" showCli onSelect={select}
+    entries={[]} selection={{ kind: "cli" }} messages={text} language="zh-CN" showCli onSelect={select}
   /></ChakraProvider>);
   expect(screen.getByRole("button", { name: text.configEntry }).classList.contains("active")).toBe(true);
 });
@@ -162,7 +170,7 @@ it("lets the user hide a default-pinned destination and show one that is not", (
     { plugin, destination: destination("用户收回", "fixture:hidden", true, false) },
     { plugin, destination: destination("用户放出", "fixture:shown", false, true) },
   ];
-  render(<ChakraProvider value={defaultSystem}><PluginRail entries={entries} selection={{ kind: "conversation" }} messages={text} schedulesLabel="定时任务" onSelect={vi.fn()} /></ChakraProvider>);
+  render(<ChakraProvider value={defaultSystem}><PluginRail entries={entries} selection={{ kind: "conversation" }} messages={text} language="zh-CN" onSelect={vi.fn()} /></ChakraProvider>);
   const labels = within(screen.getByRole("navigation")).getAllByRole("button").map(button => button.getAttribute("aria-label"));
   expect(labels).toContain("默认显示");
   expect(labels).toContain("用户放出");
@@ -188,7 +196,7 @@ it("places pinned destinations below schedules and keeps overflow in the Plugins
     return { plugin, destination };
   });
   const last = entries.at(-1)!.destination;
-  render(<ChakraProvider value={defaultSystem}><PluginRail entries={entries} selection={{ kind: "conversation" }} messages={text} schedulesLabel="定时任务" onSelect={select} /></ChakraProvider>);
+  render(<ChakraProvider value={defaultSystem}><PluginRail entries={entries} selection={{ kind: "conversation" }} messages={text} language="zh-CN" onSelect={select} /></ChakraProvider>);
 
   const configuration = screen.getByRole("button", { name: text.configEntry });
   const plugins = screen.getByRole("button", { name: text.pluginSectionTitle });
@@ -212,11 +220,11 @@ it("places pinned destinations below schedules and keeps overflow in the Plugins
 it("keeps the same compact top-level navigation across every page", () => {
   const text = messages["zh-CN"];
   const props = {
-    entries: [], messages: text, schedulesLabel: "定时任务", brandLabel: "WillDeep",
+    entries: [], messages: text, language: "zh-CN" as const, brandLabel: "WillDeep",
     agentsLabel: "智能体库", experimentsLabel: "RSI 实验", agentsGroupLabel: "智能体", onSelect: vi.fn(),
   };
   const selections: RailSelection[] = [
-    { kind: "conversation" }, { kind: "schedules" }, { kind: "intake" }, { kind: "mcp" }, { kind: "mcp-servers" }, { kind: "cli" },
+    { kind: "conversation" }, { kind: "schedules" }, { kind: "automations" }, { kind: "intake" }, { kind: "mcp" }, { kind: "mcp-servers" }, { kind: "cli" },
     { kind: "agents" }, { kind: "agent-experiments" }, { kind: "configuration" }, { kind: "center" },
     { kind: "plugin", qualifiedId: "fixture:home" },
   ];
@@ -229,7 +237,7 @@ it("keeps the same compact top-level navigation across every page", () => {
     expect(screen.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual([
       "对话", text.configEntry, text.pluginSectionTitle,
     ]);
-    if (selection.kind === "schedules" || selection.kind === "federation") {
+    if (selection.kind === "schedules" || selection.kind === "automations" || selection.kind === "federation") {
       expect(screen.getByRole("button", { name: text.configEntry }).classList.contains("active")).toBe(true);
     }
     expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
