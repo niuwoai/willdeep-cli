@@ -253,6 +253,46 @@ async fn stream_recovery_backoff_can_be_cancelled_without_another_request() {
 }
 
 #[tokio::test]
+async fn length_recovery_skips_a_completed_write_with_a_new_call_id() {
+    let fixture = Fixture::new();
+    let mut first = completion("");
+    first.tool_calls.push(ToolCall {
+        id: "first".into(),
+        name: "create_file".into(),
+        arguments: r#"{"path":"once.txt","content":"saved"}"#.into(),
+    });
+    let mut replay = first.clone();
+    replay.tool_calls[0].id = "repeated".into();
+    let mut partial = completion("partial");
+    partial.finish_reason = Some("length".into());
+    let (agent, _) = fixture.agent(
+        vec![Ok(first), Ok(partial), Ok(replay), Ok(completion("done"))],
+        4,
+        None,
+    );
+    let result = agent.run("create once.txt").await.unwrap();
+    assert_eq!(result.final_text, "done");
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("once.txt")).unwrap(),
+        "saved"
+    );
+    assert_eq!(
+        result
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .count(),
+        1
+    );
+    assert!(
+        result
+            .messages
+            .iter()
+            .any(|m| m.content == stream_recovery::REPLAY_SKIPPED)
+    );
+}
+
+#[tokio::test]
 async fn stream_recovery_preserves_completed_tools_and_never_executes_partial_calls() {
     let fixture = Fixture::new();
     let call = ToolCall {

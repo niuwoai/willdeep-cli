@@ -416,6 +416,74 @@ async fn repeated_truncation_is_partial_instead_of_success_or_an_infinite_loop()
     assert_eq!(result.turns, MAX_INCOMPLETE_RESPONSES);
 }
 
+struct InterleavedTruncation {
+    calls: std::sync::atomic::AtomicUsize,
+    steer: Option<Arc<AgentInstructionInbox>>,
+}
+
+#[async_trait]
+impl Provider for InterleavedTruncation {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _: &[ToolDefinition],
+    ) -> Result<Completion, ProviderError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if call == 3
+            && let Some(inbox) = &self.steer
+        {
+            assert!(inbox.push_operator("only start the server".into()));
+        }
+        if call >= 4 && self.steer.is_some() {
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| m.content == "only start the server")
+            );
+        }
+        let read = call == 1 || call == 3;
+        Ok(Completion {
+            reasoning: None,
+            content: "partial".into(),
+            tool_calls: if read {
+                vec![ToolCall {
+                    id: format!("read-{call}"),
+                    name: "list_directory".into(),
+                    arguments: r#"{"path":"."}"#.into(),
+                }]
+            } else {
+                Vec::new()
+            },
+            finish_reason: Some(if read { "tool_calls" } else { "length" }.into()),
+            usage: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn truncation_survives_reads_but_new_operator_input_gets_a_fresh_budget() {
+    for (steer, expected) in [(false, 5), (true, 7)] {
+        let inbox = Arc::new(AgentInstructionInbox::default());
+        let agent = Agent::new(
+            Arc::new(InterleavedTruncation {
+                calls: 0.into(),
+                steer: steer.then(|| inbox.clone()),
+            }),
+            registry("interleaved-truncation"),
+            AgentConfig {
+                max_turns: 10,
+                system_prompt: "test".into(),
+                context_window: 32_000,
+                token_budget: None,
+            },
+        )
+        .with_instruction_inbox(inbox);
+        let result = agent.run("edit the page").await.unwrap();
+        assert_eq!(result.stop_reason, AgentStopReason::Incomplete);
+        assert_eq!(result.turns, expected, "steer={steer}");
+    }
+}
+
 struct InstructionProvider {
     calls: std::sync::atomic::AtomicUsize,
     inbox: Arc<AgentInstructionInbox>,

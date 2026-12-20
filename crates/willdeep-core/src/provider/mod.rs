@@ -631,6 +631,8 @@ fn context_limit_from(body: &str) -> Option<u64> {
         [
             r"(?i)>\s*(\d{3,9})\s*maximum",
             r"(?i)maximum\s+(?:context\s+)?(?:length|window|size)[^0-9\n]{0,32}(\d{3,9})",
+            // Basalt names the prompt and reply first, then the actual window.
+            r"(?i)max tokens \(\d+\) exceeds the context \((\d{3,9})\)",
             r"(?i)exceed\w*[^0-9\n]{0,48}(\d{3,9})",
             r"(?i)context\s+(?:length|window|size)[^0-9\n]{0,32}(\d{3,9})",
             r"(?i)max_model_len[^0-9\n]{0,32}(\d{3,9})",
@@ -958,6 +960,10 @@ mod tests {
             (
                 r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 213431 tokens > 200000 maximum"}}"#,
                 Some(200_000),
+            ),
+            (
+                "request exceeds the context window: prompt (129944 tokens) + max tokens (1870) exceeds the context (131072); Send a smaller max_tokens (at most 1120 here)",
+                Some(131_072),
             ),
             (
                 "the request exceeds the available context size, try increasing it",

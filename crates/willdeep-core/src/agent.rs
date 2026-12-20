@@ -1449,6 +1449,7 @@ impl Agent {
         let mut blockers = progress::BlockedToolTracker::default();
         let mut exploration = guidance::ExplorationGuidance::default();
         let mut incomplete_responses = 0_usize;
+        let mut checked_input = messages.len();
         let verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
         let mut completion_scope = completion_scope::CompletionScope::new(
             checkpoint.verification_resumed() || uncertain::has_unknown_effect(&messages),
@@ -1551,6 +1552,15 @@ impl Agent {
                     checkpoint.record(candidate, turn, input_tokens, output_tokens)
                 })?;
             }
+            // Durable history only grows here. Host nudges and tool receipts
+            // must not refresh the truncation allowance for the same request.
+            if messages[checked_input..]
+                .iter()
+                .any(|message| message.source == Some(crate::types::MessageSource::OperatorInput))
+            {
+                incomplete_responses = 0;
+            }
+            checked_input = messages.len();
             // A new operator instruction can authorize or revoke one CLI.
             // Only refresh the schema if spawn_agent is still admitted.
             let current = crate::subagent::current_external_intent();
@@ -1992,10 +2002,15 @@ impl Agent {
                         context_summary: None,
                     });
                 }
-                messages.push(Message::host_instruction("[response-incomplete] The provider ended the previous response before completion. No tool calls from that incomplete response were executed. Continue the outstanding work, using smaller complete steps. Do not treat the partial output as task completion."));
+                guard_replays = true;
+                messages.push(Message::host_instruction(
+                    "[response-incomplete] The previous response was cut off. Its tool calls did not run. \
+                     Follow the latest user request. Discard any superseded plan, even if earlier work is unfinished. \
+                     Use existing results and take a smaller complete step. Do not repeat completed operations \
+                     or treat partial output as proof of completion.",
+                ));
                 continue;
             }
-            incomplete_responses = 0;
             if guard_replays && !completion.tool_calls.is_empty() {
                 if stream_recovery::discard_replays(&messages, &mut completion.tool_calls) {
                     messages.push(Message::host_instruction(stream_recovery::REPLAY_SKIPPED));
