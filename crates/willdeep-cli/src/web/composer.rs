@@ -41,6 +41,24 @@ mod tests {
     }
 
     #[test]
+    fn ag_search_shows_agy_alongside_agents_and_files() {
+        let entries = vec![
+            reference("agent", "generalist"),
+            reference("file", "AGENTS.md"),
+            reference("external", "agy"),
+            reference("external", "codex"),
+        ];
+        let results = visible_references(&[], &entries, "ag");
+        assert_eq!(
+            results
+                .iter()
+                .map(|entry| entry.value.as_str())
+                .collect::<Vec<_>>(),
+            ["@external:agy", "@agent:generalist", "@file:AGENTS.md"]
+        );
+    }
+
+    #[test]
     fn members_are_matched_before_limiting_and_respect_explicit_types() {
         let mut peers: Vec<_> = (0..MAX_REFERENCES_PER_KIND)
             .map(|index| reference("peer", &format!("member-{index}")))
@@ -88,20 +106,9 @@ fn visible_references(
     entries: &[crate::composer_references::Reference],
     query: &str,
 ) -> Vec<crate::composer_references::Reference> {
-    let mut matches = crate::composer_references::reference_matches(query);
-    let mut references = Vec::new();
-    // 群成员在最前；每类先按统一规则过滤，再截取候选，保留原始插入协议。
-    for kind in ["peer", "external", "mcp", "agent", "file"] {
-        references.extend(
-            peers
-                .iter()
-                .chain(entries.iter())
-                .filter(|entry| entry.kind == kind && matches(entry))
-                .take(MAX_REFERENCES_PER_KIND)
-                .cloned(),
-        );
-    }
-    references
+    crate::composer_references::visible_references(peers, entries, query, |_| {
+        MAX_REFERENCES_PER_KIND
+    })
 }
 
 #[derive(Serialize)]

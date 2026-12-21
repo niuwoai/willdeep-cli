@@ -2,6 +2,8 @@
 //! `parse`, with the current user's original message, before adding any context.
 //! Never parse a model's tool arguments, a worker brief or previous messages.
 
+use std::borrow::Cow;
+use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -36,13 +38,51 @@ fn named_executors(text: &str) -> u8 {
         .fold(0, |bits, name| bits | executor_bit(name))
 }
 
-fn mentioned_executors(text: &str) -> u8 {
-    static MENTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)@(?:external:)?(claude_code|claude-code|claude|codex|agy|antigravity)(?:[^A-Za-z0-9_-]|$)")
-            .unwrap()
+/// Both composers send `@file:<JSON string>`. Keep a path's quotes, mentions
+/// and verbs out of the intent parser, but leave malformed tokens untouched.
+/// The original message still goes to the worker, not this parsing view.
+pub(crate) fn split_composer_files(text: &str) -> (Cow<'_, str>, Vec<String>) {
+    static FILE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"@file:("(?:[^"\\\r\n]|\\.)*")"#).unwrap());
+    let mut files = Vec::new();
+    let prose = FILE.replace_all(text, |caps: &regex::Captures<'_>| {
+        let token = caps.get(0).expect("matched file token");
+        let before = &text[..token.start()];
+        let after = &text[token.end()..];
+        if (before.is_empty() || before.ends_with(char::is_whitespace))
+            && (after.is_empty()
+                || after
+                    .starts_with(|c: char| c.is_whitespace() || ",.?!;，。？！；、".contains(c)))
+            && let Ok(path) = serde_json::from_str::<String>(&caps[1])
+            && !path.is_empty()
+            && !path.chars().any(char::is_control)
+            && Path::new(&path)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+        {
+            files.push(path);
+            // Retain a separator so neither adjacent words nor /delegate lists join.
+            ":".to_owned()
+        } else {
+            token.as_str().to_owned()
+        }
     });
-    MENTION.captures_iter(text).fold(0, |bits, capture| {
-        bits | executor_bit(&capture[1].to_ascii_lowercase())
+    (prose, files)
+}
+
+fn mentioned_executors(text: &str) -> u8 {
+    text.match_indices('@').fold(0, |bits, (index, _)| {
+        if text[..index].ends_with(|ch: char| ch.is_ascii_alphanumeric() || "._+-".contains(ch)) {
+            return bits;
+        }
+        let suffix = &text[index + 1..];
+        let name = suffix
+            .strip_prefix("external:")
+            .unwrap_or(suffix)
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+            .next()
+            .unwrap_or_default();
+        bits | executor_bit(name)
     })
 }
 
@@ -57,8 +97,8 @@ impl DelegationIntent {
     pub(super) fn steer(&mut self, update: Self) {
         self.denied |= update.denied;
         self.granted |= update.granted;
-        self.explicit |= update.explicit;
-        self.explicit &= !self.denied;
+        // Only a fresh task may trigger a new dispatch. Earlier vetoes remain in force.
+        self.explicit = update.explicit & !self.denied;
     }
 
     pub(crate) fn explicit_executors(&self) -> Vec<&'static str> {
@@ -88,8 +128,8 @@ impl DelegationIntent {
             Regex::new(r"[,，][ \t]*(claude_code|claude-code|claude|codex|agy|antigravity)")
                 .unwrap()
         });
-        let input = input
-            .trim()
+        let (prose, _) = split_composer_files(input.trim());
+        let input = prose
             .to_ascii_lowercase()
             .replace("anti gravity", "antigravity")
             .replace("claude code", "claude_code");
@@ -117,7 +157,17 @@ impl DelegationIntent {
             let has_task_request = line_clauses
                 .iter()
                 .any(|clause| TASK_REQUEST.is_match(clause));
-            if !HARD_AMBIGUOUS.is_match(first) && (!question_like || has_task_request) {
+            // A later question inside the task ("检查 README 是否包含…") is
+            // distinct from asking whether an executor can perform a task.
+            let ambiguous = HARD_AMBIGUOUS.is_match(first)
+                || (question_like && !has_task_request)
+                || first
+                    .find("是否")
+                    .is_some_and(|pos| !TASK_REQUEST.is_match(&first[..pos]));
+            if ambiguous && named_executors(first) != 0 {
+                // Don't let Auto reinterpret an example as a new assignment.
+                intent.denied = ALL;
+            } else if !ambiguous {
                 for clause in &line_clauses {
                     if veto(clause) != 0 {
                         continue;
@@ -125,20 +175,17 @@ impl DelegationIntent {
                     let Some(captures) = GRANT.captures(clause) else {
                         break;
                     };
-                    intent.granted |= named_executors(&captures["names"]);
+                    let names = named_executors(&captures["names"]);
+                    intent.granted |= names;
+                    // Permission to choose an executor is not a request to run
+                    // every permitted CLI. Require a concrete task and one name.
+                    if names.count_ones() == 1
+                        && has_task_request
+                        && !PERMISSION_ONLY.is_match(&captures["action"])
+                    {
+                        intent.explicit |= names;
+                    }
                 }
-            }
-            // An explicit executor mention is a request-local delegation signal, but only
-            // after the full clause veto pass below. Quoted/examples/conditionals remain
-            // ambiguous, and a negation always wins over this grant. Inspect only the
-            // clause that contains the mention so a later question such as "是否包含"
-            // inside the requested work does not suppress an explicit @ target.
-            let mention_is_ambiguous = line_clauses.iter().any(|clause| {
-                mentioned_executors(clause) != 0
-                    && HARD_AMBIGUOUS.is_match(clause)
-                    && !TASK_REQUEST.is_match(clause)
-            });
-            if (!question_like || has_task_request) && !mention_is_ambiguous {
                 let mentioned = mentioned_executors(first);
                 intent.granted |= mentioned;
                 intent.explicit |= mentioned;
@@ -175,7 +222,7 @@ fn clauses(input: &str) -> impl Iterator<Item = &str> {
 // turn an Ask setting into unattended execution.
 static HARD_AMBIGUOUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"["“”‘「『>`]|(?:^|\s)'|如果|假如|假设|是否|例如|示例|举例|例子|示范|演示|意思|语法|如何|怎么|只是|仅仅|讨论对象|提到|\b(if|unless|whether|example|hypothetical|quote|just discussing|mention)\b"#,
+        r#"["“”‘「『>`]|(?:^|\s)'|如果|假如|假设|例如|示例|举例|例子|示范|演示|意思|语法|如何|怎么|只是|仅仅|讨论|提到|\b(if|unless|whether|example|hypothetical|quote|just discussing|mention)\b"#,
     )
     .unwrap()
 });
@@ -186,16 +233,20 @@ static QUESTION_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[？?吗�
 
 static TASK_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"帮我|帮忙|请帮|给我|统计|审查|检查|修复|实现|分析|看看|查一下|跑一下|\b(?:help\s+me|review|check|test|implement|fix|analyze|summarize|inspect)\b",
+        r"帮我|帮忙|请帮|给我|统计|审查|检查|修复|实现|分析|看看|看一下|查看|查一下|跑一下|编写|测试|修改|\b(?:help\s+me|review|check|test|implement|fix|analyze|summarize|inspect)\b",
     )
     .unwrap()
+});
+
+static PERMISSION_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"允许|授权|同意|仅限|^可以|\b(?:allow|authorize|you\s+(?:can|may))\b").unwrap()
 });
 
 static GRANT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)^
         (?P<action>
-            (?:(?:但|但是|而且)\s*)?
+            (?:(?:但|但是|而且|那就|那)\s*)?
             (?:(?:哥们|兄弟|麻烦|你好|嗨|嘿)\s*)?
             (?:这次|本次|本轮|现在)?\s*
             (?:请|你(?:现在)?(?:能|可以|能不能|可不可以|帮我)?|帮我|帮忙|能不能|可不可以|可以)?\s*
@@ -213,8 +264,8 @@ static GRANT: LazyLock<Regex> = LazyLock::new(|| {
             (?:claude_code|claude-code|claude|codex|agy|antigravity)
             (?:\s*(?:或是|或者|或|和|与|及|、|/|&|\s+and\s+|\s+or\s+)\s*(?:claude_code|claude-code|claude|codex|agy|antigravity))*
         )
-        (?:$|\s*(?:吧|做|来|帮|去|执行|处理|检查|审查|审核|测试|实现|修改|编写|修复|负责|作为|完成|参与|统计|分析|看看)
-             |\s+(?:to|for|as|review|check|test|implement|fix|do|run)\b)",
+        (?:$|\s*(?:吧|做|来|帮|去|执行|处理|检查|审查|审核|测试|实现|修改|编写|修复|负责|作为|完成|参与|统计|分析|看看|看一下|查看|查一下|跑一下)
+             |\s+(?:to|for|as|review|check|test|implement|fix|do|run|inspect|analyze|summarize)\b)",
     )
     .unwrap()
 });
@@ -228,7 +279,7 @@ fn veto(clause: &str) -> u8 {
     });
     static DELEGATION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"外部|外置|子\s*(?:代理|智能体|模型|agent)|委派|分派|派工|派给|派发|\b(external|sub[ -]?agents?|delegat(?:e|ing|ion))\b",
+            r"外部|外置|外派|子\s*(?:代理|智能体|模型|agent)|委派|分派|派工|派给|派发|\b(external|sub[ -]?agents?|delegat(?:e|ing|ion))\b",
         )
         .unwrap()
     });
@@ -325,6 +376,47 @@ mod tests {
     }
 
     #[test]
+    fn concrete_named_tasks_are_distinct_from_general_permission() {
+        for (text, name) in [
+            ("请用agy 看一下仓库里最近的3次git提次", "agy"),
+            ("那你调用agy来实现一个简单的冒泡算法吧。", "agy"),
+            ("请用 Claude Code 帮我审查代码", "claude"),
+            ("Use Codex to review this change", "codex"),
+            ("@external:agy 检查 README 是否包含路由说明", "agy"),
+        ] {
+            assert_eq!(
+                DelegationIntent::parse(text).explicit_executors(),
+                [name],
+                "{text}"
+            );
+        }
+        for text in [
+            "允许 agy 实现功能",
+            "允许使用 agy 和 codex",
+            "You may use Claude to review",
+            "support@agy.com",
+            "禁止用agy 看一下提交",
+        ] {
+            assert!(
+                DelegationIntent::parse(text)
+                    .explicit_executors()
+                    .is_empty(),
+                "{text}"
+            );
+        }
+        for text in [
+            "如果 @agy 检查日志",
+            "示例：@agy 检查代码",
+            "讨论 @codex 如何实现",
+            "“@external:agy 检查日志”",
+            "能调用 agy 吗？",
+        ] {
+            assert_eq!(allowed(text, DelegationMode::Ask), 0, "{text}");
+            assert_eq!(allowed(text, DelegationMode::Auto), 0, "{text}");
+        }
+    }
+
+    #[test]
     fn explicit_at_mentions_grant_only_the_mentioned_executor() {
         for (text, expected) in [
             ("@agy 检查日志", AGY),
@@ -337,6 +429,42 @@ mod tests {
         ] {
             assert_eq!(allowed(text, DelegationMode::Ask), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn composer_file_paths_are_data_not_quotes_or_executor_requests() {
+        for text in [
+            r#"@external:agy 检查 @file:"bubble_sort.py""#,
+            r#"@file:"src/中文 file.rs" @agy 检查这个文件"#,
+            r#"@agy 检查 @file:"dir/@external:claude 示例.txt" 和 @file:"codex.md"。"#,
+            r#"@external:agy 检查 @file:"src/escaped\" @codex.rs""#,
+        ] {
+            let intent = DelegationIntent::parse(text);
+            assert_eq!(intent.explicit_executors(), ["agy"], "{text}");
+            assert_eq!(allowed(text, DelegationMode::Ask), AGY, "{text}");
+        }
+        for text in [
+            r#"检查 @file:"dir/@external:agy example.py""#,
+            r#"“@external:agy 检查 @file:"bubble_sort.py"”"#,
+            r#"示例：@external:agy 检查 @file:"a.rs""#,
+            r#"@external:agy 检查 @file:"a.rs"，不要派给 agy"#,
+            r#"@agy 检查 @file:"unterminated"#,
+            r#"@agy 检查 @file:"../outside""#,
+            r#"@agy 检查 @file:"a.rs" "quoted example""#,
+            r#"@agy 检查 @file:"bad\q""#,
+        ] {
+            assert!(
+                DelegationIntent::parse(text)
+                    .explicit_executors()
+                    .is_empty(),
+                "{text}"
+            );
+            assert_eq!(allowed(text, DelegationMode::Ask), 0, "{text}");
+        }
+        assert_eq!(
+            allowed(r#"@agy 检查 @file:"a.rs"，禁止外派"#, DelegationMode::Auto),
+            0
+        );
     }
 
     #[test]

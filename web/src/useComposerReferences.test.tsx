@@ -18,7 +18,7 @@ it("loads candidates for a bare at sign without changing the draft", async () =>
   expect(fetch).toHaveBeenCalledWith("/api/composer?workspace=%2Fworkspace&reference_query=&session=session-1");
   expect(result.current.query?.query).toBe("");
   expect(result.current.entries).toEqual(entries);
-  expect(result.current.loading).toBe(false);
+  expect(result.current.status).toBe("ready");
   expect(onError).not.toHaveBeenCalled();
 });
 
@@ -56,7 +56,7 @@ it("discards a late response after switching groups in the same workspace", asyn
   rerender({ session: "new-group" });
   expect(result.current.query).toBeUndefined();
   expect(result.current.entries).toEqual([]);
-  expect(result.current.loading).toBe(false);
+  expect(result.current.status).toBe("ready");
   act(() => result.current.update("@", 1));
   await act(async () => { await vi.advanceTimersByTimeAsync(150); });
   await act(async () => { finishOld(response([{ kind: "peer", name: "Alpha", value: "@Alpha" }])); });
@@ -79,5 +79,5 @@ it("cancels a pending debounce and clears loaded candidates when the group chang
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(result.current.query).toBeUndefined();
   expect(result.current.entries).toEqual([]);
-  expect(result.current.loading).toBe(false);
+  expect(result.current.status).toBe("ready");
 });

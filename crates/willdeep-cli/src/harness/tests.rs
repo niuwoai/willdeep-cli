@@ -338,6 +338,19 @@ mod fence {
             SandboxPolicy::Off
         );
         assert!(resolve_workspace_sandbox(&off, ApprovalMode::Smart, &workspace).is_none());
+        for (mode, network) in [
+            (ApprovalMode::Smart, crate::config::SandboxNetwork::Deny),
+            (ApprovalMode::ReadOnly, crate::config::SandboxNetwork::Allow),
+        ] {
+            let settings = crate::config::AgentSettings {
+                sandbox: Some(false),
+                sandbox_network: Some(network),
+                ..Default::default()
+            };
+            let spec = resolve_sandbox(&settings, mode, &workspace);
+            assert_eq!(spec.policy, SandboxPolicy::Off);
+            assert_eq!(spec.network, NetworkPolicy::Deny);
+        }
 
         let on = crate::config::AgentSettings {
             sandbox: Some(true),

@@ -849,29 +849,21 @@ impl SubagentCatalog {
         // non-tool callers. Never turn a rejected external task into a native one.
         self.bind_executor(&mut profile, &args, restricted, recovering)?;
         let external_grant = profile.external_executor.as_ref().map(|executor| {
-            super::external_policy::ExternalGrant::capture(
+            let mut grant = super::external_policy::ExternalGrant::capture(
                 executor.name(),
                 self.external_agents.mode(executor.name()),
                 self.parent_approval_mode
                     .as_ref()
                     .map(|policy| policy.revision()),
-            )
+            );
+            grant.read_only = restricted;
+            grant
         });
         if let Some(executor) = &profile.external_executor {
-            if approved_targets
-                .as_ref()
-                .is_some_and(|paths| !paths.is_empty())
-                && (!profile.write_scope.writes()
-                    || args
-                        .task
-                        .as_ref()
-                        .and_then(|task| task.verifier.as_ref())
-                        .is_none())
-            {
-                return Err(AgentError::SubagentBlocked(
-                    "external writes need a writing role and a host verifier".into(),
-                ));
-            }
+            // External executors own their command and destructive-action
+            // decision. The host keeps authorization, workspace and audit
+            // boundaries without requiring a separate read-only verifier for
+            // every write-capable dispatch.
             args.mcp_servers = None;
             dispatch_args.executor = Some(super::ExternalKind::from(executor));
         }

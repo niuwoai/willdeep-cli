@@ -203,11 +203,17 @@ impl SandboxSpec {
     /// 包（`Off`）或当前平台没有实现，两种情况调用方都按不加沙箱处理，但
     /// **得知道**是哪一种（用 [`available`] 区分）。
     pub fn command_line(&self, shell: &str, command: &str) -> Option<Vec<String>> {
+        self.wrapped_command(shell, command, false)
+    }
+
+    fn wrapped_command(&self, shell: &str, command: &str, worker_pty: bool) -> Option<Vec<String>> {
         if !self.policy.is_enforcing() {
             return None;
         }
         match backend()? {
-            SandboxBackend::Seatbelt => Some(self.seatbelt_command_line(shell, command)),
+            SandboxBackend::Seatbelt => {
+                Some(self.seatbelt_command_line(shell, command, worker_pty))
+            }
             SandboxBackend::Bubblewrap => {
                 Some(self.bubblewrap_command_line(&bwrap_path()?, shell, command))
             }
@@ -216,8 +222,8 @@ impl SandboxSpec {
 
     /// Reuse the host's sandbox wrapper for a direct argv launch. Never
     /// interpolate a CLI argument or user input into an evaluated shell string.
-    pub(crate) fn program_prefix(&self) -> Option<Vec<String>> {
-        let mut args = self.command_line("", "")?;
+    pub(crate) fn program_prefix(&self, worker_pty: bool) -> Option<Vec<String>> {
+        let mut args = self.wrapped_command("", "", worker_pty)?;
         let suffix = args.len().checked_sub(3)?;
         if args[suffix..] != ["", SHELL_COMMAND_FLAG, ""] {
             return None;
@@ -226,11 +232,20 @@ impl SandboxSpec {
         Some(args)
     }
 
-    fn seatbelt_command_line(&self, shell: &str, command: &str) -> Vec<String> {
+    fn seatbelt_command_line(&self, shell: &str, command: &str, worker_pty: bool) -> Vec<String> {
+        let mut profile = self.seatbelt_profile();
+        if worker_pty && self.policy == SandboxPolicy::WorkspaceWrite {
+            // As in Apple's application.sb, require the extension the kernel
+            // issues for this slave, not generic access to other users' TTYs.
+            profile.push_str(r##"(allow pseudo-tty)
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
+(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+"##);
+        }
         vec![
             SANDBOX_EXEC.to_owned(),
             "-p".to_owned(),
-            self.seatbelt_profile(),
+            profile,
             "--".to_owned(),
             shell.to_owned(),
             SHELL_COMMAND_FLAG.to_owned(),
@@ -463,6 +478,22 @@ mod tests {
 
     fn workspace_spec(roots: Vec<PathBuf>) -> SandboxSpec {
         SandboxSpec::new(SandboxPolicy::WorkspaceWrite, roots)
+    }
+
+    #[test]
+    fn only_workspace_workers_can_request_a_private_seatbelt_pty() {
+        let spec = workspace_spec(vec![]).with_network(NetworkPolicy::Deny);
+        let ordinary = spec.seatbelt_command_line("sh", "true", false);
+        assert!(!ordinary[2].contains("/dev/ptmx"));
+        let read_only = SandboxSpec::new(SandboxPolicy::ReadOnly, []);
+        assert!(!read_only.seatbelt_command_line("sh", "true", true)[2].contains("/dev/ptmx"));
+        let worker = spec.seatbelt_command_line("sh", "true", true);
+        assert!(worker[2].contains("(deny network*)"));
+        assert!(worker[2].contains("(deny file-write*)"));
+        assert!(worker[2].contains("/dev/ptmx"));
+        assert!(worker[2].contains(
+            r##"(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))"##
+        ));
     }
 
     #[test]

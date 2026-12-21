@@ -54,7 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
+function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; referenceFailure?: string; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -165,7 +165,12 @@ function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSumma
     if (url === "/api/sessions/restored") return options.restoredDetail ?? Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
-    if (url.startsWith("/api/composer?")) return Response.json({ commands: [], skills: [], references: options.references ?? [] });
+    if (url.startsWith("/api/composer?")) {
+      if (options.referenceFailure && new URL(url, location.origin).searchParams.get("reference_query") === options.referenceFailure) {
+        return Response.json({ error: "unavailable" }, { status: 500 });
+      }
+      return Response.json({ commands: [], skills: [], references: options.references ?? [] });
+    }
     if (url.startsWith("/api/runtime/activity?")) return Response.json(options.activity ?? { tools: [], artifacts: [], agents: [], tasks: [], gates: [], attention_count: 0 });
     if (url.startsWith("/api/runtime/events?")) return Response.json([]);
     if (url.startsWith("/api/plugins")) return Response.json({ plugins: options.plugins ?? [], failures: [] });
@@ -1210,6 +1215,56 @@ async function selectReferenceAt(composer: HTMLTextAreaElement, text: string, cu
   else fireEvent.click(option);
   await screen.findByRole("button", { name: t.removeReference.replace("{name}", entry.name) });
 }
+
+it.each([
+  ["agy", "ag", "Enter"], ["codex", "cod", "click"], ["claude", "claude", "Tab"],
+])("inserts and sends the selected external executor %s", async (executor, query, key) => {
+  const external: Reference = { kind: "external", name: executor === "claude" ? "Claude Code" : executor, value: `@external:${executor}` };
+  const { posts, container, requests } = mount({ workspaces: [first], references: [external, referenceAgent] });
+  await ready();
+  const composer = container.querySelector("textarea")!;
+  const cursor = query.length + 1;
+  fireEvent.change(composer, { target: { value: `@${query} 检查日志`, selectionStart: cursor, selectionEnd: cursor } });
+  const option = await screen.findByRole("option", { name: external.name });
+  expect(requests.some(url => url.includes(`reference_query=${query}`))).toBe(true);
+  expect(screen.getByRole("option", { name: referenceAgent.name })).toBeTruthy();
+  expect(option.getAttribute("aria-selected")).toBe("true");
+  if (key === "click") fireEvent.click(option);
+  else fireEvent.keyDown(composer, { key });
+  await screen.findByRole("button", { name: t.removeReference.replace("{name}", external.name) });
+  expect(posts).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: t.send }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body.prompt).toBe(`@external:${executor} 检查日志`);
+});
+
+it("distinguishes a failed reference search from an empty one without sending the draft", async () => {
+  const { posts, container } = mount({ workspaces: [first], referenceFailure: "claude" });
+  await ready();
+  const composer = container.querySelector("textarea")!;
+  const menu = () => container.querySelector(".reference-suggestions")?.textContent;
+  fireEvent.change(composer, { target: { value: "@claude" } });
+  await waitFor(() => expect(menu()).toBe(t.loadFailed));
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect(composer.value).toBe("@claude");
+  fireEvent.change(composer, { target: { value: "@missing" } });
+  await waitFor(() => expect(menu()).toBe(t.noReferences));
+  expect(posts).toHaveLength(0);
+});
+
+it("sends an executor and a quoted file reference together only after submit", async () => {
+  const external: Reference = { kind: "external", name: "codex", value: "@external:codex" };
+  const { posts, container } = mount({ workspaces: [first], references: [external, referenceFile] });
+  await ready();
+  const composer = container.querySelector("textarea")!;
+  await selectReferenceAt(composer, "@cod", 4, external, true);
+  const text = "检查 @src";
+  await selectReferenceAt(composer, text, text.length, referenceFile);
+  expect(posts).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: t.send }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body.prompt).toBe(`${external.value} 检查 ${referenceFile.value}`);
+});
 
 it("removes a selected file as one unit with Backspace, then sends the full reference in place", async () => {
   const { posts, container } = mount({ workspaces: [first], references: [referenceFile] });

@@ -37,8 +37,8 @@ impl Drop for PresenceGuard {
     }
 }
 
-/// The Web adapter holds this guard while its desktop windows are reachable.
-/// The OS also releases the lock on exit once its descriptors are closed.
+/// Desktop windows and standalone Web listeners each hold a shared guard.
+/// Keep the original lock path so Runtime upgrades see existing clients.
 pub(crate) fn acquire(home: &Path) -> io::Result<PresenceGuard> {
     std::fs::create_dir_all(DaemonPaths::new(home).directory)?;
     let file = options()

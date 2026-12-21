@@ -5,28 +5,11 @@ impl App {
         let Some((_, query)) = self.input.marker_query('@') else {
             return Vec::new();
         };
-        let query = query.to_lowercase();
         let entries = self.references.as_deref().unwrap_or_default();
-        // 群成员排在最前：群会话里打 @，第一眼就该看见能点名的人。
-        ["peer", "mcp", "agent", "file"]
-            .into_iter()
-            .flat_map(|kind| {
-                let query = query.as_str();
-                entries
-                    .iter()
-                    .filter(move |entry| {
-                        entry.kind == kind
-                            && (entry.name.to_lowercase().contains(query)
-                                || entry.value.to_lowercase().contains(query))
-                    })
-                    .take(if kind == "agent" {
-                        willdeep_core::subagent::PUBLIC_SUBAGENT_IDS.len()
-                    } else {
-                        3
-                    })
-                    .cloned()
-            })
-            .collect()
+        crate::composer_references::visible_references(&[], entries, query, |kind| match kind {
+            "agent" => willdeep_core::subagent::PUBLIC_SUBAGENT_IDS.len(),
+            _ => 3,
+        })
     }
 
     pub(super) fn handle_reference_key(&mut self, key: KeyEvent) -> bool {
@@ -88,6 +71,9 @@ pub(super) fn draw(frame: &mut ratatui::Frame, app: &mut App, prompt: Rect) {
     for (index, entry) in matches.iter().enumerate() {
         let category = match entry.kind {
             "peer" => app.language.text("成员", "Member", "メンバー"),
+            "external" => app
+                .language
+                .text("外部执行器", "External executor", "外部実行ツール"),
             "mcp" => "MCP",
             "agent" => app.language.text("智能体", "Agent", "エージェント"),
             _ => app.language.text("文件", "File", "ファイル"),
@@ -197,6 +183,43 @@ mod tests {
         assert!(app.handle_reference_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
         assert_eq!(app.input.text(), "看 @file:\"src/中文 file.rs\"  后文");
         assert!(app.transcript.is_empty());
+    }
+
+    #[test]
+    fn external_references_are_visible_filterable_and_insert_without_sending() {
+        for (query, key, name) in [
+            ("@", KeyCode::Tab, "agy"),
+            ("@ag", KeyCode::Enter, "agy"),
+            ("@coD", KeyCode::Enter, "codex"),
+            ("@claude", KeyCode::Tab, "claude"),
+            ("@external:ag", KeyCode::Enter, "agy"),
+        ] {
+            let mut app = app();
+            for (name, label) in [
+                ("agy", "agy"),
+                ("codex", "codex"),
+                ("claude", "Claude Code"),
+            ] {
+                app.references
+                    .as_mut()
+                    .unwrap()
+                    .push(crate::composer_references::Reference {
+                        kind: "external",
+                        name: label.into(),
+                        value: format!("@external:{name}"),
+                    });
+            }
+            app.input.insert(query);
+            let matches = app.reference_matches();
+            assert_eq!(matches[0].kind, "external");
+            if query == "@" {
+                assert_eq!(matches[3].kind, "mcp");
+                assert_eq!(matches[4].kind, "agent");
+            }
+            assert!(app.handle_reference_key(KeyEvent::new(key, KeyModifiers::NONE)));
+            assert_eq!(app.input.text(), format!("@external:{name} "));
+            assert!(app.transcript.is_empty());
+        }
     }
 
     #[test]

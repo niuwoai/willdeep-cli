@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { ComposerReferences } from "./ComposerReferences";
 import { messages, languages } from "./i18n";
 
-it("renders MCP then agents then files in each supported language", () => {
+it("renders external executors after peers and before MCP, agents and files in each language", () => {
   for (const language of languages) {
     const t = messages[language];
     const html = renderToStaticMarkup(<ComposerReferences entries={[
@@ -11,8 +11,11 @@ it("renders MCP then agents then files in each supported language", () => {
       { kind: "peer", name: "mira", value: "@mira" },
       { kind: "agent", name: "generalist", value: "@agent:generalist" },
       { kind: "mcp", name: "search", value: "@mcp:search" },
-    ]} selected={0} loading={false} messages={t} choose={() => undefined} />);
-    expect(html.indexOf(t.referenceMembers)).toBeLessThan(html.indexOf(t.referenceMcp));
+      { kind: "external", name: "Claude Code", value: "@external:claude" },
+    ]} selected={0} status="ready" messages={t} choose={() => undefined} />);
+    expect(html).toContain("Claude Code");
+    expect(html.indexOf(t.referenceMembers)).toBeLessThan(html.indexOf(t.referenceExternal));
+    expect(html.indexOf(t.referenceExternal)).toBeLessThan(html.indexOf(t.referenceMcp));
     expect(html.indexOf(t.referenceMcp)).toBeLessThan(html.indexOf(t.agents));
     expect(html.indexOf(t.agents)).toBeLessThan(html.indexOf(t.referenceFiles));
     expect(html).toContain('aria-selected="true"');

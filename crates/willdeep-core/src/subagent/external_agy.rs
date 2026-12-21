@@ -1,5 +1,5 @@
-//! Bounded external worker execution in a host-prepared task directory.
-//! Only a complete, successful final answer is eligible for verification.
+//! External CLI worker execution in a host-prepared workspace.
+//! Only a complete, successful final answer is eligible for a successful report.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,33 +127,35 @@ fn executable_permissions(_path: &Path) -> bool {
     true
 }
 
-pub(crate) fn build_agy_args(
+impl AgySubagentConfig {
+    fn mode_for(&self, access: ExternalAccess) -> &str {
+        match access {
+            ExternalAccess::Workspace => self.mode.as_deref().unwrap_or("auto"),
+            ExternalAccess::StagedFiles | ExternalAccess::TextOnly => "plan",
+        }
+    }
+}
+
+fn build_agy_args(
     config: &AgySubagentConfig,
     fallback_model: Option<&str>,
-    allow_writes: bool,
+    access: ExternalAccess,
     timeout_seconds: Option<u64>,
 ) -> Vec<String> {
-    // `auto` is the explicit AGY full-execution mode. The host still confines
-    // the process to the staged directory and only imports an approved write
-    // set, so enabling command execution does not grant the worker project
-    // access. Read-only packets keep file writes denied even in auto mode.
-    let effective_mode = match config.mode.as_deref() {
-        Some("auto") => "auto",
-        Some("plan") => "plan",
-        Some("accept-edits") if allow_writes => "accept-edits",
-        _ if allow_writes => "accept-edits",
-        _ => "plan",
-    };
-    let mut deny = vec!["mcp(*)", "read_url(*)", "execute_url(*)"];
-    if effective_mode != "auto" {
-        deny.push("command(*)");
-    }
-    if !allow_writes || effective_mode == "plan" {
-        deny.push("write_file(*)");
+    let effective_mode = config.mode_for(access);
+    let auto = effective_mode == "auto";
+    let mut deny = vec!["mcp(*)"];
+    if effective_mode == "plan" {
+        deny.extend([
+            "command(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "execute_url(*)",
+        ]);
     }
     let settings = serde_json::json!({
         "allowNonWorkspaceAccess": false,
-        "toolPermission": "request-review",
+        "toolPermission": if auto { "always-proceed" } else { "request-review" },
         "permissions": {"deny": deny},
     });
     let mut args = vec![
@@ -161,13 +163,17 @@ pub(crate) fn build_agy_args(
         "stream-json".to_owned(),
         "--output-format".to_owned(),
         "stream-json".to_owned(),
-        "--sandbox".to_owned(),
         "--disable-slash-commands".to_owned(),
         "--mode".to_owned(),
         effective_mode.to_owned(),
         "--settings".to_owned(),
         settings.to_string(),
     ];
+    if auto {
+        args.push("--dangerously-skip-permissions".to_owned());
+    } else {
+        args.push("--sandbox".to_owned());
+    }
     if let Some(model) = config.model.as_deref().or(fallback_model)
         && !model.trim().is_empty()
     {
@@ -194,8 +200,8 @@ pub(crate) fn build_agy_args(
 }
 
 fn build_codex_args(config: &CodexSubagentConfig, allow_writes: bool) -> Vec<String> {
-    // The task directory intentionally contains no .git and is never trusted
-    // permanently. No user-configured hooks, connectors or nested delegation.
+    // Codex applies its own sandbox to commands, not to its login and state
+    // directories. Keep its sign-in without loading user hooks or connectors.
     let mut args = vec![
         "exec".to_owned(),
         "--ephemeral".to_owned(),
@@ -221,7 +227,7 @@ fn build_codex_args(config: &CodexSubagentConfig, allow_writes: bool) -> Vec<Str
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
         r#"web_search="disabled""#,
-        "sandbox_workspace_write.network_access=false",
+        "sandbox_workspace_write.network_access=true",
         "sandbox_workspace_write.exclude_tmpdir_env_var=true",
         "sandbox_workspace_write.exclude_slash_tmp=true",
     ] {
@@ -238,8 +244,9 @@ fn build_codex_args(config: &CodexSubagentConfig, allow_writes: bool) -> Vec<Str
 }
 
 fn build_claude_args(config: &ClaudeSubagentConfig, allow_writes: bool) -> Vec<String> {
-    // Non-interactive print mode reads the prompt from stdin, disables hooks/
-    // project settings/MCP/shell tools, and bounds file edits to the staged dir.
+    // Let Claude Code resolve its own user-level provider and login on ordinary
+    // jobs. Safe mode skips custom hooks, plugins and instructions. Never load
+    // project/local settings or opt restricted packets into the user profile.
     let mut args = vec![
         "--print".to_owned(),
         "--output-format".to_owned(),
@@ -248,22 +255,25 @@ fn build_claude_args(config: &ClaudeSubagentConfig, allow_writes: bool) -> Vec<S
         "--disable-slash-commands".to_owned(),
         "--strict-mcp-config".to_owned(),
         "--setting-sources".to_owned(),
-        String::new(),
+        if allow_writes { "user" } else { "" }.to_owned(),
         "--permission-mode".to_owned(),
         if allow_writes {
-            "acceptEdits".to_owned()
+            "bypassPermissions"
         } else {
-            "plan".to_owned()
-        },
-        "--tools".to_owned(),
-        if allow_writes {
-            "Read,Glob,Grep,Edit,Write".to_owned()
-        } else {
-            "Read,Glob,Grep".to_owned()
-        },
-        "--disallowedTools".to_owned(),
-        "Bash,WebFetch,WebSearch,Agent,Task,NotebookEdit".to_owned(),
+            "plan"
+        }
+        .to_owned(),
     ];
+    if allow_writes {
+        args.push("--safe-mode".to_owned());
+    } else {
+        args.extend([
+            "--tools".to_owned(),
+            "Read,Glob,Grep".to_owned(),
+            "--disallowedTools".to_owned(),
+            "Bash,WebFetch,WebSearch,Agent,Task,NotebookEdit".to_owned(),
+        ]);
+    }
     if let Some(model) = &config.model {
         args.push("--model".to_owned());
         args.push(model.clone());
@@ -288,7 +298,10 @@ fn validate_option(value: Option<&str>) -> Result<(), AgentError> {
 
 #[derive(Clone, Copy)]
 pub(super) enum ExternalAccess {
-    StagedFiles { allow_writes: bool },
+    StagedFiles,
+    /// Full access to the prepared worker workspace. The external CLI owns its
+    /// destructive-operation decision through its own permission mode.
+    Workspace,
     TextOnly,
 }
 
@@ -343,11 +356,28 @@ fn external_command(
     config: &ExternalSubagentExecutor,
     fallback_model: Option<&str>,
     access: ExternalAccess,
-    prompt: &str,
     remaining: Duration,
-) -> Result<Command, AgentError> {
+) -> Result<(Command, Option<super::external_stage::ExternalStage>), AgentError> {
     validate_option(config.model())?;
-    let allow_writes = matches!(access, ExternalAccess::StagedFiles { allow_writes: true });
+    let allow_writes = matches!(access, ExternalAccess::Workspace);
+    // Nesting Seatbelt prevents Codex from starting its own sandbox for shell
+    // commands. Keep that sandbox, not a second wrapper around the CLI itself.
+    let direct = allow_writes
+        && match config {
+            ExternalSubagentExecutor::Agy(cfg) => cfg.mode_for(access) == "auto",
+            ExternalSubagentExecutor::Codex(_) => true,
+            ExternalSubagentExecutor::Claude(_) => false,
+        };
+    let wrap = sandbox.policy.is_enforcing() && !direct;
+    // Off reports network access as available even with a configured Deny.
+    // A direct process cannot enforce such a restriction.
+    if sandbox.policy == crate::sandbox::SandboxPolicy::ReadOnly
+        || (sandbox.network == crate::sandbox::NetworkPolicy::Deny && (!wrap || !allow_writes))
+    {
+        return Err(AgentError::SubagentBlocked(
+            "external CLI not allowed by the inherited network policy".into(),
+        ));
+    }
     let mut args = match config {
         ExternalSubagentExecutor::Agy(cfg) => {
             if cfg.model.is_none() {
@@ -363,7 +393,7 @@ fn external_command(
             build_agy_args(
                 cfg,
                 fallback_model,
-                allow_writes,
+                access,
                 Some(remaining.as_secs().max(1)),
             )
         }
@@ -374,24 +404,28 @@ fn external_command(
     if matches!(access, ExternalAccess::TextOnly) {
         restrict_automation_tools(&mut args, config)?;
     }
-    if !sandbox.allows_network() || sandbox.policy == crate::sandbox::SandboxPolicy::ReadOnly {
-        return Err(AgentError::SubagentBlocked(
-            "external CLI not allowed by the inherited sandbox".into(),
-        ));
-    }
-    if matches!(config, ExternalSubagentExecutor::Agy(_)) {
-        // agy 1.6 treats --print as an option with a required prompt value. Keep
-        // the prompt out of the reusable option template and append it after all
-        // flags so a following option cannot be consumed as the prompt.
-        args.push("--print".to_owned());
-        args.push(prompt.to_owned());
-    }
-    let mut command = if sandbox.policy.is_enforcing() {
-        let spec = crate::sandbox::SandboxSpec::new(sandbox.policy, [workspace.to_owned()])
-            .with_network(sandbox.network);
-        let prefix = spec.program_prefix().ok_or_else(|| {
-            AgentError::SubagentBlocked("external worker sandbox unavailable".into())
-        })?;
+    // Only wrapped workspace jobs need a private writable temporary root.
+    // Restricted jobs get only their staging directory, never the project.
+    let mut scratch = None;
+    let mut command = if wrap {
+        let mut roots = vec![workspace.to_owned()];
+        if allow_writes {
+            let stage = super::external_stage::ExternalStage::prepare(workspace, &[], None)
+                .map_err(AgentError::SubagentBlocked)?;
+            if stage.path().starts_with(project) {
+                return Err(AgentError::SubagentBlocked(
+                    "external worker temporary directory is inside the project".into(),
+                ));
+            }
+            roots.push(stage.path().to_owned());
+            scratch = Some(stage);
+        }
+        let prefix = crate::sandbox::SandboxSpec::new(sandbox.policy, roots)
+            .with_network(sandbox.network)
+            .program_prefix(allow_writes)
+            .ok_or_else(|| {
+                AgentError::SubagentBlocked("external worker sandbox unavailable".into())
+            })?;
         let mut wrapped = Command::new(&prefix[0]);
         wrapped.args(&prefix[1..]).arg(binary);
         wrapped
@@ -463,7 +497,142 @@ fn external_command(
             .map_err(|_| AgentError::SubagentBlocked("invalid external PATH".into()))?;
         command.env("PATH", path);
     }
-    Ok(command)
+    if let Some(temp) = &scratch {
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(key, temp.path());
+        }
+    }
+    Ok((command, scratch))
+}
+
+// Only return known categories. Even redacted stderr or a protocol error can
+// contain the task, file contents, or the worker's intermediate reasoning.
+fn failure_category(text: &str) -> &'static str {
+    let text = text.to_ascii_lowercase();
+    for (category, markers) in [
+        (
+            "permission denied",
+            &[
+                "permission denied",
+                "was denied",
+                "operation not permitted",
+                "permission_denied",
+            ][..],
+        ),
+        (
+            "authentication failed",
+            &[
+                "unauthorized",
+                "not logged in",
+                "login required",
+                "authentication failed",
+                "authentication_error",
+                "invalid api key",
+                "incorrect api key",
+                "invalid_api_key",
+            ],
+        ),
+        (
+            "model unavailable",
+            &[
+                "model_not_found",
+                "unsupported model",
+                "model is not supported",
+            ],
+        ),
+        (
+            "rate limited",
+            &["rate limit", "quota exceeded", "resource_exhausted"],
+        ),
+        ("timeout", &["timeout", "timed out"]),
+        (
+            "invalid CLI arguments",
+            &[
+                "unknown flag",
+                "unknown option",
+                "unexpected argument",
+                "invalid argument",
+                "unrecognized option",
+            ],
+        ),
+        (
+            "connection failed",
+            &[
+                "connection refused",
+                "connection failed",
+                "could not connect",
+                "error sending request",
+                "stream disconnected",
+                "failed to connect",
+                "network is unreachable",
+            ],
+        ),
+    ] {
+        if markers.iter().any(|marker| text.contains(marker)) {
+            return category;
+        }
+    }
+    "unknown"
+}
+
+fn process_codex_diagnostic(bytes: &[u8]) -> String {
+    // A previous command can print arbitrary error text. Attribute failures to
+    // the terminal API event instead, without exposing any raw message.
+    for line in bytes.rsplit(|b| *b == b'\n') {
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        match event["type"].as_str() {
+            Some("turn.failed") => {
+                return format!(
+                    "turn.failed: {}",
+                    failure_category(&event["error"].to_string())
+                );
+            }
+            Some("error") => {
+                return format!("error: {}", failure_category(&event["message"].to_string()));
+            }
+            Some("turn.completed") => return "turn.completed".into(),
+            Some("turn.started") => return "missing terminal result".into(),
+            _ => {}
+        }
+    }
+    format!(
+        "startup: {}",
+        failure_category(&String::from_utf8_lossy(bytes))
+    )
+}
+
+fn process_agy_diagnostic(bytes: &[u8]) -> String {
+    let terminal = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .filter(|v| v.get("event").is_none())
+        .or_else(|| {
+            bytes.rsplit(|b| *b == b'\n').find_map(|line| {
+                let mut event = serde_json::from_slice::<Value>(line).ok()?;
+                match event["event"].as_str()? {
+                    "result" => Some(event["result"].take()),
+                    "error" => Some(event),
+                    _ => None,
+                }
+            })
+        });
+    let Some(result) = terminal else {
+        return "missing terminal result".into();
+    };
+    let status = match result["status"].as_str() {
+        Some(s @ ("SUCCESS" | "ERROR" | "FAILED" | "CANCELLED" | "TIMEOUT")) => s,
+        _ => "unknown",
+    };
+    let reason = match result["finished_reason"].as_str() {
+        Some(
+            s @ ("print_timeout" | "error" | "stop" | "end_turn" | "cancelled" | "max_turns"
+            | "completed"),
+        ) => s,
+        _ => "unknown",
+    };
+    let category = failure_category(&result["error"].to_string());
+    format!("status={status}, finished_reason={reason}, error={category}")
 }
 
 fn usage(value: &Value) -> Option<Usage> {
@@ -538,48 +707,60 @@ fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
     terminal
 }
 
-fn parse_codex(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
+fn parse_codex(bytes: &[u8]) -> Result<(String, Option<Usage>), &'static str> {
+    let mut thread_seen = false;
     let mut started = false;
-    let mut answer = None;
+    let mut answer = Err("missing final agent message");
     let mut terminal = None;
-    for line in std::str::from_utf8(bytes).ok()?.lines() {
+    for line in std::str::from_utf8(bytes)
+        .map_err(|_| "invalid JSONL encoding")?
+        .lines()
+    {
         if line.trim().is_empty() {
             continue;
         }
         if terminal.is_some() {
-            return None;
+            return Err("unexpected event after turn.completed");
         }
-        let event: Value = serde_json::from_str(line).ok()?;
-        match event["type"].as_str()? {
-            "thread.started" if !started => {}
-            // Codex can emit a pre-turn metadata warning for private model
-            // IDs. Never treat a top-level error, a failed turn or another
-            // pre-turn item as a successful response.
-            "item.completed"
-                if !started
-                    && event["item"]["type"] == "error"
-                    && event["item"]["message"].as_str().is_some_and(|text| {
-                        text.starts_with("Model metadata for ")
-                            && text.contains("not found. Defaulting to fallback metadata")
-                    }) => {}
+        let event: Value = serde_json::from_str(line).map_err(|_| "invalid JSONL event")?;
+        let item = &event["item"];
+        match event["type"].as_str().ok_or("missing event type")? {
+            "thread.started" if !thread_seen && !started => thread_seen = true,
+            // Codex exec emits configuration and deprecation notices as nonfatal
+            // ErrorItems, distinct from the top-level ThreadErrorEvent. Never
+            // import their text or accept a known startup failure as a notice.
+            "item.completed" if !started && item["type"] == "error" => {
+                let message = item["message"].as_str().ok_or("invalid error item")?;
+                if message.trim().is_empty() || failure_category(message) != "unknown" {
+                    return Err("reported a startup error");
+                }
+            }
             "turn.started" if !started => started = true,
-            "item.completed" if started => {
-                let item = &event["item"];
-                answer = if item["type"] == "agent_message"
-                    && (item["phase"].is_null() || item["phase"] == "final_answer")
-                {
-                    Some(item["text"].as_str()?.to_owned())
+            // Codex closes a pending plan on turn completion, sometimes after
+            // emitting the final message. A plan is neither an answer nor work.
+            "item.completed"
+                if started && item["type"] == "todo_list" && item["items"].is_array() => {}
+            "item.completed" if started && item["type"] == "agent_message" => {
+                answer = if item["phase"].is_null() || item["phase"] == "final_answer" {
+                    Ok(item["text"]
+                        .as_str()
+                        .ok_or("invalid agent message")?
+                        .to_owned())
                 } else {
-                    None
+                    Err("non-final message phase")
                 };
             }
-            "item.started" | "item.updated" if started => answer = None,
+            "item.started" | "item.updated" | "item.completed" if started => {
+                answer = Err("work without a subsequent answer");
+            }
             "turn.completed" if started => terminal = Some(usage(&event["usage"])),
-            // Reject errors, failed, repeated, and out-of-order turns.
-            _ => return None,
+            "error" | "turn.failed" => return Err("reported an execution error"),
+            _ if !started => return Err("unexpected event before turn.started"),
+            _ => return Err("unexpected event during turn"),
         }
     }
-    Some((answer?, terminal?))
+    let usage = terminal.ok_or("missing turn.completed")?;
+    Ok((answer?, usage))
 }
 
 fn parse_claude(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
@@ -641,7 +822,8 @@ pub(super) async fn run_external_subagent(
     } else {
         format!("{system_prompt}\n\n{brief}")
     };
-    let command = external_command(
+    // The guard must outlive the subprocess, including cancellation and timeout.
+    let (command, _scratch) = external_command(
         binary,
         workspace,
         project,
@@ -649,7 +831,6 @@ pub(super) async fn run_external_subagent(
         config,
         fallback_model,
         access,
-        &prompt,
         remaining()?,
     )?;
 
@@ -699,19 +880,29 @@ pub(super) async fn run_external_subagent(
         AgentError::Subagent(format!("{name} subagent {reason}"))
     })?;
 
-    // Neither stderr nor raw JSONL is safe: both may contain echoed prompts,
-    // command output, credentials or private intermediate reasoning.
-    let (report, usage) = match config {
-        ExternalSubagentExecutor::Agy(_) => parse_agy(&output.stdout),
-        ExternalSubagentExecutor::Codex(_) => parse_codex(&output.stdout),
-        ExternalSubagentExecutor::Claude(_) => parse_claude(&output.stdout),
-    }
-    .ok_or_else(|| {
-        meter.settle(None, Outcome::Error);
+    let failure = |reason: &str| {
+        let stderr = failure_category(&String::from_utf8_lossy(&output.stderr));
+        let detail = match config {
+            ExternalSubagentExecutor::Agy(_) => process_agy_diagnostic(&output.stdout),
+            ExternalSubagentExecutor::Codex(_) => process_codex_diagnostic(&output.stdout),
+            ExternalSubagentExecutor::Claude(_) => {
+                failure_category(&String::from_utf8_lossy(&output.stdout)).to_owned()
+            }
+        };
         AgentError::Subagent(format!(
-            "{name} did not return a complete successful result ({})",
+            "{name} {reason} ({}, {detail}, stderr={stderr})",
             output.status
         ))
+    };
+    let incomplete = "did not return a complete successful result";
+    let (report, usage) = match config {
+        ExternalSubagentExecutor::Agy(_) => parse_agy(&output.stdout).ok_or(incomplete),
+        ExternalSubagentExecutor::Codex(_) => parse_codex(&output.stdout),
+        ExternalSubagentExecutor::Claude(_) => parse_claude(&output.stdout).ok_or(incomplete),
+    }
+    .map_err(|reason| {
+        meter.settle(None, Outcome::Error);
+        failure(reason)
     })?;
     let valid = output.status.success()
         && !report.trim().is_empty()
@@ -731,16 +922,14 @@ pub(super) async fn run_external_subagent(
     };
     meter.finish(sequence);
     if !output.status.success() {
-        return Err(AgentError::Subagent(format!(
-            "{name} subagent failed ({})",
-            output.status
-        )));
+        return Err(failure("subagent failed"));
     }
     let report = report.trim();
-    if report.is_empty() || report.len() > MAX_OUTPUT_BYTES {
-        return Err(AgentError::Subagent(format!(
-            "{name} subagent returned an empty or oversized report"
-        )));
+    if report.is_empty() {
+        return Err(failure("subagent returned an empty report"));
+    }
+    if report.len() > MAX_OUTPUT_BYTES {
+        return Err(failure("subagent returned an oversized report"));
     }
     let report = crate::judge::redact_credentials_preserving_layout(
         &crate::judge::redact_shell_output(report),
@@ -842,14 +1031,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agy_auto_mode_allows_read_only_commands_but_not_writes() {
+    fn agy_auto_mode_allows_executor_commands_and_writes() {
         let cfg = AgySubagentConfig {
             model: Some("gemini-4-pro".into()),
             mode: Some("auto".into()),
             effort: Some("high".into()),
             agent: Some("research".into()),
         };
-        let readonly_args = build_agy_args(&cfg, None, false, Some(60));
+        let args = build_agy_args(&cfg, None, ExternalAccess::Workspace, Some(60));
         for pair in [
             ["--input-format", "stream-json"],
             ["--output-format", "stream-json"],
@@ -859,34 +1048,134 @@ mod tests {
             ["--agent", "research"],
             ["--print-timeout", "60s"],
         ] {
-            assert!(readonly_args.windows(2).any(|w| w == pair));
+            assert!(args.windows(2).any(|w| w == pair));
         }
-        assert!(!readonly_args.iter().any(|arg| arg == "--print"));
-        assert!(readonly_args.contains(&"--sandbox".to_owned()));
-        assert!(readonly_args.contains(&"--disable-slash-commands".to_owned()));
-        let settings = readonly_args
-            .windows(2)
-            .find(|w| w[0] == "--settings")
-            .unwrap();
+        assert!(!args.iter().any(|arg| arg == "--print"));
+        assert!(!args.iter().any(|arg| arg == "--sandbox"));
+        assert!(args.contains(&"--disable-slash-commands".to_owned()));
+        assert!(args.contains(&"--dangerously-skip-permissions".to_owned()));
+        let settings = args.windows(2).find(|w| w[0] == "--settings").unwrap();
         let settings: Value = serde_json::from_str(&settings[1]).unwrap();
-        let denied = settings["permissions"]["deny"].as_array().unwrap();
-        for rule in ["mcp(*)", "write_file(*)"] {
-            assert!(denied.iter().any(|v| v == rule));
-        }
-        assert!(!denied.iter().any(|v| v == "command(*)"));
-        assert!(!denied.iter().any(|v| v == "unsandboxed(*)"));
-        let write_args = build_agy_args(&cfg, None, true, Some(60));
-        assert!(write_args.windows(2).any(|w| w == ["--mode", "auto"]));
-        let accept_edits = AgySubagentConfig {
-            mode: Some("accept-edits".into()),
-            ..cfg.clone()
-        };
-        let write_args = build_agy_args(&accept_edits, None, true, Some(60));
-        assert!(
-            write_args
-                .windows(2)
-                .any(|w| w == ["--mode", "accept-edits"])
+        assert!(settings["allowNonWorkspaceAccess"] == false);
+        assert_eq!(settings["toolPermission"], "always-proceed");
+        assert_eq!(
+            settings["permissions"]["deny"],
+            serde_json::json!(["mcp(*)"])
         );
+        let default_mode = AgySubagentConfig { mode: None, ..cfg };
+        let args = build_agy_args(&default_mode, None, ExternalAccess::Workspace, None);
+        assert!(args.windows(2).any(|w| w == ["--mode", "auto"]));
+        assert!(!args.iter().any(|arg| arg == "--sandbox"));
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        );
+        for mode in ["plan", "accept-edits"] {
+            let cfg = AgySubagentConfig {
+                mode: Some(mode.into()),
+                ..Default::default()
+            };
+            let args = build_agy_args(&cfg, None, ExternalAccess::Workspace, None);
+            assert!(args.windows(2).any(|w| w == ["--mode", mode]));
+            assert!(args.iter().any(|arg| arg == "--sandbox"));
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions")
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_agy_does_not_inherit_workspace_auto_approval() {
+        let config = AgySubagentConfig {
+            mode: Some("auto".into()),
+            ..Default::default()
+        };
+        for access in [ExternalAccess::StagedFiles, ExternalAccess::TextOnly] {
+            let args = build_agy_args(&config, None, access, None);
+            assert!(args.iter().any(|arg| arg == "--sandbox"));
+            assert!(args.windows(2).any(|w| w == ["--mode", "plan"]));
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions")
+            );
+            let settings = args.windows(2).find(|w| w[0] == "--settings").unwrap();
+            let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+            assert_eq!(settings["toolPermission"], "request-review");
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            for rule in [
+                "mcp(*)",
+                "command(*)",
+                "write_file(*)",
+                "read_url(*)",
+                "execute_url(*)",
+            ] {
+                assert!(deny.iter().any(|value| value == rule));
+            }
+        }
+    }
+
+    #[test]
+    fn agy_failure_diagnostic_keeps_only_redacted_terminal_error() {
+        let stream = format!(
+            "{}\n{}\n",
+            serde_json::json!({"event": "step_update", "text": "private intermediate output"}),
+            serde_json::json!({
+                "event": "result",
+                "result": {
+                    "status": "ERROR",
+                    "finished_reason": "error",
+                    "error": {"message": "git command was denied"},
+                    "response": ""
+                }
+            })
+        );
+        let diagnostic = process_agy_diagnostic(stream.as_bytes());
+        assert!(diagnostic.contains("status=ERROR"));
+        assert!(diagnostic.contains("finished_reason=error"));
+        assert!(diagnostic.contains("error=permission denied"));
+        assert!(!diagnostic.contains("git command"));
+        assert!(!diagnostic.contains("private intermediate output"));
+        let private = "私有诊断".repeat(1024);
+        let unknown = serde_json::json!({
+            "status": private, "finished_reason": private,
+            "error": {"message": private, "details": "private details"}
+        });
+        assert_eq!(
+            process_agy_diagnostic(unknown.to_string().as_bytes()),
+            "status=unknown, finished_reason=unknown, error=unknown"
+        );
+        assert_eq!(
+            failure_category("Login required for private account"),
+            "authentication failed"
+        );
+        assert_eq!(failure_category("request timed out"), "timeout");
+    }
+
+    #[test]
+    fn codex_failure_uses_terminal_error_not_private_command_output() {
+        let prefix = r#"{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"permission denied: private"}}"#;
+        assert_eq!(
+            process_codex_diagnostic(prefix.as_bytes()),
+            "missing terminal result"
+        );
+        for (message, category) in [
+            ("stream disconnected before completion", "connection failed"),
+            ("invalid_api_key", "authentication failed"),
+            ("model_not_found", "model unavailable"),
+            ("sensitive details", "unknown"),
+        ] {
+            let event = serde_json::json!({"type":"turn.failed", "error":{"message":message}});
+            let failed = format!("{prefix}\n{event}\n");
+            assert!(parse_codex(failed.as_bytes()).is_err());
+            assert_eq!(
+                process_codex_diagnostic(failed.as_bytes()),
+                format!("turn.failed: {category}")
+            );
+        }
     }
 
     #[test]
@@ -917,8 +1206,7 @@ mod tests {
                     &crate::sandbox::SandboxSpec::new(crate::sandbox::SandboxPolicy::Off, []),
                     &config,
                     None,
-                    ExternalAccess::StagedFiles { allow_writes: true },
-                    "",
+                    ExternalAccess::Workspace,
                     Duration::from_secs(30),
                 )
                 .is_err()
@@ -938,11 +1226,30 @@ mod tests {
         assert!(args.contains(&"features.shell_tool=false".into()));
         assert_eq!(args.last().unwrap(), "-");
         let agy = AgySubagentConfig::default();
-        let mut args = build_agy_args(&agy, None, false, None);
+        let mut args = build_agy_args(&agy, None, ExternalAccess::TextOnly, None);
         restrict_automation_tools(&mut args, &ExternalSubagentExecutor::Agy(agy)).unwrap();
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+        let denied = settings["permissions"]["deny"].as_array().unwrap();
+        for rule in [
+            "read_file(*)",
+            "list_dir(*)",
+            "search(*)",
+            "command(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "execute_url(*)",
+            "mcp(*)",
+        ] {
+            assert!(denied.iter().any(|value| value == rule), "{rule}");
+        }
         assert!(
-            args.iter()
-                .any(|arg| arg.contains("read_file(*)") && arg.contains("command(*)"))
+            !args
+                .iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
         );
     }
 
@@ -957,7 +1264,34 @@ mod tests {
         assert_eq!(report, "fixture-report");
         assert_eq!(usage.unwrap().total_tokens, Some(19));
         let other = transcript.replace("Model metadata for", "Authentication failed for");
-        assert!(parse_codex(other.as_bytes()).is_none());
+        assert_eq!(
+            parse_codex(other.as_bytes()).unwrap_err(),
+            "reported a startup error"
+        );
+    }
+
+    #[test]
+    fn codex_startup_notices_do_not_replace_the_final_message() {
+        let transcript = r#"{"type":"thread.started","thread_id":"test"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Deprecated feature in private configuration"}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}}
+{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"private"}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":14,"output_tokens":3}}"#;
+        let (report, usage) = parse_codex(transcript.as_bytes()).unwrap();
+        assert_eq!(report, "done");
+        assert_eq!(usage.unwrap().total_tokens, Some(17));
+    }
+
+    #[test]
+    fn codex_can_finish_a_todo_list_after_its_answer() {
+        let transcript = r#"{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"todo_list","items":[]}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"done"}}
+{"type":"item.completed","item":{"id":"item_0","type":"todo_list","items":[]}}
+{"type":"turn.completed"}"#;
+        assert_eq!(parse_codex(transcript.as_bytes()).unwrap().0, "done");
     }
 
     #[test]
@@ -971,12 +1305,30 @@ mod tests {
             r#"{"type":"error"}"#,
             "{\"type\":\"turn.completed\"}\n{\"type\":\"turn.started\"}",
         ] {
-            assert!(parse_codex(format!("{partial}\n{suffix}").as_bytes()).is_none());
+            assert!(parse_codex(format!("{partial}\n{suffix}").as_bytes()).is_err());
         }
-        let commentary = r#"{"type":"turn.started"}
-{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}}
+        for invalid in [
+            r#"{"type":"error","message":"private"}"#,
+            r#"{"type":"turn.failed"}"#,
+            r#"{"type":"turn.started"}"#,
+            r#"{"type":"turn.completed"}"#,
+            r#"{"type":"item.completed","item":{"type":"error","message":"authentication failed"}}"#,
+            r#"{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"private"}}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","phase":"partial_answer","text":"partial"}}"#,
+        ] {
+            let transcript = format!("{partial}\n{invalid}\n{{\"type\":\"turn.completed\"}}");
+            assert!(parse_codex(transcript.as_bytes()).is_err());
+        }
+        let no_answer = r#"{"type":"thread.started","thread_id":"test"}
+{"type":"item.completed","item":{"type":"error","message":"a notice"}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"todo_list","items":[]}}
 {"type":"turn.completed"}"#;
-        assert!(parse_codex(commentary.as_bytes()).is_none());
+        assert_eq!(
+            parse_codex(no_answer.as_bytes()).unwrap_err(),
+            "missing final agent message"
+        );
         for status in ["WAITING", "INTERRUPTED", "ERROR", "RUNNING", "CANCELED"] {
             let event = serde_json::json!({"status": status, "response": "looks fine"});
             assert!(parse_agy(event.to_string().as_bytes()).is_none());
@@ -1014,15 +1366,22 @@ mod tests {
         assert!(ro.windows(2).any(|w| w == ["--model", "sonnet"]));
         assert!(ro.iter().any(|v| v == "--strict-mcp-config"));
         assert!(ro.iter().any(|v| v == "--no-session-persistence"));
+        assert!(ro.windows(2).any(|w| w == ["--setting-sources", ""]));
+        assert!(!ro.iter().any(|v| v == "--safe-mode"));
         let rw = build_claude_args(&config, true);
+        assert!(rw.windows(2).any(|w| w == ["--setting-sources", "user"]));
+        for flag in [
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ] {
+            assert!(rw.iter().any(|arg| arg == flag));
+        }
         assert!(
             rw.windows(2)
-                .any(|w| w == ["--permission-mode", "acceptEdits"])
+                .any(|w| w == ["--permission-mode", "bypassPermissions"])
         );
-        assert!(
-            rw.windows(2)
-                .any(|w| w == ["--tools", "Read,Glob,Grep,Edit,Write"])
-        );
+        assert!(!rw.iter().any(|value| value == "--disallowedTools"));
         let raw = r#"{"type":"result","subtype":"success","is_error":false,"result":"claude-ok","usage":{"input_tokens":12,"output_tokens":4,"cache_read_input_tokens":7}}"#;
         let (report, usage) = parse_claude(raw.as_bytes()).unwrap();
         assert_eq!(report, "claude-ok");
@@ -1081,9 +1440,7 @@ mod process_tests {
                 None,
                 config,
                 Some("native-model"),
-                ExternalAccess::StagedFiles {
-                    allow_writes: false,
-                },
+                ExternalAccess::StagedFiles,
                 "BOUNDARY",
                 "TASK_BRIEF",
                 Some(timeout),
@@ -1099,6 +1456,157 @@ mod process_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[tokio::test]
+    async fn auto_agy_and_codex_run_directly_in_workspace_unless_network_is_denied() {
+        use crate::sandbox::{NetworkPolicy, SandboxPolicy, SandboxSpec};
+        let fixture = Fixture::new(
+            r#"[ -z "${WILLDEEP_HOME:-}${GIT_DIR:-}${OPENAI_API_KEY:-}${ANTHROPIC_API_KEY:-}" ]
+               pwd -P"#,
+        );
+        let project = fixture.dir.canonicalize().unwrap().join("project");
+        let workspace = project.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        for config in [
+            ExternalSubagentExecutor::Agy(AgySubagentConfig::default()),
+            ExternalSubagentExecutor::Agy(AgySubagentConfig {
+                mode: Some("auto".into()),
+                ..Default::default()
+            }),
+            ExternalSubagentExecutor::Codex(CodexSubagentConfig::default()),
+        ] {
+            let prepare = |policy, network| {
+                let spec = SandboxSpec::new(policy, [project.clone()]).with_network(network);
+                external_command(
+                    &fixture.bin,
+                    &workspace,
+                    &project,
+                    &spec,
+                    &config,
+                    None,
+                    ExternalAccess::Workspace,
+                    Duration::from_secs(10),
+                )
+            };
+            for policy in [SandboxPolicy::WorkspaceWrite, SandboxPolicy::Off] {
+                assert!(matches!(
+                    prepare(policy, NetworkPolicy::Deny),
+                    Err(AgentError::SubagentBlocked(_))
+                ));
+                let (mut command, scratch) = prepare(policy, NetworkPolicy::Allow).unwrap();
+                assert!(scratch.is_none());
+                let cmd = command.as_std();
+                assert_eq!(cmd.get_program(), fixture.bin.as_os_str());
+                let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+                if matches!(config, ExternalSubagentExecutor::Codex(_)) {
+                    assert!(
+                        args.windows(2)
+                            .any(|w| w == ["--sandbox", "workspace-write"])
+                    );
+                    assert!(!args.contains(&"--dangerously-skip-permissions"));
+                } else {
+                    assert!(!args.contains(&"--sandbox"));
+                    assert!(args.contains(&"--dangerously-skip-permissions"));
+                }
+                let output = command.output().await.unwrap();
+                assert!(output.status.success());
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    workspace.to_string_lossy()
+                );
+            }
+            assert!(prepare(SandboxPolicy::ReadOnly, NetworkPolicy::Allow).is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn workspace_seatbelt_allows_private_scratch_and_pty_but_not_sibling_writes() {
+        use crate::sandbox::{NetworkPolicy, SandboxPolicy, SandboxSpec};
+        if !crate::sandbox::available() {
+            return;
+        }
+        let fixture = Fixture::new(
+            r#"exec /usr/bin/ruby -rpty -e '
+            abort unless ENV.values_at("TMP", "TEMP", "TMPDIR").uniq.size == 1
+            File.write(File.join(ENV.fetch("TMPDIR"), "worker.tmp"), "temp")
+            begin
+              File.write("../outside", "must be denied")
+              abort "sibling write succeeded"
+            rescue Errno::EPERM, Errno::EACCES
+            end
+            PTY.spawn("/usr/bin/true") { |r, w, pid| abort unless Process.wait2(pid).last.success? }
+        '"#,
+        );
+        let project = fixture.dir.canonicalize().unwrap();
+        let workspace = project.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prepare = |config: &ExternalSubagentExecutor, access, network| {
+            let sandbox = SandboxSpec::new(SandboxPolicy::WorkspaceWrite, [project.clone()])
+                .with_network(network);
+            external_command(
+                &fixture.bin,
+                &workspace,
+                &project,
+                &sandbox,
+                config,
+                None,
+                access,
+                Duration::from_secs(10),
+            )
+        };
+        let agy = ExternalSubagentExecutor::Agy(AgySubagentConfig::default());
+        let codex = ExternalSubagentExecutor::Codex(CodexSubagentConfig::default());
+        let claude = ExternalSubagentExecutor::Claude(ClaudeSubagentConfig::default());
+        for config in [&agy, &codex, &claude] {
+            for access in [ExternalAccess::TextOnly, ExternalAccess::StagedFiles] {
+                assert!(matches!(
+                    prepare(config, access, NetworkPolicy::Deny),
+                    Err(AgentError::SubagentBlocked(_))
+                ));
+                let (cmd, scratch) = prepare(config, access, NetworkPolicy::Allow).unwrap();
+                assert!(scratch.is_none());
+                assert_ne!(cmd.as_std().get_program(), fixture.bin.as_os_str());
+                let args: Vec<_> = cmd
+                    .as_std()
+                    .get_args()
+                    .map(|a| a.to_str().unwrap())
+                    .collect();
+                assert!(!args.iter().any(|arg| arg.contains("/dev/ptmx")));
+                match config {
+                    ExternalSubagentExecutor::Agy(_) => assert!(args.contains(&"--sandbox")),
+                    ExternalSubagentExecutor::Codex(_) => {
+                        assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+                    }
+                    ExternalSubagentExecutor::Claude(_) => {
+                        assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
+                        assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]));
+                    }
+                }
+            }
+        }
+        let (mut command, guard) =
+            prepare(&claude, ExternalAccess::Workspace, NetworkPolicy::Deny).unwrap();
+        assert!(
+            command
+                .as_std()
+                .get_args()
+                .any(|arg| arg.to_string_lossy().contains("(deny network*)"))
+        );
+        let scratch = guard.as_ref().unwrap().path().to_owned();
+        assert!(!scratch.starts_with(&project));
+        assert!(!command.as_std().get_args().any(|arg| arg == "--sandbox"));
+        let output = command.output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(scratch.join("worker.tmp").is_file());
+        assert!(!project.join("outside").exists());
+        drop(guard);
+        assert!(!scratch.exists());
     }
 
     #[tokio::test]
@@ -1159,6 +1667,23 @@ echo '{"type":"turn.completed","usage":{"input_tokens":15,"output_tokens":3,"cac
         assert_eq!(usage.total_tokens, Some(18));
         assert_eq!(usage.cache_read_tokens, Some(9));
         assert!(model.is_none());
+    }
+
+    #[tokio::test]
+    async fn codex_success_event_cannot_override_a_failed_process() {
+        let fixture = Fixture::new(
+            r#"cat >/dev/null
+printf '%s\n' '{"type":"thread.started","thread_id":"test"}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"error","message":"private notice"}}'
+printf '%s\n' '{"type":"turn.started"}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"private answer"}}'
+printf '%s\n' '{"type":"turn.completed"}'
+exit 1"#,
+        );
+        let config = ExternalSubagentExecutor::Codex(CodexSubagentConfig::default());
+        let error = fixture.run(&config, 10).await.unwrap_err().to_string();
+        assert!(error.contains("codex subagent failed"));
+        assert!(!error.contains("private"));
     }
 
     #[tokio::test]

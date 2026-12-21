@@ -463,6 +463,10 @@ enum WebRuntimeGate {
 }
 
 pub async fn serve(config: WebConfig) -> Result<()> {
+    // Standalone Web polls the Runtime over short-lived requests. Hold the same
+    // shared lock as desktop clients even when no request is in flight.
+    let _presence = crate::daemon::desktop_presence::acquire(&config.home)
+        .context("track the standalone Web listener")?;
     serve_internal(config, None, false).await
 }
 

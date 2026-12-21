@@ -1879,9 +1879,6 @@ async fn run_daemon_services(
     // 没人用就自己退。评测和一次性运行拉起的 daemon 脱离了调用方的进程组，
     // 调用方既杀不掉也删不掉它的目录；这里是唯一不依赖调用方的退路。
     idle_exit::spawn(server_state.clone());
-    // 没人用就自己退。评测和一次性运行拉起的 daemon 脱离了调用方的进程组，
-    // 调用方既杀不掉也删不掉它的目录；这里是唯一不依赖调用方的退路。
-    idle_exit::spawn(server_state.clone());
     // 定时任务（willdeep-scheduler 内置插件）：插件启用时按点开新会话。
     child_sessions::spawn(server_state.clone());
     scheduler::spawn(server_state.clone());

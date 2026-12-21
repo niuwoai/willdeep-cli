@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-21 | 当前版本：v0.198.1
+> 最后更新：2026-12-21 | 当前版本：v0.198.2-rc10
+
+独立 `--web` 服务和首次配置页从启动到监听结束，按 Runtime 的 home 持有与桌面窗口相同的共享文件锁。空闲检查在轮询间隙也能识别这些客户端。最后一个持有者退出或启动失败后释放锁，Runtime 在没有其他服务、连接和待处理任务时重新计算 15 分钟空闲期。每个 Runtime 只启动一个空闲检查任务。托管 Web 仍由 `WebAppService` 的启用状态判断，查询接口不会自行启动 Runtime。
 
 0.196.0-rc2 的 `external_agy` stream-json 协议、`show_image` 交付链路和 MuseTerm 租约管理均属于当前 Runtime 的既有能力。
 
@@ -32,7 +34,19 @@ TUI 只提取待核对 ID 对应的可见用户正文。独立轮次的首个启
 
 0.193.1 对 `subagent::runner` 中的 `run_subagent_inner`、`run_once` 以及 `subagent::evaluation::run_isolated` 中的 `run_subagent` 调用边界显式 `Box::pin`，防止外部代理授权包装层与隔离评估在默认 2 MiB 线程栈下叠加溢出。
 
-0.198.1 在 `willdeep-core` 的外部派工目录、稳定主提示词与工具 schema 中把 `[external_agents] = "auto"` 定义为模型的默认派工路径。显式 `@agy`、`@codex`、`@claude` 和 `@external:<name>` 只进入结构化 `spawn_agent.executor`，不能通过 `run_command` 启动 CLI。Shell 直跑由 `external_policy` 拦截并返回可执行的改正提示，同时保留请求意图、临时目录、写集、宿主验收和撤权检查。原有 Codex / Antigravity（`agy`）的会话级授权策略与运行中撤权、按次临时执行目录和导入后验收回执继续有效。
+0.198.2-rc9 的 `split_composer_files` 识别输入框生成的 `@file:<JSON 字符串>`。授权判断使用去除路径内容的文本，防止路径中的引号阻断点名或其中的 `@` 追加执行器。外派简报保留原始请求，`external_read_files` 对解码后的完整路径和普通文本中的路径做工作区检查；文件引用不是新的授权来源。
+
+0.198.2-rc8 按 Codex `exec --json` 事件层级解析回执：配置提示是 `item.completed` 中的非致命 `error` 项，不等于顶层 `error`。`todo_list` 的收尾不替换最终回答。只接受一个正常结束的 `turn`，只取 `agent_message` 中的 `final_answer` 或兼容旧版的无阶段回答。拒绝部分回答、顶层错误、重复轮次、终态之后的事件和非零退出。诊断不包含原始消息、命令输出或模型推理。
+
+0.198.2-rc7 的 `external_command` 只对 `Workspace` 下的 AGY `auto` 和 Codex 跳过宿主 `sandbox-exec` 或 `bwrap`。AGY 不传 `--sandbox`，保留 `--dangerously-skip-permissions` 和 `toolPermission=always-proceed`。Codex 的 `--sandbox workspace-write` 限制模型生成的命令，CLI 本身可维护用户目录中的状态。准备好的工作区是当前目录，不是操作系统级文件访问边界。直接进程无法落实 `NetworkPolicy::Deny`，遇到该策略在启动前拒绝派工。环境清理、授权撤销、超时回收、回执脱敏和变更审计继续生效。
+
+Claude Code 在 `Workspace` 下仅开放 `--setting-sources user` 并启用 `--safe-mode`，由 CLI 自行解析用户级认证与模型设置，跳过个人自定义钩子、插件及项目指令。`StagedFiles` 和 `TextOnly` 仍传空设置源，使用 `plan` 和受限工具集。WillDeep 不读取外部 CLI 的凭据文件，也不将宿主 API 密钥放入子进程环境。
+
+仍启用宿主沙箱的 `Workspace` 外部任务使用独占的空 `ExternalStage` 作为临时目录，进程退出或取消后清理。macOS 仅对这些任务开放 PTY 分配，从设备写入要求内核签发的 `com.apple.sandbox.pty` 扩展。普通 Shell、暂存只读任务和纯文本自动化不增加设备权限。
+
+0.198.2-rc4 的 Web 和 TUI 共用 `composer_references`：匹配到的外部执行器、内置智能体和文件并列，显式 `@external:` 才限定类型。新用户消息中的明确点名由 `DelegationIntent` 判定，`[external_agents]` 中的 `auto` 允许模型主动派工。宿主通过 `spawn_agent.executor` 和 `SubagentCatalog` 执行点名任务及命中自动路由的文件任务。`RouteContext::External` 只在成功取得外部回执后产生；本轮总结不提供工具，模型仍返回工具调用时也会被拒绝。派工错误直接终止这条路由。`external_policy` 拦截常见的直接 Shell 调用。
+
+普通交互派工使用准备好的工作区，AGY、Codex 和 Claude Code 分别使用 `auto`、`workspace-write` 和 `bypassPermissions`。显式只读子任务使用 `StagedFiles`，不可信自动化输入走 `TextOnly`，两者不继承普通任务的自动批准。宿主检查全局和当次授权、撤权、可执行文件路径及网络策略，按执行器和任务类型选择是否使用 OS 沙箱。执行前后比较 Git HEAD、脏路径状态及文件元数据，作为变更线索而非唯一归因依据。错误只返回固定诊断类别；`spawn_agent` 事件单列执行器，成功报告保留在授权范围内，不进入公共事件流。
 
 0.192.0 将内置 `willdeep-video-studio` 资产与宿主路由升级至 `0.62.0-rc1`（补齐媒体寻址、插件设置与聊天路由、仅发布已验收导出、零外部音乐预算本地配乐放行及本地音效路由）；插件中心扩展 ZIP 与 GitHub 包安装及内置插件恢复路径；运行时进一步收紧凭据来源绑定、环境变量转储审查与 Shell 输出凭据脱敏。
 

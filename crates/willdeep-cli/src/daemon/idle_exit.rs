@@ -239,6 +239,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standalone_web_keeps_the_runtime_between_requests_until_closed() {
+        let (root, state) = fresh();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let mut web = Box::pin(crate::web::serve(crate::web::WebConfig {
+            listen: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            config_path: root.join("config.toml"),
+            integration_default: false,
+            profile: None,
+            // Exercise the listener without registering workspaces in a real daemon.
+            workspaces: Vec::new(),
+            home: root.clone(),
+            language: Default::default(),
+            open_setup: false,
+            setup_started: Some(started),
+            intake: None,
+        }));
+        tokio::select! {
+            result = &mut web => panic!("standalone Web stopped during startup: {result:?}"),
+            address = ready => { address.unwrap(); }
+        }
+        let idle_while_listening = runtime_is_idle(&state).await.unwrap();
+        drop(web);
+        let idle_after_close = runtime_is_idle(&state).await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!idle_while_listening, "standalone Web lost its Runtime");
+        assert!(idle_after_close, "closed Web still holds its Runtime");
+    }
+
+    #[tokio::test]
     async fn a_queued_turn_keeps_the_runtime() {
         let (root, state) = fresh();
         let workspace = root.join("workspace");

@@ -62,6 +62,8 @@ Dir.mktmpdir('willdeep-web-workspace-changes-') do |temporary_directory|
   end
   write = ->(path, body) { File.write(File.join(workspace, path), body) }
   git.call('init', '--quiet')
+  # A matching file lets the installed composer exercise all three @ag groups.
+  write.call('AGENTS.md', "Fixture workspace\n")
   write.call('session.txt', "base session line\n")
   write.call('prior.txt', "base prior line\n")
   git.call('add', '.')

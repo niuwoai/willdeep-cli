@@ -50,7 +50,7 @@ pub(crate) fn collect(
             }
         }
     }
-    entries.extend(external_references(&config.external_agents));
+    entries.extend(external_references(root, &config.external_agents));
     for id in willdeep_core::subagent::PUBLIC_SUBAGENT_IDS {
         entries.push(Reference {
             kind: "agent",
@@ -70,28 +70,67 @@ pub(crate) fn collect(
     Ok(entries)
 }
 
-fn external_references(settings: &willdeep_core::subagent::ExternalAgents) -> Vec<Reference> {
+fn external_references(
+    root: &Path,
+    settings: &willdeep_core::subagent::ExternalAgents,
+) -> Vec<Reference> {
     use willdeep_core::subagent::{
-        DelegationMode, resolve_agy_binary, resolve_claude_binary, resolve_codex_binary,
+        resolve_agy_binary, resolve_claude_binary, resolve_codex_binary,
     };
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
     [
         ("agy", settings.agy, resolve_agy_binary()),
         ("codex", settings.codex, resolve_codex_binary()),
         ("claude", settings.claude, resolve_claude_binary()),
     ]
     .into_iter()
-    .filter(|(_, mode, binary)| *mode != DelegationMode::Off && binary.is_some())
-    .map(|(name, _, _)| Reference {
-        kind: "external",
-        name: name.to_owned(),
-        value: format!("@external:{name}"),
-    })
+    .filter_map(|(name, mode, binary)| external_reference(&root, name, mode, binary.as_deref()))
     .collect()
 }
 
-/// Share name/value and explicit type matching across ordinary candidates and group peers.
-/// Normalize the query once, before filtering or limiting either set of candidates.
-pub(crate) fn reference_matches(query: &str) -> impl FnMut(&Reference) -> bool {
+fn external_reference(
+    root: &Path,
+    name: &str,
+    mode: willdeep_core::subagent::DelegationMode,
+    binary: Option<&Path>,
+) -> Option<Reference> {
+    if mode == willdeep_core::subagent::DelegationMode::Off || binary?.starts_with(root) {
+        return None;
+    }
+    Some(Reference {
+        kind: "external",
+        name: match name {
+            "claude" => "Claude Code",
+            _ => name,
+        }
+        .to_owned(),
+        value: format!("@external:{name}"),
+    })
+}
+
+/// Both clients filter before applying their per-group display limits.
+pub(crate) fn visible_references(
+    peers: &[Reference],
+    entries: &[Reference],
+    query: &str,
+    limit: impl Fn(&str) -> usize,
+) -> Vec<Reference> {
+    let mut matches = reference_matches(query);
+    let mut references = Vec::new();
+    for kind in ["peer", "external", "mcp", "agent", "file"] {
+        references.extend(
+            peers
+                .iter()
+                .chain(entries.iter())
+                .filter(|entry| entry.kind == kind && matches(entry))
+                .take(limit(kind))
+                .cloned(),
+        );
+    }
+    references
+}
+
+fn reference_matches(query: &str) -> impl FnMut(&Reference) -> bool {
     let query = query.to_lowercase();
     move |entry| {
         let (kind, search) = match query.split_once(':') {
@@ -258,6 +297,23 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<String>, remaining: &mut usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_candidates_require_enabled_executables_outside_the_project() {
+        use willdeep_core::subagent::DelegationMode::{Ask, Auto, Off};
+        let root = Path::new("workspace");
+        let cli = Some(Path::new("bin/claude"));
+        assert!(external_reference(root, "claude", Off, cli).is_none());
+        assert!(external_reference(root, "claude", Auto, None).is_none());
+        assert!(external_reference(root, "claude", Ask, Some(&root.join("claude"))).is_none());
+        for mode in [Ask, Auto] {
+            let entry = external_reference(root, "claude", mode, cli).unwrap();
+            assert_eq!(entry.name, "Claude Code");
+            assert_eq!(entry.value, "@external:claude");
+            assert!(reference_matches("CLAUDE")(&entry));
+            assert!(!reference_matches("agent:claude")(&entry));
+        }
+    }
 
     #[test]
     fn groups_are_ordered_and_files_are_quoted_and_scoped() {

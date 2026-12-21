@@ -80,10 +80,9 @@ impl ExternalAgents {
             }),
             ExternalKind::Agy => ExternalSubagentExecutor::Agy(AgySubagentConfig {
                 model: self.agy_model.clone(),
-                // The installation-level `auto` grant is the explicit opt-in
-                // for AGY's full execution mode. The host still provides the
-                // staged workspace and enforces its write allowlist.
-                mode: (self.agy == DelegationMode::Auto).then(|| "auto".to_owned()),
+                // Ordinary AGY tasks run directly, with no per-tool prompt.
+                // Explicit read-only and automation scopes override this to plan.
+                mode: Some("auto".to_owned()),
                 ..Default::default()
             }),
         }
@@ -133,6 +132,7 @@ pub(super) struct ExternalGrant {
     mode: DelegationMode,
     revision: Option<u64>,
     started: Arc<AtomicBool>,
+    pub(super) read_only: bool,
     scope: Option<watch::Sender<Option<DelegationIntent>>>,
 }
 
@@ -143,6 +143,7 @@ impl ExternalGrant {
             mode,
             revision,
             started: Arc::new(AtomicBool::new(false)),
+            read_only: false,
             scope: INTENT.try_with(Clone::clone).ok(),
         }
     }
@@ -201,7 +202,7 @@ pub(crate) fn check_external_command(command: &str) -> Result<(), crate::tools::
     use regex::Regex;
     use std::sync::LazyLock;
     static DIRECT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?im)(?:^|[;&|(\n]|(?:ba|z)?sh\s+-[a-z]*c\s+['"])\s*(?:(?:env|command|exec|[A-Za-z_]\w*=\S+)\s+)*['"]?(?:[^\s;&|()]+[/\\])?(?:codex(?:\.exe)?['"]?\s+(?:-[^\s;&|]+\s+)*(?:exec|e|review)|(?:agy|claude)(?:\.exe)?['"]?\s+(?:[^\s;&|]+\s+)*(?:--print|-p))(?:$|[\s='";&|)])"#).unwrap()
+        Regex::new(r#"(?im)(?:^|[;&|(\n]|(?:ba|z)?sh\s+-[a-z]*c\s+['"])\s*(?:(?:env|command|exec|[A-Za-z_]\w*=\S+)\s+)*['"]?(?:[^\s;&|()]+[/\\])?(?:codex(?:\.exe)?['"]?\s+(?:-[^\s;&|]+\s+)*(?:exec|e|review)|(?:agy|claude)(?:\.exe)?['"]?\s+(?:[^\s;&|]+\s+)*(?:--print|-p|--input-format(?:=|\s+)['"]?stream-json))(?:$|[\s='";&|)])"#).unwrap()
     });
     if DIRECT.is_match(command) {
         return Err(crate::tools::ToolError::ApprovalDenied(
@@ -236,6 +237,8 @@ mod tests {
         for command in [
             "codex exec -",
             "env A=b /opt/bin/agy --print",
+            "agy --input-format stream-json --output-format stream-json",
+            "command agy --mode auto --input-format=stream-json",
             "pwd && codex review",
             "command codex e 'x'",
             "bash -lc 'agy --sandbox -p task'",

@@ -1398,7 +1398,7 @@ async fn snapshot_failure_stops_before_provider_but_unsupported_workspaces_can_a
 }
 
 #[tokio::test]
-async fn explicit_external_target_reaches_the_runtime_request_as_a_hard_route() {
+async fn explicit_external_target_cannot_fall_back_to_a_model_without_a_catalog() {
     let provider = RecordingProvider::new(&["done"]);
     let root = std::env::temp_dir().join(format!(
         "willdeep-explicit-external-route-{}",
@@ -1415,15 +1415,16 @@ async fn explicit_external_target_reaches_the_runtime_request_as_a_hard_route() 
             token_budget: None,
         },
     );
-    agent.run("@agy inspect the requested files").await.unwrap();
-    let requests = provider.requests.lock().expect("requests");
-    assert!(requests[0].iter().any(|message| {
-        message.source == Some(crate::types::MessageSource::HostInstruction)
-            && message
-                .content
-                .contains("<external-dispatch-required executors=\"agy\">")
-            && message.content.contains("call spawn_agent")
-    }));
+    for prompt in [
+        "@agy inspect the requested files",
+        "请用agy 看一下仓库里最近的3次git提次",
+    ] {
+        assert!(matches!(
+            agent.run(prompt).await,
+            Err(AgentError::SubagentBlocked(_))
+        ));
+    }
+    assert!(provider.requests.lock().expect("requests").is_empty());
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
@@ -1455,6 +1456,15 @@ fn autonomous_external_dispatch_gate_accepts_bounded_reads_only() {
             "README.md",
             "crates/willdeep-core/src/subagent/external_policy.rs"
         ]
+    );
+    std::fs::write(root.join("中文 file.rs"), "selected").unwrap();
+    std::fs::write(root.join("file.rs"), "unrelated").unwrap();
+    assert_eq!(
+        external_read_files(
+            &root,
+            r#"@external:agy 检查 @file:"中文 file.rs" 和 README.md"#
+        ),
+        ["中文 file.rs", "README.md"]
     );
     assert!(!has_write_intent(prompt));
     assert!(!has_command_intent(prompt));
@@ -2955,6 +2965,7 @@ async fn preflight_preserves_operator_intent_and_isolates_worker_evidence() {
         agent
             .apply_runtime_route(&Message::host_instruction(prompt))
             .await
+            .unwrap()
             .is_none()
     );
     agent.run(prompt).await.unwrap();

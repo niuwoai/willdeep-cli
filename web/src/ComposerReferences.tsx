@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { AtSign, Bot, FileText, Plug, Sparkles, Terminal, X } from "lucide-react";
 import type { DraftReference } from "./composerDraft";
 import type { Messages } from "./i18n";
-import type { Reference } from "./useComposerReferences";
+import type { Reference, ReferenceStatus } from "./useComposerReferences";
 import "./composerReferences.css";
 
 const referenceIcons = { peer: AtSign, external: Terminal, mcp: Plug, agent: Bot, file: FileText, skill: Sparkles };
@@ -24,8 +24,8 @@ export function ComposerReferenceChips({ items, messages: t, remove }: {
   </ul>;
 }
 
-export function ComposerReferences({ entries, selected, loading, messages: t, choose }: {
-  entries: Reference[]; selected: number; loading: boolean; messages: Messages; choose: (entry: Reference) => void;
+export function ComposerReferences({ entries, selected, status, messages: t, choose }: {
+  entries: Reference[]; selected: number; status: ReferenceStatus; messages: Messages; choose: (entry: Reference) => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -41,6 +41,8 @@ export function ComposerReferences({ entries, selected, loading, messages: t, ch
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(entry)}>{entry.name}</button>)}
       </div>;
     })}
-    {entries.length === 0 && <div className="suggestion-title">{loading ? t.referenceLoading : t.noReferences}</div>}
+    {entries.length === 0 && <div className="suggestion-title" role="status">
+      {status === "loading" ? t.referenceLoading : status === "failed" ? t.loadFailed : t.noReferences}
+    </div>}
   </div>;
 }

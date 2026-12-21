@@ -219,7 +219,8 @@ impl ExternalStage {
         self.inputs.keys().cloned().collect()
     }
 
-    pub(super) fn write_files(&self) -> Vec<String> {
+    #[cfg(test)]
+    fn write_files(&self) -> Vec<String> {
         self.inputs
             .iter()
             .filter(|(_, input)| input.writable)

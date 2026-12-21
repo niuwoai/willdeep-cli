@@ -157,7 +157,10 @@ export function AutomationManager(props: ManagerProps) {
 
 function AutomationProjects({ workspace, workspaces, language, onDirty }: ManagerProps) {
   const t = automationText(language);
-  const [selected, setSelected] = useState(workspace || "all");
+  // Deep links can mount before the conversation's workspace is restored.
+  // Follow that initial selection until the user picks a project or the overview.
+  const [selection, setSelected] = useState<string>();
+  const selected = selection ?? (workspace || "all");
   const queries = useQueries({ queries: workspaces.map((project) => ({ queryKey: ["automations", project.path], retry: false, gcTime: 0, queryFn: ({ signal }: { signal: AbortSignal }) => scheduleJson<View>(`${endpoint}?${new URLSearchParams({ workspace: project.path })}`, { ...localRequest, signal }), refetchInterval: 15_000 })) });
   const projects: ProjectSnapshot[] = workspaces.map((project, index) => ({ workspace: project.path, name: project.name || project.path.split(/[\\/]/).pop() || project.path, view: queries[index]?.data, loading: queries[index]?.isPending ?? false, error: queries[index]?.isError ?? false }));
   const current = projects.find((project) => project.workspace === selected);

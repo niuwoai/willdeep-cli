@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn external_dispatch_events_keep_only_valid_executor_names() {
+    for (input, name) in [
+        ("agy", "agy"),
+        ("claude-code", "claude"),
+        ("codex", "codex"),
+        ("other", ""),
+    ] {
+        let call = willdeep_core::ToolCall {
+            id: "external-test".into(),
+            name: "spawn_agent".into(),
+            arguments: serde_json::json!({"executor":input, "prompt":"private task"}).to_string(),
+        };
+        for event in [
+            AgentEvent::ToolRequested(call.clone()),
+            AgentEvent::ToolCompleted {
+                call,
+                output: "private result".into(),
+                is_error: false,
+            },
+        ] {
+            let value = agent_event_json(event);
+            assert_eq!(value["executor"].as_str().unwrap_or_default(), name);
+            assert!(!value.to_string().contains("private"));
+        }
+    }
+}
+
+#[test]
 fn workflow_events_and_control_receipts_preserve_structure_and_redact_display_strings() {
     let mut value = serde_json::json!({
         "id":uuid::Uuid::new_v4(), "parent_session_id":uuid::Uuid::new_v4(),

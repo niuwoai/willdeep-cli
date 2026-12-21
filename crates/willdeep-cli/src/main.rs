@@ -2230,6 +2230,17 @@ fn public_workflow_value(workflow: &willdeep_core::workflow::WorkflowRun) -> ser
     value
 }
 
+// Export the canonical executor name without forwarding the task packet or report.
+fn record_external_executor(value: &mut serde_json::Value, call: &willdeep_core::ToolCall) {
+    if call.name == "spawn_agent"
+        && let Ok(args) = call.parsed_arguments()
+        && let Some(executor) = args.get("executor")
+        && let Ok(kind) = willdeep_core::subagent::ExternalKind::deserialize(executor)
+    {
+        value["executor"] = kind.name().into();
+    }
+}
+
 pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
     match event {
         AgentEvent::WorkflowUpdated(workflow) => serde_json::json!({
@@ -2324,6 +2335,7 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                 "id": call.id,
                 "name": call.name
             });
+            record_external_executor(&mut value, &call);
             if let Some(object) = value.as_object_mut() {
                 if let Some(detail) = tool_detail(&call.name, &call.arguments) {
                     object.insert("detail".to_owned(), serde_json::Value::String(detail));
@@ -2410,6 +2422,7 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                 value["delivered_images"] =
                     serde_json::to_value(images).expect("delivered images serialize");
             }
+            record_external_executor(&mut value, &call);
             if let Some(object) = value.as_object_mut() {
                 if let Some(detail) = tool_detail(&call.name, &call.arguments) {
                     object.insert("detail".to_owned(), serde_json::Value::String(detail));

@@ -1,10 +1,18 @@
 # Product Overview
 
-> 最后更新：2026-12-21 | 当前版本：v0.198.1
+> 最后更新：2026-12-21 | 当前版本：v0.198.2-rc10
+
+独立 `--web` 服务运行期间，即使长时间没有发送消息，Runtime 也会保持运行，供页面查询 `@` 候选、会话和任务状态。关闭服务后，Runtime 恢复原有的空闲退出规则。
+
+普通 Codex 派工由 Codex 自己限制命令写入范围，WillDeep 不再额外套一层宿主沙箱。Codex 的启动提示和待办列表收尾不再覆盖最终回答。Claude Code 普通派工可使用本机用户级登录和模型设置，不加载仓库设置。WillDeep 不转交自己的登录凭据。
+
+普通 AGY 自动派工在授权工作区直接运行，WillDeep 不加宿主沙箱，也不要求 AGY 启用终端沙箱。命令和文件写入会自动批准，进程可能访问工作区外的内容。仅对可信项目和任务启用。明确禁网时不启动此类任务。只读子任务和 Issue 文本分析仍受限。
 
 0.196.0-rc2 的 AGY stream-json 参数修复、`show_image` 图片交付和 MuseTerm 租约安全恢复仍由当前版本保留。
 
-0.198.1 支持 GitHub Issue 自动化的多项目控制台，并支持在输入框通过显式 @agy、@codex 或 @claude 请求外部执行器派工；全局 `[external_agents] = "auto"` 会让主模型优先走 `spawn_agent(executor=...)`，不能通过 Shell 直接启动 CLI。否定、示例和条件表达优先阻止派工，跨项目展示脱敏状态总览，进入详情后按本地 Workspace 隔离 Issue 待办、运行历史、巡检和授权；推送、PR、合并和发版仍需分别授权。
+Web 和终端的 `@` 菜单可同时选择外部执行器、内置角色和文件。`@ag` 会保留匹配的角色和文件，并列出可用的 agy。点击或按 Enter、Tab 只插入引用。可在同一条消息里选中执行器和文件，文件名不参与外派授权判断。发送后，明确点名的任务通过 `spawn_agent(executor=...)` 交给相应的 agy、Codex 或 Claude Code。全局 `[external_agents]` 下配置为 `auto` 的执行器也可由模型主动选用。禁用与本次指令中的否定优先。外部任务失败会明确报告，避免重复派工和内置工具代做。
+
+GitHub Issue 自动化控制台提供多项目总览，按本地工作区隔离待办、运行历史、巡检和授权。推送、PR、合并和发版需要分别授权。
 
 浏览器能力已从“没有 Browser Use”修正为受控的 headless CDP Browser Use。Runtime 使用隔离 profile 和固定动作协议，支持页面打开、快照、填充、点击、断言和截图，不读取用户浏览器登录态。跨平台桌面 Computer Use 仍是 Xedit 的独立 macOS helper 能力。图片搜索和下载按独立审批与受控 artifact 路径实现，详见 [浏览器自动化](docs/BROWSER_AUTOMATION.md)。
 

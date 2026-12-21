@@ -502,7 +502,11 @@ async fn a_tightened_window_is_recorded_on_the_next_billed_call() {
         Arc::new(TwoStepProvider {
             calls: AtomicUsize::new(0),
         }),
-        ToolRegistry::new(&root, ApprovalMode::ReadOnly).unwrap(),
+        // The fixture only calls list_directory. Other tools' growing schemas
+        // must not exhaust the test window before the first billable call.
+        ToolRegistry::new(&root, ApprovalMode::ReadOnly)
+            .unwrap()
+            .with_allowed_tools(["list_directory".into()]),
         agent_config(),
     )
     .with_usage_ledger(scope);

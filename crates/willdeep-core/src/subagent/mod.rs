@@ -28,6 +28,7 @@ mod delegation;
 mod dispatch_store;
 mod external_policy;
 mod external_stage;
+pub(crate) use delegation::split_composer_files;
 pub use delegation::{DelegationIntent, DelegationMode};
 pub use external_policy::{ExternalAgents, ExternalKind};
 pub(crate) use external_policy::{

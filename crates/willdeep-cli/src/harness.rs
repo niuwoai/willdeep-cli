@@ -2488,13 +2488,11 @@ fn sandbox_network(
 ) -> willdeep_core::sandbox::NetworkPolicy {
     use willdeep_core::sandbox::NetworkPolicy;
 
-    match agent.sandbox_network {
-        Some(crate::config::SandboxNetwork::Allow) => NetworkPolicy::Allow,
-        Some(crate::config::SandboxNetwork::Deny) => NetworkPolicy::Deny,
-        None => match approval_mode {
-            ApprovalMode::ReadOnly => NetworkPolicy::Deny,
-            _ => NetworkPolicy::Allow,
-        },
+    match (approval_mode, agent.sandbox_network) {
+        (ApprovalMode::ReadOnly, _) | (_, Some(crate::config::SandboxNetwork::Deny)) => {
+            NetworkPolicy::Deny
+        }
+        _ => NetworkPolicy::Allow,
     }
 }
 
@@ -2519,7 +2517,10 @@ fn resolve_sandbox(
     use willdeep_core::sandbox::{SandboxPolicy, SandboxSpec};
 
     if !sandbox_enabled(agent) {
-        return SandboxSpec::new(SandboxPolicy::Off, []);
+        // Keep the requested network policy for external executors that must
+        // decline a direct launch when no host can enforce a network ban.
+        return SandboxSpec::new(SandboxPolicy::Off, [])
+            .with_network(sandbox_network(agent, approval_mode));
     }
     let policy = match approval_mode {
         ApprovalMode::ReadOnly => SandboxPolicy::ReadOnly,
