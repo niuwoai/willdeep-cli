@@ -114,6 +114,11 @@ pub trait LazyToolSource: Send + Sync {
         let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
         (!tool.contains("__")).then(|| server.to_owned())
     }
+    /// Monotonic identity for a server's underlying connection so runtime lease
+    /// tracking can detect reconnects or transport replacement.
+    fn connection_generation(&self, _server: &str) -> usize {
+        0
+    }
     /// 给目录里还没有条目的服务补一次 `tools/list`（会拉起进程）。
     async fn refresh_missing(&self);
     async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError>;
@@ -925,6 +930,53 @@ impl McpRegistry {
                 .lazy_definitions()
                 .iter()
                 .any(|definition| definition.name == name)
+    }
+
+    /// Resolve an MCP tool name into `(server_name, remote_name, connection_id)`.
+    /// `connection_id` changes whenever the underlying server instance is replaced.
+    pub(crate) fn tool_route(&self, name: &str) -> Option<(String, String, usize)> {
+        let catalog = self.catalog_snapshot();
+        if let Some(tool) = catalog.tools.get(name) {
+            let server = catalog.servers.get(&tool.server)?;
+            let connection_id = Arc::as_ptr(server) as usize;
+            return Some((tool.server.clone(), tool.remote_name.clone(), connection_id));
+        }
+        let lazy = self.lazy.as_ref()?;
+        if !lazy.definitions().iter().any(|def| def.name == name) {
+            return None;
+        }
+        let server = lazy.server_name(name)?;
+        let prefix = format!("mcp__{server}__");
+        let remote_name = name
+            .strip_prefix(&prefix)
+            .or_else(|| name.rsplit("__").next())?
+            .to_owned();
+        let connection_id = (Arc::as_ptr(lazy) as *const () as usize)
+            .wrapping_mul(31)
+            .wrapping_add(lazy.connection_generation(&server));
+        Some((server, remote_name, connection_id))
+    }
+
+    /// Locate a sibling tool exposed by the same MCP server (e.g. `renew_tab_control`).
+    pub(crate) fn tool_name_for(&self, server: &str, remote_name: &str) -> Option<String> {
+        let catalog = self.catalog_snapshot();
+        if let Some((full_name, _)) = catalog
+            .tools
+            .iter()
+            .find(|(_, tool)| tool.server == server && tool.remote_name == remote_name)
+        {
+            return Some(full_name.clone());
+        }
+        let lazy = self.lazy.as_ref()?;
+        let expected = format!("mcp__{server}__{remote_name}");
+        lazy.definitions()
+            .into_iter()
+            .find(|def| {
+                def.name == expected
+                    || (lazy.server_name(&def.name).as_deref() == Some(server)
+                        && def.name.ends_with(&format!("__{remote_name}")))
+            })
+            .map(|def| def.name)
     }
     pub async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError> {
         self.ensure_connected().await;

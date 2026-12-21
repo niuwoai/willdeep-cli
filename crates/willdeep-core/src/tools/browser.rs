@@ -43,6 +43,10 @@ impl BrowserManager {
             session: Arc::new(Mutex::new(None)),
         }
     }
+
+    pub(super) fn artifact_dir(&self) -> Option<&std::path::Path> {
+        self.config.artifact_dir.as_deref()
+    }
 }
 
 struct Session {

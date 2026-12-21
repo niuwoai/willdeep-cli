@@ -80,6 +80,10 @@ impl ExternalAgents {
             }),
             ExternalKind::Agy => ExternalSubagentExecutor::Agy(AgySubagentConfig {
                 model: self.agy_model.clone(),
+                // The installation-level `auto` grant is the explicit opt-in
+                // for AGY's full execution mode. The host still provides the
+                // staged workspace and enforces its write allowlist.
+                mode: (self.agy == DelegationMode::Auto).then(|| "auto".to_owned()),
                 ..Default::default()
             }),
         }

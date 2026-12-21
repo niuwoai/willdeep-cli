@@ -28,6 +28,15 @@
 - 恢复时跳过已回答的相同问题。后台命令确认失败后，同批只重试一次，不重启已手动停止的作业。缺少执行回执的命令即使显式指定默认的 `preview: false` 和 `network: false` 也需要单次审批。
 - 修正 Basalt 超窗报错的解析，区分实际上下文窗口、提示词长度和输出预留。
 
+## [0.196.0-rc2] - 2026-12-18
+### Added
+- 新增主会话专用的 `show_image` 工具交付结果图与截图（#402），校验工作区或浏览器产物路径、实际图片格式、体积与像素上限，并将结果图与草稿隔离展示。
+- MuseTerm MCP 终端租约由 Runtime 按任务作用域自动续租，并在自然过期且无人介入时安全恢复，不自动重放被阻断的终端输入（#403）。
+### Fixed
+- 修复 `agy` 外部子代理与 `willdeep external agy` 传裸 `--print` 参数导致参数错位退出的问题，改用 `--input-format stream-json --output-format stream-json` 的 NDJSON 协议，并拒绝 `print_timeout` / `error` 结果。
+
+## [0.196.0-rc1] - 2026-12-17
+
 ## [0.195.0-rc2] - 2026-12-17
 ### Changed
 - 内置短剧工坊升至 `0.63.0-rc1`。生成队列增加分页、筛选和清理，视频任务与后台任务改用 SQLite。首次读取会导入旧队列并保留原 JSON；新版新增任务不会写回旧版（[PR 400](https://github.com/niuwoai/willdeep-cli/pull/400)）。

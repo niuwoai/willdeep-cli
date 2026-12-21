@@ -13,6 +13,7 @@ impl ToolRegistry {
                 call.name.as_str(),
                 "read_file"
                     | "view_image"
+                    | "show_image"
                     | "list_directory"
                     | "search_files"
                     | "grep_files"

@@ -1,6 +1,8 @@
 # CLI Harness 架构
 
-> 最后更新：2026-12-21 | 当前版本：v0.198.0-rc1
+> 最后更新：2026-12-21 | 当前版本：v0.198.0
+
+0.196.0-rc2 的 `external_agy` stream-json 协议、`show_image` 交付链路和 MuseTerm 租约管理均属于当前 Runtime 的既有能力。
 
 自动化控制台按本地 Workspace 隔离多个项目的查询缓存、错误、Issue 指纹、基线 SHA、运行 ID 和审批草案。跨项目总览只消费脱敏摘要，项目详情才允许在该项目边界内执行巡检与授权动作。
 
@@ -30,7 +32,7 @@ TUI 只提取待核对 ID 对应的可见用户正文。独立轮次的首个启
 
 0.193.1 对 `subagent::runner` 中的 `run_subagent_inner`、`run_once` 以及 `subagent::evaluation::run_isolated` 中的 `run_subagent` 调用边界显式 `Box::pin`，防止外部代理授权包装层与隔离评估在默认 2 MiB 线程栈下叠加溢出。
 
-0.198.0-rc1 在 `willdeep-core` 的外部派工目录、稳定主提示词与工具 schema 中把 `[external_agents] = "auto"` 定义为模型的默认派工路径。显式 `@agy`、`@codex`、`@claude` 和 `@external:<name>` 只进入结构化 `spawn_agent.executor`，不能通过 `run_command` 启动 CLI。Shell 直跑由 `external_policy` 拦截并返回可执行的改正提示，同时保留请求意图、临时目录、写集、宿主验收和撤权检查。原有 Codex / Antigravity（`agy`）的会话级授权策略与运行中撤权、按次临时执行目录和导入后验收回执继续有效。
+0.198.0 在 `willdeep-core` 的外部派工目录、稳定主提示词与工具 schema 中把 `[external_agents] = "auto"` 定义为模型的默认派工路径。显式 `@agy`、`@codex`、`@claude` 和 `@external:<name>` 只进入结构化 `spawn_agent.executor`，不能通过 `run_command` 启动 CLI。Shell 直跑由 `external_policy` 拦截并返回可执行的改正提示，同时保留请求意图、临时目录、写集、宿主验收和撤权检查。原有 Codex / Antigravity（`agy`）的会话级授权策略与运行中撤权、按次临时执行目录和导入后验收回执继续有效。
 
 0.192.0 将内置 `willdeep-video-studio` 资产与宿主路由升级至 `0.62.0-rc1`（补齐媒体寻址、插件设置与聊天路由、仅发布已验收导出、零外部音乐预算本地配乐放行及本地音效路由）；插件中心扩展 ZIP 与 GitHub 包安装及内置插件恢复路径；运行时进一步收紧凭据来源绑定、环境变量转储审查与 Shell 输出凭据脱敏。
 

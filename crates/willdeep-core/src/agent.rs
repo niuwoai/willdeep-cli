@@ -1246,6 +1246,7 @@ impl Agent {
             .transpose()?
             .or(self.inherited_deadline);
         self.tools.set_execution_deadline(deadline);
+        let museterm_lease_scope = self.tools.begin_museterm_lease_scope();
         if let Some(catalog) = &self.subagents {
             catalog.set_execution_deadline(
                 self.time_budget
@@ -1364,6 +1365,13 @@ impl Agent {
             });
         }
         recorder.finish(&result)?;
+        museterm_lease_scope
+            .finish(if result.is_ok() {
+                "turn_finished"
+            } else {
+                "turn_error"
+            })
+            .await;
         result
     }
 
@@ -1485,6 +1493,7 @@ impl Agent {
         let mut stream_recovery_pending = false;
         let mut finishing_notice = false;
         for turn in 1..=self.config.max_turns {
+            self.tools.note_museterm_lease_activity();
             if !finishing_notice && self.usage_ledger.as_ref().is_some_and(|s| s.finishing()) {
                 messages.push(Message::host_instruction("[budget-finishing] Shared exploration budget is exhausted. Do not spawn more workers. Collect partial worker results, apply the smallest justified change, run focused verification and report remaining work honestly using the root finishing allowance."));
                 finishing_notice = true;
@@ -2715,7 +2724,7 @@ impl Agent {
             goal: user_message.content.clone(),
             read_files,
             constraints: vec![
-                "This is a read-only external dispatch. Do not edit files, run commands, commit or push.".to_owned(),
+                "This is a read-only external dispatch. Do not edit files, commit, push, or change repository state. Read-only commands are allowed when they are required to answer the goal.".to_owned(),
             ],
             ..TaskPacket::default()
         };

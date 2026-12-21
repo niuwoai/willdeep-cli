@@ -4,7 +4,7 @@ use super::*;
 // Extend the existing parent-only catalog without duplicating its entries.
 pub(crate) const PARENT_ONLY_TOOLS: &[&str] = &{
     let inherited = super::agent_control::PARENT_ONLY_TOOLS;
-    let mut tools = [""; super::agent_control::PARENT_ONLY_TOOLS.len() + 7];
+    let mut tools = [""; super::agent_control::PARENT_ONLY_TOOLS.len() + 8];
     let mut index = 0;
     while index < inherited.len() {
         tools[index] = inherited[index];
@@ -17,6 +17,7 @@ pub(crate) const PARENT_ONLY_TOOLS: &[&str] = &{
     tools[index + 4] = "rename_instance";
     tools[index + 5] = "browser";
     tools[index + 6] = "save_artifacts";
+    tools[index + 7] = "show_image";
     tools
 };
 
@@ -75,6 +76,7 @@ impl ToolRegistry {
                         | "plugin_settings_write"
                         | "browser"
                         | "save_artifacts"
+                        | "show_image"
                 ))
             // Configuration apply validates its saved plan before the read-only denial.
             && !(self.approval_mode() == ApprovalMode::ReadOnly

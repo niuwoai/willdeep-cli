@@ -80,6 +80,13 @@ pub(super) fn has_command_intent(text: &str) -> bool {
             "execute command",
             "run shell",
             "execute shell",
+            "git log",
+            "git status",
+            "git diff",
+            "git show",
+            "查看 git",
+            "查看提交",
+            "查看日志",
         ]
         .iter()
         .any(|marker| clause.contains(marker))

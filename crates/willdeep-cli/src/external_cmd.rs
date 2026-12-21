@@ -73,11 +73,12 @@ impl Executor {
                 "--print",
             ]),
             Self::Agy => Some(&[
-                "--print",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
                 "--sandbox",
                 "--disable-slash-commands",
-                "--output-format",
-                "text",
             ]),
             // OpenCode has a separate, platform-specific invocation with mandatory isolation.
             Self::Hermes | Self::Cline | Self::Opencode => None,
@@ -355,6 +356,21 @@ pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
     {
         bail!("external CLI prompt must be nonempty UTF-8, at most {MAX_PROMPT_BYTES} bytes");
     }
+    let stdin_payload = if executor == Executor::Agy {
+        let text = std::str::from_utf8(&prompt).expect("validated UTF-8 prompt");
+        let mut line = serde_json::json!({
+            "event": "user",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": text}],
+            },
+        })
+        .to_string();
+        line.push('\n');
+        line.into_bytes()
+    } else {
+        prompt
+    };
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if let Some(isolated) = &isolation {
         tokio::select! {
@@ -378,7 +394,7 @@ pub async fn run(args: ExternalArgs, workspace: Option<&Path>) -> Result<()> {
     let mut stdin = child.stdin.take().context("missing stdin pipe")?;
     let outcome = tokio::select! {
         result = async {
-            stdin.write_all(&prompt).await?;
+            stdin.write_all(&stdin_payload).await?;
             drop(stdin);
             child.wait().await
         } => ("completed", Some(result)),
@@ -487,11 +503,12 @@ mod tests {
             Executor::Agy.invocation(),
             Some(
                 &[
-                    "--print",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
                     "--sandbox",
                     "--disable-slash-commands",
-                    "--output-format",
-                    "text"
                 ][..]
             )
         );

@@ -28,9 +28,23 @@ const VERSION: &str = "v=1";
 #[cfg(unix)]
 const MAX_FRAME: usize = 120_000;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_GALLERY_ITEMS: usize = 12;
+
+/// One read-only result image delivered by the runtime for display in the right column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GalleryResultImage {
+    pub id: uuid::Uuid,
+    pub title: String,
+    pub path: std::path::PathBuf,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+}
 
 /// One attachment as the terminal needs to hear about it. The pixels travel separately, and only
 /// when this process produced them itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GalleryImage {
     pub id: String,
     pub name: String,
@@ -905,8 +919,17 @@ impl GalleryInput {
 }
 
 /// The images currently on screen, in the order the column should show them.
-pub(crate) fn gallery_images(drafts: &[crate::editor::DraftAttachment]) -> Vec<GalleryImage> {
-    drafts
+///
+/// Draft images always come first (`mutable: true`). When fewer than `MAX_GALLERY_ITEMS` drafts
+/// exist, one slot is reserved so MuseTerm can still accept a fresh paste (`stagePaste` checks
+/// `items.count < 12`), and the newest delivered result images fill the remaining slots
+/// (`mutable: false`). Older results drop out of the right column while remaining accessible by
+/// path in the transcript.
+pub(crate) fn merged_gallery_images(
+    drafts: &[crate::editor::DraftAttachment],
+    results: &[GalleryResultImage],
+) -> Vec<GalleryImage> {
+    let mut merged: Vec<GalleryImage> = drafts
         .iter()
         .filter_map(|attachment| match &attachment.message {
             MessageAttachment::Image { name, .. } => Some(GalleryImage {
@@ -916,7 +939,20 @@ pub(crate) fn gallery_images(drafts: &[crate::editor::DraftAttachment]) -> Vec<G
             }),
             MessageAttachment::Text { .. } => None,
         })
-        .collect()
+        .take(MAX_GALLERY_ITEMS)
+        .collect();
+    let result_budget = MAX_GALLERY_ITEMS
+        .saturating_sub(1)
+        .saturating_sub(merged.len());
+    let start = results.len().saturating_sub(result_budget);
+    for result in &results[start..] {
+        merged.push(GalleryImage {
+            id: result.id.to_string(),
+            name: result.title.clone(),
+            mutable: false,
+        });
+    }
+    merged
 }
 
 /// Turns a pasted PNG into a draft image. The dimensions come from the file, not from anyone's
