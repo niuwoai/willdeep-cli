@@ -13,7 +13,7 @@ yarn --cwd desktop install --frozen-lockfile
 yarn --cwd desktop bundle
 ```
 
-安装包生成在仓库的 `.build/desktop/`，命令会打印文件路径与 SHA-256。只构建本机 Apple Silicon 调试包可用 `yarn --cwd desktop bundle --target aarch64-apple-darwin`。内测包使用本地临时签名。公开分发使用发行签名与公证流程。
+安装包生成在仓库的 `.build/desktop/`，命令会打印文件路径与 SHA-256。只构建本机 Apple Silicon 调试包可用 `yarn --cwd desktop bundle --target aarch64-apple-darwin`。内测包使用本地临时签名。公开分发使用 `yarn --cwd desktop bundle --sign`，由 Developer ID 签名应用、内置 Runtime 和 DMG。默认复用钥匙串中的 `willdeep-desktop-notary` 公证配置。若通过环境变量配置 Apple 公证身份，需同时设置 `APPLE_NOTARY_APPLE_ID`、`APPLE_NOTARY_TEAM_ID` 和 `APPLE_NOTARY_APP_PASSWORD`。存在同名证书时用 `WILLDEEP_DEVELOPER_ID` 指定发行证书指纹。发布使用票据装订验证后的 DMG 和脚本最后打印的 SHA-256。
 
 Windows 使用 WebView2 与本地命名管道，Linux 使用 WebKitGTK 与 Unix Socket。构建入口可在目标系统运行，分别采用 NSIS 和 DEB。平台依赖与工具链见 [Tauri 构建要求](https://v2.tauri.app/start/prerequisites/)。正式版标签会在 GitHub Actions 里构建 Windows x64 安装包和 Linux amd64 的 DEB；rc 标签不构建这两份。
 

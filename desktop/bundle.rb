@@ -41,8 +41,15 @@ def store_notary_credentials
   apple_id = ENV.fetch("APPLE_NOTARY_APPLE_ID", "").strip
   team_id = ENV.fetch("APPLE_NOTARY_TEAM_ID", "").strip
   password = ENV.fetch("APPLE_NOTARY_APP_PASSWORD", "").strip
-  abort "APPLE_NOTARY_APPLE_ID / APPLE_NOTARY_TEAM_ID / APPLE_NOTARY_APP_PASSWORD are required for a signed build" if
-    [apple_id, team_id, password].any?(&:empty?)
+  credentials = [apple_id, team_id, password]
+  if credentials.all?(&:empty?)
+    # Validate a preconfigured profile without printing submission history.
+    _, _, status = Open3.capture3("xcrun", "notarytool", "history", "--keychain-profile", NOTARY_PROFILE,
+                                 "--output-format", "json")
+    abort "Cannot use notary profile #{NOTARY_PROFILE}. Check the keychain and Apple connection." unless status.success?
+    return
+  end
+  abort "Set all three APPLE_NOTARY_* values or use the existing keychain profile" if credentials.any?(&:empty?)
 
   store = Open3.capture2(
     "xcrun", "notarytool", "store-credentials", NOTARY_PROFILE,
@@ -131,7 +138,12 @@ end
 # so signing afterwards would drop the ticket.
 def notarize_and_staple(image)
   puts "submitting for notarization: #{image}"
-  run!("xcrun", "notarytool", "submit", image, "--keychain-profile", NOTARY_PROFILE, "--wait")
+  response = capture!("xcrun", "notarytool", "submit", image, "--keychain-profile", NOTARY_PROFILE,
+                      "--wait", "--output-format", "json")
+  submission = JSON.parse(response)
+  puts "notary submission #{submission.fetch('id')}: #{submission.fetch('status')}"
+  abort "Apple did not accept #{image}" unless submission.fetch("status") == "Accepted"
+
   run!("xcrun", "stapler", "staple", image)
   run!("xcrun", "stapler", "validate", image)
   puts "notarization accepted and stapled: #{image}"
@@ -188,9 +200,13 @@ if mac
   if sign
     sign_bundle(app, target, identity)
     image = create_image(app, target, version, "-signed")
-    report_image(image)
+    run!("codesign", "--sign", identity, "--timestamp", image)
+    run!("codesign", "--verify", "--strict", image)
     notarize_and_staple(image)
+    run!("codesign", "--verify", "--strict", image)
     run!("codesign", "--verify", "--deep", "--strict", app)
+    run!("hdiutil", "verify", image)
+    report_image(image)
   else
     check_universal_binaries(app, target)
     run!("codesign", "--force", "--sign", "-", "--timestamp=none", File.join(app, "Contents", "MacOS", "willdeep"))
