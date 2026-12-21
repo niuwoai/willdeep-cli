@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "fileutils"
 require "net/http"
 require "open3"
@@ -193,22 +194,49 @@ def desktop_connected?(environment)
   File.open(path, "r+") { |handle| !handle.flock(File::LOCK_EX | File::LOCK_NB) }
 end
 
-def validate_changes(service, workspace, session, checks)
-  path = query("/api/desktop/changes", workspace: workspace, session: session)
+def register_project(service, folder)
+  path = File.realpath(folder)
+  candidate = json_response(service, :post, "/api/projects", body: { path: path }).fetch("candidate")
+  require_evidence(candidate.fetch("path") == path, "Prepared a different project folder")
+  id = SecureRandom.uuid
+  change = { name: File.basename(path), operation_id: SecureRandom.uuid, revision: 0, confirm_delete: false,
+             folders: [{ candidate_id: candidate.fetch("candidate_id") }] }
+  project = json_response(service, :put, "/api/projects/#{id}", body: { id: id, change: change }).fetch("project")
+  folders = project.fetch("folders")
+  require_evidence(project.fetch("id") == id && folders.map { |item| item.fetch("path") } == [path], "Project folder changed on save")
+  entry = json_response(service, :get, "/api/workspaces").find { |item| item["path"] == path }
+  require_evidence(entry && entry.fetch("id") == folders.first.fetch("id"), "Saved project folder is missing from workspaces")
+end
+
+def validate_changes(service, workspace, session, checks, tracked:)
+  path = query("/api/workspaces/changes", workspace: workspace, session: session)
   changes = json_response(service, :get, path)
   snapshot = changes.fetch("snapshot")
-  require_evidence(snapshot.fetch("files").map { |file| file["path"] }.sort == %w[existing.txt fixture-note.txt], "Diff file list lost workspace changes")
-  require_evidence(changes.fetch("session_paths") == ["fixture-note.txt"], "Diff misattributed existing workspace changes")
-  diff_path = query("/api/desktop/changes/file", workspace: workspace, session: session,
-                    snapshot_id: snapshot.fetch("id"), path: "fixture-note.txt")
-  require_evidence(json_response(service, :get, diff_path).fetch("content").include?("+Desktop approved text"), "File Diff lost approved text")
-  checks << "逐文件 Diff 与本会话归属"
+  files = snapshot.fetch("files")
+  require_evidence(files.map { |file| file["path"] }.sort == %w[existing.txt fixture-note.txt], "Diff file list lost workspace changes")
+  require_evidence(File.read(File.join(workspace, "existing.txt")) == "workspace-only adjustment\n", "Existing change was overwritten")
+  require_evidence(File.read(File.join(workspace, "fixture-note.txt")) == "Desktop approved text\n", "Approved text missing from disk")
+  note = files.find { |file| file["path"] == "fixture-note.txt" }
+  diff_path = query("/api/workspaces/changes/file", workspace: workspace, session: session,
+                    snapshot_id: snapshot.fetch("id"), path: "fixture-note.txt", area: "unstaged")
+  if tracked
+    require_evidence(changes.fetch("session_paths") == ["fixture-note.txt"], "Diff misattributed existing workspace changes")
+    require_evidence(note.fetch("unstaged") && !note.fetch("staged"), "Edit was not an unstaged change")
+    patch = json_response(service, :get, diff_path).fetch("content").lines.map(&:chomp)
+    require_evidence(patch.include?("-Pending text") && patch.include?("+Desktop approved text"), "File Diff lost approved edit")
+    checks << "已跟踪文件逐行差异与本会话归属"
+  else
+    require_evidence(note.fetch("kind") == "untracked" && note.values_at("additions", "deletions") == [0, 0], "Unexpected untracked statistics")
+    require_evidence(changes.fetch("session_paths").nil?, "Claimed attribution without a complete fingerprint")
+    require_evidence(service.request(:get, diff_path).code == "404", "Untracked file was exposed as a patch")
+    checks << "未跟踪文件落盘、只列路径且不推断归属"
+  end
 end
 
 def verify_parallel_workspace(service, provider, root, primary_activity, primary_gate)
   plain = File.join(root, "non-git")
   FileUtils.mkdir_p(plain)
-  json_response(service, :post, "/api/workspaces", body: { path: plain })
+  register_project(service, plain)
   stream, reader = service.stream(:post, "/api/chat/stream", {
     workspace: plain, prompt: "Complete the independent workspace task.", request_id: SecureRandom.uuid, language: "en"
   })
@@ -245,30 +273,44 @@ def verify_approved_file(service, provider, activity, previous_gate, workspace, 
   until_found("the Provider request after verification") { provider.requests[3] }
 end
 
-def verify(binary, root, checks)
+def verify(binary, root, checks, tracked:)
   provider = InteractionProvider.new
   environment = configure(root, provider)
   workspace = workspace_fixture(root)
+  note = File.join(workspace, "fixture-note.txt")
+  if tracked
+    File.write(note, "Pending text\n")
+    shell!("git", "add", "fixture-note.txt", chdir: workspace)
+    shell!("git", "-c", "user.name=Desktop Fixture", "-c", "user.email=fixture@example.invalid",
+           "commit", "-m", "Track the fixture note", chdir: workspace)
+  end
   service = DesktopService.new(environment, binary)
   validate_access(service, checks)
   require_evidence(desktop_connected?(environment), "Open desktop did not hold Runtime presence")
-  json_response(service, :post, "/api/workspaces", body: { path: workspace })
+  register_project(service, workspace)
   json_response(service, :post, "/api/workspaces/approval-mode", body: { path: workspace, approval_mode: "strict" })
   stream, first_reader = service.stream(:post, "/api/chat/stream", {
-    workspace: workspace, prompt: "Create the approved fixture note, then verify it with ruby test.", request_id: SecureRandom.uuid, language: "en"
+    workspace: workspace, prompt: "#{tracked ? 'Edit' : 'Create'} the approved fixture note, then verify it with ruby test.",
+    request_id: SecureRandom.uuid, language: "en"
   })
   submitted = event(stream, "submitted")
   session = submitted.fetch("session_id")
   json_response(service, :put, "/api/desktop/selection", "204", body: { workspace: workspace, session: session })
   until_found("the initial Provider request") { provider.requests.first }
-  provider.tool(0, "create_file", { path: "fixture-note.txt", content: "Desktop approved text\n" })
+  if tracked
+    provider.tool(0, "edit_file", { path: "fixture-note.txt", old_string: "Pending text", new_string: "Desktop approved text",
+                                    expected_version: "sha256:#{Digest::SHA256.file(note).hexdigest}" })
+  else
+    provider.tool(0, "create_file", { path: "fixture-note.txt", content: "Desktop approved text\n" })
+  end
   activity = query("/api/runtime/activity", workspace: workspace, session: session)
   gate = until_found("the pending approval") { json_response(service, :get, activity).fetch("gates").find { |value| value["kind"] == "approval" } }
   plain = verify_parallel_workspace(service, provider, root, activity, gate)
   checks << "两个工作区并行执行与审批隔离"
   daemon_path = File.join(environment.fetch("WILLDEEP_HOME"), "runtime", "daemon.json")
   daemon = JSON.parse(File.read(daemon_path)).fetch("pid")
-  require_evidence(!File.exist?(File.join(workspace, "fixture-note.txt")), "Tool wrote before approval")
+  unchanged = tracked ? File.read(note) == "Pending text\n" : !File.exist?(note)
+  require_evidence(unchanged, "Tool wrote before approval")
   service.close
   require_evidence(!desktop_connected?(environment), "Closed desktop left the Runtime presence held")
   first_reader.join(5)
@@ -293,7 +335,7 @@ def verify(binary, root, checks)
   detail = json_response(service, :get, "/api/sessions/#{session}")
   require_evidence(JSON.generate(detail.fetch("messages")).include?("Desktop task completed."), "Completed reply was lost from history")
   checks << "按游标续接、批准执行与历史回读"
-  validate_changes(service, workspace, session, checks)
+  validate_changes(service, workspace, session, checks, tracked: tracked)
   require_evidence(json_response(service, :get, query("/api/desktop/changes", workspace: plain))["git"] == false,
                    "Non-Git folder did not get a normal empty view")
   foreign = query("/api/desktop/changes", workspace: plain, session: session)
@@ -312,7 +354,14 @@ if $PROGRAM_NAME == __FILE__
   checks = []
   failure = nil
   begin
-    Dir.mktmpdir("wd-desktop-", "/tmp") { |root| verify(binary, File.realpath(root), checks) }
+    [false, true].each do |tracked|
+      scenario = []
+      begin
+        Dir.mktmpdir("wd-desktop-", "/tmp") { |root| verify(binary, File.realpath(root), scenario, tracked: tracked) }
+      ensure
+        checks.concat(scenario.map { |label| "#{tracked ? '编辑' : '新建'} · #{label}" })
+      end
+    end
   rescue StandardError => error
     failure = "#{error.class}: #{error.message}"
   ensure

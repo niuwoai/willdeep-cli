@@ -920,10 +920,8 @@ fn parse_control_response(raw: &str) -> ControlResponse {
         false
     } else if let Some(explicit_ok) = inner.get("ok").and_then(Value::as_bool) {
         explicit_ok
-    } else if inner.get("errorCode").is_some() || inner.get("error").is_some() {
-        false
     } else {
-        true
+        inner.get("errorCode").is_none() && inner.get("error").is_none()
     };
 
     let lease_id = str_field(&inner, &["aiLeaseID", "ai_lease_id", "lease_id", "leaseID"]);

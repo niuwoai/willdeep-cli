@@ -620,17 +620,25 @@ fn process_agy_diagnostic(bytes: &[u8]) -> String {
     let Some(result) = terminal else {
         return "missing terminal result".into();
     };
-    let status = match result["status"].as_str() {
-        Some(s @ ("SUCCESS" | "ERROR" | "FAILED" | "CANCELLED" | "TIMEOUT")) => s,
-        _ => "unknown",
-    };
-    let reason = match result["finished_reason"].as_str() {
-        Some(
-            s @ ("print_timeout" | "error" | "stop" | "end_turn" | "cancelled" | "max_turns"
-            | "completed"),
-        ) => s,
-        _ => "unknown",
-    };
+    // Only known protocol values are safe to include in a diagnostic.
+    const STATUSES: &[&str] = &["SUCCESS", "ERROR", "FAILED", "CANCELLED", "TIMEOUT"];
+    const REASONS: &[&str] = &[
+        "print_timeout",
+        "error",
+        "stop",
+        "end_turn",
+        "cancelled",
+        "max_turns",
+        "completed",
+    ];
+    let status = result["status"]
+        .as_str()
+        .filter(|s| STATUSES.contains(s))
+        .unwrap_or("unknown");
+    let reason = result["finished_reason"]
+        .as_str()
+        .filter(|s| REASONS.contains(s))
+        .unwrap_or("unknown");
     let category = failure_category(&result["error"].to_string());
     format!("status={status}, finished_reason={reason}, error={category}")
 }
@@ -699,9 +707,8 @@ fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
             return None;
         }
         let event: Value = serde_json::from_str(line).ok()?;
-        match event["event"].as_str()? {
-            "result" => terminal = Some(parse_agy_result_envelope(&event["result"])?),
-            _ => {}
+        if event["event"].as_str()? == "result" {
+            terminal = Some(parse_agy_result_envelope(&event["result"])?);
         }
     }
     terminal

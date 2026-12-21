@@ -368,8 +368,10 @@ mod tests {
         bad_png.truncate(24);
         std::fs::write(&corrupt, bad_png).unwrap();
 
-        let mut cfg = BrowserConfig::default();
-        cfg.artifact_dir = Some(artifacts.clone());
+        let cfg = BrowserConfig {
+            artifact_dir: Some(artifacts.clone()),
+            ..BrowserConfig::default()
+        };
         let tools = ToolRegistry::new(workspace.clone(), ApprovalMode::FullAccess)
             .unwrap()
             .with_browser_config(cfg)
