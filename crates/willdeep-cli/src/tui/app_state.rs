@@ -95,6 +95,7 @@ impl App {
             status_shimmer_epoch: None,
             turn_phase: turn_status::TurnPhase::default(),
             last_turn_outcome: None,
+            last_turn_stop_reason: None,
             runtime_turn: false,
             waiting_background: false,
             overlay_close_hits: Vec::new(),
@@ -325,6 +326,7 @@ impl App {
         self.last_progress_at = None;
         self.turn_phase = turn_status::TurnPhase::default();
         self.last_turn_outcome = None;
+        self.last_turn_stop_reason = None;
         self.reset_transcript_viewport();
         self.runtime_turn = false;
         self.turn_narration = None;
@@ -1185,13 +1187,16 @@ impl App {
             .map(Duration::from_millis)
             .or(self.turn_first_reply);
         let turns = outcome.map(|value| value.turns);
-        // 这行现在是「本轮结束」的分隔线：一个数都没有也要占一行，用户得知道
-        // 轮到自己了。
-        let mut parts = vec![
-            self.language
-                .text("本轮结束", "turn finished", "ターン終了")
-                .to_owned(),
-        ];
+        if let Some(outcome) = outcome {
+            self.last_turn_stop_reason = Some(outcome.stop_reason);
+        }
+        let stop_reason = self.last_turn_stop_reason;
+        // 分隔线标题与底栏终态口径一致：未完成、失败、中断不再统一印成「本轮结束」。
+        let mut parts = vec![turn_status::divider_heading(
+            self.last_turn_outcome,
+            stop_reason,
+            self.language,
+        )];
         if let Some(first) = first_reply {
             parts.push(format!(
                 "{} {}",
@@ -1252,7 +1257,7 @@ impl App {
 
     pub(super) fn finish_turn(&mut self) {
         self.tool_visuals.finish();
-        self.turn_projection.start = None;
+        self.turn_projection.end_active();
         self.transcript_render_cache = None;
         let was_running = self.running;
         self.finish_thought();
@@ -1421,7 +1426,7 @@ impl App {
         self.clear_input_suggestion();
         self.abandon_accepted_suggestion();
         let now = Instant::now();
-        self.turn_projection.start = Some(self.transcript.len());
+        self.turn_projection.begin(self.transcript.len());
         self.transcript_render_cache = None;
         self.running = true;
         self.bell_pending = false;
@@ -1434,6 +1439,7 @@ impl App {
         self.last_progress_at = Some(now);
         self.turn_phase = turn_status::TurnPhase::Preparing;
         self.last_turn_outcome = None;
+        self.last_turn_stop_reason = None;
         self.last_elapsed = None;
         self.turn_input_tokens = 0;
         self.turn_output_tokens = 0;
@@ -2461,7 +2467,9 @@ impl App {
                 self.message_times.clear_rows(&self.transcript);
                 self.transcript.clear();
                 self.turn_projection = turn_projection::TurnProjection::default();
-                self.turn_projection.start = self.running.then_some(0);
+                if self.running {
+                    self.turn_projection.begin(0);
+                }
                 self.transcript_attachments.clear();
                 self.transcript_models.clear();
                 for echo in &mut self.pending_runtime_echoes {

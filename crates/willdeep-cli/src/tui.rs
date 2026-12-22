@@ -470,6 +470,7 @@ struct App {
     status_shimmer_epoch: Option<Instant>,
     turn_phase: turn_status::TurnPhase,
     last_turn_outcome: Option<turn_status::TurnOutcome>,
+    last_turn_stop_reason: Option<willdeep_core::AgentStopReason>,
     runtime_turn: bool,
     waiting_background: bool,
     overlay_close_hits: Vec<(overlay_dismiss::DismissibleOverlay, Rect)>,

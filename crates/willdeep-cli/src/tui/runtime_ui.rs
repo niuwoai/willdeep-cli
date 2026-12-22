@@ -1170,9 +1170,13 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
             }
         }
         Some("completed" | "partial") => {
-            let goal_complete =
-                value.get("stop_reason").and_then(|value| value.as_str()) == Some("goal_complete");
+            let stop_reason = value
+                .get("stop_reason")
+                .and_then(|value| value.as_str())
+                .and_then(willdeep_core::AgentStopReason::from_wire);
+            let goal_complete = stop_reason == Some(willdeep_core::AgentStopReason::GoalComplete);
             let partial = value.get("type").and_then(|value| value.as_str()) == Some("partial");
+            app.last_turn_stop_reason = stop_reason;
             app.note_turn_outcome(if partial {
                 turn_status::TurnOutcome::Partial
             } else {
@@ -1200,10 +1204,6 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
                 return None;
             }
             if partial {
-                let stop_reason = value
-                    .get("stop_reason")
-                    .and_then(|value| value.as_str())
-                    .and_then(willdeep_core::AgentStopReason::from_wire);
                 let turns = value
                     .get("turns")
                     .and_then(|value| value.as_u64())

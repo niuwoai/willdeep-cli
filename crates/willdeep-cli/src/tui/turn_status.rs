@@ -93,6 +93,52 @@ impl TurnOutcome {
     }
 }
 
+pub(super) fn partial_reason_tag(
+    reason: willdeep_core::AgentStopReason,
+    language: Language,
+) -> Option<&'static str> {
+    use willdeep_core::AgentStopReason;
+    match reason {
+        AgentStopReason::Unverified => {
+            Some(language.text("未通过自动验证", "unverified", "未検証"))
+        }
+        AgentStopReason::MaxTurns => Some(language.text("已达轮次上限", "max turns", "ターン上限")),
+        AgentStopReason::BudgetLimited => {
+            Some(language.text("预算已用尽", "budget limit", "予算上限"))
+        }
+        AgentStopReason::Incomplete => Some(language.text("输出中断", "truncated", "出力中断")),
+        AgentStopReason::Finished | AgentStopReason::GoalComplete => None,
+    }
+}
+
+pub(super) fn divider_heading(
+    outcome: Option<TurnOutcome>,
+    stop_reason: Option<willdeep_core::AgentStopReason>,
+    language: Language,
+) -> String {
+    match outcome {
+        Some(TurnOutcome::Partial) => {
+            let base = language.text("本轮未完成", "turn incomplete", "ターン未完了");
+            match stop_reason.and_then(|reason| partial_reason_tag(reason, language)) {
+                Some(tag) => format!("{base} · {tag}"),
+                None => base.to_owned(),
+            }
+        }
+        Some(TurnOutcome::Failed) => language
+            .text("本轮失败", "turn failed", "ターン失敗")
+            .to_owned(),
+        Some(TurnOutcome::Interrupted) => language
+            .text("本轮已中断", "turn interrupted", "ターン中断")
+            .to_owned(),
+        Some(TurnOutcome::Cancelled) => language
+            .text("本轮已取消", "turn cancelled", "ターン取消")
+            .to_owned(),
+        Some(TurnOutcome::Completed) | None => language
+            .text("本轮结束", "turn finished", "ターン終了")
+            .to_owned(),
+    }
+}
+
 /// A finalized paragraph keeps the identity and time of its source event while held.
 #[derive(Clone, Debug)]
 pub(super) struct HeldNarration {
@@ -286,13 +332,20 @@ impl App {
     }
 
     pub(super) fn idle_turn_status(&self) -> String {
-        let outcome = self
-            .last_turn_outcome
-            .map(|outcome| outcome.label(self.language));
+        let outcome = self.last_turn_outcome.map(|outcome| {
+            let label = outcome.label(self.language);
+            if outcome == TurnOutcome::Partial
+                && let Some(tag) = self
+                    .last_turn_stop_reason
+                    .and_then(|reason| partial_reason_tag(reason, self.language))
+            {
+                format!("{label} · {tag}")
+            } else {
+                label.to_owned()
+            }
+        });
         if self.queued_prompts.is_empty() {
-            outcome
-                .unwrap_or_else(|| self.language.text("就绪", "Ready", "準備完了"))
-                .to_owned()
+            outcome.unwrap_or_else(|| self.language.text("就绪", "Ready", "準備完了").to_owned())
         } else {
             let queued = self.language.text(
                 "待发消息等待发送",

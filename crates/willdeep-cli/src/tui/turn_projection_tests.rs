@@ -126,7 +126,11 @@ fn matching_runtime_history_restores_the_projection_and_rejects_stale_or_failed_
     app.toggle_tool_rows();
     assert_eq!(app.display_transcript().rows, app.transcript);
     turn.status = RuntimeTurnStatus::Partial;
-    assert!(steps(&session, &turn).is_empty());
+    assert_eq!(
+        steps(&session, &turn),
+        BTreeSet::from([2, 3]),
+        "partial turn with a final answer folds ordinary intermediate steps on replay"
+    );
     turn.status = RuntimeTurnStatus::Completed;
     turn.message_generation += 1;
     assert!(steps(&session, &turn).is_empty());
@@ -140,13 +144,23 @@ fn matching_runtime_history_restores_the_projection_and_rejects_stale_or_failed_
     first_run.messages[2].runtime_turn_id = Some(uuid::Uuid::new_v4());
     assert!(steps(&first_run, &turn).is_empty());
     turn.message_end = Some(5);
-    for (error, marker) in [
-        ("tool error: unavailable", "✗"),
-        ("exit_code: 1\n", "✗"),
-        ("[willdeep-unknown-tool-effect] interrupted", "…"),
+    // Host instructions (e.g. verification/exploration guidance) inside a turn
+    // must not block folding of ordinary intermediate steps on replay.
+    let mut guided = session.clone();
+    guided.messages.insert(
+        4,
+        Message::host_instruction("[exploration-guidance] wrap up"),
+    );
+    turn.message_end = Some(6);
+    assert_eq!(steps(&guided, &turn), BTreeSet::from([2, 3, 4]));
+    turn.message_end = Some(5);
+    for (error, marker, expects_unfolded) in [
+        ("tool error: unavailable", "✗", false),
+        ("exit_code: 1\n", "✗", false),
+        ("[willdeep-unknown-tool-effect] interrupted", "…", true),
     ] {
         session.messages[3].content = error.to_owned();
-        assert!(steps(&session, &turn).is_empty());
+        assert_eq!(steps(&session, &turn).is_empty(), expects_unfolded);
         let mut resumed = App::new(Vec::new(), Language::En);
         resumed.load_transcript(&session);
         assert!(
@@ -182,31 +196,93 @@ fn runtime_receives_nonzero_command_exit_and_keeps_failed_row_after_success() {
 
 #[test]
 fn abnormal_end_or_missing_answer_keeps_the_work_so_far() {
-    for outcome in [
-        None,
-        Some(TurnOutcome::Failed),
-        Some(TurnOutcome::Cancelled),
-        Some(TurnOutcome::Interrupted),
-        Some(TurnOutcome::Partial),
-        Some(TurnOutcome::Completed),
+    for (outcome, reply) in [
+        (None, "unfinished"),
+        (Some(TurnOutcome::Failed), "unfinished"),
+        (Some(TurnOutcome::Cancelled), "unfinished"),
+        (Some(TurnOutcome::Interrupted), "unfinished"),
+        (Some(TurnOutcome::Partial), ""),
+        (Some(TurnOutcome::Completed), ""),
     ] {
         let mut app = busy(false);
         if let Some(outcome) = outcome {
             app.note_turn_outcome(outcome);
         }
-        app.note_reply(if outcome == Some(TurnOutcome::Completed) {
-            ""
-        } else {
-            "unfinished"
-        });
+        app.note_reply(reply);
         app.finish_turn();
         assert!(
             app.display_transcript()
                 .rows
                 .iter()
-                .any(|row| row.contains("intermediate 0"))
+                .any(|row| row.contains("intermediate 0")),
+            "outcome={outcome:?}, reply={reply:?}"
         );
     }
+}
+
+#[test]
+fn partial_turn_with_final_answer_folds_steps_and_aligns_divider_with_status() {
+    let mut app = App::new(
+        vec!["You: 那你能帮我加一个法语的吗？".into()],
+        Language::ZhCn,
+    );
+    app.begin_turn(true, "工作中".into());
+    for index in 0..8 {
+        app.note_narration(&format!("中间过程说明 {index}"));
+        app.note_tool_requested("read_file", Some(&format!("README-{index}.md")), None);
+        app.note_tool_completed("read_file", None, None, false);
+    }
+    runtime_ui::apply_runtime_output(
+        &mut app,
+        r#"task_id=test {"type":"partial","stop_reason":"unverified","turns":4,"text":"已完成新增 README.fr.md 法语版并更新语言导航链接。"}"#,
+    );
+
+    let view = app.display_transcript().rows.join("\n");
+    assert!(
+        view.contains("已完成新增 README.fr.md"),
+        "final conclusion must remain visible: {view}"
+    );
+    assert!(
+        !view.contains("中间过程说明") && !view.contains("read_file"),
+        "intermediate steps must fold behind final conclusion: {view}"
+    );
+    assert!(
+        view.contains("── 本轮未完成 · 未通过自动验证"),
+        "divider must match partial outcome and explain reason: {view}"
+    );
+    assert!(
+        !view.contains("── 本轮结束"),
+        "partial turn must never print a contradictory 本轮结束 divider: {view}"
+    );
+    let status = app.idle_turn_status();
+    assert!(
+        status.contains("本轮未完成") && status.contains("未通过自动验证"),
+        "status bar must match divider: {status}"
+    );
+
+    // `/tools` still reveals every original step.
+    app.toggle_tool_rows();
+    let expanded = app.display_transcript().rows.join("\n");
+    assert!(expanded.contains("中间过程说明 0") && expanded.contains("README-0.md"));
+}
+
+#[test]
+fn out_of_order_runtime_task_completed_before_output_still_folds_steps() {
+    let mut app = busy(true);
+    // Simulate daemon `task.completed` settling `finish_turn()` before the
+    // final `task.output {"type":"completed"}` arrives.
+    app.note_turn_outcome(TurnOutcome::Completed);
+    app.finish_turn();
+    runtime_ui::apply_runtime_output(
+        &mut app,
+        r#"task_id=test {"type":"completed","text":"final answer after settlement"}"#,
+    );
+    let view = app.display_transcript().rows.join("\n");
+    assert!(view.contains("final answer after settlement"), "{view}");
+    assert!(
+        !view.contains("intermediate") && !view.contains("read_file"),
+        "out-of-order completion must still fold intermediate steps: {view}"
+    );
 }
 
 #[test]
