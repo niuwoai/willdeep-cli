@@ -12,6 +12,36 @@ WillDeep 在本机 Runtime 上执行长时间编码任务。TUI、Web 和手机�
 
 ## 重点能力
 
+### 把任务外派给 Codex、Claude Code 或 AGY
+
+在 TUI 或 Web 输入框里键入 `@`，就能点名执行器。也可以让 WillDeep 拆分任务，自动选择合适的执行器。Runtime 会启动对应的 CLI，把执行报告带回当前会话。外派失败时，WillDeep 会报告失败，不会改用内置工具代做。
+
+先在运行 WillDeep 的机器上安装并登录想用的 CLI。从 `@` 菜单选择执行器后，输入框会插入 `@external:claude` 这样的引用。也可以在首行直接输入简称，并在同一条消息中引用文件。任选下面一条试试。
+
+- `@codex 审查最近一次提交，找出可能引入的回归问题。`
+- `@claude 检查 @file:"README.md" 并修复失效的相对链接。`
+- `@agy 总结最近三次 Git 提交，附上每次提交的短哈希。`
+
+每个执行器默认使用 `ask`，需要在本次请求中明确授权。设为 `auto` 后，主模型可以自主派工。设为 `off` 则禁用该执行器。即使开启了自动派工，也可以在单次请求中明确禁止外派。
+
+**只在可信工作区使用 AGY（Antigravity）。** 普通工作区任务一经授权，AGY 会自动批准工具请求。WillDeep 不额外套用宿主沙箱，命令可能访问工作区以外的文件。
+
+<details>
+<summary>开启自动派工并核对执行器</summary>
+
+确保 Runtime 主机能从 `PATH` 找到安装在工作区之外的 CLI。在「设置 → 外部子代理」中逐个配置，或使用下面的全局配置，保存后新建会话。
+
+```toml
+[external_agents]
+claude = "auto"
+codex = "auto"
+agy = "auto"
+```
+
+查看 `spawn_agent` 调用记录里的 `executor` 字段，就能确认任务派给了谁。再结合执行报告、文件改动和测试结果，判断任务是否完成。详见[外部子代理](docs/EXTERNAL_AGENTS.md)和[子 Agent](docs/SUBAGENTS.md)。
+
+</details>
+
 ### Runtime 与客户端分离
 
 ```text
@@ -23,9 +53,10 @@ Web ───────┼──> Runtime Daemon ──> Agent 工具 ──> 
 
 任务可以在终端启动，在手机上审批，再回到浏览器审查。Runtime 负责执行、取消、恢复和证据收集。
 
-### 代码任务评测处于同一实践区间
+### 代码任务评测
 
-我们的内部代码任务快照显示，WillDeep 在正确率和耗时上与 Claude Code、Codex 处于同一实践区间。下表来自不同快照，不是统一公开排行榜，因此保留样本口径。
+<details>
+<summary>其他内部评测记录（24 题和 30 题）</summary>
 
 | 快照 | 正确率 | 口径 |
 |---|---:|---|
@@ -34,24 +65,13 @@ Web ───────┼──> Runtime Daemon ──> Agent 工具 ──> 
 | Claude Code | 18 / 24，75.0% | 24 题内部快照 |
 | Codex | 已纳入对比材料 | 具体行名与耗时按每轮报告记录 |
 
-这些快照中的完成时间具有可比性。这是工程方向的证据，不是普遍排名结论。任务定义、复现规则与报告见[模型评测](docs/MODEL_EVAL.md)。
+</details>
 
-### 强化子代理派工
+在下图这轮使用 `deepseek/deepseek-flash` 的 **SWE-bench** 历史评测中，WillDeep `v0.195.0-rc2` 在 `verified-60-v1` 题集上通过 **46/60 题（76.7%）**，用时 **2 小时 53 分**，补丁产出率为 100%。Claude Code `2.1.351` 在同一题集上通过 43/60 题（71.7%），用时 2 小时 42 分。
 
-WillDeep 将派工作为带任务包、文件白名单和验收命令的 Runtime 操作。主模型选择窄职责，声明读写文件，由宿主验证结果。
+[![DeepSeek Flash 的 SWE-bench 评测对照，WillDeep 和 Claude Code 各跑 60 题，Codex 和 builtin 各跑 30 题](docs/media/swe-bench-deepseek-flash.webp)](docs/media/swe-bench-deepseek-flash.webp)
 
-```toml
-[external_agents]
-claude = "auto"
-codex = "auto"
-agy = "auto"
-```
-
-`auto` 会让适合的边界清晰任务优先走 `spawn_agent(executor=...)`。输入框中的 `@agy`、`@codex`、`@claude` 和 `@external:<name>` 会选择本次执行器。直接用 Shell 启动这些 CLI 会被拒绝，避免绕过请求意图、临时目录、文件边界、宿主验收和审计记录。
-
-`ask` 要求每次请求点名执行器，`off` 完全禁用。否定、示例、条件表达和未知名称都不会授予派工权限。
-
-详见[外部子代理](docs/EXTERNAL_AGENTS.md)和[子 Agent](docs/SUBAGENTS.md)。
+图中的 Codex 和 `builtin` 使用 `verified-30-v1` 题集，均通过 23/30 题。不同题集的总耗时不宜直接比较，各执行器对轮次和 Token 的统计口径也可能不同。任务定义、复现步骤与报告见[模型评测](docs/MODEL_EVAL.md)。
 
 ### TUI 支持鼠标与图片附件
 
