@@ -16,7 +16,7 @@ const TOOL_FOLD_MARKER: &str = "⋯";
 /// 定稿后再改成「本段之后的第一行」。
 const HIDDEN_RUN_ROW: usize = usize::MAX;
 pub(super) const THOUGHT_ENTRY_PREFIX: &str = "· + Thought: ";
-const THOUGHT_EXPANDED_PREFIX: &str = "· − Thought: ";
+pub(super) const THOUGHT_EXPANDED_PREFIX: &str = "· − Thought: ";
 
 /// 点开的工具行下面那一行「收起」。三种语言各一句。
 const TOOL_COLLAPSE_LABELS: [&str; 3] = ["− 收起", "− Show less", "− 折りたたむ"];
@@ -1471,24 +1471,34 @@ impl App {
                     .is_some_and(|head| final_text.trim() != head.trim())
         });
         let mut appended = Vec::new();
+        let mut answer_start = None;
         if prepend && let Some(head) = &remainder {
+            let index = self.transcript.len();
             self.append_transcript(format!("{ASSISTANT_ROW_PREFIX}{head}"));
+            if self.transcript.len() > index {
+                answer_start.get_or_insert(index);
+            }
             appended.push(head.clone());
         }
         if let Some(held) = held {
+            let index = self.transcript.len();
             appended.push(self.append_held_narration(held));
+            if self.transcript.len() > index {
+                answer_start.get_or_insert(index);
+            }
         }
         if !prepend && let Some(text) = remainder {
             let index = self.transcript.len();
             self.append_transcript(format!("{ASSISTANT_ROW_PREFIX}{text}"));
             if self.transcript.len() > index {
+                answer_start.get_or_insert(index);
                 self.viewport_commit_stream(index, StreamKind::Reply);
             }
             appended.push(text);
         }
         self.transient_thought = None;
         if !final_text.trim().is_empty() {
-            self.confirm_turn_answer(final_text);
+            self.confirm_turn_answer_at(answer_start, final_text);
             self.turn_narration = Some(final_text.trim().to_owned());
         }
         (!appended.is_empty()).then(|| appended.join("\n\n"))
