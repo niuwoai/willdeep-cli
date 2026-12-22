@@ -788,6 +788,28 @@ pub(crate) async fn ensure_remote_workspace(home: &Path, root: &Path) -> Result<
     workspace_data(response).map(local_workspace)
 }
 
+/// Re-probe workspace Git verification state through Runtime's read-only control API.
+pub(crate) async fn remote_workspace_verification_status(
+    home: &Path,
+    workspace_id: uuid::Uuid,
+) -> Result<serde_json::Value> {
+    let state = ensure_running(home).await?;
+    let client = runtime_client(&state)?;
+    let response = client
+        .call::<_, serde_json::Value>(
+            "workspace.verification_status",
+            &willdeep_runtime_protocol::IdParams { id: workspace_id },
+            Some(uuid::Uuid::new_v4()),
+        )
+        .await?;
+    match response {
+        willdeep_runtime_protocol::ApiResponse::Ok { data, .. } => Ok(data),
+        willdeep_runtime_protocol::ApiResponse::Error { error, .. } => {
+            anyhow::bail!("{}", error.message)
+        }
+    }
+}
+
 /// Persist a human selection through Runtime's atomic workspace-policy operation.
 /// The onboarding marker never grants permissions or changes session overrides.
 pub(crate) async fn set_remote_workspace_approval_mode(

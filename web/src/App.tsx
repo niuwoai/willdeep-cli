@@ -47,6 +47,8 @@ import { childSessionsText } from "./childSessionsMessages";
 import { PermissionsPanel } from "./PermissionsPanel";
 import { SmartApprovalTip } from "./SmartApprovalTip";
 import { WorkspaceApprovalGuide } from "./WorkspaceApprovalGuide";
+import { WorkspaceVerificationBanner } from "./WorkspaceVerificationBanner";
+import { isDegradedVerificationStatus, type VerificationIssue, type WorkspaceVerificationStatus } from "./workspaceVerificationApi";
 import { needsWorkspaceApproval, useWorkspaceApproval, type WorkspaceEntry } from "./useWorkspaceApproval";
 import type { WorkspaceSummary as Workspace } from "./workspaceApprovalApi";
 import { ModelPicker } from "./ModelPicker";
@@ -227,6 +229,13 @@ type RuntimeStreamEvent = {
   reason?: string | null;
   failure_domain?: string | null;
   failure_detail?: string | null;
+  status?: string;
+  can_read?: boolean;
+  can_write?: boolean;
+  can_verify?: boolean;
+  summary?: string;
+  issues?: VerificationIssue[];
+  total_issues?: number;
 };
 type RuntimeFailureReference = { sessionId: string; taskId: string };
 const defaultCommands = ["/help", "/goal", "/permissions", "/model", "/compress", "/skills", "/clear", "/short", "/verbose", "/name"];
@@ -320,6 +329,7 @@ export function App() {
   useLayoutEffect(() => { applyThemeMode(theme); }, [theme]);
   const colorScheme = useResolvedColorScheme(theme);
   const [workspace, setWorkspace] = useState("");
+  const [workspaceVerification, setWorkspaceVerification] = useState<{ workspace: string; status: WorkspaceVerificationStatus } | null>(null);
   const workspaceRef = useRef("");
   const workspaceDefaultRef = useRef<WorkspaceAccess>("smart");
   const workspaceDraftApprovalRef = useRef<WorkspaceAccess | null>(null);
@@ -1385,6 +1395,40 @@ export function App() {
             : [...steps, { id: stepId, label: event.label || (event.is_error ? t.toolFailed : t.toolDone), detail: event.detail, childProposalId, status: event.is_error ? "failed" : "done", startedAt: now }];
         });
       }
+    }
+    else if (event.type === "verification_state_changed") {
+      const nextStatus = event.status || "degraded";
+      const targetWorkspace = workspaceRef.current;
+      if (isDegradedVerificationStatus(nextStatus)) {
+        setWorkspaceVerification({
+          workspace: targetWorkspace,
+          status: {
+            status: nextStatus,
+            can_read: event.can_read ?? true,
+            can_write: event.can_write ?? false,
+            can_verify: event.can_verify ?? false,
+            summary: event.summary || "",
+            issues: Array.isArray(event.issues) ? event.issues : [],
+            total_issues: event.total_issues ?? 0,
+          },
+        });
+      } else {
+        setWorkspaceVerification((current) => current && current.workspace === targetWorkspace
+          ? {
+            workspace: targetWorkspace,
+            status: {
+              status: nextStatus,
+              can_read: event.can_read ?? true,
+              can_write: event.can_write ?? true,
+              can_verify: event.can_verify ?? nextStatus === "ready",
+              summary: event.summary || "",
+              issues: [],
+              total_issues: 0,
+            },
+          }
+          : null);
+      }
+      setActivity(event.label || t.thinking);
     }
     else if (event.type === "model_request_started") setActivity(event.label || t.waitingModel);
     else setActivity(event.label || event.type);
@@ -2848,6 +2892,13 @@ export function App() {
       {selectionNotice && <Text className="selection-notice" role="status">{selectionNotice}</Text>}
       {submissionNotice?.sessionId === sessionId && <Text className="selection-notice" role="status">{submissionNotice.text}</Text>}
       <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} />
+      <WorkspaceVerificationBanner
+        workspace={workspace}
+        language={language}
+        status={workspaceVerification?.workspace === workspace ? workspaceVerification.status : null}
+        onUpdated={(next) => setWorkspaceVerification({ workspace, status: next })}
+        onDismissRecovered={() => setWorkspaceVerification(null)}
+      />
       <SmartApprovalTip language={language}
         visible={Boolean(sessionId && chat.length && projectsWritable && !loadingSessionId && !childReadOnly
           && !selectedSession?.archived && !selectedSession?.active && !busy && !visibleHumanGates.length

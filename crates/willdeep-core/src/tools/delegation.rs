@@ -47,6 +47,44 @@ fn child_read_tool(name: &str) -> bool {
     )
 }
 
+fn verification_degraded_read_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_tool_output"
+            | "list_skills"
+            | "read_skill"
+            | "search_files"
+            | "grep_files"
+            | "read_file"
+            | "view_image"
+            | "show_image"
+            | "list_directory"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "git_blame"
+            | "list_worktrees"
+            | "workspace_verification_status"
+            | "get_job_output"
+            | "tool_status"
+            | "web_search_status"
+            | "web_search"
+            | "web_fetch"
+            | "ask_user"
+            | "update_plan"
+            | "board_read"
+            | "list_mcp_tools"
+            | "list_workspace_sessions"
+            | "list_authorized_projects"
+            | "read_session_messages"
+            | "get_session_task"
+            | "configuration_read"
+            | "plugin_settings_read"
+            | "agent_library_read"
+            | "list_agent_recoveries"
+    )
+}
+
 impl ToolRegistry {
     /// This ceiling survives changing either shared approval handle to FullAccess.
     pub fn with_delegation_read_only(mut self) -> Self {
@@ -67,6 +105,7 @@ impl ToolRegistry {
 
     pub(crate) fn policy_allows_tool(&self, name: &str) -> bool {
         (!self.delegation_read_only || child_read_tool(name))
+            && (!self.is_verification_degraded() || verification_degraded_read_tool(name))
             && !(self.parent_approval_mode.is_some()
                 && matches!(
                     name,
@@ -105,6 +144,17 @@ impl ToolRegistry {
     }
 
     pub(crate) fn check_tool_policy(&self, name: &str) -> Result<(), ToolError> {
+        if !self.delegation_read_only
+            && self.is_verification_degraded()
+            && !verification_degraded_read_tool(name)
+        {
+            return Err(ToolError::VerificationDegraded {
+                tool: name.to_owned(),
+                reason: self.verification_degraded_reason().unwrap_or_else(|| {
+                    "workspace Git verification snapshot is unavailable".to_owned()
+                }),
+            });
+        }
         if !self.policy_allows_tool(name) {
             return Err(ToolError::ReadOnlyPolicy(name.to_owned()));
         }

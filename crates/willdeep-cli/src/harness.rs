@@ -1599,9 +1599,9 @@ pub(crate) async fn build(
         // 要不要唤醒。Runtime（daemon）前端暂时没有接唤醒，事件在下一个回合
         // 边界照常交付。
         .with_monitor_events(kernel.clone(), session_id, home.join("monitors"))
-        .with_fallible_verification_snapshot({
+        .with_verification_state_probe({
             let workspace = verification_snapshot_workspace.clone();
-            move || verification::snapshot(&workspace)
+            move || verification::snapshot_state(&workspace)
         })
         // 失效判定据此收窄：命令覆盖不到的文件变了，不把退出码 0 判成失效。
         .with_verification_dirty_paths(move || {

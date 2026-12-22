@@ -410,6 +410,12 @@ impl ToolRegistry {
             registry.report_approval(command, ApprovalSource::User, detail);
         };
         let mode = self.approval_mode();
+        if let Some(reason) = self.verification_degraded_reason() {
+            return Err(ToolError::VerificationDegraded {
+                tool: "run_command".into(),
+                reason,
+            });
+        }
         if mode == ApprovalMode::ReadOnly {
             return Err(ToolError::ReadOnlyPolicy("run_command".into()));
         }
@@ -705,6 +711,7 @@ impl ToolRegistry {
                         Err(
                             ToolError::ApprovalDenied(_)
                             | ToolError::ReadOnlyPolicy(_)
+                            | ToolError::VerificationDegraded { .. }
                             | ToolError::HookDenied(_),
                         ) => "blocked",
                         Err(
@@ -751,6 +758,12 @@ impl ToolRegistry {
         body_bytes: usize,
         content_type: &str,
     ) -> Result<(), ToolError> {
+        if let Some(reason) = self.verification_degraded_reason() {
+            return Err(ToolError::VerificationDegraded {
+                tool: format!("web_fetch POST to {url}"),
+                reason,
+            });
+        }
         if self.approval_mode() == ApprovalMode::ReadOnly {
             return Err(ToolError::ReadOnlyPolicy(format!("POST to {url}")));
         }

@@ -4,6 +4,7 @@ mod attachments;
 pub(super) mod peer_sessions;
 mod schedules;
 mod turn_queue;
+mod workspace_verification;
 use willdeep_runtime_protocol::{
     AgentPromptParams, AgentWaitParams, AnswerQuestionParams, ApiRequest, ApiResponse,
     ApprovalDecision, ErrorCode, EventListParams, IdParams, KernelListParams,
@@ -338,6 +339,9 @@ async fn dispatch(state: &ServerState, request: ApiRequest) -> UnifiedResponse {
         "workspace.set_approval_mode" => workspace_set_approval_mode(state, &request),
         "workspace.activate" => workspace_activate(state, &request),
         "workspace.remove" => workspace_remove(state, &request),
+        "workspace.verification_status" => {
+            workspace_verification::workspace_verification_status(state, &request).await
+        }
         "project.list" => json_result(state.workspaces.projects()),
         "project.prepare_folder" => (|| {
             let params = params::<super::project_api::PrepareProjectFolder>(&request)?;

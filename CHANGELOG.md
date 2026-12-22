@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.198.5] - 2026-12-22
+### Fixed
+- 工作区存在失效 Git Worktree、损坏的嵌套仓库、`objects/info/alternates` 失效、索引/HEAD 异常、权限受限或扫描超时时，Agent 不再在调用模型前直接退出，而是降级为受控只读诊断模式：保留普通对话、图片分析、只读代码与 Git 诊断，并在 Runtime 工具层强制阻止未验证的文件写入、Shell 命令、MCP/插件调用、子 Agent 派工与虚假验证通过。
+- 将结构化的工作区验证异常（相对路径、脱敏原因、异常总数摘要）注入模型运行时上下文，并新增 `workspace_verification_status` 只读诊断/复检工具、`workspace.verification_status` Daemon 控制面接口、Web `/api/workspaces/verification-status` 路由以及 Web/Desktop 交互式降级横幅（支持查看详情与一键重新检查）；CLI、TUI 与 Web 统一通过 `verification_state_changed` 事件提示降级与自动恢复（含中英日文案与重复去重）。
+- 为 Git 验证快照探测引入两阶段目录去重、故障隔离、坏根剪枝、`--no-optional-locks` / `core.fsmonitor=false` 只读加固、进程组超时终止与大型工作区扫描预算，修复工作区后在同一会话发送下一条消息即可自动重建基线并恢复原有能力，无需重启或新建会话。
+
 ## [0.198.4] - 2026-12-22
 ### Fixed
 - 终端默认简洁回复下，交替出现的阶段说明和工具调用只显示最新进度。任务成功且收到完整结论后收起过程，失败和待处理事项仍可见，输入 `/tools` 可查看原记录（#410）。

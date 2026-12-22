@@ -51,6 +51,7 @@ mod setup;
 mod shares;
 mod turn_queue;
 mod workflows;
+mod workspace_verification;
 
 use client_events::client_event;
 use session_access::{
@@ -613,6 +614,10 @@ async fn serve_internal(
         .route(
             "/api/workspaces/approval-mode",
             post(set_workspace_approval_mode),
+        )
+        .route(
+            "/api/workspaces/verification-status",
+            post(workspace_verification::recheck),
         )
         .merge(project_catalog::routes())
         .merge(artifacts::routes())
