@@ -8,6 +8,7 @@ use crate::types::{Completion, MessageAttachment, ToolDefinition};
 
 mod failure_recovery;
 mod stale_verification;
+mod verification_degradation;
 
 struct RecordingProvider {
     replies: Mutex<VecDeque<String>>,
@@ -1365,36 +1366,6 @@ fn goal_agent(provider: Arc<RecordingProvider>, budget: crate::goal::GoalBudget)
         },
     )
     .with_goal_continuation(continuation)
-}
-
-#[tokio::test]
-async fn snapshot_failure_stops_before_provider_but_unsupported_workspaces_can_answer() {
-    let provider = RecordingProvider::new(&["answer"]);
-    let config = AgentConfig {
-        max_turns: 2,
-        system_prompt: "system".into(),
-        context_window: 128_000,
-        token_budget: None,
-    };
-    let agent = Agent::new(
-        provider.clone(),
-        registry("snapshot-error")
-            .with_fallible_verification_snapshot(|| Err("unreadable repository".into())),
-        config.clone(),
-    );
-    assert!(matches!(
-        agent.run("inspect").await,
-        Err(AgentError::VerificationSnapshot(_))
-    ));
-    assert!(provider.requests.lock().unwrap().is_empty());
-    let agent = Agent::new(
-        provider.clone(),
-        registry("snapshot-unsupported").with_fallible_verification_snapshot(|| Ok(None)),
-        config,
-    );
-    let outcome = agent.run("answer a question").await.unwrap();
-    assert_eq!(outcome.stop_reason, AgentStopReason::Finished);
-    assert_eq!(provider.requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

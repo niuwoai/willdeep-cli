@@ -133,6 +133,55 @@ pub(super) fn client_event(
                 "実行ルートを選択しました",
             )
             .to_owned(),
+        "verification_state_changed" => {
+            let status = value
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("degraded");
+            let summary = value
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            let label = if matches!(status, "degraded" | "unavailable") {
+                match (language, summary) {
+                    (Language::ZhCn, Some(detail)) => {
+                        format!("工作区 Git 验证异常，已进入只读模式：{detail}")
+                    }
+                    (Language::En, Some(detail)) => {
+                        format!("Workspace Git verification degraded (read-only): {detail}")
+                    }
+                    (Language::Ja, Some(detail)) => {
+                        format!("ワークスペースの Git 検証が異常です（読み取り専用）：{detail}")
+                    }
+                    _ => language
+                        .text(
+                            "工作区 Git 验证异常，已进入只读模式",
+                            "Workspace Git verification degraded (read-only)",
+                            "ワークスペースの Git 検証が異常です（読み取り専用）",
+                        )
+                        .to_owned(),
+                }
+            } else {
+                language
+                    .text(
+                        "工作区 Git 验证已恢复",
+                        "Workspace Git verification recovered",
+                        "ワークスペースの Git 検証が復旧しました",
+                    )
+                    .to_owned()
+            };
+            return Some(serde_json::json!({
+                "type": kind,
+                "label": label,
+                "status": status,
+                "can_read": value.get("can_read").and_then(|v| v.as_bool()).unwrap_or(true),
+                "can_write": value.get("can_write").and_then(|v| v.as_bool()).unwrap_or(!matches!(status, "degraded" | "unavailable")),
+                "can_verify": value.get("can_verify").and_then(|v| v.as_bool()).unwrap_or(status == "ready"),
+                "summary": summary.unwrap_or_default(),
+                "issues": value.get("issues").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "total_issues": value.get("total_issues").and_then(|v| v.as_u64()).unwrap_or(0),
+            }));
+        }
         "model_fallback" => language
             .text(
                 "正在切换备用模型",

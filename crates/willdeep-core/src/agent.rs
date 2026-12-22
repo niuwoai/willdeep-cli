@@ -37,6 +37,7 @@ mod stream_recovery_tests;
 mod streaming;
 mod uncertain;
 pub(crate) use uncertain::has_unknown_effect;
+mod verification_lifecycle;
 
 const MAX_INCOMPLETE_RESPONSES: usize = 3;
 /// 服务端报窗口不足后最多自动收窗重试几次。一次用来采纳它说的准确值，
@@ -189,6 +190,11 @@ pub enum AgentEvent {
         usage: Usage,
         /// 发出该笔用量请求时的模型，不能用会话的当前模型替代。
         model: Option<String>,
+    },
+    /// Workspace Git verification transitioned into degraded/unavailable mode
+    /// or recovered back to a healthy state.
+    VerificationStateChanged {
+        state: crate::VerificationState,
     },
     /// Deterministic routing decision made by the runtime, before provider
     /// prompting. Deep events are emitted only after admission succeeds.
@@ -558,6 +564,9 @@ pub struct Agent {
     /// 下一轮请求的前缀与上一轮不同：刚复用了一份新摘要，或把已发过的超长工具
     /// 输出换成了摘录。只记一轮，落账后清零。
     prefix_break: std::sync::atomic::AtomicBool,
+    /// Deduplicates consecutive identical degraded verification notices while
+    /// still emitting updates on issue changes or recovery.
+    last_verification_notice: Mutex<Option<String>>,
 }
 
 impl Agent {
@@ -597,6 +606,7 @@ impl Agent {
             learned_context_window,
             context_window_tightens: AtomicU32::new(0),
             prefix_break: std::sync::atomic::AtomicBool::new(false),
+            last_verification_notice: Mutex::new(None),
         }
     }
 
@@ -1267,11 +1277,11 @@ impl Agent {
         preparation.mark("evidence");
         recorder.initialize_patch_contract(&self.tools)?;
         preparation.mark("patch_contract");
-        recorder.initialize_verification(
-            self.tools
-                .try_verification_baseline()
-                .map_err(AgentError::VerificationSnapshot)?,
-        )?;
+        let verification_state = self.tools.refresh_verification_state();
+        self.emit_verification_state_if_changed(&verification_state)
+            .await;
+        recorder
+            .initialize_verification(verification_state.trusted_snapshot_id().map(str::to_owned))?;
         preparation.mark("verification_baseline");
         recorder.watch_goal(self.goal_continuation.as_deref());
         recorder.watch_background(self.background_tasks.as_deref());
@@ -1475,7 +1485,8 @@ impl Agent {
         let mut recovering_truncation = false;
         let mut write_recovery = stream_recovery::WriteRecovery::default();
         let mut checked_input = messages.len();
-        let verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
+        let mut verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
+        let mut verification_was_degraded = self.tools.is_verification_degraded();
         let mut completion_scope = completion_scope::CompletionScope::new(
             checkpoint.verification_resumed() || uncertain::has_unknown_effect(&messages),
         );
@@ -1525,6 +1536,14 @@ impl Agent {
                 // An operator can give a new task while the previous report is
                 // being summarized. Never redispatch a previous mention.
                 completed_external = false;
+                let refreshed_verification = self.tools.refresh_verification_state();
+                self.sync_verification_transition(
+                    &refreshed_verification,
+                    &mut verification_was_degraded,
+                    &mut definitions,
+                    &mut verification_baseline,
+                )
+                .await;
                 if crate::subagent::current_external_intent()
                     .is_some_and(|intent| !intent.explicit_executors().is_empty())
                 {
@@ -1541,6 +1560,7 @@ impl Agent {
             // automatic prefix cache keeps the whole history between turns instead
             // of breaking at messages[0] every round.
             let mut runtime_context = String::from(completion_scope::TASK_BOUNDARY);
+            self.append_verification_runtime_context(&mut runtime_context);
             if completed_external {
                 runtime_context.push_str("\nThe host already ran the external workers. Identify each executor and summarize only its report and limitations. Explicitly report refusals and missing evidence. Do not dispatch again, run other tools or claim independent verification.");
             }
@@ -2377,7 +2397,12 @@ impl Agent {
                 // tool can itself run a complete subagent turn.
                 .wait(self.tools.trace_action(&call, Box::pin(execution)))
                 .await?;
-                if let Some(before) = effect_before {
+                if let Some(before) = effect_before
+                    && !matches!(
+                        result,
+                        Err(ToolError::VerificationDegraded { .. } | ToolError::ReadOnlyPolicy(_))
+                    )
+                {
                     completion_scope.observe(
                         &call,
                         before,
@@ -2386,6 +2411,17 @@ impl Agent {
                         self.tools.completion_may_outlive_call(&call),
                     );
                     checkpoint.set_completion_scope_uncertain(completion_scope.must_pause());
+                }
+                if call.name == "workspace_verification_status"
+                    && let Some(state) = self.tools.current_verification_state()
+                {
+                    self.sync_verification_transition(
+                        &state,
+                        &mut verification_was_degraded,
+                        &mut definitions,
+                        &mut verification_baseline,
+                    )
+                    .await;
                 }
                 self.tools.reconcile_plan_jobs(&mut tool_plan);
                 plan = tool_plan;
@@ -2755,6 +2791,9 @@ impl Agent {
             let explicit_executors = crate::subagent::current_external_intent()
                 .map(|intent| intent.explicit_executors())
                 .unwrap_or_default();
+            if self.check_degraded_external_route(&explicit_executors)? {
+                return Ok(None);
+            }
             if !explicit_executors.is_empty() {
                 return self
                     .dispatch_external_workers(

@@ -624,6 +624,9 @@ fn stable_exit_code(error: &anyhow::Error) -> i32 {
             willdeep_core::AgentError::Provider(_) => 3,
             willdeep_core::AgentError::Tool(willdeep_core::tools::ToolError::ApprovalDenied(_))
             | willdeep_core::AgentError::Tool(willdeep_core::tools::ToolError::ReadOnlyPolicy(_))
+            | willdeep_core::AgentError::Tool(
+                willdeep_core::tools::ToolError::VerificationDegraded { .. },
+            )
             | willdeep_core::AgentError::Tool(willdeep_core::tools::ToolError::OutsideWorkspace(
                 _,
             )) => 4,
@@ -634,6 +637,7 @@ fn stable_exit_code(error: &anyhow::Error) -> i32 {
         return match error {
             willdeep_core::tools::ToolError::ApprovalDenied(_)
             | willdeep_core::tools::ToolError::ReadOnlyPolicy(_)
+            | willdeep_core::tools::ToolError::VerificationDegraded { .. }
             | willdeep_core::tools::ToolError::OutsideWorkspace(_) => 4,
             _ => 5,
         };
@@ -668,6 +672,9 @@ fn runtime_failure_domain(error: &anyhow::Error) -> willdeep_runtime_protocol::F
             willdeep_core::AgentError::Provider(_) => FailureDomain::Provider,
             willdeep_core::AgentError::Tool(willdeep_core::tools::ToolError::ApprovalDenied(_))
             | willdeep_core::AgentError::Tool(willdeep_core::tools::ToolError::ReadOnlyPolicy(_))
+            | willdeep_core::AgentError::Tool(
+                willdeep_core::tools::ToolError::VerificationDegraded { .. },
+            )
             | willdeep_core::AgentError::Tool(willdeep_core::tools::ToolError::OutsideWorkspace(
                 _,
             )) => FailureDomain::Policy,
@@ -679,6 +686,7 @@ fn runtime_failure_domain(error: &anyhow::Error) -> willdeep_runtime_protocol::F
         return match error {
             willdeep_core::tools::ToolError::ApprovalDenied(_)
             | willdeep_core::tools::ToolError::ReadOnlyPolicy(_)
+            | willdeep_core::tools::ToolError::VerificationDegraded { .. }
             | willdeep_core::tools::ToolError::OutsideWorkspace(_) => FailureDomain::Policy,
             _ => FailureDomain::Tool,
         };
@@ -2001,6 +2009,21 @@ impl EventSink for TerminalSink {
                     .map(|fallback| format!(" fallback={fallback}"))
                     .unwrap_or_default()
             ),
+            AgentEvent::VerificationStateChanged { state } => {
+                if state.is_degraded_or_unavailable() {
+                    eprintln!(
+                        "[workspace verification: {}] {} (read-only mode active; repair Git to recover automatically)",
+                        state.status_str(),
+                        state.compact_summary()
+                    );
+                } else {
+                    eprintln!(
+                        "[workspace verification: {}] {}",
+                        state.status_str(),
+                        state.compact_summary()
+                    );
+                }
+            }
             AgentEvent::ModelFallback {
                 purpose,
                 skipped,
@@ -2284,6 +2307,17 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
             "reason": reason,
             "model": model,
             "fallback": fallback
+        }),
+        AgentEvent::VerificationStateChanged { state } => serde_json::json!({
+            "type": "verification_state_changed",
+            "verification_state": state,
+            "status": state.status_str(),
+            "can_read": state.can_read(),
+            "can_write": state.can_write(),
+            "can_verify": state.can_verify(),
+            "summary": state.compact_summary(),
+            "issues": state.issues(),
+            "total_issues": state.total_issues(),
         }),
         AgentEvent::ModelFallback {
             purpose,

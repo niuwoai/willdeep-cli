@@ -1,0 +1,68 @@
+{
+  "report_version": 1,
+  "feature": "verification-snapshot-degradation",
+  "version": "0.198.5",
+  "base_branch": "develop (v0.198.4 @ 92468101)",
+  "fix_branch": "fix/verification-snapshot-degradation",
+  "generated_at": "2026-12-22",
+  "summary": {
+    "core_unit_tests_passed": 9,
+    "cli_verification_tests_passed": 30,
+    "cli_schema_tests_passed": 1,
+    "scenarios_covered": 24,
+    "scenarios_passed": 24,
+    "failures": 0
+  },
+  "incident_reproduction_benchmark": {
+    "environment": "isolated temporary Git repository",
+    "untracked_files_seeded": 25142,
+    "broken_worktrees_seeded": 16,
+    "broken_alternates_repos_seeded": 62,
+    "before_fix": {
+      "snapshot_ok": false,
+      "agent_can_answer": false,
+      "elapsed_ms": 479,
+      "error_excerpt": "Git verification snapshot could not be captured: ... git rev-parse --show-prefix failed ... fatal: not a git repository"
+    },
+    "after_fix": {
+      "status": "degraded",
+      "can_read": true,
+      "can_write": false,
+      "can_verify": false,
+      "elapsed_ms": 399,
+      "total_issues": 79,
+      "recorded_issues": 64,
+      "issue_breakdown_recorded": {
+        "broken_alternates": 62,
+        "broken_worktree": 2
+      },
+      "notes": "All 16 broken worktrees + 62 broken alternates + 1 scan_budget_exceeded = 79 issues detected in 399ms; recorded list capped at 64 with accurate total_issues=79; ordinary conversation and read-only diagnostics remain available while mutating tools are runtime-blocked."
+    }
+  },
+  "scenarios": [
+    { "id": "01", "name": "Normal Git repository", "test": "harness::verification::degradation_tests::scenario_01_normal_git_repo_is_ready", "status": "pass" },
+    { "id": "02", "name": "Non-Git directory", "test": "harness::verification::degradation_tests::scenario_02_non_git_directory_is_unsupported", "status": "pass" },
+    { "id": "03", "name": "Healthy main repo with broken nested worktree", "test": "harness::verification::degradation_tests::scenario_03_04_12_13_14_15_16_17_broken_worktree_moved_project_full_acceptance", "status": "pass" },
+    { "id": "04", "name": "Whole project directory moved", "test": "harness::verification::degradation_tests::scenario_03_04_12_13_14_15_16_17_broken_worktree_moved_project_full_acceptance", "status": "pass" },
+    { "id": "05", "name": "Corrupted nested .git gitfile", "test": "harness::verification::degradation_tests::scenario_05_corrupted_nested_gitfile_degrades_with_diagnostic", "status": "pass" },
+    { "id": "06", "name": "Broken Git objects/info/alternates (main and nested)", "test": "harness::verification::degradation_tests::scenario_06_broken_git_alternates_main_and_nested", "status": "pass" },
+    { "id": "07", "name": "Corrupted main repo HEAD", "test": "harness::verification::degradation_tests::scenario_07_corrupted_main_head_allows_chat_blocks_writes", "status": "pass" },
+    { "id": "08", "name": "Corrupted main repo Git index", "test": "harness::verification::degradation_tests::scenario_08_corrupted_git_index_allows_chat_blocks_writes", "status": "pass" },
+    { "id": "09", "name": "Git executable unavailable", "test": "harness::verification::degradation_tests::scenario_09_git_unavailable_allows_basic_conversation", "status": "pass" },
+    { "id": "10", "name": "Git command timeout degrades in bounded time", "test": "harness::verification::degradation_tests::scenario_10_git_command_timeout_degrades_in_bounded_time", "status": "pass" },
+    { "id": "11", "name": "Permission denied does not abort Agent", "test": "harness::verification::degradation_tests::scenario_11_permission_denied_does_not_abort_agent", "status": "pass" },
+    { "id": "12", "name": "Plain text question after snapshot failure reaches model", "test": "agent::tests::verification_degradation::snapshot_failure_allows_read_only_conversation", "status": "pass" },
+    { "id": "13", "name": "Image attachment preserved after snapshot failure", "test": "agent::tests::verification_degradation::snapshot_failure_preserves_user_message", "status": "pass" },
+    { "id": "14", "name": "Degraded mode blocks file mutations at tool layer", "test": "agent::tests::verification_degradation::snapshot_failure_blocks_unverified_mutations", "status": "pass" },
+    { "id": "15", "name": "Degraded mode blocks shell mutations at tool layer", "test": "harness::verification::degradation_tests::scenario_03_04_12_13_14_15_16_17_broken_worktree_moved_project_full_acceptance", "status": "pass" },
+    { "id": "16", "name": "Degraded mode blocks MCP and subagent mutations at tool layer", "test": "harness::verification::degradation_tests::scenario_03_04_12_13_14_15_16_17_broken_worktree_moved_project_full_acceptance", "status": "pass" },
+    { "id": "17", "name": "Automatic recovery without new session after repair", "test": "agent::tests::verification_degradation::verification_recovers_without_new_session", "status": "pass" },
+    { "id": "18", "name": "Large untracked workspace respects scan budget", "test": "harness::verification::degradation_tests::scenario_18_large_untracked_workspace_respects_budget", "status": "pass" },
+    { "id": "19", "name": "Multiple broken nested repos aggregated", "test": "harness::verification::degradation_tests::scenario_19_multiple_broken_nested_repos_are_aggregated", "status": "pass" },
+    { "id": "20", "name": "Degraded snapshot cannot produce verified pass", "test": "harness::verification::degradation_tests::scenario_20_degraded_snapshot_cannot_produce_verified_pass", "status": "pass" },
+    { "id": "21", "name": "Broken tracked Git submodule isolated and restricted", "test": "harness::verification::degradation_tests::scenario_21_broken_tracked_submodule_degrades_with_restriction", "status": "pass" },
+    { "id": "22", "name": "Workspace change during/between scans handled safely", "test": "harness::verification::degradation_tests::scenario_22_workspace_change_during_scan_is_detected_or_safe", "status": "pass" },
+    { "id": "23", "name": "Same-session normal -> broken -> recovered transitions", "test": "harness::verification::degradation_tests::scenario_23_same_session_normal_to_broken_to_recovered", "status": "pass" },
+    { "id": "24", "name": "Concurrent multi-session access without deadlock or crosstalk", "test": "harness::verification::degradation_tests::scenario_24_concurrent_multi_session_broken_and_healthy_no_crosstalk", "status": "pass" }
+  ]
+}

@@ -55,6 +55,7 @@ pub mod tool_output;
 pub mod tools;
 pub mod types;
 pub mod usage_ledger;
+pub mod verification_state;
 pub mod worker_tier;
 pub mod workflow;
 
@@ -108,6 +109,7 @@ pub use tools::{
     run_background_supervisor,
 };
 pub use types::{Message, MessageAttachment, Role, ToolCall};
+pub use verification_state::{VerificationIssue, VerificationIssueKind, VerificationState};
 pub use worker_tier::{
     CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_MIN, SELECTABLE_CONTEXT_WINDOWS, WorkerTier,
     context_window_label, hosts_job_prompt, normalize_hosted_model,

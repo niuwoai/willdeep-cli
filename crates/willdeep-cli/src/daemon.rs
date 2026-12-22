@@ -134,8 +134,9 @@ pub(crate) use workspace_store::WorkspaceAccess;
 pub(crate) use workspace_store::project_catalog::{RuntimeProject, SaveProject};
 pub(crate) use workspace_store::{
     RuntimeWorkspace, WorkspaceApprovalError, activate_remote_workspace, ensure_remote_workspace,
-    local_authorized_project_keys, local_authorized_project_target, remote_workspaces,
-    set_remote_workspace_approval_mode, validate_local_project_root,
+    local_authorized_project_keys, local_authorized_project_target,
+    remote_workspace_verification_status, remote_workspaces, set_remote_workspace_approval_mode,
+    validate_local_project_root,
 };
 pub(crate) use worktree_review::{WorktreeReview, remote_merge, remote_review};
 

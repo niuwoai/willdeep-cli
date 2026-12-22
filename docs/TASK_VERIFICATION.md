@@ -16,6 +16,10 @@ verification_commands = ["cargo test -p willdeep-core", "cargo test -p willdeep"
 - 验证命令成功结束后复核起止快照；执行中快照变化或结束时不可读，退出码 0 仍会被标记为验证证据失效，必须在稳定快照上重新检查。
 - 修改代码后，旧快照上的通过记录不能满足显式清单。无法完成验证时保留部分结果，不报告已验证完成。
 - 显式清单要求可读取的 Git 快照；普通非 Git 问答在未配置清单时仍可正常使用。
+- 当 Git 工作区存在局部异常（如项目移动后遗留的失效 Worktree、损坏的嵌套仓库、失效的 `objects/info/alternates`、损坏的已跟踪 Submodule、权限不足、命令超时或大型未跟踪目录触发扫描预算）时，Runtime 不再阻断普通对话，而是进入结构化降级状态（`Degraded` / `Unavailable`）：
+  - 允许普通对话、图片分析、只读文件/代码检索、受控只读 Git 诊断（自动附加 `--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false`）及 `workspace_verification_status` 诊断复检。
+  - 在工具执行层强制阻止文件修改、Shell 命令、MCP/插件写入、子 Agent/外部执行器派工和生命周期 Hook 执行，并禁止在降级或不完整快照下产生「验证通过」结论。
+  - 将脱敏后的结构化诊断信息注入模型请求尾部的 `<workspace-verification-status>` 实时上下文；工作区修复后，在同一会话发送下一条消息或调用 `workspace_verification_status`（`recheck=true`）即可自动重新建立可信基线并恢复原有能力，无需重启或新建会话。
 - 未完成任务把清单保存到执行检查点；恢复时合并原清单，删除配置项不能取消原要求。新增要求可以加强清单，合并后最多 32 项。
 - 已完成任务的检查点不会向新的执行器注入旧清单。需要变更尚未完成任务的验收范围时，开启新的独立会话；当前实现没有由模型删除验收项的入口。
 

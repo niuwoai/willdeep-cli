@@ -7,9 +7,15 @@ use super::*;
 
 mod fingerprints;
 mod snapshot_patch;
+pub(crate) mod verification_probe;
 use fingerprints::{
     UntrackedFingerprintBudget, content_fingerprint, fingerprint_untracked_with_budget,
     repository_head, snapshot_id, submodule_fingerprint,
+};
+pub(crate) use verification_probe::inspect_workspace as inspect_verification_state;
+#[cfg(test)]
+pub(crate) use verification_probe::{
+    VerificationScanLimits, inspect_workspace_with_git_program, inspect_workspace_with_limits,
 };
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;

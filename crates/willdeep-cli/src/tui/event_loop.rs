@@ -1,6 +1,7 @@
 use super::*;
 
 mod responsiveness;
+mod verification_notice;
 
 /// `/mcp` 面板的选择：OAuth 服务交给后台登录，其他行只解释为什么不需要授权。
 fn apply_mcp_picker_action(
@@ -2519,6 +2520,7 @@ pub(super) async fn event_loop(
                 UiMessage::Agent(AgentEvent::RunScoped { .. })=>{},
                 UiMessage::Agent(AgentEvent::AssistantText{text:v,model})=>{app.reply_model.clone_from(&model);app.note_narration(&v)},
                 UiMessage::Agent(AgentEvent::RouteDecided{tier,profile,confidence,auto_dispatched,model,..})=>app.record_progress(format!("{} {} · {}{} · {confidence}%{}",language.text("模型路由","Model route","モデルルート"),tier.as_str(),profile.as_deref().unwrap_or("root"),model.map(|model|format!(" · {model}")).unwrap_or_default(),if auto_dispatched{language.text(" · 已自动下发"," · auto-dispatched"," · 自動ディスパッチ済み")}else{""})),
+                UiMessage::Agent(AgentEvent::VerificationStateChanged{state})=>{let notice=verification_notice::format_verification_notice(&state,language);app.record_progress(notice.clone());app.notice=Some(notice);},
                 UiMessage::Agent(AgentEvent::ModelFallback{purpose,used,reason,..})=>app.record_progress(format!("{} · {purpose} → {} · {reason}",language.text("模型已兜底","Model fallback","モデルをフォールバック"),used.as_deref().unwrap_or("-"))),
                 UiMessage::Agent(AgentEvent::TurnStarted{turn})=>{app.note_model_step_started();app.record_progress(format!("{} {turn}",language.text("正在准备轮次","Preparing turn","ターンを準備中")));},
                 UiMessage::Agent(AgentEvent::ModelRequestStarted)=>{app.note_turn_phase(turn_status::TurnPhase::WaitingModel);},

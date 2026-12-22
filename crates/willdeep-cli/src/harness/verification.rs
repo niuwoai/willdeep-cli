@@ -1,10 +1,19 @@
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(test)]
 const MAX_DISCOVERY_ERROR_CHARS: usize = 2_048;
+
+/// Structured workspace verification state with fault isolation and scan
+/// budgets. Used by the Agent runtime so broken nested repositories or
+/// worktrees degrade into read-only diagnostics instead of blocking chat.
+pub(crate) fn snapshot_state(workspace: &Path) -> willdeep_core::VerificationState {
+    crate::daemon::diff_review::inspect_verification_state(workspace)
+}
 
 /// Absence of a Git repository is a supported workspace mode. Every other
 /// discovery or snapshot error must remain distinguishable from that mode.
+#[cfg(test)]
 pub(super) fn snapshot(workspace: &Path) -> Result<Option<String>, String> {
     let discovery = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -208,6 +217,7 @@ fn target_is_lib(target: &serde_json::Value) -> bool {
         })
 }
 
+#[cfg(test)]
 fn repository_is_absent(stderr: &str) -> bool {
     // Git stops discovery at a filesystem boundary unless explicitly configured
     // otherwise. Both diagnostics mean absence; a broken gitfile is still an error.
@@ -215,6 +225,7 @@ fn repository_is_absent(stderr: &str) -> bool {
         || stderr.starts_with("fatal: not a git repository (or any parent up to mount point ")
 }
 
+#[cfg(test)]
 fn discovery_diagnostic(stderr: &str) -> String {
     // Git can echo a configured gitdir verbatim, including URL credentials.
     let without_urls = stderr
@@ -236,6 +247,8 @@ fn discovery_diagnostic(stderr: &str) -> String {
 
 #[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod degradation_tests;
 
 #[cfg(test)]
 mod tests {

@@ -102,6 +102,7 @@ pub enum VerificationStatus {
 type VerificationReporter =
     Arc<dyn Fn(CommandVerification, Option<[u8; 32]>, &str) -> Option<Diagnosis> + Send + Sync>;
 type VerificationSnapshot = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
+type VerificationStateProbe = Arc<dyn Fn() -> crate::VerificationState + Send + Sync>;
 /// 拍下与 HEAD 不一致的路径及其内容指纹，并解析 Cargo 目标覆盖的工作区目录。
 /// 任一材料缺失时，验证失效退回整库快照比较，不猜。
 pub struct VerificationWorkspaceView {
@@ -193,6 +194,8 @@ pub enum ToolError {
     ApprovalDenied(String),
     #[error("read-only Workspace policy blocks tool: {0}")]
     ReadOnlyPolicy(String),
+    #[error("workspace verification degraded (read-only mode) blocks tool `{tool}`: {reason}")]
+    VerificationDegraded { tool: String, reason: String },
     /// 被生命周期 hook 拦下。理由由 hook 的 stderr 提供，已点名是哪一条。
     #[error("{0}")]
     HookDenied(String),
@@ -250,6 +253,7 @@ impl ToolError {
             Self::OutsideWorkspace(_) => "outside_workspace",
             Self::ApprovalDenied(_) => "approval_denied",
             Self::ReadOnlyPolicy(_) => "read_only_policy",
+            Self::VerificationDegraded { .. } => "verification_degraded",
             Self::HookDenied(_) => "hook_denied",
             Self::FileAlreadyExists(_) => "file_already_exists",
             Self::EditTextNotFound(_) => "edit_text_not_found",
@@ -342,6 +346,8 @@ pub struct ToolRegistry {
     always_allow_path: Option<PathBuf>,
     verification_reporter: Option<VerificationReporter>,
     verification_snapshot: Option<VerificationSnapshot>,
+    verification_probe: Option<VerificationStateProbe>,
+    verification_state: Arc<std::sync::RwLock<Option<crate::VerificationState>>>,
     verification_dirty_paths: Option<VerificationDirtyPaths>,
     verification_records: Arc<Mutex<verification::EvidenceRecords>>,
     safety_judge: Option<Arc<dyn SafetyJudge>>,
@@ -481,6 +487,8 @@ impl ToolRegistry {
             always_allow_path: None,
             verification_reporter: None,
             verification_snapshot: None,
+            verification_probe: None,
+            verification_state: Arc::new(std::sync::RwLock::new(None)),
             verification_dirty_paths: None,
             verification_records: Arc::new(Mutex::new(verification::EvidenceRecords::default())),
             safety_judge: None,
@@ -678,7 +686,12 @@ impl ToolRegistry {
     where
         F: Fn() -> Result<Option<String>, String> + Send + Sync + 'static,
     {
-        self.verification_snapshot = Some(Arc::new(capture));
+        let capture: VerificationSnapshot = Arc::new(capture);
+        let probe_capture = capture.clone();
+        self.verification_snapshot = Some(capture);
+        self.verification_probe = Some(Arc::new(move || {
+            crate::VerificationState::from_legacy_result(probe_capture())
+        }));
         self.goal_evidence
             .set_snapshot(self.verification_snapshot.clone());
         self
@@ -793,6 +806,12 @@ impl ToolRegistry {
         &self,
         requested: &[String],
     ) -> Result<BTreeSet<PathBuf>, ToolError> {
+        if let Some(reason) = self.verification_degraded_reason() {
+            return Err(ToolError::VerificationDegraded {
+                tool: "spawn_agent".to_owned(),
+                reason,
+            });
+        }
         if self.approval_mode() == ApprovalMode::ReadOnly {
             return Err(ToolError::ReadOnlyPolicy("writing subagent".to_owned()));
         }
@@ -846,6 +865,12 @@ impl ToolRegistry {
     /// whitespace, and receives no remembered or wildcard authority.
     pub async fn approve_subagent_command(&self, command: &str) -> Result<String, ToolError> {
         crate::subagent::check_external_command(command)?;
+        if let Some(reason) = self.verification_degraded_reason() {
+            return Err(ToolError::VerificationDegraded {
+                tool: "spawn_agent".to_owned(),
+                reason,
+            });
+        }
         if self.approval_mode() == ApprovalMode::ReadOnly {
             return Err(ToolError::ReadOnlyPolicy(
                 "subagent target_command".to_owned(),
@@ -980,6 +1005,11 @@ impl ToolRegistry {
                 "list_worktrees",
                 "List Git worktrees with path, HEAD, branch, detached and prunable state. Read-only.",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
+            ),
+            definition(
+                "workspace_verification_status",
+                "Inspect the workspace Git verification status, broken worktrees, nested repository anomalies, and active capability restrictions. Set recheck=true after repairing Git issues to refresh verification in the current session. Read-only.",
+                json!({"type":"object","properties":{"recheck":{"type":"boolean","description":"When true, re-probe the workspace Git verification snapshot immediately."}},"additionalProperties":false}),
             ),
             definition(
                 "create_worktree",
@@ -1205,7 +1235,8 @@ impl ToolRegistry {
         }
         // hook 在这里拦，是因为这是「工具即将执行」唯一的收口。放在各个工具
         // 内部就得逐个记得加，而漏掉的那个恰好会是出事的那个。
-        if !self.delegation_read_only && !self.hooks.is_empty() {
+        if !self.delegation_read_only && !self.is_verification_degraded() && !self.hooks.is_empty()
+        {
             let outcome = self
                 .hooks
                 .fire(
@@ -1224,7 +1255,8 @@ impl ToolRegistry {
         } else {
             self.dispatch(call).await.map(ToolOutput::from)
         };
-        if !self.delegation_read_only && !self.hooks.is_empty() {
+        if !self.delegation_read_only && !self.is_verification_degraded() && !self.hooks.is_empty()
+        {
             let payload = self
                 .hook_payload(HookEvent::PostTool, call)
                 .with_outcome(if result.is_ok() { "ok" } else { "error" });
@@ -1301,6 +1333,9 @@ impl ToolRegistry {
             "git_log" => self.git_log(parse(call)?).await,
             "git_blame" => self.git_blame(parse(call)?).await,
             "list_worktrees" => self.list_worktrees().await,
+            "workspace_verification_status" => {
+                self.workspace_verification_status(parse(call)?).await
+            }
             "create_worktree" => self.create_worktree(parse(call)?).await,
             "get_job_output" => self.get_job_output(parse(call)?),
             "kill_job" => self.kill_job(parse(call)?).await,
@@ -1507,126 +1542,6 @@ impl ToolRegistry {
         }
         entries.sort();
         Ok(entries.join("\n"))
-    }
-
-    async fn git_status(&self) -> Result<String, ToolError> {
-        let branch = Command::new("git")
-            .args(["branch", "--show-current"])
-            .current_dir(&self.workspace)
-            .output()
-            .await?;
-        let status = Command::new("git")
-            .args(["status", "--short"])
-            .current_dir(&self.workspace)
-            .output()
-            .await?;
-        Ok(format!(
-            "branch: {}\nstatus:\n{}",
-            String::from_utf8_lossy(&branch.stdout).trim(),
-            String::from_utf8_lossy(&status.stdout)
-        ))
-    }
-
-    async fn git_diff(&self, args: GitDiffArgs) -> Result<String, ToolError> {
-        let mut command = Command::new("git");
-        command.arg("diff");
-        if args.staged.unwrap_or(false) {
-            command.arg("--cached");
-        }
-        if args.stat_only.unwrap_or(false) {
-            command.arg("--stat");
-        }
-        if let Some(path) = args.path.as_deref() {
-            self.resolve_existing(path)?;
-            command.args(["--", path]);
-        }
-        let output = command.current_dir(&self.workspace).output().await?;
-        if !output.status.success() {
-            return Err(ToolError::Io(std::io::Error::other(
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            )));
-        }
-        Ok(truncate_bytes(
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            self.command_output_limit(),
-        ))
-    }
-
-    async fn git_log(&self, args: GitLogArgs) -> Result<String, ToolError> {
-        let mut command = Command::new("git");
-        command.args([
-            "log",
-            "--no-color",
-            "--date=iso-strict",
-            "--format=%H%x09%an%x09%aI%x09%s",
-        ]);
-        command.arg(format!(
-            "--max-count={}",
-            args.max_count.unwrap_or(20).clamp(1, 100)
-        ));
-        if let Some(author) = args
-            .author
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            command.arg(format!("--author={author}"));
-        }
-        if let Some(since) = args
-            .since
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            command.arg(format!("--since={since}"));
-        }
-        if let Some(path) = args.path.as_deref() {
-            self.resolve_existing(path)?;
-            command.args(["--", path]);
-        }
-        let output = command.current_dir(&self.workspace).output().await?;
-        git_output(output, self.command_output_limit())
-    }
-
-    async fn git_blame(&self, args: GitBlameArgs) -> Result<String, ToolError> {
-        self.resolve_existing(&args.path)?;
-        let start = args.start_line.unwrap_or(1);
-        let end = args.end_line;
-        if start == 0 || end.is_some_and(|end| end < start || end.saturating_sub(start) >= 2_000) {
-            return Err(ToolError::Io(std::io::Error::other(
-                "git_blame lines must be a 1-based ordered range of at most 2000 lines",
-            )));
-        }
-        let range = end.map_or_else(|| format!("{start},+200"), |end| format!("{start},{end}"));
-        let output = Command::new("git")
-            .args([
-                "-c",
-                "color.ui=false",
-                "blame",
-                "--date=iso-strict",
-                "-L",
-                &range,
-                "--",
-                &args.path,
-            ])
-            .current_dir(&self.workspace)
-            .output()
-            .await?;
-        git_output(output, self.command_output_limit())
-    }
-
-    async fn list_worktrees(&self) -> Result<String, ToolError> {
-        let output = Command::new("git")
-            .args(["worktree", "list", "--porcelain"])
-            .current_dir(&self.workspace)
-            .output()
-            .await?;
-        if !output.status.success() {
-            return Err(ToolError::Io(std::io::Error::other(
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     async fn create_worktree(&self, args: CreateWorktreeArgs) -> Result<String, ToolError> {
@@ -2472,6 +2387,9 @@ pub use approval::{
 mod background_shell;
 mod board_tools;
 pub mod command_wait;
+mod git_readonly;
+#[cfg(test)]
+use git_readonly::{GitBlameArgs, GitLogArgs};
 mod monitor;
 mod verification;
 mod web;
@@ -2909,28 +2827,6 @@ struct AskUserArgs {
     question: String,
     options: Option<Vec<String>>,
     multi_select: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct GitDiffArgs {
-    path: Option<String>,
-    staged: Option<bool>,
-    stat_only: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct GitLogArgs {
-    path: Option<String>,
-    max_count: Option<usize>,
-    author: Option<String>,
-    since: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GitBlameArgs {
-    path: String,
-    start_line: Option<usize>,
-    end_line: Option<usize>,
 }
 
 #[derive(Deserialize)]

@@ -782,6 +782,21 @@ fn agent_event_json_has_stable_runtime_schema() {
         })
     );
     assert_eq!(
+        agent_event_json(AgentEvent::VerificationStateChanged {
+            state: willdeep_core::VerificationState::degraded(
+                Some("diff-partial".to_owned()),
+                vec![willdeep_core::VerificationIssue::new(
+                    willdeep_core::VerificationIssueKind::BrokenWorktree,
+                    Some(".scratch/fix-cpu-toolbridge".to_owned()),
+                    "referenced Git directory no longer exists",
+                    true,
+                )],
+                1,
+            ),
+        })["type"],
+        serde_json::json!("verification_state_changed")
+    );
+    assert_eq!(
         agent_event_json(AgentEvent::ModelFallback {
             purpose: "compressor".to_owned(),
             skipped: Some("someim-32b-compressor".to_owned()),

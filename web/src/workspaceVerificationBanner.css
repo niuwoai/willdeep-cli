@@ -1,0 +1,131 @@
+.workspace-verification-banner {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.workspace-verification-banner.degraded {
+  border-color: var(--danger-text);
+}
+
+.workspace-verification-banner.recovered {
+  border-color: var(--success);
+}
+
+.workspace-verification-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.workspace-verification-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.workspace-verification-title-row > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.workspace-verification-banner.degraded .workspace-verification-title-row > svg {
+  color: var(--danger-text);
+}
+
+.workspace-verification-banner.recovered .workspace-verification-title-row > svg {
+  color: var(--success);
+}
+
+.workspace-verification-copy {
+  min-width: 0;
+}
+
+.workspace-verification-copy strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workspace-verification-copy p {
+  margin: 2px 0 0;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.workspace-verification-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.workspace-verification-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-page);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.workspace-verification-actions button:hover:not(:disabled) {
+  background: var(--bg-panel-hover);
+}
+
+.workspace-verification-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.workspace-verification-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.workspace-verification-spin {
+  animation: workspace-verification-rotate 1s linear infinite;
+}
+
+@keyframes workspace-verification-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.workspace-verification-details {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.workspace-verification-details li {
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.workspace-verification-details code {
+  color: var(--text);
+  margin-right: 6px;
+}
+
+.workspace-verification-error {
+  margin: 6px 0 0;
+  color: var(--danger-text);
+  font-size: 11px;
+}
