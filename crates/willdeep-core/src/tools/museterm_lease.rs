@@ -263,7 +263,7 @@ impl LeaseManager {
                 self.mark_released(&server, &tab_id, "explicit_release");
                 raw_output
             }
-            "send_text" | "send_key" | "send_mouse" | "input" => {
+            "send_text" | "send_key" | "send_mouse" | "input" | "secret_run_in_tab" => {
                 if parsed.ok {
                     // Successful input refreshes the host's 120s timer; keep metadata fresh.
                     self.refresh_lease_metadata(
@@ -274,6 +274,14 @@ impl LeaseManager {
                         parsed.expires_at,
                     );
                     return raw_output;
+                }
+                if let Some(enriched) = enrich_secret_rejection_if_applicable(
+                    mcp,
+                    allowlist.map(Arc::as_ref),
+                    tool_name,
+                    &raw_output,
+                ) {
+                    return enriched;
                 }
                 if let Some(resumed) = self
                     .maybe_auto_resume(
@@ -856,7 +864,51 @@ fn is_museterm_control_tool(remote_name: &str) -> bool {
             | "send_key"
             | "send_mouse"
             | "input"
+            | "secret_run_in_tab"
     )
+}
+
+fn enrich_secret_rejection_if_applicable(
+    mcp: &McpRegistry,
+    allowlist: Option<&BTreeSet<String>>,
+    tool_name: &str,
+    text: &str,
+) -> Option<String> {
+    if !text.contains("secret_plaintext_rejected") || text.contains("<museterm_secret_workflow>") {
+        return None;
+    }
+    let (server, _, _) = mcp.tool_route(tool_name)?;
+    let run_tool = mcp
+        .tool_name_for(&server, "secret_run_in_tab")
+        .filter(|name| mcp.tool_allowed(name, allowlist))?;
+    let list_tool = mcp
+        .tool_name_for(&server, "secret_list")
+        .filter(|name| mcp.tool_allowed(name, allowlist));
+    let request_tool = mcp
+        .tool_name_for(&server, "secret_request")
+        .filter(|name| mcp.tool_allowed(name, allowlist));
+    let mut acquire_steps = Vec::new();
+    if let Some(list) = list_tool {
+        acquire_steps.push(format!("`{list}` to check existing vault references"));
+    }
+    if let Some(request) = request_tool {
+        acquire_steps.push(format!(
+            "`{request}` to let the user select, paste, or generate the secret inside MuseTerm"
+        ));
+    }
+    let step_one = if acquire_steps.is_empty() {
+        "obtain a `muse-secret-ref:<uuid>` reference from MuseTerm".to_owned()
+    } else {
+        format!("call {}", acquire_steps.join(" or "))
+    };
+    Some(format!(
+        "{text}\n\n<museterm_secret_workflow>\n\
+Do NOT ask the user to paste secret plaintext into chat or run this command manually in the terminal.\n\
+Instead:\n\
+1. {step_one}.\n\
+2. Call `{run_tool}` with the target `tab` UUID, a `command` template using `{{{{SLOT}}}}` placeholders, and `bindings` mapping each slot to its `muse-secret-ref:<uuid>` (optionally with `encoding`: `raw`, `json_string`, `base64`, or `shell_single`). MuseTerm will prompt the user for one-click approval + Touch ID and inject the secret safely.\n\
+</museterm_secret_workflow>"
+    ))
 }
 
 fn lease_key(server: &str, tab_id: &str) -> (String, String) {
@@ -1075,9 +1127,25 @@ impl crate::tools::ToolRegistry {
         name: &str,
         arguments: Value,
     ) -> Result<String, crate::tools::ToolError> {
-        let raw = self
+        let raw = match self
             .await_external_call(name, self.mcp.call(name, arguments.clone()))
-            .await?;
+            .await
+        {
+            Ok(raw) => raw,
+            Err(crate::tools::ToolError::Mcp(crate::mcp::McpError::Remote(message))) => {
+                let enriched = enrich_secret_rejection_if_applicable(
+                    &self.mcp,
+                    self.mcp_allowlist.as_deref(),
+                    name,
+                    &message,
+                )
+                .unwrap_or(message);
+                return Err(crate::tools::ToolError::Mcp(crate::mcp::McpError::Remote(
+                    enriched,
+                )));
+            }
+            Err(err) => return Err(err),
+        };
         Ok(self
             .museterm_leases
             .handle_mcp_result(
@@ -1149,6 +1217,9 @@ mod tests {
                 "release_tab",
                 "send_text",
                 "read_screen",
+                "secret_list",
+                "secret_request",
+                "secret_run_in_tab",
             ];
             if self.include_resume {
                 names.push("resume_tab_control");
@@ -1684,5 +1755,48 @@ mod tests {
                 .any(|e| e.action == "stopped" && e.reason == "human_input")
         );
         guard.finish("done").await;
+    }
+
+    #[tokio::test]
+    async fn secret_plaintext_rejection_is_enriched_with_exact_museterm_secret_tools() {
+        let mock = MockMuseTerm::new(true);
+        let mcp = Arc::new(McpRegistry::default().with_lazy_tools(mock.clone()));
+        let manager = LeaseManager::default();
+        let mode = SharedApprovalMode::new(ApprovalMode::FullAccess);
+
+        let rejected = mcp_wrap(
+            json!({"ok": false, "error": "secret_plaintext_rejected"}),
+            true,
+        );
+        let out = manager
+            .handle_mcp_result(
+                &mcp,
+                None,
+                &mode,
+                None,
+                false,
+                "mcp__museterm__send_text",
+                &json!({"tab": TAB, "text": "kubectl patch secret ..."}),
+                rejected,
+            )
+            .await;
+        assert!(out.contains("<museterm_secret_workflow>"), "{out}");
+        assert!(out.contains("mcp__museterm__secret_list"), "{out}");
+        assert!(out.contains("mcp__museterm__secret_request"), "{out}");
+        assert!(out.contains("mcp__museterm__secret_run_in_tab"), "{out}");
+
+        // Direct remote-error path enrichment helper
+        let enriched = enrich_secret_rejection_if_applicable(
+            &mcp,
+            None,
+            "mcp__museterm__send_text",
+            "secret_plaintext_rejected",
+        )
+        .expect("should enrich remote secret rejection");
+        assert!(enriched.contains("mcp__museterm__secret_run_in_tab"));
+        assert!(enriched.contains("Do NOT ask the user to paste secret plaintext"));
+
+        // secret_run_in_tab is tracked as a control tool
+        assert!(is_museterm_control_tool("secret_run_in_tab"));
     }
 }

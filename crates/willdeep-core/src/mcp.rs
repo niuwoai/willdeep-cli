@@ -1157,15 +1157,34 @@ impl McpServer {
             .map_err(|error| error.during_startup(name, kind, "notifications/initialized"))?;
         Ok(server)
     }
+    fn request_timeout_for(base: Duration, method: &str, params: &Value) -> Duration {
+        const INTERACTIVE_SECRET_TIMEOUT: Duration = Duration::from_secs(150);
+        if method == "tools/call"
+            && let Some(tool_name) = params.get("name").and_then(Value::as_str)
+            && matches!(
+                tool_name,
+                "secret_request"
+                    | "secret_run_in_tab"
+                    | "secret_generate"
+                    | "secret_use"
+                    | "secret_capture_kubernetes"
+            )
+        {
+            return base.max(INTERACTIVE_SECRET_TIMEOUT);
+        }
+        base
+    }
+
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
+        let timeout = Self::request_timeout_for(self.timeout, method, &params);
         let result = match &self.transport {
             // stdio 自己算超时：排队不计时，宿主处理反向请求期间也不计时。
             Transport::Stdio(connection) => {
                 connection
-                    .request(&self.name, method, params, self.timeout)
+                    .request(&self.name, method, params, timeout)
                     .await
             }
-            Transport::Http(connection) => match tokio::time::timeout(self.timeout, async {
+            Transport::Http(connection) => match tokio::time::timeout(timeout, async {
                 connection.lock().await.request(method, params).await
             })
             .await
@@ -1739,5 +1758,41 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text
             .await
             .unwrap();
         assert!(result.contains("pong"));
+    }
+
+    #[test]
+    fn interactive_secret_tool_calls_receive_extended_timeout() {
+        assert_eq!(
+            McpServer::request_timeout_for(
+                Duration::from_secs(30),
+                "tools/call",
+                &json!({"name": "secret_request"})
+            ),
+            Duration::from_secs(150)
+        );
+        assert_eq!(
+            McpServer::request_timeout_for(
+                Duration::from_secs(30),
+                "tools/call",
+                &json!({"name": "secret_run_in_tab"})
+            ),
+            Duration::from_secs(150)
+        );
+        assert_eq!(
+            McpServer::request_timeout_for(
+                Duration::from_secs(200),
+                "tools/call",
+                &json!({"name": "secret_run_in_tab"})
+            ),
+            Duration::from_secs(200)
+        );
+        assert_eq!(
+            McpServer::request_timeout_for(
+                Duration::from_secs(30),
+                "tools/call",
+                &json!({"name": "send_text"})
+            ),
+            Duration::from_secs(30)
+        );
     }
 }
