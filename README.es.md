@@ -12,6 +12,36 @@ WillDeep ejecuta tareas largas de programación sobre un Runtime local. La TUI, 
 
 ## Lo importante
 
+### Delega tareas en Codex, Claude Code o AGY
+
+Escribe `@` en la TUI o en el cliente web para elegir un agente. También puedes dejar que WillDeep divida la tarea y elija a quién asignar cada parte. El Runtime ejecuta la CLI elegida y devuelve su informe a la misma sesión. Si la CLI falla, WillDeep comunica el error sin recurrir a las herramientas internas para completar la tarea.
+
+Instala las CLI en el equipo donde se ejecuta WillDeep e inicia sesión en las que quieras usar. Al elegir un agente en el menú `@`, se inserta una referencia como `@external:claude` en el borrador. También puedes escribir el nombre corto en la primera línea e incluir un archivo en el mismo mensaje. Prueba cualquiera de estos mensajes por separado.
+
+- `@codex Revisa el último commit y señala posibles regresiones.`
+- `@claude Revisa @file:"README.md" y corrige los enlaces relativos rotos.`
+- `@agy Resume los tres últimos commits de Git e incluye el hash corto de cada uno.`
+
+Cada CLI usa `ask` por defecto y requiere autorización explícita en cada solicitud. Con `auto`, WillDeep puede elegirla automáticamente. Con `off`, queda desactivada. Si prohíbes expresamente el uso de un agente en una solicitud, esa instrucción tiene prioridad.
+
+**Usa AGY (Antigravity) solo en espacios de trabajo de confianza.** En las tareas habituales del proyecto, AGY aprueba automáticamente las solicitudes de las herramientas y se ejecuta sin el entorno aislado de WillDeep. Los comandos pueden acceder a archivos fuera del espacio de trabajo.
+
+<details>
+<summary>Activar la delegación automática y comprobar qué CLI se eligió</summary>
+
+Instala los ejecutables fuera del espacio de trabajo y comprueba que estén en el `PATH` del equipo que ejecuta el Runtime. Configura cada agente en los ajustes o guarda esta configuración global y abre una sesión nueva.
+
+```toml
+[external_agents]
+claude = "auto"
+codex = "auto"
+agy = "auto"
+```
+
+El campo `executor` de la llamada a `spawn_agent` identifica la CLI elegida. Revisa el informe, los cambios en los archivos y los resultados de las pruebas para comprobar qué se hizo. Consulta [agentes externos](docs/EXTERNAL_AGENTS.md) y [subagentes](docs/SUBAGENTS.md).
+
+</details>
+
 ### El Runtime vive más que el cliente
 
 ```text
@@ -23,9 +53,10 @@ Relay móvil┘             │
 
 Puedes iniciar una tarea en la terminal, aprobarla desde el móvil y revisarla en el navegador. El Runtime controla la ejecución, la cancelación, la recuperación y las evidencias.
 
-### Resultados prácticos en tareas de código
+### Resultados en tareas de programación
 
-Nuestros snapshots internos sitúan a WillDeep en el mismo rango práctico que Claude Code y Codex en corrección y tiempo transcurrido. Las cifras proceden de snapshots distintos, así que indicamos el tamaño de cada muestra en lugar de presentarlas como una clasificación pública única.
+<details>
+<summary>Otras evaluaciones internas de 24 y 30 tareas</summary>
 
 | Snapshot | Corrección | Alcance |
 |---|---:|---|
@@ -34,24 +65,13 @@ Nuestros snapshots internos sitúan a WillDeep en el mismo rango práctico que C
 | Claude Code | 18 / 24, 75.0% | Snapshot interno de 24 tareas |
 | Codex | Incluido en el material comparativo | Los nombres y tiempos exactos quedan en cada informe |
 
-Los tiempos registrados son comparables en estos snapshots. Esto orienta la ingeniería y no afirma una clasificación universal. Consulta [evaluación de modelos](docs/MODEL_EVAL.md) para las tareas y los informes.
+</details>
 
-### Delegación de subagentes más fuerte
+La imagen recoge una evaluación anterior de **SWE-bench** con `deepseek/deepseek-flash`. WillDeep `v0.195.0-rc2` resolvió **46 de 60 tareas (76,7 %)** de `verified-60-v1` en **2 h 53 min** y generó un parche para el 100 % de las tareas. Claude Code `2.1.351` resolvió 43 de 60 (71,7 %) del mismo conjunto en 2 h 42 min.
 
-WillDeep trata la delegación como una operación del Runtime con un paquete de tarea, una lista de archivos y un verificador. El agente principal elige una responsabilidad acotada y el host valida el resultado.
+[![Comparativa de SWE-bench con DeepSeek Flash. WillDeep y Claude Code ejecutaron 60 tareas cada uno. Codex y builtin ejecutaron 30 cada uno.](docs/media/swe-bench-deepseek-flash.webp)](docs/media/swe-bench-deepseek-flash.webp)
 
-```toml
-[external_agents]
-claude = "auto"
-codex = "auto"
-agy = "auto"
-```
-
-Con `auto`, el trabajo acotado adecuado prioriza `spawn_agent(executor=...)`. En el compositor, `@agy`, `@codex`, `@claude` y `@external:<name>` seleccionan el ejecutor de la solicitud actual. El lanzamiento directo por Shell se rechaza para impedir que se salten la intención de la solicitud, el staging temporal, los límites de archivos, la verificación del host y la auditoría.
-
-Usa `ask` cuando cada solicitud deba nombrar el ejecutor y `off` para desactivarlo. Las negaciones, los ejemplos, las condiciones y los nombres desconocidos no autorizan una delegación.
-
-Consulta [agentes externos](docs/EXTERNAL_AGENTS.md) y [subagentes](docs/SUBAGENTS.md).
+Codex y `builtin` resolvieron cada uno 23 de las 30 tareas de `verified-30-v1`. Compara los tiempos totales solo dentro del mismo conjunto de tareas. Cada agente puede contabilizar los turnos y los tokens de forma distinta. Consulta la [evaluación de modelos](docs/MODEL_EVAL.md) para ver las tareas, los pasos para reproducir las pruebas y los informes.
 
 ### Una TUI con ratón e imágenes
 

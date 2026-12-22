@@ -14,6 +14,36 @@ WillDeep runs long-lived coding tasks on a local Runtime. The TUI, Web client an
 
 ## Why people use it
 
+### Delegate tasks to Codex, Claude Code or AGY
+
+Type `@` in the TUI or Web client to pick an agent, or let WillDeep break down a task and choose an agent automatically. The Runtime launches the selected CLI and returns its report to the same session. If the CLI fails, WillDeep reports the failure without switching to built-in tools.
+
+Install and sign in to the CLIs you want on the machine running WillDeep. The `@` menu inserts a reference like `@external:claude` into your draft. You can also type a short name on the first line and include a file in the same message. Try one of these prompts.
+
+- `@codex Review the latest commit for regressions.`
+- `@claude Check @file:"README.md" and fix broken relative links.`
+- `@agy Summarize the last three Git commits and include their short hashes.`
+
+Each CLI defaults to `ask`, which requires explicit permission for the current request. Set it to `auto` to let WillDeep choose it, or `off` to disable it. An explicit instruction to skip an agent takes precedence.
+
+**Use AGY (Antigravity) only in trusted workspaces.** For ordinary workspace tasks, AGY automatically approves tool requests and runs without a WillDeep sandbox. Its commands can access files outside the workspace.
+
+<details>
+<summary>Enable automatic delegation and check which CLI was selected</summary>
+
+Install the executables outside the workspace and make sure the Runtime can find them on its `PATH`. Configure each agent in Settings or use this global configuration, then start a new session.
+
+```toml
+[external_agents]
+claude = "auto"
+codex = "auto"
+agy = "auto"
+```
+
+The `executor` field on the `spawn_agent` call identifies the selected CLI. Check the report, file changes and test results to see what it accomplished. See [External agents](docs/EXTERNAL_AGENTS.md) and [Subagents](docs/SUBAGENTS.md).
+
+</details>
+
 ### The Runtime outlives the client
 
 ```text
@@ -25,9 +55,10 @@ Phone relay┘             │
 
 A task can start in the terminal, receive an approval on a phone and be reviewed in the browser. The Runtime owns execution, cancellation, recovery and evidence collection.
 
-### Practical results on coding tasks
+### Coding task results
 
-Our internal coding-task snapshots place WillDeep in the same practical range as Claude Code and Codex on correctness and elapsed time. The figures below are deliberately labeled because they come from different snapshots rather than one standardized public leaderboard.
+<details>
+<summary>Other internal runs with 24 or 30 tasks</summary>
 
 | Run snapshot | Correctness | Scope |
 |---|---:|---|
@@ -36,26 +67,13 @@ Our internal coding-task snapshots place WillDeep in the same practical range as
 | Claude Code | 18 / 24, 75.0% | 24-task internal snapshot |
 | Codex | Included in the comparison material | Exact row labels and timing are kept per run |
 
-The recorded completion times are comparable in these snapshots. This is evidence for engineering direction, not a claim of a universal ranking. Reproduction rules, task definitions and archived reports live in [Model evaluation](docs/MODEL_EVAL.md).
+</details>
 
-### Stronger subagent delegation
+In a historical **SWE-bench** run with `deepseek/deepseek-flash`, WillDeep `v0.195.0-rc2` solved **46/60 tasks (76.7%)** on `verified-60-v1` in **2 h 53 min** and produced a patch for every task (100%). Claude Code `2.1.351` solved 43/60 (71.7%) on the same set in 2 h 42 min.
 
-WillDeep treats delegation as a Runtime operation with a packet, an allowlist and a verifier. The parent agent chooses a narrow responsibility, declares the files, and receives a host-owned result.
+[![DeepSeek Flash on SWE-bench. WillDeep and Claude Code ran 60 tasks each. Codex and builtin ran 30 each.](docs/media/swe-bench-deepseek-flash.webp)](docs/media/swe-bench-deepseek-flash.webp)
 
-Built-in external executors can be configured globally.
-
-```toml
-[external_agents]
-claude = "auto"
-codex = "auto"
-agy = "auto"
-```
-
-With `auto`, suitable bounded work prefers `spawn_agent(executor=...)`. In the composer, `@agy`, `@codex`, `@claude` and `@external:<name>` select the executor for the current request. A direct Shell launch of those CLIs is rejected so it cannot bypass request intent, temporary staging, file boundaries, host verification or audit records.
-
-Use `ask` when every request should name the executor. Use `off` to disable it. Negation, examples, conditionals and an unknown name do not grant dispatch permission.
-
-See [External agents](docs/EXTERNAL_AGENTS.md) and [Subagents](docs/SUBAGENTS.md).
+Codex and `builtin` each solved 23/30 tasks on `verified-30-v1`. Compare total times only within the same task set. Agents may count turns and tokens differently. See [Model evaluation](docs/MODEL_EVAL.md) for task definitions, reproduction steps and reports.
 
 ### A terminal that handles more than text
 
