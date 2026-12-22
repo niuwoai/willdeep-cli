@@ -23,11 +23,19 @@ impl RuntimeSessionStore {
         home: &Path,
         session_id: uuid::Uuid,
     ) -> Result<Vec<IndependentHistory>> {
+        Ok(Self::display_history(home, session_id)?.0)
+    }
+
+    /// Read lane histories and their turn boundaries from one snapshot.
+    pub(in crate::daemon) fn display_history(
+        home: &Path,
+        session_id: uuid::Uuid,
+    ) -> Result<(Vec<IndependentHistory>, Vec<RuntimeTurn>)> {
         let path = super::super::DaemonPaths::new(home)
             .runtime_sessions
             .with_file_name("turns.json");
         if !path.exists() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let turns = load_turns(&path)?;
         let store = willdeep_core::SessionStore::new(home.join("independent"));
@@ -62,7 +70,13 @@ impl RuntimeSessionStore {
                 messages,
             });
         }
-        Ok(result)
+        let primary = turns
+            .turns
+            .into_values()
+            .map(|turn| turn.metadata)
+            .filter(|turn| turn.session_id == session_id && turn.execution_session_id.is_none())
+            .collect();
+        Ok((result, primary))
     }
     pub(in crate::daemon) fn has_running_lane(&self, id: uuid::Uuid) -> Result<bool> {
         Ok(self.turns_lock()?.values().any(|turn| {

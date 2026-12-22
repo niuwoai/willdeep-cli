@@ -2373,6 +2373,9 @@ pub(crate) fn agent_event_json(event: AgentEvent) -> serde_json::Value {
                 "name": call.name,
                 "is_error": is_error
             });
+            if willdeep_core::agent::command_failed(&call, &output) {
+                value["command_failed"] = true.into();
+            }
             if let Some(display) = tui::tool_visuals_receipt(&call.name, &output, is_error) {
                 value["edit_display"] = display;
             }

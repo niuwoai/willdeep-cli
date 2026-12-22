@@ -30,6 +30,32 @@ pub struct AskUserTrace {
     pub answer: Option<String>,
 }
 
+/// Only classify a result paired with this call. An unmatched or interrupted
+/// operation needs attention even if another turn reused the call ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolReceipt {
+    Unconfirmed,
+    Failed,
+    Returned,
+}
+
+impl ToolReceipt {
+    pub fn classify(call: &crate::types::ToolCall, result: &Message) -> Self {
+        if result.role != Role::Tool
+            || result.tool_call_id.as_deref() != Some(call.id.as_str())
+            || crate::agent::has_unknown_effect(std::slice::from_ref(result))
+        {
+            Self::Unconfirmed
+        } else if result.content.trim_start().starts_with("tool error:")
+            || crate::agent::command_failed(call, &result.content)
+        {
+            Self::Failed
+        } else {
+            Self::Returned
+        }
+    }
+}
+
 /// 一次工具调用在回放里的样子：名字、脱敏摘要、有没有结果。原始参数不出投影——
 /// Web 端的会话详情是公共投影，路径与凭据不能跟着走。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -39,6 +65,9 @@ pub struct ToolTrace {
     pub detail: Option<String>,
     /// 历史里有没有这条调用的结果；没有说明轮次在这里被打断了。
     pub completed: bool,
+    /// 本地终端使用同一次调用的结果判断状态，公共字段 completed 仍只说明有回执。
+    #[serde(skip)]
+    pub receipt: ToolReceipt,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_proposal_id: Option<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -482,6 +511,9 @@ impl Plan {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ConversationItem {
+    /// Index before filtering and card coalescing, for display-only turn boundaries.
+    #[serde(skip)]
+    pub message_index: Option<usize>,
     pub role: &'static str,
     pub content: String,
     pub attachment_count: usize,
@@ -626,6 +658,7 @@ pub fn project(messages: &[Message], current_plan: Option<&Plan>) -> Vec<Convers
         }
         let mut entry = item(role, content.to_owned(), message.attachments.len());
         entry.attachment_reference = attachment_reference(&message.attachments);
+        entry.message_index = Some(message_index);
         entry.metadata = message.metadata;
         if role == "user" {
             entry.content = visible_user_text(&message.content).to_owned();
@@ -662,6 +695,9 @@ pub fn project(messages: &[Message], current_plan: Option<&Plan>) -> Vec<Convers
                         name: call.name.clone(),
                         detail: tool_detail(&call.name, &call.arguments),
                         completed: answered.contains(call.id.as_str()),
+                        receipt: matching_result.map_or(ToolReceipt::Unconfirmed, |result| {
+                            ToolReceipt::classify(call, result)
+                        }),
                         child_proposal_id: if call.name == "start_session" {
                             matching_result.and_then(|result| child_proposal_id(&result.content))
                         } else {
@@ -840,6 +876,7 @@ fn workflow_receipt(content: &str) -> Option<crate::workflow::WorkflowRun> {
 
 fn item(role: &'static str, content: String, attachment_count: usize) -> ConversationItem {
     ConversationItem {
+        message_index: None,
         role,
         content,
         attachment_count,

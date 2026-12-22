@@ -609,6 +609,7 @@ fn tool_only_assistant_messages_project_their_calls_with_results() {
                 name: "run_command".into(),
                 detail: Some("cargo test -p x --manifest-path …".into()),
                 completed: true,
+                receipt: ToolReceipt::Returned,
                 child_proposal_id: None,
                 ask_user: None,
             },
@@ -616,6 +617,7 @@ fn tool_only_assistant_messages_project_their_calls_with_results() {
                 name: "read_file".into(),
                 detail: None,
                 completed: false,
+                receipt: ToolReceipt::Unconfirmed,
                 child_proposal_id: None,
                 ask_user: None,
             },
@@ -628,6 +630,30 @@ fn tool_only_assistant_messages_project_their_calls_with_results() {
         "{json}"
     );
     assert!(!json.contains("arguments"), "{json}");
+    assert!(
+        !json.contains("receipt") && !json.contains("message_index"),
+        "{json}"
+    );
+}
+
+#[test]
+fn replay_pairs_receipts_with_their_own_call_when_ids_are_reused() {
+    let call = crate::types::ToolCall {
+        id: "reused".into(),
+        name: "run_command".into(),
+        arguments: "{}".into(),
+    };
+    let messages = [
+        Message::assistant("", vec![call.clone()]),
+        Message::tool(&call, "exit_code: 1\n"),
+        Message::assistant("", vec![call.clone()]),
+        Message::tool(&call, "exit_code: 0\n"),
+        Message::assistant("", vec![call.clone()]),
+    ];
+    let items = project(&messages, None);
+    assert_eq!(items[0].tools[0].receipt, ToolReceipt::Failed);
+    assert_eq!(items[1].tools[0].receipt, ToolReceipt::Returned);
+    assert_eq!(items[2].tools[0].receipt, ToolReceipt::Unconfirmed);
 }
 
 #[test]

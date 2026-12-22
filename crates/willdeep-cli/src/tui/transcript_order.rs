@@ -35,6 +35,7 @@ impl App {
         self.transcript_models.resize_with(count, || None);
         self.transcript_models[index..].rotate_left(1);
         self.message_times.move_row_to_end(index, count);
+        self.turn_projection.move_to_end(index, last);
 
         for echo in &mut self.pending_runtime_echoes {
             echo.record = echo.record.map(remap);

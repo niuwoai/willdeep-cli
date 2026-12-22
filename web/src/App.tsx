@@ -468,9 +468,25 @@ export function App() {
   const [composerCursor, setComposerCursor] = useState(0);
   const [skillSelected, setSkillSelected] = useState(0);
   const [skillPickerDismissed, setSkillPickerDismissed] = useState(false);
-  const [composer, setComposer] = useState<ComposerData>({ commands: defaultCommands, skills: [] });
+  const [setupRequested, setSetupRequested] = useState(() => new URLSearchParams(window.location.search).get("setup") === "1");
+  const setup = useQuery({
+    queryKey: ["setup"],
+    queryFn: ({ signal }) => json<{ ready: boolean }>("/api/setup", { signal }),
+    enabled: !setupRequested,
+    staleTime: Infinity,
+  });
+  const showSetup = setupRequested || setup.data?.ready === false;
+  // 首次保存前配置文件可能还不存在。只延后依赖配置的候选请求，不重复进入目录或恢复会话。
+  const composerWorkspace = !setup.isPending && !showSetup ? workspace : "";
+  const composerQuery = useQuery({
+    queryKey: ["composer", composerWorkspace],
+    queryFn: ({ signal }) => json<ComposerData>(`/api/composer?workspace=${encodeURIComponent(composerWorkspace)}`, { signal }),
+    enabled: Boolean(composerWorkspace),
+    refetchOnWindowFocus: false,
+  });
+  const composer = composerQuery.data ?? { commands: defaultCommands, skills: [] };
   const [runtimeFailure, setRuntimeFailure] = useState<RuntimeFailureReference | null>(null);
-  const references = useComposerReferences(workspace, sessionId, prompt, t.loadFailed, setError);
+  const references = useComposerReferences(composerWorkspace, sessionId, prompt, t.loadFailed, setError);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   function focusComposer(cursor?: number) {
     const field = promptRef.current;
@@ -641,18 +657,10 @@ export function App() {
   const trackAgentDirty = useCallback((dirty: boolean) => {agentDirtyRef.current = dirty;}, []);
   const [pluginSelectedItem, setPluginSelectedItem] = useState<string | null>(null);
   const [pluginReloadToken, setPluginReloadToken] = useState(0);
-  const [setupLoadFailed, setSetupLoadFailed] = useState(false);
-  const [showSetup, setShowSetup] = useState(new URLSearchParams(window.location.search).get("setup") === "1");
-  const checkSetup = useCallback(async () => {
-    const value = await json<{ ready: boolean }>("/api/setup");
-    setSetupLoadFailed(false);
-    return value;
-  }, []);
-  useEffect(() => {
-    checkSetup().then((value) => { if (!value.ready) setShowSetup(true); }).catch(() => setSetupLoadFailed(true));
-  }, [checkSetup]);
   const finishSetup = () => {
-    setShowSetup(false);
+    workflowClient.setQueryData(["setup"], { ready: true });
+    setSetupRequested(false);
+    void workflowClient.invalidateQueries({ queryKey: ["models"] });
     setRail({ kind: "conversation" });
     const url = new URL(window.location.href);
     url.searchParams.delete("setup");
@@ -829,9 +837,9 @@ export function App() {
   useEffect(() => { json<Health>("/health").then((value) => setVersion(value.version)).catch(() => setVersion("")); }, []);
   useEffect(() => { loadIdentity().then(setIdentity).catch(() => setIdentity(null)); }, []);
   useEffect(() => {
-    const reason = workspaceApproval.query.error ?? startupSessions.error;
+    const reason = workspaceApproval.query.error ?? startupSessions.error ?? composerQuery.error;
     if (reason) setError(`${t.loadFailed}: ${reason.message}`);
-  }, [workspaceApproval.query.error, startupSessions.error, t.loadFailed]);
+  }, [workspaceApproval.query.error, startupSessions.error, composerQuery.error, t.loadFailed]);
   useEffect(() => {
     if (initialWorkspaceRequested.current || !workspaceApproval.query.isSuccess) return;
     const linkedId = deepLinkSession.current;
@@ -879,7 +887,6 @@ export function App() {
       if (pending?.workspace === workspace) pendingWorkspaceSession.current = null;
       if (candidate) void loadSessionRef.current(candidate.id, pending?.workspace === workspace ? pending.turnId ?? candidate.active_turn_id : candidate.active_turn_id);
     }).catch((reason: Error) => { if (active) setError(`${t.loadFailed}: ${reason.message}`); });
-    json<ComposerData>(`/api/composer?workspace=${encodeURIComponent(workspace)}`).then((value) => { if (active) setComposer(value); }).catch((reason: Error) => { if (active) setError(`${t.loadFailed}: ${reason.message}`); });
     return () => { active = false; };
   }, [workspace, t.loadFailed]);
   useEffect(() => {
@@ -1029,7 +1036,8 @@ export function App() {
     return first ? [{ ...project, path: first.path, latest: projectLatest.get(project.id) ?? 0 }] : [];
   })), [projects, projectLatest]);
   const localDay = new Date().setHours(0, 0, 0, 0);
-  const datedSessions = useMemo(() => groupSessionsByDate(historySessions, new Date(localDay)), [historySessions, localDay]);
+  const datedSessions = useMemo(() => sessionGrouping === "date"
+    ? groupSessionsByDate(historySessions, new Date(localDay), language) : [], [historySessions, localDay, language, sessionGrouping]);
   function changeSessionGrouping(next: "project" | "date") {
     localStorage.setItem("willdeep-session-grouping", next);
     setSessionGrouping(next);
@@ -2353,7 +2361,7 @@ export function App() {
   const setupGuide = <>
     <CredentialRequests language={language} />
     {workspaceApproval.pending && <WorkspaceApprovalGuide key={workspaceApproval.pending.revision} path={workspaceApproval.pending.workspace.path} language={language} messages={t} onSave={workspaceApproval.apply} onCancel={cancelWorkspaceEntry} />}
-    {showSetup ? <ConfigurationSettings compact messages={t} language={language} onDone={finishSetup} /> : setupLoadFailed ? <Box role="alert" className="provider-setup">{t.setupCheckFailed}</Box> : null}
+    {showSetup ? <ConfigurationSettings compact messages={t} language={language} onDone={finishSetup} /> : setup.isError ? <Box role="alert" className="provider-setup">{t.setupCheckFailed}</Box> : null}
   </>;
 
   if (rail.kind === "configuration") {
@@ -2482,7 +2490,7 @@ export function App() {
           </Box>}
           {sessionGrouping === "date" ? <>
           {!datedSessions.length && !pinnedSessions.length && <Text color="var(--text-faint)" fontSize="sm">{t.noDatedSessions}</Text>}
-          {datedSessions.map(({ group, sessions: items }) => {
+          {datedSessions.map(({ group, label, sessions: items }) => {
             const open = !collapsedDates.has(group);
             return <Box key={group} className="project-group session-date-group">
               <div className="project-head"><button type="button" className="project-toggle" aria-expanded={open} onClick={() => setCollapsedDates((current) => {
@@ -2491,12 +2499,10 @@ export function App() {
                 return next;
               })}>
                 <span className={`archived-caret${open ? " open" : ""}`} aria-hidden="true">▸</span>
-                <span className="project-name session-date-label">{t[group]}</span>
+                <span className="project-name session-date-label">{label}</span>
               </button></div>
               {open && <VStack align="stretch" gap="0" className="session-date-rows">
-                {group === "earlier"
-                  ? items.map((item) => sessionRow(item, 0))
-                  : sessionTree(items).map((entry) => sessionRow(entry.session, entry.depth))}
+                {sessionTree(items).map((entry) => sessionRow(entry.session, entry.depth))}
               </VStack>}
             </Box>;
           })}</> : <>

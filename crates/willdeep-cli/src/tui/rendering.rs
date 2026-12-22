@@ -26,6 +26,7 @@ pub(super) struct TranscriptRenderCache {
     models: Vec<Option<String>>,
     width: usize,
     expanded: bool,
+    concise: bool,
     /// 点开的工具行和它的完整内容。内容不在记录里，缓存键必须带上，否则点开没有变化。
     expanded_tools: BTreeMap<usize, String>,
     /// 哪些行处于展开状态。和内容分开记：收起不删内容，只改这一项。
@@ -159,6 +160,7 @@ impl App {
                 && cache.queued_users == queued_users
                 && cache.models == self.transcript_models
                 && cache.expanded == self.tool_rows_expanded
+                && cache.concise == self.concise_turn()
                 && cache.running == self.running
                 && cache.expanded_tools == self.tool_expansions
                 && cache.open_tools == self.expanded_tool_rows
@@ -197,6 +199,7 @@ impl App {
                 models: self.transcript_models.clone(),
                 width: self.transcript_width,
                 expanded: self.tool_rows_expanded,
+                concise: self.concise_turn(),
                 running: self.running,
                 expanded_tools: self.tool_expansions.clone(),
                 open_tools: self.expanded_tool_rows.clone(),

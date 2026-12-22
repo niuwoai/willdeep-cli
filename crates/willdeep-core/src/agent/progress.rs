@@ -98,7 +98,8 @@ impl BlockedToolTracker {
     }
 }
 
-pub(super) fn command_failed(call: &ToolCall, output: &str) -> bool {
+/// The tool can return a successful transport result for a nonzero process exit.
+pub fn command_failed(call: &ToolCall, output: &str) -> bool {
     call.name == "run_command"
         && output.starts_with("exit_code:")
         && !output.starts_with("exit_code: 0\n")

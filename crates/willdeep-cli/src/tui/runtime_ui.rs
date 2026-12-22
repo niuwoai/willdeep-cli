@@ -890,10 +890,7 @@ pub(super) fn apply_runtime_output(app: &mut App, message: &str) -> Option<Messa
         }
         Some("tool_completed") => {
             if let Some(name) = value.get("name").and_then(|value| value.as_str()) {
-                let is_error = value
-                    .get("is_error")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
+                let is_error = value["is_error"] == true || value["command_failed"] == true;
                 app.tools.completed(name, is_error);
                 if !is_error && name == "rename_instance" {
                     app.load_assistant_name();

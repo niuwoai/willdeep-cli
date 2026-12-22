@@ -11,6 +11,8 @@ require_relative 'test/support/tui_tool_visuals_support'
 class TurnEndProjectionRun
   A = ToolVisualAcceptance
   FILE = 'turn-end-projection.txt'
+  STEPS = 5
+  REPLY_INDEX = STEPS + 1
   LINES = %w[TURN_END_FIRST_LINE TURN_END_MIDDLE_LINE TURN_END_LAST_LINE].freeze
 
   def initialize(binary, output)
@@ -20,7 +22,7 @@ class TurnEndProjectionRun
       binary: binary, binary_sha256_before: Digest::SHA256.file(binary).hexdigest,
       fixture_root: @root, real_model_requests: false, layouts: %w[full compact],
       version: nil,
-      scope: 'real Runtime/full+compact PTY; committed create_file diff while running, /version during a live reply, automatic fold after the final result, click-to-reopen',
+      scope: 'real Runtime/full+compact PTY; alternating progress, committed edit, /version during a live reply, automatic fold, /tools, click-to-reopen, resume and nonzero exit',
       isolation: 'Private HOME/WILLDEEP_HOME/XDG/temp/workspace; allowlisted child environment; synthetic loopback Provider; OSC52 captured in owned PTY.',
       boundary: 'Synthetic loopback Provider only; no real model or user Runtime. Session-switch, failed-send and manual-expansion persistence are covered by Rust native regressions, not this PTY.'}
   end
@@ -112,25 +114,48 @@ class TurnEndProjectionRun
     tui.wait('private resumed session') { |screen| A.chat(screen).include?('TOOL_VISUALS_READY') }
 
     A.submit(tui, provider, 'TURN_END_PROJECTION_REQUEST', 1)
-    receipt = A.tool(tui, provider, 0, 'turn-end-create', 'create_file', path: FILE, content: LINES.join("\n") + "\n")
+    check(mode, 'alternating narration and reads show only the newest step') do
+      STEPS.times do |index|
+        path = "step-#{index}.txt"
+        File.write(File.join(workspace, path), "SAMPLE_#{index}\n", perm: 0o600)
+        # read_file has no public path summary. Wait for this distinct streamed
+        # note first so a previous read's identical receipt cannot pass the wait.
+        note = "PHASE_NOTE_#{index}"
+        provider.delta(index, "#{note}\n")
+        tui.wait("streaming phase #{index}") { |screen| A.chat(screen).include?(note) }
+        result = A.tool(tui, provider, index, "read-#{index}", 'read_file', path: path)
+        A.assert(result.include?("SAMPLE_#{index}"), 'missing file contents in tool receipt')
+        tui.wait("latest read #{index}") do |screen|
+          chat = A.chat(screen)
+          chat.include?('✓ read_file') && !chat.include?(note)
+        end
+        chat = A.chat(tui.screen)
+        A.assert(!chat.include?('PHASE_NOTE_') && chat.scan('✓ read_file').length == 1, 'previous progress is still visible')
+        A.assert(!chat.include?(path), 'read_file exposed a private path')
+      end
+      snapshot(tui, directory, '00-latest-step')
+    end
+    receipt = A.tool(tui, provider, STEPS, 'turn-end-create', 'create_file', path: FILE, content: LINES.join("\n") + "\n")
     A.assert(JSON.parse(receipt).fetch('status') == 'created', 'create_file did not return a committed receipt')
     A.assert(File.read(File.join(workspace, FILE)) == LINES.join("\n") + "\n", 'create_file disk bytes differ')
 
     check(mode, 'committed edit diff is visible while the turn is still running') do
       wait_diff(tui)
       A.assert_diff(tui.screen, FILE, added: LINES.length, removed: 0, rows: diff_rows)
-      A.assert(provider.requests.length == 2, "turn started an unexpected extra Provider request: #{provider.requests.length}")
+      A.assert(provider.requests.length == REPLY_INDEX + 1, "turn started an unexpected extra Provider request: #{provider.requests.length}")
       snapshot(tui, directory, '01-running-diff')
     end
 
     check(mode, '/version shows both versions after one Enter during a live reply') do
       tui.paste('/tools')
       tui.write("\r")
-      tui.wait('first local command feedback') { |screen| A.chat(screen).match?(/tool-call rows (folded|expanded)/i) }
+      tui.wait('expanded progress') { |screen| A.chat(screen).include?('tool-call rows expanded') && A.chat(screen).include?('PHASE_NOTE_0') }
       tui.paste('/tools')
       tui.write("\r")
-      tui.wait('adjacent System notices fold') { |screen| A.chat(screen).include?('2 system messages') }
-      provider.delta(1, "TURN_END_STREAMING_REPLY\n")
+      tui.wait('latest notice stays visible and earlier steps are hidden') do |screen|
+        A.chat(screen).include?('Tool-call rows folded') && !A.chat(screen).include?('PHASE_NOTE_')
+      end
+      provider.delta(REPLY_INDEX, "TURN_END_STREAMING_REPLY\n")
       tui.wait('model reply is streaming') { |screen| A.chat(screen).include?('TURN_END_STREAMING_REPLY') }
       tui.paste('/version')
       tui.wait('exact /version suggestion is visible') do |screen|
@@ -141,14 +166,15 @@ class TurnEndProjectionRun
       tui.wait('CLI and Runtime versions in chat', seconds: 5) do |screen|
         A.chat(screen).include?("CLI #{version} · Runtime #{version}")
       end
-      A.assert(provider.requests.length == 2, '/version triggered a Provider request')
+      A.assert(A.chat(tui.screen).include?('2 system messages'), 'prior /tools notices did not fold after /version')
+      A.assert(provider.requests.length == REPLY_INDEX + 1, '/version triggered a Provider request')
       A.assert(!A.chat(tui.screen).include?('turn finished'), '/version appeared only after the turn finished')
       snapshot(tui, directory, '02-version-during-reply')
     end
 
-    provider.delta(1, "TURN_END_FINAL_ANSWER\n")
-    provider.finish(1)
-    check(mode, 'the final result folds the intermediate diff and keeps the tool receipt') do
+    provider.delta(REPLY_INDEX, "TURN_END_FINAL_ANSWER\n")
+    provider.finish(REPLY_INDEX)
+    check(mode, 'the final result hides the intermediate diff and receipt') do
       tui.wait('turn finished without the diff', seconds: A::WAIT_SECONDS) do |screen|
         chat = A.chat(screen)
         chat.include?('TURN_END_FINAL_ANSWER') && chat.include?('turn finished') &&
@@ -157,19 +183,72 @@ class TurnEndProjectionRun
       chat = A.chat(tui.screen)
       A.assert(!chat.include?("+#{LINES.last}"), 'committed diff survived the final result')
       A.assert(!A.chat_lines(tui.screen).any? { |line| line.include?(FILE) }, 'diff file summary survived the final result')
-      A.assert(chat.include?('✓ create_file'), 'tool receipt row disappeared with the diff')
-      A.assert(provider.requests.length == 2, 'final result triggered an unexpected Provider request')
+      A.assert(chat.scan('TURN_END_STREAMING_REPLY').length == 1 && chat.scan('TURN_END_FINAL_ANSWER').length == 1,
+        'the complete answer must be visible exactly once')
+      A.assert(!chat.match?(/PHASE_NOTE_|read_file|create_file|tool calls folded/), 'progress survived the concise final result')
+      A.assert(provider.requests.length == REPLY_INDEX + 1, 'final result triggered an unexpected Provider request')
       snapshot(tui, directory, '03-after-final-result')
     end
 
-    check(mode, 'clicking the retained tool row reopens the committed diff') do
+    check(mode, '/tools restores the receipt and clicking it reopens the committed diff') do
+      tui.paste('/tools')
+      tui.write("\r")
+      tui.wait('original tool receipt') { |screen| A.chat(screen).include?('✓ create_file') }
+      chat = A.chat(tui.screen)
+      A.assert(chat.scan('✓ read_file').length == STEPS, 'missing original read receipts')
+      STEPS.times { |index| A.assert(chat.include?("PHASE_NOTE_#{index}"), "missing original phase #{index}") }
       row = A.chat_lines(tui.screen).index { |line| line.include?('✓ create_file') }
       A.assert(row, 'retained create_file row is outside the captured chat')
       tui.click(4, row)
       wait_diff(tui)
       A.assert_diff(tui.screen, FILE, added: LINES.length, removed: 0, rows: diff_rows)
-      A.assert(provider.requests.length == 2, 'reopening the diff triggered a Provider request')
+      A.assert(provider.requests.length == REPLY_INDEX + 1, 'reopening the diff triggered a Provider request')
       snapshot(tui, directory, '04-reopened-diff')
+    end
+
+    check(mode, 'a fresh TUI resumes the complete answer with the original steps folded') do
+      tui.close
+      tui = nil
+      tui = ToolVisualPty.new(@binary, environment, config, workspace, session)
+      tui.wait('resumed answer') { |screen| A.chat(screen).include?('TURN_END_FINAL_ANSWER') }
+      chat = A.chat(tui.screen)
+      A.assert(chat.include?('TURN_END_PROJECTION_REQUEST') && chat.include?('TURN_END_STREAMING_REPLY'), 'missing original request or reply')
+      A.assert(!chat.match?(/PHASE_NOTE_|read_file|create_file|tool calls folded/), 'completed progress returned on resume')
+      resumed = snapshot(tui, directory, '05-resumed')
+      tui.paste('/tools')
+      tui.write("\r")
+      tui.wait('resumed history expands') { |screen| A.chat(screen).include?('✓ create_file') }
+      A.assert(A.chat(tui.screen).scan('✓ read_file').length == STEPS, 'missing original reads after resume')
+      A.assert(provider.requests.length == REPLY_INDEX + 1, 'resume triggered a Provider request')
+      resumed
+    end
+
+    check(mode, 'nonzero exit stays visible after a final answer and after resuming') do
+      tui.paste('/tools')
+      tui.write("\r")
+      tui.wait('back to concise history') { |screen| !A.chat(screen).include?('✓ create_file') }
+      index = REPLY_INDEX + 1
+      A.submit(tui, provider, 'CHECK_EXIT_STATUS', index + 1)
+      receipt = A.tool(tui, provider, index, 'failed-command', 'run_command',
+        command: 'exit 7', label: 'Check exit status', run_in_background: false)
+      A.assert(receipt.start_with?("exit_code: 7\n"), 'expected an actual nonzero process exit')
+      tui.wait('live failed command') { |screen| A.chat(screen).include?('✗ run_command') }
+      provider.delta(index + 1, "EXIT_STATUS_REPORTED\n")
+      provider.finish(index + 1)
+      tui.wait('answer after failed command') do |screen|
+        A.chat(screen).include?('EXIT_STATUS_REPORTED') && A.chat(screen).include?('turn finished')
+      end
+      A.assert(A.chat(tui.screen).include?('✗ run_command'), 'failed command disappeared with the answer')
+      snapshot(tui, directory, '06-command-failed')
+      tui.close
+      tui = nil
+      tui = ToolVisualPty.new(@binary, environment, config, workspace, session)
+      tui.wait('resumed exit status') { |screen| A.chat(screen).include?('EXIT_STATUS_REPORTED') }
+      chat = A.chat(tui.screen)
+      A.assert(chat.include?('✗ run_command') && !chat.include?('✓ run_command'), 'replayed a failure as success')
+      A.assert(!chat.include?('PHASE_NOTE_'), 'prior successful progress returned')
+      A.assert(provider.requests.length == index + 2, 'unexpected Provider request after failed command')
+      snapshot(tui, directory, '07-resumed-command-failed')
     end
   rescue StandardError => error
     @report[:errors] << "#{mode}: #{error.class}: #{error.message}"

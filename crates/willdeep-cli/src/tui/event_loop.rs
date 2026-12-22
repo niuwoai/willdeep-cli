@@ -654,8 +654,8 @@ pub(super) async fn event_loop(
     // 否则「首次使用 / 旧配置写法」那几条 System 提示会被覆盖掉。
     // daemon 的 display session 带上了各代历史的正文，比磁盘上的会话更全，
     // 有就用它。判断首屏要不要补欢迎语也在这条路径里，读 [ui] 之后才算得准。
-    let display = crate::daemon::turn_queue::display_session(&runtime.home, session).ok();
-    app.load_transcript(display.as_ref().unwrap_or(session));
+    app.display_home = Some(runtime.home.clone());
+    app.load_transcript(session);
     app.input = startup_input.draft;
     // 首次使用与旧写法都在开屏说清楚，不让配置静默改变行为。
     app.transcript
@@ -679,7 +679,6 @@ pub(super) async fn event_loop(
     app.workspace = Some(session.workspace.clone());
     app.workspace_status = workspace_status_placeholder(&session.workspace, language);
     app.attention_read = session.attention_read.clone();
-    app.display_home = Some(runtime.home.clone());
     app.load_assistant_name();
     app.context_window = runtime.context_window.max(1);
     app.background_tasks = runtime.background_tasks.snapshots();
@@ -2539,7 +2538,9 @@ pub(super) async fn event_loop(
                     app.dismiss_awaiting_reply();
                     append_plan_result(&mut app.transcript,&serde_json::to_string(&willdeep_core::planning::Receipt::new(plan,false))?);
                 },
-                UiMessage::Agent(AgentEvent::ToolCompleted{call,output,is_error})=>{if !is_error && call.name=="rename_instance" {app.load_assistant_name();}
+                UiMessage::Agent(AgentEvent::ToolCompleted{call,output,is_error})=>{
+                    let is_error = is_error || willdeep_core::agent::command_failed(&call, &output);
+                    if !is_error && call.name=="rename_instance" {app.load_assistant_name();}
                     if !is_error && call.name=="update_plan" {append_plan_result(&mut app.transcript, &output);}
                     if !is_error && call.name=="show_image" && let Some(images)=willdeep_core::tools::show_image::extract_delivered_images(&output, is_error) {app.deliver_result_images(images);}
                     if !is_error && call.name=="workflow_control" && let Ok(value)=serde_json::from_str::<serde_json::Value>(&output) && let Some(run)=value.get("workflow").and_then(|run|serde_json::from_value(run.clone()).ok()) {workflow_ui::update(&mut app.transcript,run,false);}
