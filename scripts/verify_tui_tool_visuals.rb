@@ -133,6 +133,12 @@ class ToolVisualRun
       snapshot(tui, directory, '00-layout-ready').merge(columns: tui.columns, rows: tui.rows, activity_panel: activity)
     end
 
+    # This fixture inspects older commands and thoughts while later tools run.
+    # verify_tui_turn_end_projection.rb covers the default concise projection.
+    tui.paste('/verbose')
+    tui.write("\r")
+    tui.wait('detailed progress enabled') { |screen| A.chat(screen).include?('Detailed replies') }
+
     # Finish a text-only real Runtime turn before writes exist. Its historical
     # ending can then be observed while the next Provider response is held open.
     A.submit(tui, provider, 'HISTORY_VISUAL_REQUEST', 1)

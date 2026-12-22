@@ -1,0 +1,196 @@
+//! Display state only. A queued user echo is not a turn boundary, and a tool
+//! receipt or a disconnected stream does not imply a final answer.
+use super::*;
+use narration::{THOUGHT_ENTRY_PREFIX, TOOL_DONE, TOOL_FAILED, TOOL_PENDING, tool_row_marker};
+
+#[derive(Default)]
+pub(super) struct TurnProjection {
+    pub(super) start: Option<usize>,
+    completed_steps: BTreeSet<usize>,
+}
+
+/// Only replay verified, still-aligned Runtime boundaries. Old local histories
+/// and incomplete, uncertain or failed tool sequences keep their original rows.
+pub(super) fn completed_messages(
+    session: &Session,
+    turns: &[crate::daemon::session_store::RuntimeTurn],
+) -> BTreeSet<usize> {
+    use crate::daemon::session_store::RuntimeTurnStatus;
+    use willdeep_core::Role;
+    use willdeep_core::conversation::ToolReceipt;
+    let mut steps = BTreeSet::new();
+    for turn in turns {
+        let (Some(start), Some(end)) = (turn.message_start, turn.message_end) else {
+            continue;
+        };
+        if turn.status != RuntimeTurnStatus::Completed
+            || turn.completed_at.is_none()
+            || turn.session_id != session.id
+            || turn.message_generation != session.compression_generation
+        {
+            continue;
+        }
+        let Some(range) = session.messages.get(start..end) else {
+            continue;
+        };
+        // The first model call can prepend its system prompt after Runtime has
+        // captured message_start. Never fold the preceding answer that shifted
+        // into the range, or skip across another user's turn.
+        let Some(offset) = range.iter().position(|message| message.role == Role::User) else {
+            continue;
+        };
+        let [user, work @ .., answer] = &range[offset..] else {
+            continue;
+        };
+        if user.runtime_turn_id != Some(turn.id)
+            || range
+                .iter()
+                .any(|message| message.runtime_turn_id.is_some_and(|id| id != turn.id))
+            || answer.role != Role::Assistant
+            || !answer.tool_calls.is_empty()
+            || willdeep_core::conversation::visible_assistant_text(&answer.content)
+                .trim()
+                .is_empty()
+            || willdeep_core::conversation::is_plan_reply(&answer.content)
+        {
+            continue;
+        }
+        let mut pending = BTreeMap::new();
+        let verified = work.iter().all(|message| match message.role {
+            Role::Assistant => message
+                .tool_calls
+                .iter()
+                .all(|call| pending.insert(call.id.as_str(), call).is_none()),
+            Role::Tool => message
+                .tool_call_id
+                .as_deref()
+                .and_then(|id| pending.remove(id))
+                .is_some_and(|call| ToolReceipt::classify(call, message) == ToolReceipt::Returned),
+            _ => false,
+        });
+        if verified && pending.is_empty() {
+            steps.extend(start + offset + 1..end - 1);
+        }
+    }
+    steps
+}
+
+fn is_step(row: &str) -> bool {
+    row.starts_with(ASSISTANT_ROW_PREFIX)
+        || row.starts_with(THOUGHT_ENTRY_PREFIX)
+        || tool_row_marker(row) == Some(TOOL_DONE)
+}
+
+impl TurnProjection {
+    pub(super) fn remap(&mut self, removed: usize) {
+        if let Some(start) = &mut self.start
+            && removed < *start
+        {
+            *start -= 1;
+        }
+        self.completed_steps = self
+            .completed_steps
+            .iter()
+            .copied()
+            .filter(|&index| index != removed)
+            .map(|index| if index > removed { index - 1 } else { index })
+            .collect();
+    }
+
+    pub(super) fn move_to_end(&mut self, index: usize, last: usize) {
+        let hidden = self.completed_steps.contains(&index);
+        self.remap(index);
+        if hidden {
+            self.completed_steps.insert(last);
+        }
+    }
+
+    pub(super) fn record_steps(&mut self, rows: &[String], start: usize, end: usize) {
+        self.completed_steps
+            .extend((start..end).filter(|&index| is_step(&rows[index])));
+    }
+}
+
+impl App {
+    /// Startup and session switch must restore both the style and row identities.
+    pub(super) fn load_transcript(&mut self, session: &Session) {
+        let display = self.display_home.as_ref().and_then(|home| {
+            crate::daemon::turn_queue::display_session_with_turns(home, session).ok()
+        });
+        let (session, turns) = display
+            .as_ref()
+            .map_or((session, &[][..]), |(s, t)| (s, t.as_slice()));
+        let steps = completed_messages(session, turns);
+        let history = plan_ui::project_session(
+            &session.messages,
+            session.current_plan.as_ref(),
+            self.language,
+            &steps,
+        );
+        self.response_style = session.response_style;
+        self.turn_projection = history.projection;
+        self.transcript_render_cache = None;
+        self.transcript = history.rows;
+        self.transcript_attachments = history.attachments;
+        self.transcript_models = history.models;
+        self.ensure_welcome(&session.workspace, self.language);
+    }
+
+    /// Match only the explicit final reply inside this turn. It may already have
+    /// been committed at a model boundary, so an append count is insufficient.
+    pub(super) fn confirm_turn_answer(&mut self, text: &str) {
+        let Some(start) = self.turn_projection.start else {
+            return;
+        };
+        if self.last_turn_outcome != Some(turn_status::TurnOutcome::Completed)
+            || text.trim().is_empty()
+        {
+            return;
+        }
+        let answer = terminal_safe_text(text.trim());
+        let Some((index, row)) = self
+            .transcript
+            .iter()
+            .enumerate()
+            .skip(start)
+            .rev()
+            .find(|(_, row)| row.starts_with(ASSISTANT_ROW_PREFIX))
+        else {
+            return;
+        };
+        if row.strip_prefix(ASSISTANT_ROW_PREFIX) == Some(answer.as_str()) {
+            self.turn_projection
+                .record_steps(&self.transcript, start, index);
+            self.turn_projection.start = None;
+            self.transcript_render_cache = None;
+        }
+    }
+
+    /// Keep a single recent activity in the transcript while the separate live
+    /// reply is streaming. Errors, pending tools, cards and explicit expansions
+    /// stay independent of the rolling activity.
+    pub(super) fn latest_step(&self) -> Option<usize> {
+        let start = self.turn_projection.start?;
+        self.transcript
+            .iter()
+            .enumerate()
+            .skip(start)
+            .rev()
+            .find_map(|(index, row)| {
+                let visible = !row.starts_with(THOUGHT_ENTRY_PREFIX) || self.ui.show_thinking;
+                (visible
+                    && (is_step(row)
+                        || matches!(tool_row_marker(row), Some(TOOL_FAILED | TOOL_PENDING))))
+                .then_some(index)
+            })
+    }
+
+    pub(super) fn step_visible(&self, index: usize, latest: Option<usize>) -> bool {
+        if self.expanded_tool_rows.contains(&index) || !is_step(&self.transcript[index]) {
+            return true;
+        }
+        !self.turn_projection.completed_steps.contains(&index)
+            && (self.turn_projection.start.is_none_or(|start| index < start)
+                || latest == Some(index))
+    }
+}

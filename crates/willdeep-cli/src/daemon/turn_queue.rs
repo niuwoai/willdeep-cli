@@ -20,8 +20,16 @@ pub(crate) fn display_session(
     home: &Path,
     session: &willdeep_core::Session,
 ) -> Result<willdeep_core::Session> {
+    Ok(display_session_with_turns(home, session)?.0)
+}
+
+pub(crate) fn display_session_with_turns(
+    home: &Path,
+    session: &willdeep_core::Session,
+) -> Result<(willdeep_core::Session, Vec<session_store::RuntimeTurn>)> {
     let mut display = session.clone();
-    let histories = session_store::RuntimeSessionStore::independent_history(home, session.id)?;
+    let (histories, mut turns) =
+        session_store::RuntimeSessionStore::display_history(home, session.id)?;
     let mut inserted = 0;
     for history in histories {
         let index = if history.display_generation == session.compression_generation {
@@ -32,10 +40,25 @@ pub(crate) fn display_session(
         } else {
             display.messages.len()
         };
-        inserted += history.messages.len();
+        let count = history.messages.len();
+        // Independent lanes have their own message offsets. Shift later primary
+        // turns and discard ambiguous boundaries rather than folding across lanes.
+        turns.retain_mut(|turn| {
+            let (Some(start), Some(end)) = (&mut turn.message_start, &mut turn.message_end) else {
+                return false;
+            };
+            if *start >= index {
+                *start = start.saturating_add(count);
+                *end = end.saturating_add(count);
+            } else if *end > index {
+                return false;
+            }
+            true
+        });
+        inserted += count;
         display.messages.splice(index..index, history.messages);
     }
-    Ok(display)
+    Ok((display, turns))
 }
 
 pub(crate) fn independent_history(

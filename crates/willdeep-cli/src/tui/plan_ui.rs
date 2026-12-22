@@ -157,7 +157,7 @@ pub(super) fn projected_transcript(
     plan: Option<&Plan>,
     language: Language,
 ) -> Vec<String> {
-    project_session(messages, plan, language).0
+    project_session(messages, plan, language, &BTreeSet::new()).rows
 }
 
 /// 聊天记录、与之逐行对齐的附件，以及每行记下的模型名。
@@ -166,15 +166,20 @@ pub(super) fn projected_transcript(
 /// `[N attachment(s)]` 这种后缀：实时回显的是纯 `You: 原文`，重开后必须长得一样，
 /// 附件正文改由画的时候从对齐的槽里取。模型名只挂在助手正文行上，
 /// 取的是消息落盘时记下的那个；没记下的行留空，不拿会话模型填。
+pub(super) struct ProjectedSession {
+    pub(super) rows: Vec<String>,
+    pub(super) attachments: Vec<Vec<MessageAttachment>>,
+    pub(super) models: Vec<Option<String>>,
+    pub(super) projection: turn_projection::TurnProjection,
+}
+
 pub(super) fn project_session(
     messages: &[Message],
     plan: Option<&Plan>,
     language: Language,
-) -> (
-    Vec<String>,
-    Vec<Vec<MessageAttachment>>,
-    Vec<Option<String>>,
-) {
+    steps: &BTreeSet<usize>,
+) -> ProjectedSession {
+    let mut projection = turn_projection::TurnProjection::default();
     let mut rows = Vec::new();
     let mut attachments = Vec::new();
     let mut models = Vec::new();
@@ -234,13 +239,25 @@ pub(super) fn project_session(
         // 模型章只属于助手正文行。一条助手消息先投影出正文行再投影工具行，
         // 章挂在正文行上；只有工具调用的消息没有正文行，章就无处可挂。
         let spoken = item.model.filter(|_| item.role == "assistant");
+        let start = rows.len();
         for (index, row) in produced.into_iter().enumerate() {
             rows.push(row);
             attachments.push(if index == 0 { slot.clone() } else { Vec::new() });
             models.push(if index == 0 { spoken.clone() } else { None });
         }
+        if item
+            .message_index
+            .is_some_and(|source| steps.contains(&source))
+        {
+            projection.record_steps(&rows, start, rows.len());
+        }
     }
-    (rows, attachments, models)
+    ProjectedSession {
+        rows,
+        attachments,
+        models,
+        projection,
+    }
 }
 
 /// 按投影会保留的顺序，取出每条用户消息的附件。跳过规则与 `conversation::project`

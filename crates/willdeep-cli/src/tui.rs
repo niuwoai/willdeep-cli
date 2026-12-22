@@ -110,6 +110,9 @@ mod terminal_input;
 mod tool_visuals;
 mod transcript_order;
 pub(crate) use tool_visuals::receipt as tool_visuals_receipt;
+mod turn_projection;
+#[cfg(test)]
+mod turn_projection_tests;
 mod turn_status;
 mod update_notice;
 mod user_message;
@@ -562,6 +565,7 @@ struct App {
     turn_narration: Option<String>,
     /// 当前已定稿的阶段说明，保留接收时的模型与时间；下一个步骤或收尾时落入记录。
     held_narration: Option<turn_status::HeldNarration>,
+    turn_projection: turn_projection::TurnProjection,
     /// `/tools`：临时展开聊天区里收起的工具行。只影响显示，记录不动。
     tool_rows_expanded: bool,
     /// 临时行此刻流的是思维链还是正文，决定标签与何时清缓冲。

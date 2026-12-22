@@ -314,9 +314,9 @@ pub(super) fn command_candidates(language: Language) -> Vec<(&'static str, &'sta
         (
             "/tools",
             language.text(
-                "展开或收起聊天区里收起的工具调用行",
-                "Toggle folded tool-call rows in the chat",
-                "チャットで畳まれたツール行を展開・折りたたむ",
+                "展开或收起阶段说明和工具调用",
+                "Show or hide progress notes and tool calls",
+                "進捗メモとツール呼び出しを展開・折りたたむ",
             ),
         ),
         (

@@ -1,18 +1,6 @@
-//! 中途文字与工具调用直接落进聊天区。
-//!
-//! 此前模型在两次工具调用之间说的话只作「思考中」临时行，下一次调工具就擦掉；
-//! 工具调用只进活动区，折叠态只露最近两条。几十次工具调用的任务跑十分钟，聊天区
-//! 一片空白，用户分不清是在干活还是卡死了。现在：
-//!
-//! - 每段定稿的中途文字都保留；简洁模式只把最新一段暂放状态行，下一段、工具调用
-//!   或模型步骤开始前把它落入记录，保留定稿时的来源模型与时间；
-//! - 流式增量仍走临时行预览，压过那一行状态；
-//! - 每次工具调用先落一行 `· … 名字 · 摘要`，完成后原地改成 `✓` / `✗`；
-//! - 收尾文字只追加还没显示过的部分（比如轮次上限提示），不重复最后一段；
-//! - 显示层只保留最近一段连续工具行，收成一行汇总，不列出具体工具，`/tools` 展开。
-//!   更早的段完全不显示。夹在中间、当前可见的思考行不切段，一段连续的只留最后一条。
-//!
-//! 进程内轮次与 Runtime 轮次共用这一套，行为一致。
+//! 进程内和 Runtime 共用正文、工具回执与原始索引。每段定稿文字保留来源模型和时间。
+//! 简洁回复先按整轮收起过程，再折叠连续工具行。搜索与 `/tools` 可查看原记录。
+//! 流式正文和暂存的最后一段单独渲染，收尾按最终答复去重。
 use super::*;
 
 /// 工具行状态标记：进行中 / 成功 / 失败。
@@ -27,7 +15,7 @@ const TOOL_FOLD_MARKER: &str = "⋯";
 /// 整段不显示的工具行的临时编号。比任何一段的行数都大，输出循环对不上它，
 /// 定稿后再改成「本段之后的第一行」。
 const HIDDEN_RUN_ROW: usize = usize::MAX;
-const THOUGHT_ENTRY_PREFIX: &str = "· + Thought: ";
+pub(super) const THOUGHT_ENTRY_PREFIX: &str = "· + Thought: ";
 const THOUGHT_EXPANDED_PREFIX: &str = "· − Thought: ";
 
 /// 点开的工具行下面那一行「收起」。三种语言各一句。
@@ -53,14 +41,14 @@ pub(super) fn tool_line(marker: &str, name: &str, detail: Option<&str>) -> Strin
     }
 }
 
-/// 会话重开时按记录回放工具行：有结果的画 ✓，没结果的画 …（轮次在那里被打断）。
-/// 记录里没有成败，回放不画 ✗。
+/// 重开会话时，失败和结果未知的操作也必须保持可见。
 pub(super) fn replayed_tool_row(trace: &willdeep_core::conversation::ToolTrace) -> String {
+    use willdeep_core::conversation::ToolReceipt;
     tool_line(
-        if trace.completed {
-            TOOL_DONE
-        } else {
-            TOOL_PENDING
+        match trace.receipt {
+            ToolReceipt::Returned => TOOL_DONE,
+            ToolReceipt::Failed => TOOL_FAILED,
+            ToolReceipt::Unconfirmed => TOOL_PENDING,
         },
         &trace.name,
         trace.detail.as_deref(),
@@ -196,21 +184,6 @@ impl App {
         self.transcript_models.push(None);
     }
 
-    /// 从会话重建聊天记录。所有「换一份记录」的路径都必须走这里：
-    /// 只投影消息会漏掉首屏，daemon 的 display session 那条路径就是这样把
-    /// 欢迎语又覆盖掉的——列表非空、屏幕空白。
-    pub(super) fn load_transcript(&mut self, session: &willdeep_core::Session) {
-        let (rows, attachments, models) = super::plan_ui::project_session(
-            &session.messages,
-            session.current_plan.as_ref(),
-            self.language,
-        );
-        self.transcript = rows;
-        self.transcript_attachments = attachments;
-        self.transcript_models = models;
-        self.ensure_welcome(&session.workspace, self.language);
-    }
-
     /// 删掉记录里的一行，连同它的附件槽、模型章和时间一起，保持逐行对齐。
     pub(super) fn drop_transcript_row(&mut self, index: usize) {
         self.delivery_record_removed(index);
@@ -224,6 +197,7 @@ impl App {
                 }
             }
         }
+        self.turn_projection.remap(index);
         self.transcript.remove(index);
         if index < self.transcript_attachments.len() {
             self.transcript_attachments.remove(index);
@@ -335,7 +309,7 @@ impl App {
 }
 
 /// 这行是不是工具行；是的话给出它的状态标记。
-fn tool_row_marker(line: &str) -> Option<&'static str> {
+pub(super) fn tool_row_marker(line: &str) -> Option<&'static str> {
     let rest = line.strip_prefix("· ")?;
     [TOOL_PENDING, TOOL_DONE, TOOL_FAILED]
         .into_iter()
@@ -1309,11 +1283,15 @@ impl App {
         // 淡出的回执先留在 entries 里：它虽然不画，但仍是工具行之间的分段边界。
         // 先删再折叠会让夹在两条工具行中间的回执把两段并成一段，而旧轮次里整段
         // 工具行都不显示——回执过期不该顺带藏掉别的记录。折叠完再删这些行。
+        let concise = self.concise_turn() && !searching && !self.tool_rows_expanded;
+        let latest = if concise { self.latest_step() } else { None };
         let visible_indices = live
             .iter()
             .enumerate()
             .filter(|(index, row)| {
-                !is_thought_row(row) || (self.ui.show_thinking && floor + index >= thought_start)
+                let source = floor + index;
+                (!is_thought_row(row) || (self.ui.show_thinking && source >= thought_start))
+                    && (!concise || self.step_visible(source, latest))
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
@@ -1335,12 +1313,22 @@ impl App {
             .enumerate()
             .filter(|(_, index)| {
                 let source = floor + **index;
-                self.tool_row_open(source) || self.tool_visuals.is_active_command(source)
+                self.tool_row_open(source)
+                    || self.tool_visuals.is_active_command(source)
+                    || matches!(
+                        tool_row_marker(&self.transcript[source]),
+                        Some(TOOL_FAILED | TOOL_PENDING)
+                    )
+                    || latest == Some(source)
             })
             .map(|(visible, _)| visible + shift)
             .collect();
-        let mut folded =
-            fold_tool_rows_preserving(&entries, self.tool_rows_expanded, self.language, &preserved);
+        let mut folded = fold_tool_rows_preserving(
+            &entries,
+            self.tool_rows_expanded || searching,
+            self.language,
+            &preserved,
+        );
         remove_faded_rows(&mut folded, &entry_faded);
         let shift = usize::from(floor > 0);
         let mut index_of = Vec::with_capacity(live.len() + shift);
@@ -1402,15 +1390,15 @@ impl App {
             "System: {}",
             if self.tool_rows_expanded {
                 self.language.text(
-                    "工具调用行已全部展开 · 再输入 /tools 收起",
-                    "All tool-call rows expanded · /tools again to fold",
-                    "ツール行をすべて展開 · もう一度 /tools で折りたたみ",
+                    "已展开阶段说明和工具调用 · 再输入 /tools 收起",
+                    "Progress notes and tool-call rows expanded · /tools again to fold",
+                    "進捗メモとツール呼び出しを展開しました · もう一度 /tools で折りたたみ",
                 )
             } else {
                 self.language.text(
-                    "工具调用行已收起，只留最新几条 · 再输入 /tools 展开",
-                    "Tool-call rows folded to the latest few · /tools again to expand",
-                    "ツール行を最新数件に折りたたみ · もう一度 /tools で展開",
+                    "已恢复默认折叠方式 · 再输入 /tools 展开",
+                    "Tool-call rows folded · /tools again to expand",
+                    "通常の折りたたみ表示に戻しました · もう一度 /tools で展開",
                 )
             }
         )
@@ -1458,7 +1446,7 @@ impl App {
     }
 
     /// 这一轮按简洁风格显示。没显式选过风格即简洁，与提示词侧同一条判定。
-    fn concise_turn(&self) -> bool {
+    pub(super) fn concise_turn(&self) -> bool {
         willdeep_core::ResponseStyle::uses_short(self.response_style)
     }
 
@@ -1467,7 +1455,12 @@ impl App {
         self.finish_thought();
         // 与中途文字同一条投影：先剥协议标签，再比「这段是不是已经显示过」。
         let final_text = willdeep_core::conversation::visible_assistant_text(final_text);
-        let remainder = unshown_reply(final_text, self.turn_narration.as_deref());
+        // 成功的完整答复即使复用了阶段说明的结尾，也要作为一条完整的 Markdown 原文显示。
+        let narrated = self.turn_narration.as_deref().filter(|previous| {
+            self.last_turn_outcome != Some(turn_status::TurnOutcome::Completed)
+                || previous.trim() == final_text.trim()
+        });
+        let remainder = unshown_reply(final_text, narrated);
         // 最后一段可能还在状态行，也可能早已在工具/模型步骤边界落入记录。
         // 追加前取走 held，收尾和重复终态都不会再补写它；元数据始终沿用原事件。
         let held = self.held_narration.take();
@@ -1495,6 +1488,7 @@ impl App {
         }
         self.transient_thought = None;
         if !final_text.trim().is_empty() {
+            self.confirm_turn_answer(final_text);
             self.turn_narration = Some(final_text.trim().to_owned());
         }
         (!appended.is_empty()).then(|| appended.join("\n\n"))
@@ -2092,8 +2086,11 @@ mod tests {
         for line in tool_rows(9) {
             app.append_transcript(line);
         }
-        // 收起时只剩一行汇总。
-        assert_eq!(app.display_transcript().rows.len(), 1);
+        // 成功工具收成一行，三次失败各自保留，仍能展开。
+        let rows = app.display_transcript().rows;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.iter().filter(|row| row.starts_with("· ✗")).count(), 3);
+        assert!(rows[0].contains("6 tool calls folded"));
 
         assert!(app.handle_slash_command("/tools", &SkillCatalog::default()));
         assert!(app.tool_rows_expanded);
@@ -2104,7 +2101,7 @@ mod tests {
         assert!(!app.tool_rows_expanded);
         let folded = app.display_transcript();
         assert_eq!(app.transcript.len(), 9 + 2);
-        assert_eq!(folded.rows.len(), 3);
+        assert_eq!(folded.rows.len(), 4 + 2);
         assert_eq!(folded.rows.last(), app.transcript.last());
         assert!(folded.system_groups.is_empty());
     }

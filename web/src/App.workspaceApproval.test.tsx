@@ -54,7 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); desktop.enabled = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; referenceFailure?: string; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
+function mount(options: { setupResponse?: Promise<Response>; composerError?: string; scheduleHistory?: boolean; workspaces?: WorkspaceSummary[]; projects?: import("./projectApi").RuntimeProject[]; sessions?: (typeof restored & { parent_session_id?: string; project_workspace?: string })[]; history?: ConversationItem[]; restoredDetail?: Promise<Response>; goalStatement?: string; override?: WorkspaceAccess; saveFailure?: boolean; activity?: RuntimeActivity; queueFailures?: number; chatResponse?: Promise<Response> | ((signal: AbortSignal) => Response); sessionStream?: () => Response; forkFailures?: number; sessionActionFailure?: boolean; references?: Reference[]; referenceFailure?: string; plugins?: PluginView[]; proposals?: ChildProposal[]; canDelegate?: boolean } = {}) {
   let workspaces = options.workspaces ?? [first, other];
   let sessions = options.sessions ?? [];
   let proposals = options.proposals ?? [];
@@ -165,7 +165,13 @@ function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSumma
     if (url === "/api/sessions/restored") return options.restoredDetail ?? Response.json({ ...restored, ...sessions.find((item) => item.id === restored.id), messages: options.history ?? [], goal_statement: options.goalStatement, approval_mode: options.override ?? "strict", workspace_access: workspaces.find((item) => item.path === "/other")?.access ?? "smart" });
     const detail = sessions.find((item) => url === `/api/sessions/${item.id}`);
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
+    if (url === "/api/settings/providers") {
+      const saved = init?.method === "PUT";
+      return Response.json({ revision: "test", default_provider: saved ? "default" : null,
+        providers: saved ? [{ id: "default", model: "test-model" }] : [] });
+    }
     if (url.startsWith("/api/composer?")) {
+      if (options.composerError) return Response.json({ error: options.composerError }, { status: 500 });
       if (options.referenceFailure && new URL(url, location.origin).searchParams.get("reference_query") === options.referenceFailure) {
         return Response.json({ error: "unavailable" }, { status: 500 });
       }
@@ -174,7 +180,7 @@ function mount(options: { scheduleHistory?: boolean; workspaces?: WorkspaceSumma
     if (url.startsWith("/api/runtime/activity?")) return Response.json(options.activity ?? { tools: [], artifacts: [], agents: [], tasks: [], gates: [], attention_count: 0 });
     if (url.startsWith("/api/runtime/events?")) return Response.json([]);
     if (url.startsWith("/api/plugins")) return Response.json({ plugins: options.plugins ?? [], failures: [] });
-    if (url === "/api/setup") return Response.json({ ready: true });
+    if (url === "/api/setup") return options.setupResponse ?? Response.json({ ready: true });
     if (url === "/health") return Response.json({ version: "test" });
     return Response.json({}, { status: 404 });
   }));
@@ -477,6 +483,33 @@ it("shows an empty state instead of a blank date sidebar", async () => {
   expect(within(container.querySelector<HTMLElement>(".session-list")!).getByText("还没有会话")).toBeTruthy();
 });
 
+it.each(["/", "/?setup=1"])("waits for provider setup before loading the composer at %s", async (path) => {
+  window.history.replaceState(null, "", path);
+  let resolveSetup!: (response: Response) => void;
+  const setupResponse = new Promise<Response>((resolve) => { resolveSetup = resolve; });
+  const { requests, client } = mount({ setupResponse });
+  const composerRequests = () => requests.filter((url) => url.startsWith("/api/composer?"));
+  await ready();
+  expect(composerRequests()).toEqual([]);
+  resolveSetup(Response.json({ ready: false }));
+  const submit = await screen.findByRole<HTMLButtonElement>("button", { name: t.setupDone });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  expect(composerRequests()).toEqual([]);
+  client.setQueryData(["models", "default"], { model: null });
+  fireEvent.change(screen.getByRole("textbox", { name: t.configModel }), { target: { value: "test-model" } });
+  fireEvent.change(screen.getByPlaceholderText(t.configApiKeyPlaceholder), { target: { value: "test-only" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(composerRequests()).toEqual(["/api/composer?workspace=%2Ffirst"]));
+  expect(screen.queryByText(t.setupTitle)).toBeNull();
+  expect(location.search).toBe("");
+  expect(client.getQueryState(["models", "default"])?.isInvalidated).toBe(true);
+});
+
+it("still reports composer failures for a configured workspace", async () => {
+  mount({ composerError: "workspace unavailable" });
+  expect(await screen.findByText(`${t.loadFailed}: workspace unavailable`)).toBeTruthy();
+});
+
 function newIn(name: string) {
   const sidebar = document.getElementById("chat-session-sidebar")!;
   const group = within(sidebar).getByText(name).closest(".project-group")!;
@@ -564,8 +597,17 @@ it("keeps pinned sessions above both views and shows new project only in project
   expect(localStorage.getItem("willdeep-session-grouping")).toBe("date");
   expect(sidebar.queryByRole("button", { name: t.newProject, hidden: true })).toBeNull();
   expect(sidebar.getAllByText(pinned.title)).toHaveLength(1);
-  const earlierGroup = sidebar.getByRole("button", { name: t.earlier, hidden: true }).closest<HTMLElement>(".session-date-group")!;
-  expect([...earlierGroup.querySelectorAll(".session-row-label")].map((title) => title.textContent)).toEqual([newestOlder.title, older.title]);
+  const groups = [...container.querySelectorAll<HTMLElement>(".session-date-group")];
+  expect(groups.map((group) => group.querySelector(".session-row-label")?.textContent)).toEqual([newestOlder.title, older.title]);
+  const [newerDay, olderDay] = groups.map((group) => within(group).getAllByRole("button", { hidden: true })[0]);
+  expect(newerDay.textContent).not.toBe(olderDay.textContent);
+  fireEvent.click(newerDay);
+  expect(newerDay.getAttribute("aria-expanded")).toBe("false");
+  expect(sidebar.queryByText(newestOlder.title)).toBeNull();
+  expect(olderDay.getAttribute("aria-expanded")).toBe("true");
+  expect(sidebar.getByText(older.title)).toBeTruthy();
+  fireEvent.click(newerDay);
+  expect(sidebar.getByText(newestOlder.title)).toBeTruthy();
 
   fireEvent.click(within(pinnedGroup).getByRole("button", { name: t.pinnedSessions, hidden: true }));
   expect(sidebar.queryByText(pinned.title)).toBeNull();

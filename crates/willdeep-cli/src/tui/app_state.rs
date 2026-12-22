@@ -160,6 +160,7 @@ impl App {
             deferred_steering: Vec::new(),
             turn_narration: None,
             held_narration: None,
+            turn_projection: turn_projection::TurnProjection::default(),
             tool_rows_expanded: false,
             transient_kind: StreamKind::Reply,
             bell_pending: false,
@@ -309,11 +310,7 @@ impl App {
         self.display_model = session.model.clone().filter(|model| !model.is_empty());
         // 换会话时上一轮的产出模型不再成立。
         self.reply_model = None;
-        let display = self
-            .display_home
-            .as_ref()
-            .and_then(|home| crate::daemon::turn_queue::display_session(home, session).ok());
-        self.load_transcript(display.as_ref().unwrap_or(session));
+        self.load_transcript(session);
         self.reload_message_times(session.id);
         self.archive_floor = 0;
         self.archive_old_rounds();
@@ -353,7 +350,6 @@ impl App {
         self.composer_expanded = false;
         self.notice = None;
         self.goal = session.goal.clone();
-        self.response_style = session.response_style;
         self.transient_thought = None;
         self.thought_started_at = None;
         self.thought_hit_rows.clear();
@@ -1256,6 +1252,7 @@ impl App {
 
     pub(super) fn finish_turn(&mut self) {
         self.tool_visuals.finish();
+        self.turn_projection.start = None;
         self.transcript_render_cache = None;
         let was_running = self.running;
         self.finish_thought();
@@ -1424,6 +1421,8 @@ impl App {
         self.clear_input_suggestion();
         self.abandon_accepted_suggestion();
         let now = Instant::now();
+        self.turn_projection.start = Some(self.transcript.len());
+        self.transcript_render_cache = None;
         self.running = true;
         self.bell_pending = false;
         self.waiting_background = false;
@@ -2461,6 +2460,8 @@ impl App {
             "/clear" => {
                 self.message_times.clear_rows(&self.transcript);
                 self.transcript.clear();
+                self.turn_projection = turn_projection::TurnProjection::default();
+                self.turn_projection.start = self.running.then_some(0);
                 self.transcript_attachments.clear();
                 self.transcript_models.clear();
                 for echo in &mut self.pending_runtime_echoes {

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 pub(super) const UNKNOWN_RESULT: &str = "[willdeep-unknown-tool-effect]";
 
-pub(super) fn has_unknown_effect(messages: &[Message]) -> bool {
+pub(crate) fn has_unknown_effect(messages: &[Message]) -> bool {
     messages
         .iter()
         .any(|message| message.role == Role::Tool && message.content.starts_with(UNKNOWN_RESULT))

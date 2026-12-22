@@ -29,12 +29,14 @@ pub use operator_queue::{MAX_QUEUED_STEER_BYTES, OperatorQueue, QueuedInputCommi
 mod parallel;
 mod planning;
 mod progress;
+pub use progress::command_failed;
 mod recovery;
 mod stream_recovery;
 #[cfg(test)]
 mod stream_recovery_tests;
 mod streaming;
 mod uncertain;
+pub(crate) use uncertain::has_unknown_effect;
 
 const MAX_INCOMPLETE_RESPONSES: usize = 3;
 /// 服务端报窗口不足后最多自动收窗重试几次。一次用来采纳它说的准确值，
