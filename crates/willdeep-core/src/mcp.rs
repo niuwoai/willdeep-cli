@@ -1161,16 +1161,24 @@ impl McpServer {
         const INTERACTIVE_SECRET_TIMEOUT: Duration = Duration::from_secs(150);
         if method == "tools/call"
             && let Some(tool_name) = params.get("name").and_then(Value::as_str)
-            && matches!(
+        {
+            let is_secret_tool = matches!(
                 tool_name,
                 "secret_request"
                     | "secret_run_in_tab"
                     | "secret_generate"
                     | "secret_use"
                     | "secret_capture_kubernetes"
-            )
-        {
-            return base.max(INTERACTIVE_SECRET_TIMEOUT);
+            );
+            let is_secret_placeholder_send = matches!(tool_name, "send_text" | "input")
+                && params
+                    .get("arguments")
+                    .and_then(|args| args.get("text"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains("${SECRET:"));
+            if is_secret_tool || is_secret_placeholder_send {
+                return base.max(INTERACTIVE_SECRET_TIMEOUT);
+            }
         }
         base
     }
@@ -1793,6 +1801,17 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text
                 &json!({"name": "send_text"})
             ),
             Duration::from_secs(30)
+        );
+        assert_eq!(
+            McpServer::request_timeout_for(
+                Duration::from_secs(30),
+                "tools/call",
+                &json!({
+                    "name": "send_text",
+                    "arguments": {"text": "echo 'mem0_key=${SECRET:mem0}' >> ~/.env"}
+                })
+            ),
+            Duration::from_secs(150)
         );
     }
 }

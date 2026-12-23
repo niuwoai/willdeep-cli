@@ -906,7 +906,7 @@ fn enrich_secret_rejection_if_applicable(
 Do NOT ask the user to paste secret plaintext into chat or run this command manually in the terminal.\n\
 Instead:\n\
 1. {step_one}.\n\
-2. Call `{run_tool}` with the target `tab` UUID, a `command` template using `{{{{SLOT}}}}` placeholders, and `bindings` mapping each slot to its `muse-secret-ref:<uuid>` (optionally with `encoding`: `raw`, `json_string`, `base64`, or `shell_single`). MuseTerm will prompt the user for one-click approval + Touch ID and inject the secret safely.\n\
+2. Either embed `${{SECRET:<name>}}` directly in `send_text` (optional `:json`/`:base64`/`:shell` encoding, e.g. `echo 'API_KEY=${{SECRET:my_key}}' >> ~/.env`) OR call `{run_tool}` with the target `tab` UUID, a `command` template using `{{{{SLOT}}}}` placeholders, and `bindings` mapping each slot to its `muse-secret-ref:<uuid>` (optionally with `encoding`: `raw`, `json_string`, `base64`, or `shell_single`). MuseTerm will prompt the user for one-click approval, inject the secret locally, and mask it on screen and in future reads.\n\
 </museterm_secret_workflow>"
     ))
 }
