@@ -1,11 +1,18 @@
 # Changelog
 
-## [0.198.5] - 2026-12-22
+## [0.198.5] - 2026-12-23
+### Added
+- MuseTerm 集成 `secret_list`、`secret_request` 与 `secret_run_in_tab` 密钥托管工作流，并在 `send_text` 中支持 `${SECRET:<name>}` 占位符的等待超时与使用引导。
+- Web 插件页为 `willdeep-image-redactor` 插件 iframe 开启文件下载权限。
+- TUI 简洁模式新增紧凑滚动进度条，工作区验证降级状态下支持经用户显式审批临时解锁写入，并放宽未跟踪文件验证扫描预算。
+
 ### Fixed
 - 修复终端默认简洁回复下，轮次以 `Partial`（例如未通过自动验证、达到轮次上限）带最终结论结束、或 Runtime 终态事件乱序到达、或历史回放包含宿主引导/已恢复的失败工具时，中间步骤重新展开且分隔线误印「本轮结束」与底栏「本轮未完成」矛盾的问题（#410）。未完成轮次现在统一在分隔线和底栏标明原因（如「本轮未完成 · 未通过自动验证」），仅保留最终结论及失败/待处理项，`/tools` 仍可随时展开原记录。
 - 工作区存在失效 Git Worktree、损坏的嵌套仓库、`objects/info/alternates` 失效、索引/HEAD 异常、权限受限或扫描超时时，Agent 不再在调用模型前直接退出，而是降级为受控只读诊断模式：保留普通对话、图片分析、只读代码与 Git 诊断，并在 Runtime 工具层强制阻止未验证的文件写入、Shell 命令、MCP/插件调用、子 Agent 派工与虚假验证通过。
 - 将结构化的工作区验证异常（相对路径、脱敏原因、异常总数摘要）注入模型运行时上下文，并新增 `workspace_verification_status` 只读诊断/复检工具、`workspace.verification_status` Daemon 控制面接口、Web `/api/workspaces/verification-status` 路由以及 Web/Desktop 交互式降级横幅（支持查看详情与一键重新检查）；CLI、TUI 与 Web 统一通过 `verification_state_changed` 事件提示降级与自动恢复（含中英日文案与重复去重）。
 - 为 Git 验证快照探测引入两阶段目录去重、故障隔离、坏根剪枝、`--no-optional-locks` / `core.fsmonitor=false` 只读加固、进程组超时终止与大型工作区扫描预算，修复工作区后在同一会话发送下一条消息即可自动重建基线并恢复原有能力，无需重启或新建会话。
+- 修复工作区验证处于降级状态时，外部派工回退前未优先返回降级诊断错误的问题（#418）。
+- 修复 `xcodebuild` 等后台验证命令触发唤醒循环的问题，避免无进展重复唤醒。
 
 ## [0.198.4] - 2026-12-22
 ### Fixed
