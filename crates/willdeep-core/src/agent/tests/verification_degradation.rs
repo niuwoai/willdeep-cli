@@ -662,3 +662,61 @@ async fn concurrent_sessions_isolate_degraded_and_healthy_permissions() {
     std::fs::remove_dir_all(broken_root).unwrap();
     std::fs::remove_dir_all(healthy_root).unwrap();
 }
+
+#[tokio::test]
+async fn degraded_verification_reports_reason_on_explicit_external_dispatch() {
+    let root = temp_workspace("degraded-explicit-external");
+    let provider = ScriptedProvider::replies(&["should not run"]);
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_verification_state_probe(|| {
+            VerificationState::degraded(
+                Some("diff-partial-ext".into()),
+                vec![VerificationIssue::new(
+                    VerificationIssueKind::ScanBudgetExceeded,
+                    None,
+                    "ancestor directory checks exceeded scan limit (2048)",
+                    true,
+                )],
+                1,
+            )
+        });
+    let catalog = SubagentCatalog::new(
+        &root,
+        crate::subagent::builtin_profiles(provider.clone()),
+        Arc::new(crate::background::BackgroundTaskRegistry::default()),
+    );
+    let agent =
+        Agent::new(provider.clone(), tools, base_config()).with_subagents(Arc::new(catalog));
+
+    for prompt in ["你调用agy, 先来实现这个功能", "@agy inspect the repository"] {
+        let err = agent
+            .run(prompt)
+            .await
+            .expect_err("explicit external dispatch must be blocked while degraded");
+        match err {
+            AgentError::SubagentBlocked(message) => {
+                assert!(
+                    message.contains("workspace verification is degraded"),
+                    "expected degraded verification message for {prompt:?}, got: {message}"
+                );
+                assert!(
+                    message.contains("ancestor directory checks exceeded scan limit (2048)"),
+                    "expected root verification diagnostic for {prompt:?}, got: {message}"
+                );
+                assert!(
+                    message.contains("external executor dispatch (agy) is blocked"),
+                    "expected blocked executor name for {prompt:?}, got: {message}"
+                );
+                assert!(
+                    !message.contains("check worker availability"),
+                    "must not mask degraded verification behind generic dispatch error: {message}"
+                );
+            }
+            other => panic!("expected SubagentBlocked for {prompt:?}, got {other:?}"),
+        }
+    }
+    assert!(provider.requests.lock().unwrap().is_empty());
+
+    std::fs::remove_dir_all(root).unwrap();
+}

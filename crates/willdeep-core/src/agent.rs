@@ -2764,6 +2764,17 @@ impl Agent {
         // A delegated run owns another Agent. Type-erasing this edge keeps
         // the parent's async state from recursively embedding the child's.
         Box::pin(async move {
+            if user_message.source != Some(crate::types::MessageSource::OperatorInput) {
+                return Ok(None);
+            }
+            let explicit_executors = crate::subagent::current_external_intent()
+                .map(|intent| intent.explicit_executors())
+                .unwrap_or_default();
+            // Degraded verification disables `spawn_agent`; report that blocker
+            // before generic route prechecks can mask it.
+            if self.check_degraded_external_route(&explicit_executors)? {
+                return Ok(None);
+            }
             let Some(catalog) = self.subagents.as_ref() else {
                 return Ok(None);
             };
@@ -2773,8 +2784,7 @@ impl Agent {
                     .map(|d| d.as_secs())
                     .unwrap_or(u64::MAX)
             };
-            if user_message.source != Some(crate::types::MessageSource::OperatorInput)
-                || !user_message.attachments.is_empty()
+            if !user_message.attachments.is_empty()
                 || user_message
                     .content
                     .contains(crate::types::IMAGE_DESCRIPTION_MARKER)
@@ -2786,12 +2796,6 @@ impl Agent {
                 || remaining() < 15
                 || catalog.background_busy()
             {
-                return Ok(None);
-            }
-            let explicit_executors = crate::subagent::current_external_intent()
-                .map(|intent| intent.explicit_executors())
-                .unwrap_or_default();
-            if self.check_degraded_external_route(&explicit_executors)? {
                 return Ok(None);
             }
             if !explicit_executors.is_empty() {
