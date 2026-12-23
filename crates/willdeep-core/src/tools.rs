@@ -348,6 +348,7 @@ pub struct ToolRegistry {
     verification_snapshot: Option<VerificationSnapshot>,
     verification_probe: Option<VerificationStateProbe>,
     verification_state: Arc<std::sync::RwLock<Option<crate::VerificationState>>>,
+    verification_write_override: Arc<std::sync::atomic::AtomicBool>,
     verification_dirty_paths: Option<VerificationDirtyPaths>,
     verification_records: Arc<Mutex<verification::EvidenceRecords>>,
     safety_judge: Option<Arc<dyn SafetyJudge>>,
@@ -489,6 +490,7 @@ impl ToolRegistry {
             verification_snapshot: None,
             verification_probe: None,
             verification_state: Arc::new(std::sync::RwLock::new(None)),
+            verification_write_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             verification_dirty_paths: None,
             verification_records: Arc::new(Mutex::new(verification::EvidenceRecords::default())),
             safety_judge: None,
@@ -806,7 +808,7 @@ impl ToolRegistry {
         &self,
         requested: &[String],
     ) -> Result<BTreeSet<PathBuf>, ToolError> {
-        if let Some(reason) = self.verification_degraded_reason() {
+        if let Some(reason) = self.verification_write_blocked_reason() {
             return Err(ToolError::VerificationDegraded {
                 tool: "spawn_agent".to_owned(),
                 reason,
@@ -865,7 +867,7 @@ impl ToolRegistry {
     /// whitespace, and receives no remembered or wildcard authority.
     pub async fn approve_subagent_command(&self, command: &str) -> Result<String, ToolError> {
         crate::subagent::check_external_command(command)?;
-        if let Some(reason) = self.verification_degraded_reason() {
+        if let Some(reason) = self.verification_write_blocked_reason() {
             return Err(ToolError::VerificationDegraded {
                 tool: "spawn_agent".to_owned(),
                 reason,
@@ -1008,8 +1010,17 @@ impl ToolRegistry {
             ),
             definition(
                 "workspace_verification_status",
-                "Inspect the workspace Git verification status, broken worktrees, nested repository anomalies, and active capability restrictions. Set recheck=true after repairing Git issues to refresh verification in the current session. Read-only.",
-                json!({"type":"object","properties":{"recheck":{"type":"boolean","description":"When true, re-probe the workspace Git verification snapshot immediately."}},"additionalProperties":false}),
+                "Inspect workspace Git verification status, broken worktrees, nested repository anomalies, and active capability restrictions. Set recheck=true after repairing Git issues to refresh verification in the current session. When Git verification is degraded and the user explicitly asks you to clean up, repair the workspace, or temporarily proceed with edits/commands anyway, set request_temporary_write=true with a brief reason to prompt the user for explicit interactive confirmation (verified completion stays disabled until Git verification recovers). Set revoke_temporary_write=true to return to read-only degraded mode.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "recheck": {"type": "boolean", "description": "When true, re-probe the workspace Git verification snapshot immediately."},
+                        "request_temporary_write": {"type": "boolean", "description": "When true while degraded, ask the user for interactive confirmation to temporarily unlock write and command tools in this session."},
+                        "revoke_temporary_write": {"type": "boolean", "description": "When true, revoke an active temporary write override and return to read-only degraded mode."},
+                        "reason": {"type": "string", "description": "Brief user-requested reason shown in the interactive confirmation prompt when request_temporary_write is true."}
+                    },
+                    "additionalProperties": false
+                }),
             ),
             definition(
                 "create_worktree",

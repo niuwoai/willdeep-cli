@@ -1486,7 +1486,7 @@ impl Agent {
         let mut write_recovery = stream_recovery::WriteRecovery::default();
         let mut checked_input = messages.len();
         let mut verification_baseline = checkpoint.verification_baseline().map(str::to_owned);
-        let mut verification_was_degraded = self.tools.is_verification_degraded();
+        let mut verification_was_degraded = self.tools.is_verification_write_blocked();
         let mut completion_scope = completion_scope::CompletionScope::new(
             checkpoint.verification_resumed() || uncertain::has_unknown_effect(&messages),
         );

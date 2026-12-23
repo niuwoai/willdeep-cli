@@ -1052,3 +1052,231 @@ fn large_workspace_incident_reproduction_and_benchmark() {
         serde_json::to_string_pretty(&report).unwrap()
     );
 }
+
+#[test]
+fn large_untracked_cache_dir_over_legacy_2048_subdir_and_5000_file_limits_stays_ready() {
+    let dir = TempDir::new("large-local-cache-ready");
+    init_repo(dir.path());
+
+    // Simulate a Go/Node local cache inside the repo (like `.local-cache/`)
+    // with >2,048 unique subdirectories and >5,000 untracked files, and no broken `.git`.
+    let cache = dir.path().join(".local-cache");
+    for shard in 0..25 {
+        let shard_dir = cache.join(format!("s{shard:02}"));
+        for leaf in 0..100 {
+            let leaf_dir = shard_dir.join(format!("d{leaf:03}"));
+            std::fs::create_dir_all(&leaf_dir).unwrap();
+            std::fs::write(leaf_dir.join("a.obj"), "a").unwrap();
+            std::fs::write(leaf_dir.join("b.obj"), "b").unwrap();
+        }
+    }
+    // 1 (.local-cache) + 25 (shards) + 2,500 (leaves) = 2,526 subdirectories, 5,000 files;
+    // add 300 more files so both old limits (2,048 dirs and 5,000 files) are exceeded.
+    for extra in 0..300 {
+        std::fs::write(cache.join(format!("extra-{extra:03}.tmp")), "x").unwrap();
+    }
+
+    let started = Instant::now();
+    let state = inspect_verification_state(dir.path());
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(state, VerificationState::Ready { .. }),
+        "healthy repo with normal untracked .local-cache must stay Ready, got: {state:?}"
+    );
+    assert!(state.can_write());
+    assert!(state.can_verify());
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "inspection of 2,526 subdirs / 5,300 files took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn scan_budget_exceeded_pinpoints_largest_untracked_dir_inside_repo() {
+    let dir = TempDir::new("budget-pinpoint-dir");
+    init_repo(dir.path());
+
+    let cache = dir.path().join(".local-cache");
+    for idx in 0..40 {
+        let sub = cache.join(format!("bucket-{idx:02}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("entry.bin"), "x").unwrap();
+    }
+
+    let state = inspect_workspace_with_limits(
+        dir.path(),
+        VerificationScanLimits {
+            max_ancestor_checks: 10,
+            ..VerificationScanLimits::default()
+        },
+    );
+    assert!(
+        matches!(state, VerificationState::Degraded { .. }),
+        "{state:?}"
+    );
+    let issue = state
+        .issues()
+        .iter()
+        .find(|i| i.kind == VerificationIssueKind::ScanBudgetExceeded)
+        .expect("ScanBudgetExceeded issue");
+    assert_eq!(issue.path.as_deref(), Some(".local-cache"));
+    assert!(
+        issue.diagnostic.contains("inside this repository"),
+        "diagnostic must clarify scan is inside the repo, got: {}",
+        issue.diagnostic
+    );
+    assert!(
+        issue.diagnostic.contains(".local-cache"),
+        "diagnostic must name largest untracked dir, got: {}",
+        issue.diagnostic
+    );
+    assert!(
+        issue.diagnostic.contains(".git/info/exclude"),
+        "diagnostic should suggest ignoring cache dir, got: {}",
+        issue.diagnostic
+    );
+}
+
+struct InteractiveAllowApprover {
+    seen: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl willdeep_core::tools::Approver for InteractiveAllowApprover {
+    async fn approve(
+        &self,
+        description: &str,
+        _always_allow_available: bool,
+    ) -> willdeep_core::tools::ApprovalDecision {
+        self.seen.lock().unwrap().push(description.to_owned());
+        willdeep_core::tools::ApprovalDecision::AllowOnce
+    }
+}
+
+#[tokio::test]
+async fn user_approved_temporary_write_allows_agent_cleanup_and_recovers_in_same_turn() {
+    let dir = TempDir::new("temp-write-cleanup");
+    init_repo(dir.path());
+
+    // Seed a broken worktree so verification starts Degraded (read-only).
+    let wt = dir.path().join(".scratch/stale-wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        "gitdir: /nonexistent/old/worktrees/stale-wt\n",
+    )
+    .unwrap();
+    std::fs::write(wt.join("dirty.txt"), "stale\n").unwrap();
+
+    let approver = Arc::new(InteractiveAllowApprover {
+        seen: Mutex::new(Vec::new()),
+    });
+    let probe_root = dir.path().to_path_buf();
+    let tools = ToolRegistry::new(dir.path(), ApprovalMode::FullAccess)
+        .expect("registry")
+        .with_approver(approver.clone())
+        .with_verification_state_probe(move || super::snapshot_state(&probe_root));
+
+    let provider = MockProvider::from_completions(vec![
+        // Step 1: Agent asks runtime to request interactive user approval for temporary write.
+        MockProvider::tool_calls(
+            "Requesting temporary write approval to clean up broken worktree.",
+            vec![ToolCall {
+                id: "unlock-1".into(),
+                name: "workspace_verification_status".into(),
+                arguments: serde_json::json!({
+                    "request_temporary_write": true,
+                    "reason": "remove broken .scratch/stale-wt worktree requested by user"
+                })
+                .to_string(),
+            }],
+        ),
+        // Step 2: Same turn! Tool definitions now include run_command; Agent cleans up `.scratch`.
+        MockProvider::tool_calls(
+            "Removing broken worktree.",
+            vec![ToolCall {
+                id: "rm-1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({
+                    "command": "rm -rf .scratch"
+                })
+                .to_string(),
+            }],
+        ),
+        // Step 3: Recheck verification status -> recovers to Ready!
+        MockProvider::tool_calls(
+            "Rechecking Git verification.",
+            vec![ToolCall {
+                id: "recheck-1".into(),
+                name: "workspace_verification_status".into(),
+                arguments: serde_json::json!({"recheck": true}).to_string(),
+            }],
+        ),
+        // Step 4: Now back in Ready mode, edit README.md cleanly.
+        MockProvider::tool_calls(
+            "Reading README.",
+            vec![ToolCall {
+                id: "read-1".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "README.md"}).to_string(),
+            }],
+        ),
+        MockProvider::tool_calls(
+            "Editing README.",
+            vec![ToolCall {
+                id: "edit-1".into(),
+                name: "edit_file".into(),
+                arguments: serde_json::json!({
+                    "path": "README.md",
+                    "old_string": "Initial content.",
+                    "new_string": "Cleaned and updated."
+                })
+                .to_string(),
+            }],
+        ),
+        MockProvider::text("已清理 .scratch/stale-wt，Git 验证已恢复并完成 README 更新。"),
+    ]);
+
+    let agent = Agent::new(
+        provider.clone(),
+        tools,
+        AgentConfig {
+            max_turns: 8,
+            system_prompt: "system".into(),
+            context_window: 128_000,
+            token_budget: None,
+        },
+    );
+
+    let outcome = agent
+        .run("帮我删掉 .scratch/stale-wt，然后更新 README")
+        .await
+        .expect("agent turn must complete");
+    assert!(!dir.path().join(".scratch").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        "# Project\n\nCleaned and updated.\n"
+    );
+    assert!(
+        inspect_verification_state(dir.path()).is_ready(),
+        "workspace must be Ready after cleanup"
+    );
+    assert!(
+        approver
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|prompt| prompt.contains("remove broken .scratch/stale-wt")),
+        "human interactive approver must have been prompted"
+    );
+    // Verify the second model request in the same turn already exposed run_command & edit_file.
+    let requests = provider.requests.lock().unwrap();
+    assert!(requests.len() >= 2);
+    let step1_tools: Vec<&str> = requests[0].1.iter().map(|t| t.name.as_str()).collect();
+    let step2_tools: Vec<&str> = requests[1].1.iter().map(|t| t.name.as_str()).collect();
+    assert!(!step1_tools.contains(&"run_command"));
+    assert!(step2_tools.contains(&"run_command"));
+    assert!(step2_tools.contains(&"edit_file"));
+    assert_eq!(outcome.stop_reason, AgentStopReason::Unverified);
+}

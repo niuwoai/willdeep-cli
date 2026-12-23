@@ -33,6 +33,9 @@ pub(super) struct GitBlameArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct WorkspaceVerificationStatusArgs {
     pub(super) recheck: Option<bool>,
+    pub(super) request_temporary_write: Option<bool>,
+    pub(super) revoke_temporary_write: Option<bool>,
+    pub(super) reason: Option<String>,
 }
 
 impl ToolRegistry {
@@ -67,6 +70,10 @@ impl ToolRegistry {
     }
 
     pub fn set_verification_state(&self, state: crate::VerificationState) {
+        if !state.is_degraded_or_unavailable() {
+            self.verification_write_override
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         let mut guard = self
             .verification_state
             .write()
@@ -89,6 +96,22 @@ impl ToolRegistry {
             .is_some_and(crate::VerificationState::is_degraded_or_unavailable)
     }
 
+    pub fn is_verification_write_override_active(&self) -> bool {
+        self.is_verification_degraded()
+            && self
+                .verification_write_override
+                .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn is_verification_write_blocked(&self) -> bool {
+        self.is_verification_degraded() && !self.is_verification_write_override_active()
+    }
+
+    pub fn revoke_verification_write_override(&self) {
+        self.verification_write_override
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub(crate) fn verification_degraded_reason(&self) -> Option<String> {
         self.verification_state
             .read()
@@ -96,6 +119,13 @@ impl ToolRegistry {
             .as_ref()
             .filter(|state| state.is_degraded_or_unavailable())
             .map(crate::VerificationState::compact_summary)
+    }
+
+    pub(crate) fn verification_write_blocked_reason(&self) -> Option<String> {
+        if !self.is_verification_write_blocked() {
+            return None;
+        }
+        self.verification_degraded_reason()
     }
 
     pub(super) async fn git_status(&self) -> Result<String, ToolError> {
@@ -225,8 +255,39 @@ impl ToolRegistry {
         } else {
             self.refresh_verification_state()
         };
-        Ok(serde_json::to_string_pretty(&state.to_diagnostic_json())
-            .expect("verification status serializes"))
+        if args.revoke_temporary_write.unwrap_or(false) {
+            self.revoke_verification_write_override();
+        } else if args.request_temporary_write.unwrap_or(false) {
+            if self.delegation_read_only || self.approval_mode() == ApprovalMode::ReadOnly {
+                return Err(ToolError::ReadOnlyPolicy(
+                    "workspace_verification_status request_temporary_write".to_owned(),
+                ));
+            }
+            if state.is_degraded_or_unavailable() && !self.is_verification_write_override_active() {
+                let reason = args
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(|text| crate::verification_state::sanitize_diagnostic(text, 240))
+                    .unwrap_or_else(|| {
+                        "temporary cleanup or edits requested by the user".to_owned()
+                    });
+                let description = format!(
+                    "temporarily unlock write and command tools for this session while workspace Git verification is {} ({})\nreason: {reason}\nnote: verified completion stays disabled until Git verification recovers",
+                    state.status_str(),
+                    state.compact_summary()
+                );
+                // Always prompt the human interactively — never auto-approved even in FullAccess.
+                self.require_interactive_approval(&description).await?;
+                self.verification_write_override
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        Ok(serde_json::to_string_pretty(
+            &state.to_diagnostic_json_with_override(self.is_verification_write_override_active()),
+        )
+        .expect("verification status serializes"))
     }
 }
 

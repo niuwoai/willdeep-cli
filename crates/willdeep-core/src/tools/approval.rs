@@ -410,7 +410,7 @@ impl ToolRegistry {
             registry.report_approval(command, ApprovalSource::User, detail);
         };
         let mode = self.approval_mode();
-        if let Some(reason) = self.verification_degraded_reason() {
+        if let Some(reason) = self.verification_write_blocked_reason() {
             return Err(ToolError::VerificationDegraded {
                 tool: "run_command".into(),
                 reason,
@@ -758,7 +758,7 @@ impl ToolRegistry {
         body_bytes: usize,
         content_type: &str,
     ) -> Result<(), ToolError> {
-        if let Some(reason) = self.verification_degraded_reason() {
+        if let Some(reason) = self.verification_write_blocked_reason() {
             return Err(ToolError::VerificationDegraded {
                 tool: format!("web_fetch POST to {url}"),
                 reason,
@@ -877,6 +877,18 @@ impl ToolRegistry {
             .insert("mode".to_owned(), self.approval_mode().as_str().to_owned());
         // This observer cannot change a decision that has already been made.
         let _ = self.hooks.fire(HookEvent::ApprovalResolved, &payload).await;
+    }
+
+    pub(super) async fn require_interactive_approval(
+        &self,
+        description: &str,
+    ) -> Result<(), ToolError> {
+        match self.resolve_approval(description, false).await? {
+            ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllow => Ok(()),
+            ApprovalDecision::Deny | ApprovalDecision::AllowTask => {
+                Err(ToolError::ApprovalDenied(description.to_owned()))
+            }
+        }
     }
 
     pub(super) async fn require_approval(

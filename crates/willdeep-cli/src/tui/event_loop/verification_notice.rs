@@ -8,13 +8,13 @@ pub(super) fn format_verification_notice(state: &VerificationState, language: La
         let summary = state.compact_summary();
         language.pick(
             format!(
-                "⚠️ 工作区 Git 验证异常，已进入只读模式（{summary}）。仍可正常提问、查看代码和诊断问题；修复 Git 后发送下一条消息即可自动恢复。"
+                "⚠️ 工作区 Git 验证异常，已进入只读模式（{summary}）。仍可正常提问、查看代码和诊断问题；如需由 Agent 协助清理或临时写入，可直接告知并确认授权，修复后自动恢复。"
             ),
             format!(
-                "⚠️ Workspace Git verification degraded; read-only mode active ({summary}). You can still chat, inspect code, and diagnose issues; repair Git and send your next message to recover automatically."
+                "⚠️ Workspace Git verification degraded; read-only mode active ({summary}). You can still chat, inspect code, and diagnose issues; ask the agent and confirm the prompt to temporarily unlock writes for cleanup, or repair Git to recover automatically."
             ),
             format!(
-                "⚠️ ワークスペースの Git 検証に異常があるため読み取り専用モードです（{summary}）。質問・コード閲覧・診断は引き続き可能です。修復後に次のメッセージを送ると自動復旧します。"
+                "⚠️ ワークスペースの Git 検証に異常があるため読み取り専用モードです（{summary}）。質問・コード閲覧・診断は引き続き可能です。クリーンアップ等で一時的に書き込みを許可したい場合はエージェントに伝えて確認を承認してください。修復後は自動復旧します。"
             ),
         )
     } else {

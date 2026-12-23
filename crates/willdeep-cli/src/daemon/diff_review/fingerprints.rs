@@ -148,6 +148,28 @@ pub(super) fn fingerprint_untracked_with_budget(
         }
     };
 
+    fingerprint_untracked_with_metadata(path, &metadata, hasher, depth, budget)
+}
+
+/// Same bounded untracked fingerprinting as [`fingerprint_untracked_with_budget`],
+/// reusing an already-fetched [`std::fs::Metadata`] to avoid a second `lstat`.
+pub(super) fn fingerprint_untracked_with_metadata(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    hasher: &mut DefaultHasher,
+    depth: usize,
+    budget: &mut UntrackedFingerprintBudget,
+) -> Result<()> {
+    if budget.remaining_files == 0 || budget.remaining_bytes == 0 {
+        budget.incomplete = true;
+        return fingerprint_untracked_meta_from_metadata(
+            path,
+            metadata,
+            hasher,
+            "untracked-content-skipped",
+        );
+    }
+
     if metadata.is_dir() {
         budget.remaining_files -= 1;
         "nested-repository".hash(hasher);
@@ -164,12 +186,22 @@ pub(super) fn fingerprint_untracked_with_budget(
     if len > UNTRACKED_SCAN_MAX_BYTES {
         budget.incomplete = true;
         budget.remaining_files -= 1;
-        return fingerprint_untracked_meta(path, hasher, "untracked-content-oversized");
+        return fingerprint_untracked_meta_from_metadata(
+            path,
+            metadata,
+            hasher,
+            "untracked-content-oversized",
+        );
     }
     if len > budget.remaining_bytes {
         budget.incomplete = true;
         budget.remaining_files -= 1;
-        return fingerprint_untracked_meta(path, hasher, "untracked-content-skipped");
+        return fingerprint_untracked_meta_from_metadata(
+            path,
+            metadata,
+            hasher,
+            "untracked-content-skipped",
+        );
     }
 
     budget.remaining_files -= 1;
@@ -178,34 +210,40 @@ pub(super) fn fingerprint_untracked_with_budget(
 }
 
 fn fingerprint_untracked_meta(path: &Path, hasher: &mut DefaultHasher, reason: &str) -> Result<()> {
-    reason.hash(hasher);
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            "symlink".hash(hasher);
-            std::fs::read_link(path)?.hash(hasher);
-        }
-        Ok(metadata) if metadata.is_file() => {
-            "file-meta".hash(hasher);
-            metadata.len().hash(hasher);
-            metadata.permissions().readonly().hash(hasher);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                metadata.permissions().mode().hash(hasher);
-            }
-        }
-        Ok(metadata) if metadata.is_dir() => {
-            "dir-meta".hash(hasher);
-        }
-        Ok(_) => {
-            "other-meta".hash(hasher);
-        }
+        Ok(metadata) => fingerprint_untracked_meta_from_metadata(path, &metadata, hasher, reason),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            reason.hash(hasher);
             "missing".hash(hasher);
+            Ok(())
         }
-        Err(error) => {
-            return Err(error).with_context(|| format!("Cannot inspect {}", path.display()));
+        Err(error) => Err(error).with_context(|| format!("Cannot inspect {}", path.display())),
+    }
+}
+
+fn fingerprint_untracked_meta_from_metadata(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    hasher: &mut DefaultHasher,
+    reason: &str,
+) -> Result<()> {
+    reason.hash(hasher);
+    if metadata.file_type().is_symlink() {
+        "symlink".hash(hasher);
+        std::fs::read_link(path)?.hash(hasher);
+    } else if metadata.is_file() {
+        "file-meta".hash(hasher);
+        metadata.len().hash(hasher);
+        metadata.permissions().readonly().hash(hasher);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode().hash(hasher);
         }
+    } else if metadata.is_dir() {
+        "dir-meta".hash(hasher);
+    } else {
+        "other-meta".hash(hasher);
     }
     Ok(())
 }

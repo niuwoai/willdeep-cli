@@ -5,7 +5,7 @@
 //! permission errors, timeouts, and large-workspace scan budgets instead of
 //! aborting the entire agent runtime.
 
-use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
@@ -17,16 +17,17 @@ use willdeep_core::{VerificationIssue, VerificationIssueKind, VerificationState}
 
 use super::fingerprints::{
     MAX_SUBMODULE_DEPTH, UntrackedFingerprintBudget, content_fingerprint,
-    fingerprint_untracked_with_budget,
+    fingerprint_untracked_with_metadata,
 };
-use super::{DiffFileKind, parse_status};
+use super::{DiffFile, DiffFileKind, parse_status};
 
 pub(crate) const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const DEFAULT_TOTAL_BUDGET: Duration = Duration::from_secs(5);
 pub(crate) const DEFAULT_MAX_GIT_SUBPROCESSES: usize = 64;
-pub(crate) const DEFAULT_MAX_ANCESTOR_CHECKS: usize = 2_048;
-pub(crate) const DEFAULT_MAX_UNTRACKED_ENTRIES: usize = 5_000;
+pub(crate) const DEFAULT_MAX_ANCESTOR_CHECKS: usize = 65_536;
+pub(crate) const DEFAULT_MAX_UNTRACKED_ENTRIES: usize = 100_000;
 pub(crate) const DEFAULT_MAX_RECORDED_ISSUES: usize = 64;
+const TIME_CHECK_INTERVAL: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VerificationScanLimits {
@@ -161,14 +162,14 @@ impl<'a> ScanContext<'a> {
         }
     }
 
-    fn record_budget_exceeded(&mut self, detail: String) {
+    fn record_budget_exceeded(&mut self, path: Option<String>, detail: String) {
         if self.budget_issue_recorded {
             return;
         }
         self.budget_issue_recorded = true;
         self.record_issue(VerificationIssue::new(
             VerificationIssueKind::ScanBudgetExceeded,
-            None,
+            path,
             detail,
             true,
         ));
@@ -614,23 +615,34 @@ fn scan_snapshot_at_depth(
         }
     }
 
-    let mut checked_ancestors = BTreeSet::<PathBuf>::new();
-    let mut broken_roots = BTreeSet::<PathBuf>::new();
+    let mut healthy_ancestors = HashSet::<PathBuf>::new();
+    let mut broken_roots = HashSet::<PathBuf>::new();
+    let mut checked_ancestor_count = 0_usize;
     let mut budget = UntrackedFingerprintBudget::new();
     let untracked_files: Vec<_> = parse_status(status)
         .into_values()
         .filter(|file| file.kind == DiffFileKind::Untracked)
         .collect();
 
-    // Pass 1: validate unique ancestor directories and nested repository markers
-    // first so a massive build-cache directory earlier in alphabetical order
-    // cannot hide broken worktrees or broken alternates elsewhere in the repo.
-    for file in &untracked_files {
-        if ctx.time_exhausted() {
-            ctx.record_budget_exceeded(format!(
-                "workspace verification scan exceeded time budget ({}ms)",
-                ctx.limits.total_budget.as_millis()
-            ));
+    // Pass 1a: inspect nested repositories reported directly by Git (`path/`) first
+    // so broken nested repos or alternates are surfaced even if an untracked cache
+    // directory later exhausts the directory scan budget.
+    for (idx, file) in untracked_files
+        .iter()
+        .filter(|file| file.path.ends_with('/'))
+        .enumerate()
+    {
+        if (idx % TIME_CHECK_INTERVAL == 0) && ctx.time_exhausted() {
+            let (top_path, detail) = format_budget_exceeded_diagnostic(
+                root_workspace,
+                repo_dir,
+                &untracked_files,
+                &format!(
+                    "workspace verification scan exceeded time budget ({}ms)",
+                    ctx.limits.total_budget.as_millis()
+                ),
+            );
+            ctx.record_budget_exceeded(top_path, detail);
             "scan-time-budget-exceeded".hash(&mut hasher);
             break;
         }
@@ -638,16 +650,21 @@ fn scan_snapshot_at_depth(
         if has_broken_ancestor(repo_dir, &path, &broken_roots) {
             continue;
         }
-        validate_untracked_ancestors_isolated(
+        if validate_untracked_ancestors_isolated(
             ctx,
             root_workspace,
             repo_dir,
             &path,
-            &mut checked_ancestors,
+            &untracked_files,
+            &mut healthy_ancestors,
+            &mut checked_ancestor_count,
             &mut broken_roots,
             &mut hasher,
-        );
-        if file.path.ends_with('/') && !has_broken_ancestor(repo_dir, &path, &broken_roots) {
+        ) {
+            "ancestor-scan-budget-exceeded".hash(&mut hasher);
+            break;
+        }
+        if !has_broken_ancestor(repo_dir, &path, &broken_roots) {
             match std::fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_dir() => {
                     "nested-repository".hash(&mut hasher);
@@ -669,66 +686,127 @@ fn scan_snapshot_at_depth(
         }
     }
 
-    // Pass 2: hash untracked file paths and bounded contents.
-    for (entries_inspected, file) in untracked_files.iter().enumerate() {
-        file.path.hash(&mut hasher);
-        if entries_inspected >= ctx.limits.max_untracked_entries {
-            ctx.record_budget_exceeded(format!(
-                "untracked workspace entries exceeded scan limit ({})",
-                ctx.limits.max_untracked_entries
-            ));
-            "scan-budget-exceeded".hash(&mut hasher);
-            break;
-        }
-        if ctx.time_exhausted() {
-            ctx.record_budget_exceeded(format!(
-                "workspace verification scan exceeded time budget ({}ms)",
-                ctx.limits.total_budget.as_millis()
-            ));
-            "scan-time-budget-exceeded".hash(&mut hasher);
-            break;
-        }
-
-        let path = repo_dir.join(file.path.trim_end_matches('/'));
-        if has_broken_ancestor(repo_dir, &path, &broken_roots) {
-            "under-broken-root".hash(&mut hasher);
-            continue;
-        }
-        if file.path.ends_with('/') {
-            // Nested repo directories were already fingerprinted in Pass 1.
-            continue;
-        }
-
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => {
-                "nested-repository".hash(&mut hasher);
-                let ok = fingerprint_nested_repo_isolated(
-                    ctx,
+    // Pass 1b: validate unique untracked subdirectories inside `repo_dir` for broken
+    // nested `.git` markers before fingerprinting individual untracked files.
+    if !ctx.budget_issue_recorded {
+        for (idx, file) in untracked_files
+            .iter()
+            .filter(|file| !file.path.ends_with('/'))
+            .enumerate()
+        {
+            if (idx % TIME_CHECK_INTERVAL == 0) && ctx.time_exhausted() {
+                let (top_path, detail) = format_budget_exceeded_diagnostic(
                     root_workspace,
-                    &path,
-                    &mut hasher,
-                    depth,
-                    false,
-                    false,
+                    repo_dir,
+                    &untracked_files,
+                    &format!(
+                        "workspace verification scan exceeded time budget ({}ms)",
+                        ctx.limits.total_budget.as_millis()
+                    ),
                 );
-                if !ok {
-                    broken_roots.insert(path);
+                ctx.record_budget_exceeded(top_path, detail);
+                "scan-time-budget-exceeded".hash(&mut hasher);
+                break;
+            }
+            let path = repo_dir.join(file.path.trim_end_matches('/'));
+            if has_broken_ancestor(repo_dir, &path, &broken_roots) {
+                continue;
+            }
+            if validate_untracked_ancestors_isolated(
+                ctx,
+                root_workspace,
+                repo_dir,
+                &path,
+                &untracked_files,
+                &mut healthy_ancestors,
+                &mut checked_ancestor_count,
+                &mut broken_roots,
+                &mut hasher,
+            ) {
+                "ancestor-scan-budget-exceeded".hash(&mut hasher);
+                break;
+            }
+        }
+    }
+
+    // Pass 2: hash untracked file paths and bounded contents.
+    if !ctx.budget_issue_recorded {
+        for (entries_inspected, file) in untracked_files.iter().enumerate() {
+            file.path.hash(&mut hasher);
+            if entries_inspected >= ctx.limits.max_untracked_entries {
+                let (top_path, detail) = format_budget_exceeded_diagnostic(
+                    root_workspace,
+                    repo_dir,
+                    &untracked_files,
+                    &format!(
+                        "untracked files inside this repository exceeded scan limit ({})",
+                        ctx.limits.max_untracked_entries
+                    ),
+                );
+                ctx.record_budget_exceeded(top_path, detail);
+                "scan-budget-exceeded".hash(&mut hasher);
+                break;
+            }
+            if (entries_inspected % TIME_CHECK_INTERVAL == 0) && ctx.time_exhausted() {
+                let (top_path, detail) = format_budget_exceeded_diagnostic(
+                    root_workspace,
+                    repo_dir,
+                    &untracked_files,
+                    &format!(
+                        "workspace verification scan exceeded time budget ({}ms)",
+                        ctx.limits.total_budget.as_millis()
+                    ),
+                );
+                ctx.record_budget_exceeded(top_path, detail);
+                "scan-time-budget-exceeded".hash(&mut hasher);
+                break;
+            }
+
+            let path = repo_dir.join(file.path.trim_end_matches('/'));
+            if has_broken_ancestor(repo_dir, &path, &broken_roots) {
+                "under-broken-root".hash(&mut hasher);
+                continue;
+            }
+            if file.path.ends_with('/') {
+                // Nested repo directories were already fingerprinted in Pass 1a.
+                continue;
+            }
+
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => {
+                    "nested-repository".hash(&mut hasher);
+                    let ok = fingerprint_nested_repo_isolated(
+                        ctx,
+                        root_workspace,
+                        &path,
+                        &mut hasher,
+                        depth,
+                        false,
+                        false,
+                    );
+                    if !ok {
+                        broken_roots.insert(path);
+                    }
                 }
-            }
-            Ok(_) => {
-                if let Err(error) =
-                    fingerprint_untracked_with_budget(&path, &mut hasher, depth, &mut budget)
-                {
-                    record_fs_error(ctx, root_workspace, &path, &error);
-                    "degraded-untracked-file".hash(&mut hasher);
+                Ok(metadata) => {
+                    if let Err(error) = fingerprint_untracked_with_metadata(
+                        &path,
+                        &metadata,
+                        &mut hasher,
+                        depth,
+                        &mut budget,
+                    ) {
+                        record_fs_error(ctx, root_workspace, &path, &error);
+                        "degraded-untracked-file".hash(&mut hasher);
+                    }
                 }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                "missing".hash(&mut hasher);
-            }
-            Err(error) => {
-                record_io_error(ctx, root_workspace, &path, &error);
-                "degraded-untracked-meta".hash(&mut hasher);
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    "missing".hash(&mut hasher);
+                }
+                Err(error) => {
+                    record_io_error(ctx, root_workspace, &path, &error);
+                    "degraded-untracked-meta".hash(&mut hasher);
+                }
             }
         }
     }
@@ -736,7 +814,50 @@ fn scan_snapshot_at_depth(
     Ok(format!("diff-{:016x}", hasher.finish()))
 }
 
-fn has_broken_ancestor(repo_dir: &Path, path: &Path, broken_roots: &BTreeSet<PathBuf>) -> bool {
+fn largest_untracked_top_dir(
+    root_workspace: &Path,
+    repo_dir: &Path,
+    untracked_files: &[DiffFile],
+) -> Option<(String, usize)> {
+    let mut counts = HashMap::<&str, usize>::new();
+    for file in untracked_files {
+        let trimmed = file.path.trim_end_matches('/');
+        if let Some((top, _)) = trimmed.split_once('/') {
+            *counts.entry(top).or_default() += 1;
+        }
+    }
+    let (top, count) = counts
+        .into_iter()
+        .max_by(|(a_name, a_count), (b_name, b_count)| {
+            a_count.cmp(b_count).then_with(|| b_name.cmp(a_name))
+        })?;
+    let rel =
+        relative_to_root(root_workspace, &repo_dir.join(top)).unwrap_or_else(|| top.to_owned());
+    Some((rel, count))
+}
+
+fn format_budget_exceeded_diagnostic(
+    root_workspace: &Path,
+    repo_dir: &Path,
+    untracked_files: &[DiffFile],
+    headline: &str,
+) -> (Option<String>, String) {
+    if let Some((top_dir, count)) =
+        largest_untracked_top_dir(root_workspace, repo_dir, untracked_files)
+    {
+        let detail = format!(
+            "{headline}; largest untracked directory is `{top_dir}` ({count} untracked entries). Ignore large local cache/build directories in .gitignore or .git/info/exclude, or remove them."
+        );
+        (Some(top_dir), detail)
+    } else {
+        let detail = format!(
+            "{headline}. Ignore large local cache/build directories in .gitignore or .git/info/exclude, or remove them."
+        );
+        (relative_to_root(root_workspace, repo_dir), detail)
+    }
+}
+
+fn has_broken_ancestor(repo_dir: &Path, path: &Path, broken_roots: &HashSet<PathBuf>) -> bool {
     if broken_roots.is_empty() {
         return false;
     }
@@ -745,19 +866,27 @@ fn has_broken_ancestor(repo_dir: &Path, path: &Path, broken_roots: &BTreeSet<Pat
         .any(|ancestor| broken_roots.contains(ancestor))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_untracked_ancestors_isolated(
     ctx: &mut ScanContext<'_>,
     root_workspace: &Path,
     repo_dir: &Path,
     path: &Path,
-    checked: &mut BTreeSet<PathBuf>,
-    broken_roots: &mut BTreeSet<PathBuf>,
+    untracked_files: &[DiffFile],
+    healthy_ancestors: &mut HashSet<PathBuf>,
+    checked_ancestor_count: &mut usize,
+    broken_roots: &mut HashSet<PathBuf>,
     hasher: &mut DefaultHasher,
-) {
-    let ancestors: Vec<PathBuf> = path
-        .parent()
-        .into_iter()
-        .flat_map(Path::ancestors)
+) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == repo_dir || !parent.starts_with(repo_dir) || healthy_ancestors.contains(parent) {
+        return false;
+    }
+
+    let ancestors: Vec<PathBuf> = parent
+        .ancestors()
         .take_while(|ancestor| *ancestor != repo_dir && ancestor.starts_with(repo_dir))
         .map(Path::to_path_buf)
         .collect();
@@ -765,49 +894,60 @@ fn validate_untracked_ancestors_isolated(
     // Check outermost ancestors first so a broken top-level worktree prunes all nested paths.
     for ancestor in ancestors.into_iter().rev() {
         if broken_roots.contains(&ancestor) {
-            return;
+            return false;
         }
-        if !checked.insert(ancestor.clone()) {
+        if healthy_ancestors.contains(&ancestor) {
             continue;
         }
-        if checked.len() > ctx.limits.max_ancestor_checks {
-            ctx.record_budget_exceeded(format!(
-                "ancestor directory checks exceeded scan limit ({})",
-                ctx.limits.max_ancestor_checks
-            ));
-            return;
+        if *checked_ancestor_count >= ctx.limits.max_ancestor_checks {
+            let (top_path, detail) = format_budget_exceeded_diagnostic(
+                root_workspace,
+                repo_dir,
+                untracked_files,
+                &format!(
+                    "untracked subdirectories inside this repository exceeded scan limit ({})",
+                    ctx.limits.max_ancestor_checks
+                ),
+            );
+            ctx.record_budget_exceeded(top_path, detail);
+            return true;
         }
+        *checked_ancestor_count += 1;
         match inspect_git_marker(&ancestor) {
-            Ok(MarkerState::Absent) => continue,
+            Ok(MarkerState::Absent) => {
+                healthy_ancestors.insert(ancestor);
+            }
             Ok(MarkerState::Broken { kind, diagnostic }) => {
                 let rel = relative_to_root(root_workspace, &ancestor);
                 ctx.record_issue(VerificationIssue::new(kind, rel, diagnostic, true));
                 broken_roots.insert(ancestor);
                 "broken-nested-ancestor".hash(hasher);
-                return;
+                return false;
             }
             Ok(MarkerState::Valid { git_dir }) => {
                 if !inspect_alternates_for_git_dir(ctx, root_workspace, &ancestor, &git_dir, None) {
                     broken_roots.insert(ancestor);
                     "broken-nested-alternates".hash(hasher);
-                    return;
+                    return false;
                 }
                 if let Err(error) = ctx.run_git(&ancestor, &["rev-parse", "--show-prefix"]) {
                     let rel = relative_to_root(root_workspace, &ancestor);
                     ctx.record_issue(error.into_issue(rel, Some("nested Git repository")));
                     broken_roots.insert(ancestor);
                     "broken-nested-rev-parse".hash(hasher);
-                    return;
+                    return false;
                 }
+                healthy_ancestors.insert(ancestor);
             }
             Err(error) => {
                 record_io_error(ctx, root_workspace, &ancestor.join(".git"), &error);
                 broken_roots.insert(ancestor);
                 "unreadable-nested-git-marker".hash(hasher);
-                return;
+                return false;
             }
         }
     }
+    false
 }
 
 fn fingerprint_nested_repo_isolated(

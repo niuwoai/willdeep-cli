@@ -720,3 +720,207 @@ async fn degraded_verification_reports_reason_on_explicit_external_dispatch() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+struct RecordingAllowApprover {
+    prompts: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl crate::tools::Approver for RecordingAllowApprover {
+    async fn approve(
+        &self,
+        description: &str,
+        always_allow_available: bool,
+    ) -> crate::tools::ApprovalDecision {
+        assert!(
+            !always_allow_available,
+            "temporary degraded-mode write override must never offer permanent always-allow"
+        );
+        self.prompts.lock().unwrap().push(description.to_owned());
+        crate::tools::ApprovalDecision::AllowOnce
+    }
+}
+
+#[tokio::test]
+async fn temporary_write_override_requires_human_approval_and_keeps_verification_disabled() {
+    let root = temp_workspace("temp-write-override");
+
+    // 1. Even in FullAccess, default DenyApprover must block request_temporary_write.
+    let denied_tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_verification_state_probe(|| {
+            VerificationState::degraded(
+                Some("diff-partial-1".into()),
+                vec![VerificationIssue::new(
+                    VerificationIssueKind::BrokenWorktree,
+                    Some(".scratch/wt".into()),
+                    "missing gitdir",
+                    true,
+                )],
+                1,
+            )
+        });
+    denied_tools.refresh_verification_state();
+    let deny_err = denied_tools
+        .execute(&ToolCall {
+            id: "req-deny".into(),
+            name: "workspace_verification_status".into(),
+            arguments: serde_json::json!({
+                "request_temporary_write": true,
+                "reason": "delete stale worktree"
+            })
+            .to_string(),
+        })
+        .await
+        .expect_err("non-interactive approver must deny temporary write unlock");
+    assert!(
+        matches!(deny_err, ToolError::ApprovalDenied(_)),
+        "expected ApprovalDenied, got {deny_err:?}"
+    );
+    assert!(!denied_tools.is_verification_write_override_active());
+    assert!(denied_tools.is_verification_write_blocked());
+
+    // 2. ReadOnly workspace policy and delegation_read_only can never be bypassed.
+    let approver = Arc::new(RecordingAllowApprover {
+        prompts: Mutex::new(Vec::new()),
+    });
+    let ro_tools = ToolRegistry::new(&root, ApprovalMode::ReadOnly)
+        .unwrap()
+        .with_approver(approver.clone())
+        .with_verification_state_probe(|| {
+            VerificationState::degraded(
+                None,
+                vec![VerificationIssue::new(
+                    VerificationIssueKind::BrokenWorktree,
+                    Some(".scratch/wt".into()),
+                    "missing gitdir",
+                    true,
+                )],
+                1,
+            )
+        });
+    ro_tools.refresh_verification_state();
+    let ro_err = ro_tools
+        .execute(&ToolCall {
+            id: "req-ro".into(),
+            name: "workspace_verification_status".into(),
+            arguments: serde_json::json!({"request_temporary_write": true}).to_string(),
+        })
+        .await
+        .expect_err("ReadOnly approval mode must refuse temporary write unlock");
+    assert!(
+        matches!(ro_err, ToolError::ReadOnlyPolicy(_)),
+        "expected ReadOnlyPolicy, got {ro_err:?}"
+    );
+    assert!(approver.prompts.lock().unwrap().is_empty());
+
+    // 3. Interactive approval unlocks writes for this session, while keeping can_verify=false.
+    let tools = ToolRegistry::new(&root, ApprovalMode::FullAccess)
+        .unwrap()
+        .with_approver(approver.clone())
+        .with_verification_state_probe(|| {
+            VerificationState::degraded(
+                Some("diff-partial-2".into()),
+                vec![VerificationIssue::new(
+                    VerificationIssueKind::BrokenWorktree,
+                    Some(".scratch/wt".into()),
+                    "missing gitdir",
+                    true,
+                )],
+                1,
+            )
+        });
+    tools.refresh_verification_state();
+    tools.require_verifications(&["cargo test".into()]).unwrap();
+
+    let unlocked = tools
+        .execute(&ToolCall {
+            id: "req-allow".into(),
+            name: "workspace_verification_status".into(),
+            arguments: serde_json::json!({
+                "request_temporary_write": true,
+                "reason": "clean up broken .scratch/wt"
+            })
+            .to_string(),
+        })
+        .await
+        .expect("interactive approval must unlock temporary writes");
+    assert!(tools.is_verification_write_override_active());
+    assert!(!tools.is_verification_write_blocked());
+    let parsed: serde_json::Value = serde_json::from_str(&unlocked.text).unwrap();
+    assert_eq!(parsed["workspace_verification"]["can_write"], true);
+    assert_eq!(
+        parsed["workspace_verification"]["temporary_write_override"],
+        true
+    );
+    assert_eq!(parsed["workspace_verification"]["can_verify"], false);
+    assert_eq!(approver.prompts.lock().unwrap().len(), 1);
+    assert!(
+        approver.prompts.lock().unwrap()[0].contains("clean up broken .scratch/wt"),
+        "approval prompt must show user-requested reason"
+    );
+
+    // Edits now succeed while degraded verification remains unverified.
+    tools
+        .execute(&ToolCall {
+            id: "read-1".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "README.md"}).to_string(),
+        })
+        .await
+        .unwrap();
+    tools
+        .execute(&ToolCall {
+            id: "edit-1".into(),
+            name: "edit_file".into(),
+            arguments: serde_json::json!({
+                "path": "README.md",
+                "old_string": "Original",
+                "new_string": "Cleaned"
+            })
+            .to_string(),
+        })
+        .await
+        .expect("edit_file must succeed after user-approved temporary write unlock");
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        "# Cleaned\n"
+    );
+    assert!(
+        tools.completion_verification_feedback(None).is_some(),
+        "verified completion must stay disabled while Git verification is degraded"
+    );
+    let (status, _) = tools.run_verification(None, 0);
+    assert_ne!(status, RunVerification::Passed);
+
+    // 4. Revoking returns immediately to read-only degraded mode.
+    tools
+        .execute(&ToolCall {
+            id: "req-revoke".into(),
+            name: "workspace_verification_status".into(),
+            arguments: serde_json::json!({"revoke_temporary_write": true}).to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(!tools.is_verification_write_override_active());
+    assert!(tools.is_verification_write_blocked());
+    let blocked_after_revoke = tools
+        .execute(&ToolCall {
+            id: "edit-2".into(),
+            name: "edit_file".into(),
+            arguments: serde_json::json!({
+                "path": "README.md",
+                "old_string": "Cleaned",
+                "new_string": "Blocked"
+            })
+            .to_string(),
+        })
+        .await
+        .expect_err("edit_file must be blocked again after revoke");
+    assert!(matches!(
+        blocked_after_revoke,
+        ToolError::VerificationDegraded { .. }
+    ));
+
+    std::fs::remove_dir_all(root).unwrap();
+}

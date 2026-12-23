@@ -37,14 +37,14 @@ impl Agent {
     pub(super) async fn sync_verification_transition(
         &self,
         state: &crate::VerificationState,
-        was_degraded: &mut bool,
+        was_write_blocked: &mut bool,
         definitions: &mut Vec<crate::types::ToolDefinition>,
         verification_baseline: &mut Option<String>,
     ) {
         self.emit_verification_state_if_changed(state).await;
-        let now_degraded = state.is_degraded_or_unavailable();
-        if now_degraded != *was_degraded {
-            *was_degraded = now_degraded;
+        let now_write_blocked = self.tools.is_verification_write_blocked();
+        if now_write_blocked != *was_write_blocked {
+            *was_write_blocked = now_write_blocked;
             *definitions = self.request_definitions();
         }
         if verification_baseline.is_none()
@@ -55,11 +55,12 @@ impl Agent {
     }
 
     pub(super) fn append_verification_runtime_context(&self, runtime_context: &mut String) {
+        let override_active = self.tools.is_verification_write_override_active();
         if let Some(context) = self
             .tools
             .current_verification_state()
             .as_ref()
-            .and_then(crate::VerificationState::to_model_runtime_context)
+            .and_then(|state| state.to_model_runtime_context_with_override(override_active))
         {
             runtime_context.push_str("\n\n");
             runtime_context.push_str(&context);
@@ -70,13 +71,13 @@ impl Agent {
         &self,
         explicit_executors: &[&str],
     ) -> Result<bool, AgentError> {
-        if !self.tools.is_verification_degraded() {
+        if !self.tools.is_verification_write_blocked() {
             return Ok(false);
         }
         if !explicit_executors.is_empty() {
             let reason = self
                 .tools
-                .verification_degraded_reason()
+                .verification_write_blocked_reason()
                 .unwrap_or_else(|| "workspace Git verification is unavailable".to_owned());
             return Err(AgentError::SubagentBlocked(format!(
                 "workspace verification is degraded ({reason}); external executor dispatch ({}) is blocked until Git verification recovers",

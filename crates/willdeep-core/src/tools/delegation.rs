@@ -105,7 +105,7 @@ impl ToolRegistry {
 
     pub(crate) fn policy_allows_tool(&self, name: &str) -> bool {
         (!self.delegation_read_only || child_read_tool(name))
-            && (!self.is_verification_degraded() || verification_degraded_read_tool(name))
+            && (!self.is_verification_write_blocked() || verification_degraded_read_tool(name))
             && !(self.parent_approval_mode.is_some()
                 && matches!(
                     name,
@@ -145,12 +145,12 @@ impl ToolRegistry {
 
     pub(crate) fn check_tool_policy(&self, name: &str) -> Result<(), ToolError> {
         if !self.delegation_read_only
-            && self.is_verification_degraded()
+            && self.is_verification_write_blocked()
             && !verification_degraded_read_tool(name)
         {
             return Err(ToolError::VerificationDegraded {
                 tool: name.to_owned(),
-                reason: self.verification_degraded_reason().unwrap_or_else(|| {
+                reason: self.verification_write_blocked_reason().unwrap_or_else(|| {
                     "workspace Git verification snapshot is unavailable".to_owned()
                 }),
             });
