@@ -1018,8 +1018,8 @@ impl ToolRegistry {
             ),
             definition(
                 "get_job_output",
-                "Read the status and recent output of a background shell job or subagent. Returns the last 200 lines by default; the full log stays at output_path for grep.",
-                json!({"type":"object","properties":{"job_id":{"type":"string"},"tail_lines":{"type":"integer","minimum":1,"maximum":2000,"description":"Lines from the end of each stream. Defaults to 200."}},"required":["job_id"],"additionalProperties":false}),
+                "Read status and recent output of a background job or subagent (default 200 lines; full log at output_path). Set wait_seconds (0-60) to wait instead of polling.",
+                json!({"type":"object","properties":{"job_id":{"type":"string"},"tail_lines":{"type":"integer","minimum":1,"maximum":2000},"wait_seconds":{"type":"integer","minimum":0,"maximum":60}},"required":["job_id"],"additionalProperties":false}),
             ),
             definition(
                 "kill_job",
@@ -1337,7 +1337,7 @@ impl ToolRegistry {
                 self.workspace_verification_status(parse(call)?).await
             }
             "create_worktree" => self.create_worktree(parse(call)?).await,
-            "get_job_output" => self.get_job_output(parse(call)?),
+            "get_job_output" => self.execute_get_job_output(parse(call)?).await,
             "kill_job" => self.kill_job(parse(call)?).await,
             "monitor" => self.monitor(parse(call)?).await,
             "board_post" => self.board_post(parse(call)?),
@@ -2282,6 +2282,35 @@ impl ToolRegistry {
         )))
     }
 
+    async fn execute_get_job_output(&self, args: JobOutputArgs) -> Result<String, ToolError> {
+        const MAX_WAIT_SECONDS: u64 = 60;
+        const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+        let requested_wait = args.wait_seconds.unwrap_or(0).min(MAX_WAIT_SECONDS);
+        if requested_wait > 0 {
+            let max_wait = std::time::Duration::from_secs(requested_wait);
+            let wait = self
+                .remaining_execution_time()
+                .map_or(max_wait, |remaining| remaining.min(max_wait));
+            if !wait.is_zero() {
+                let deadline = tokio::time::Instant::now() + wait;
+                loop {
+                    let still_running = self.background.is_pending(&args.job_id)
+                        || self.detached_jobs.as_ref().is_some_and(|jobs| {
+                            jobs.get(&args.job_id).is_some_and(|job| {
+                                jobs.state(&job) == crate::detached_job::JobState::Running
+                            })
+                        });
+                    if !still_running || tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    tokio::time::sleep(remaining.min(POLL_INTERVAL)).await;
+                }
+            }
+        }
+        self.get_job_output(args)
+    }
+
     fn get_job_output(&self, args: JobOutputArgs) -> Result<String, ToolError> {
         if let Some(output) = self.monitor_output(&args.job_id, args.tail_lines) {
             return Ok(output);
@@ -2300,6 +2329,11 @@ impl ToolRegistry {
             && let Some(job) = jobs.get(&args.job_id)
         {
             self.collect_detached_verification(jobs, &job);
+            // 模型已经主动读到了归属本会话的作业终态，领取投递标记，避免本轮刚
+            // 结束就再推一条重复的 `job.completed` 把会话白白叫醒一轮。
+            if jobs.owns(&job) && jobs.state(&job) != crate::detached_job::JobState::Running {
+                let _ = jobs.claim_delivery(&job);
+            }
             let mut output = jobs.render_output(&job, args.tail_lines);
             self.append_detached_diagnosis(&job, &mut output);
             return Ok(output);
@@ -2815,6 +2849,8 @@ struct CommandArgs {
 struct JobOutputArgs {
     job_id: String,
     tail_lines: Option<usize>,
+    #[serde(default)]
+    wait_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]

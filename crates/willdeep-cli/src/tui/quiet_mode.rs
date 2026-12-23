@@ -31,6 +31,85 @@ fn current_idle_input_background(app: &App) -> Color {
     idle_input_background(app, EPOCH.get_or_init(Instant::now).elapsed())
 }
 
+/// 简洁 UI 运行中的单行滚动动态条：放在输入框/状态栏附近，把当前步骤数与最新
+/// 思考/工具/旁白收成一行滚动尾巴，避免多轮中间态文字占据主聊天区视线。
+fn compact_live_ticker(app: &App, width: usize) -> Option<String> {
+    if !app.running
+        || !app.concise_turn()
+        || app.composer_expanded
+        || app.approval.is_some()
+        || app.question.is_some()
+        || app.compression.is_some()
+    {
+        return None;
+    }
+    let tool_steps = app.turn_projection.start.map_or(0, |start| {
+        app.transcript
+            .iter()
+            .skip(start)
+            .filter(|row| narration::tool_row_marker(row).is_some())
+            .count()
+    });
+    let step_badge = if tool_steps > 0 {
+        app.language.pick(
+            format!("▸ 进度({tool_steps}步) · "),
+            format!("▸ Progress ({tool_steps}) · "),
+            format!("▸ 進捗({tool_steps}件) · "),
+        )
+    } else {
+        app.language
+            .text("▸ 动态 · ", "▸ Activity · ", "▸ 状況 · ")
+            .to_owned()
+    };
+    let (prefix, raw_body) = if app.transient_kind == StreamKind::Reasoning
+        && let Some(thought) = app
+            .transient_thought
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    {
+        (
+            format!(
+                "{}{} · ",
+                step_badge,
+                app.language.text("思考中", "Thinking", "思考中")
+            ),
+            thought.to_owned(),
+        )
+    } else if let Some(index) = app.latest_step() {
+        let row = app.transcript[index].as_str();
+        let cleaned = row
+            .strip_prefix(ASSISTANT_ROW_PREFIX)
+            .or_else(|| row.strip_prefix("· "))
+            .unwrap_or(row)
+            .trim();
+        if cleaned.is_empty() {
+            return None;
+        }
+        (step_badge, cleaned.to_owned())
+    } else if app.transient_thought.is_none()
+        && let Some(held) = app
+            .held_narration
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    {
+        (step_badge, held.to_owned())
+    } else if let Some(progress) = app
+        .progress_log
+        .back()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        (step_badge, progress.to_owned())
+    } else {
+        return None;
+    };
+    let tail = narration::tail_within_rows(&prefix, &raw_body, width.max(1), 1);
+    (!tail.is_empty()).then(|| format!("{prefix}{tail}"))
+}
+
 /// Fixed compact UI. Dialogs and the sidebar are rendered by the common layer.
 /// The composer and optional footer always span the whole terminal, including padding.
 pub(super) fn render(
@@ -55,6 +134,7 @@ pub(super) fn render(
             )
         );
     let width = canvas.width.saturating_sub(2).max(1) as usize;
+    let live_ticker = compact_live_ticker(app, width);
     let preferred = app.input.visual_line_count(width).clamp(3, 6) as u16;
     let approval_rows = human_gate_ui::approval_rows(
         app,
@@ -63,7 +143,7 @@ pub(super) fn render(
         if app.composer_expanded {
             4
         } else {
-            preferred + 3
+            preferred + 3 + u16::from(live_ticker.is_some())
         },
     );
     let lines = if app.composer_expanded {
@@ -73,7 +153,7 @@ pub(super) fn render(
     };
     let layout = Layout::vertical([
         Constraint::Min(1),
-        Constraint::Length(0),
+        Constraint::Length(u16::from(live_ticker.is_some())),
         Constraint::Length(u16::from(!app.attachments.is_empty())),
         Constraint::Length(approval_rows),
         Constraint::Length(lines + 1),
@@ -112,7 +192,16 @@ pub(super) fn render(
         Paragraph::new(colored).block(Block::default().padding(Padding::horizontal(1))),
         app.transcript_rect,
     );
-    app.activity_rect = Rect::default();
+    if let Some(ticker) = live_ticker {
+        app.activity_rect = areas[1];
+        frame.render_widget(
+            Paragraph::new(Line::styled(ticker, Style::default().fg(Color::DarkGray)))
+                .block(Block::default().padding(Padding::horizontal(1))),
+            areas[1],
+        );
+    } else {
+        app.activity_rect = Rect::default();
+    }
     app.prompt_rect = areas[3];
     let (row, col) = app.input.cursor_visual(width);
     let visible = areas[3].height.saturating_sub(1).max(1) as usize;
@@ -636,5 +725,52 @@ mod tests {
         )
         .unwrap();
         assert!(!screen(&terminal).contains("hidden chain of thought"));
+    }
+
+    #[test]
+    fn compact_ui_renders_single_line_rolling_ticker_above_composer_while_running() {
+        let mut app = compact_app();
+        app.language = Language::ZhCn;
+        app.begin_turn(true, "工作中".into());
+        app.note_narration(
+            "I'll wait for the verification I just launched to reach its terminal result.",
+        );
+        app.note_tool_requested("get_job_output", Some("job_123"), None);
+        app.note_tool_completed("get_job_output", None, None, false);
+
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        draw(
+            &mut terminal,
+            &mut app,
+            &SkillCatalog::default(),
+            &quiet_test_session(),
+        )
+        .unwrap();
+        assert_eq!(app.activity_rect.height, 1);
+        assert_eq!(app.activity_rect.y + 1, app.prompt_rect.y);
+        let ticker_row: String = (0..100)
+            .map(|x| {
+                terminal.backend().buffer()[(x, app.activity_rect.y)]
+                    .symbol()
+                    .to_owned()
+            })
+            .collect();
+        assert!(
+            ticker_row.replace(' ', "").contains("进度(1步)"),
+            "{ticker_row}"
+        );
+        assert!(ticker_row.contains("get_job_output"), "{ticker_row}");
+
+        app.note_turn_outcome(turn_status::TurnOutcome::Completed);
+        app.note_reply("验证通过。");
+        app.finish_turn();
+        draw(
+            &mut terminal,
+            &mut app,
+            &SkillCatalog::default(),
+            &quiet_test_session(),
+        )
+        .unwrap();
+        assert_eq!(app.activity_rect.height, 0);
     }
 }

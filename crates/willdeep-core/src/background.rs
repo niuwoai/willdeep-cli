@@ -457,6 +457,16 @@ impl BackgroundTaskRegistry {
             .any(|task| task.snapshot.id == id)
     }
 
+    pub(crate) fn is_pending(&self, id: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("background registry")
+            .tasks
+            .iter()
+            .find(|task| task.snapshot.id == id)
+            .is_some_and(|task| task.snapshot.status.is_pending())
+    }
+
     pub fn kill(&self, id: &str) -> bool {
         let state = self.inner.lock().expect("background registry");
         state

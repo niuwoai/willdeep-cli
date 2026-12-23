@@ -1013,7 +1013,111 @@ fn executes_checks(words: &[String]) -> bool {
     {
         return false;
     }
+    if words.first().is_some_and(|word| word == "xcodebuild")
+        && words.iter().any(|word| {
+            matches!(
+                word.split('=').next(),
+                Some(
+                    "-dry-run"
+                        | "-list"
+                        | "-showBuildSettings"
+                        | "-showBuildSettingsForIndex"
+                        | "-showdestinations"
+                        | "-showsdks"
+                        | "-showTestPlans"
+                        | "-help"
+                        | "-version"
+                        | "-usage"
+                        | "-checkFirstLaunchStatus"
+                        | "-runFirstLaunch"
+                        | "-exportArchive"
+                        | "-exportNotarizedApp"
+                        | "-create-xcframework"
+                )
+            )
+        })
+    {
+        return false;
+    }
     true
+}
+
+/// `xcodebuild` puts project/scheme/destination/filter flags before the `test`
+/// (or `test-without-building`) action and allows trailing `KEY=VALUE` build
+/// settings. Skip option values so `-scheme test` or `-project test` cannot
+/// masquerade as a test action, and exclude `build-for-testing`.
+fn is_xcodebuild_test(words: &[String]) -> bool {
+    if words.first().map(String::as_str) != Some("xcodebuild") {
+        return false;
+    }
+    const VALUE_FLAGS: &[&str] = &[
+        "-project",
+        "-workspace",
+        "-scheme",
+        "-target",
+        "-configuration",
+        "-destination",
+        "-sdk",
+        "-arch",
+        "-xcconfig",
+        "-derivedDataPath",
+        "-resultBundlePath",
+        "-testPlan",
+        "-jobs",
+        "-destination-timeout",
+        "-parallel-testing-enabled",
+        "-parallel-testing-worker-count",
+        "-maximum-concurrent-test-device-destinations",
+        "-maximum-concurrent-test-simulator-destinations",
+        "-test-timeouts-enabled",
+        "-default-test-execution-time-allowance",
+        "-maximum-test-execution-time-allowance",
+        "-test-iterations",
+        "-retry-tests-on-failure",
+        "-test-repetition-relaunch-enabled",
+        "-enableCodeCoverage",
+        "-enableAddressSanitizer",
+        "-enableThreadSanitizer",
+        "-enableUndefinedBehaviorSanitizer",
+        "-clonedSourcePackagesDirPath",
+        "-packageCachePath",
+        "-only-testing",
+        "-skip-testing",
+        "-only-test-configuration",
+        "-skip-test-configuration",
+        "-xctestrun",
+        "-testLanguage",
+        "-testRegion",
+        "-toolchain",
+        "-archivePath",
+        "-exportPath",
+        "-exportOptionsPlist",
+        "-authenticationKeyPath",
+        "-authenticationKeyID",
+        "-authenticationKeyIssuerID",
+    ];
+    let mut index = 1;
+    let mut runs_test = false;
+    while index < words.len() {
+        let word = words[index].as_str();
+        if word.starts_with('-') {
+            if !word.contains('=') && !word.contains(':') && VALUE_FLAGS.contains(&word) {
+                index += 2;
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        if word.contains('=') {
+            index += 1;
+            continue;
+        }
+        if matches!(word, "test" | "test-without-building") {
+            runs_test = true;
+        }
+        index += 1;
+    }
+    runs_test
 }
 
 pub(super) fn delivery_check(command: &str) -> bool {
@@ -1061,6 +1165,9 @@ pub(super) fn is_verification_command(command: &str) -> bool {
     if !executes_checks(&words) {
         return false;
     }
+    if is_xcodebuild_test(&words) {
+        return true;
+    }
     [
         "cargo test",
         "cargo nextest run",
@@ -1076,6 +1183,7 @@ pub(super) fn is_verification_command(command: &str) -> bool {
         "rake test",
         "swift test",
         "xcodebuild test",
+        "bun test",
         "yarn test",
         "yarn run test",
         "npm test",
@@ -2377,5 +2485,33 @@ mod tests {
         *revision.lock().unwrap() = "changed-again".into();
         assert!(!tools.completion_has_current_evidence(baseline.as_deref()));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn xcodebuild_test_invocations_and_bun_test_are_recognized_without_false_positives() {
+        for valid in [
+            "xcodebuild test",
+            "xcodebuild -project museterm.xcodeproj -scheme museterm -destination 'platform=macOS' -only-testing:musetermTests/TerminalPasteHistoryTests test CODE_SIGNING_ALLOWED=NO",
+            "xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug test-without-building ONLY_ACTIVE_ARCH=YES",
+            "xcodebuild -scheme App -quiet clean test",
+            "bun test",
+            "bun test tests/helpers.test.ts",
+        ] {
+            assert!(is_verification_command(valid), "should accept: {valid}");
+        }
+        for invalid in [
+            "xcodebuild -project App.xcodeproj -scheme test build",
+            "xcodebuild -project App.xcodeproj -target test build",
+            "xcodebuild -project App.xcodeproj -scheme App build-for-testing",
+            "xcodebuild -project App.xcodeproj -scheme App -dry-run test",
+            "xcodebuild -project App.xcodeproj -list",
+            "xcodebuild -project App.xcodeproj -scheme App -showBuildSettings test",
+            "xcodebuild -project App.xcodeproj -scheme App test | tail -20",
+        ] {
+            assert!(
+                !is_verification_command(invalid),
+                "should reject: {invalid}"
+            );
+        }
     }
 }

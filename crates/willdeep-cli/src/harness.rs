@@ -355,6 +355,38 @@ const INSTRUCTION_WAKE_PROMPT: &str = "Additional instructions arrived while bac
 
 /// 无头运行等后台结果时的轮询间隔。脱离作业要读磁盘，比进程内查询贵。
 const HEADLESS_BACKGROUND_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// `Unverified` 收尾后，没有新用户输入时最多允许因后台任务完成再自动续醒一次，
+/// 避免验证闸门不通过与 `job.completed` 互相喂养形成死循环。
+const MAX_UNVERIFIED_AUTO_WAKES: usize = 1;
+
+fn should_continue_after_background_wake(
+    stop_reason: willdeep_core::AgentStopReason,
+    operator_wake: bool,
+    has_new_completion: bool,
+    consecutive_unverified_wakes: &mut usize,
+) -> bool {
+    use willdeep_core::AgentStopReason;
+    if operator_wake {
+        *consecutive_unverified_wakes = 0;
+        return true;
+    }
+    match stop_reason {
+        AgentStopReason::Incomplete
+        | AgentStopReason::MaxTurns
+        | AgentStopReason::BudgetLimited => false,
+        AgentStopReason::Unverified => {
+            if !has_new_completion || *consecutive_unverified_wakes >= MAX_UNVERIFIED_AUTO_WAKES {
+                return false;
+            }
+            *consecutive_unverified_wakes += 1;
+            true
+        }
+        AgentStopReason::Finished | AgentStopReason::GoalComplete => {
+            *consecutive_unverified_wakes = 0;
+            true
+        }
+    }
+}
 
 pub(crate) struct BuiltHarness {
     host_input: bool,
@@ -739,6 +771,7 @@ pub(crate) async fn execute_noninteractive(
     );
     store.save(session)?;
     let mut waiting_background = false;
+    let mut consecutive_unverified_wakes = 0usize;
     loop {
         // 「还在跑」必须在取结果**之前**看：任务先改状态、再投结果（监视器先发
         // 结束事件、再改状态），反过来看会在两步之间读到「没在跑、也没结果」，
@@ -800,6 +833,7 @@ pub(crate) async fn execute_noninteractive(
             tokio::time::sleep(HEADLESS_BACKGROUND_POLL).await;
             continue;
         }
+        let has_new_completion = finished_jobs > 0 || !events.is_empty();
         // 后台结果走事件内核，不再一条通知起一轮。
         //
         // 两个好处：同时结束的几个任务合成一轮交给模型，而不是逼它把同一段
@@ -819,9 +853,18 @@ pub(crate) async fn execute_noninteractive(
             .event_sink
             .emit(willdeep_core::AgentEvent::BackgroundWait { waiting: false })
             .await;
-        // Re-entering the Agent would give the same request a fresh truncation
-        // allowance. Keep the receipts pending for the next explicit input.
-        if outcome.stop_reason == willdeep_core::AgentStopReason::Incomplete && !operator_wake {
+        // Re-entering the Agent on a non-operator wake would hand the same
+        // request a fresh truncation / turn / verification budget and can loop
+        // indefinitely when a background job completes. Keep pending receipts
+        // for the next explicit input. For `Unverified`, allow at most one
+        // follow-up wake when new background completions arrived (e.g. a
+        // detached verification job finishing right after the turn stopped).
+        if !should_continue_after_background_wake(
+            outcome.stop_reason,
+            operator_wake,
+            has_new_completion,
+            &mut consecutive_unverified_wakes,
+        ) {
             flush_headless_events(&built.kernel, &built.kernel_store, session.id)?;
             break;
         }

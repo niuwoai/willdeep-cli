@@ -310,3 +310,48 @@ fn errors_pending_commands_and_user_opened_rows_are_not_discarded() {
     }
     assert!(!view.contains("intermediate"));
 }
+
+#[test]
+fn cancelled_runtime_turn_folds_earlier_tool_steps_on_replay_and_keeps_last_reply() {
+    use crate::daemon::session_store::RuntimeTurn;
+    let mut session = Session::new(std::path::PathBuf::from("/tmp"), None, "");
+    let turn_id = uuid::Uuid::new_v4();
+    let mut user = Message::user("run checks");
+    user.runtime_turn_id = Some(turn_id);
+    let call1 = willdeep_core::types::ToolCall {
+        id: "c1".into(),
+        name: "run_command".into(),
+        arguments: "{}".into(),
+    };
+    let call2 = willdeep_core::types::ToolCall {
+        id: "c2".into(),
+        name: "get_job_output".into(),
+        arguments: "{}".into(),
+    };
+    session.messages = vec![
+        user,
+        Message::assistant("polling 1", vec![call1.clone()]),
+        Message::tool(&call1, "Background job started"),
+        Message::assistant("polling 2", vec![call2.clone()]),
+        Message::tool(&call2, "status: completed\nexit_code: 0"),
+        Message::assistant("latest status before cancel", vec![]),
+    ];
+    let turn: RuntimeTurn = serde_json::from_value(serde_json::json!({
+        "session_id": session.id, "id": turn_id, "request_id": uuid::Uuid::new_v4(),
+        "status": "cancelled", "created_at": 1, "completed_at": 2, "attempts": 1,
+        "message_start": 0, "message_end": 6, "message_generation": session.compression_generation,
+    }))
+    .unwrap();
+    let steps = turn_projection::completed_messages(&session, std::slice::from_ref(&turn));
+    assert_eq!(steps, BTreeSet::from([1, 2, 3, 4]));
+    let history = plan_ui::project_session(&session.messages, None, Language::En, &steps);
+    let mut app = App::new(history.rows, Language::En);
+    app.turn_projection = history.projection;
+    assert_eq!(
+        app.display_transcript().rows,
+        ["You: run checks", "WillDeep: latest status before cancel"]
+    );
+    app.toggle_tool_rows();
+    let expanded = app.display_transcript().rows.join("\n");
+    assert!(expanded.contains("polling 1") && expanded.contains("polling 2"));
+}

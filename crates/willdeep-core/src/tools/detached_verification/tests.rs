@@ -85,6 +85,7 @@ impl Fixture {
             .get_job_output(JobOutputArgs {
                 job_id: job.id.clone(),
                 tail_lines: Some(1),
+                wait_seconds: None,
             })
             .unwrap()
     }
@@ -599,5 +600,89 @@ fn detached_diagnosis_is_bound_to_the_settled_job_not_the_latest_command() {
         !fixture
             .collect(&foreign, &jobs[0])
             .contains("[verification-diagnosis]")
+    );
+}
+
+#[tokio::test]
+async fn get_job_output_claims_delivery_for_owned_terminal_job_and_supports_wait_seconds() {
+    let fixture = Fixture::new();
+    let tools = fixture.tools();
+    // 1. Running owned job must NOT be marked delivered when read mid-run.
+    let running = fixture.job("sleep 10", None);
+    let mid = fixture.collect(&tools, &running);
+    assert!(mid.contains("status: running"), "{mid}");
+    assert!(
+        !fixture
+            .jobs
+            .directory()
+            .join(&running.id)
+            .join("delivered")
+            .exists(),
+        "reading a running job must not suppress its future completion notice"
+    );
+
+    // 2. Foreign finished job must NOT be marked delivered when read by another session.
+    let foreign_job = fixture.job("cargo test", None);
+    fixture.finish(&foreign_job, BackgroundTaskStatus::Completed, Some(0), "ok");
+    let foreign_tools = fixture.tools().with_detached_jobs(Arc::new(
+        DetachedJobStore::new(&fixture.root).with_owner("other-session"),
+    ));
+    let _ = fixture.collect(&foreign_tools, &foreign_job);
+    assert!(
+        !fixture
+            .jobs
+            .directory()
+            .join(&foreign_job.id)
+            .join("delivered")
+            .exists(),
+        "foreign session read must not claim delivery"
+    );
+
+    // 3. Owned finished job read via get_job_output claims delivery so the runtime
+    //    will not emit a duplicate job.completed wakeup for the same job.
+    let terminal = fixture.collect(&tools, &foreign_job);
+    assert!(terminal.contains("status: completed"), "{terminal}");
+    assert!(
+        fixture
+            .jobs
+            .directory()
+            .join(&foreign_job.id)
+            .join("delivered")
+            .exists(),
+        "reading an owned terminal job must mark delivery claimed"
+    );
+
+    // 4. wait_seconds waits until a running detached job finishes within the window.
+    let delayed = fixture.job("cargo test", None);
+    let delayed_dir = fixture.jobs.directory().join(&delayed.id);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        crate::detached_job::record_result(
+            &delayed_dir,
+            TaskResult {
+                status: BackgroundTaskStatus::Completed,
+                exit_code: Some(0),
+                output: "done".into(),
+            },
+        )
+        .unwrap();
+    });
+    let waited = tools
+        .execute_get_job_output(JobOutputArgs {
+            job_id: delayed.id.clone(),
+            tail_lines: Some(5),
+            wait_seconds: Some(3),
+        })
+        .await
+        .unwrap();
+    assert!(waited.contains("status: completed"), "{waited}");
+    assert!(
+        fixture
+            .jobs
+            .directory()
+            .join(&delayed.id)
+            .join("delivered")
+            .exists(),
+        "waiting until completion must also claim delivery"
     );
 }

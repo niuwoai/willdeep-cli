@@ -34,7 +34,9 @@ pub(super) fn completed_messages(
         };
         if !matches!(
             turn.status,
-            RuntimeTurnStatus::Completed | RuntimeTurnStatus::Partial
+            RuntimeTurnStatus::Completed
+                | RuntimeTurnStatus::Partial
+                | RuntimeTurnStatus::Cancelled
         ) || turn.completed_at.is_none()
             || turn.session_id != session.id
             || turn.message_generation != session.compression_generation
@@ -52,14 +54,73 @@ pub(super) fn completed_messages(
         }) else {
             continue;
         };
-        let [user, work @ .., answer] = &range[offset..] else {
+        let slice = &range[offset..];
+        if slice.len() < 2 {
             continue;
-        };
+        }
+        let user = &slice[0];
         if user.runtime_turn_id != Some(turn.id)
             || range
                 .iter()
                 .any(|message| message.runtime_turn_id.is_some_and(|id| id != turn.id))
-            || answer.role != Role::Assistant
+        {
+            continue;
+        }
+        if turn.status == RuntimeTurnStatus::Cancelled {
+            // Cancelled turns (for example, after a long tool loop) can hold
+            // dozens of pre-tool narrations. Keep the last assistant message
+            // visible for context and fold earlier verified tool steps so
+            // scrolling history is not flooded; `/tools` still reveals all.
+            let Some(keep_rel) =
+                slice
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .rev()
+                    .find_map(|(idx, message)| {
+                        (message.role == Role::Assistant
+                            && !willdeep_core::conversation::visible_assistant_text(
+                                &message.content,
+                            )
+                            .trim()
+                            .is_empty())
+                        .then_some(idx)
+                    })
+            else {
+                continue;
+            };
+            if keep_rel <= 1 {
+                continue;
+            }
+            let work = &slice[1..keep_rel];
+            let mut pending = BTreeMap::new();
+            let verified = work.iter().all(|message| match message.role {
+                Role::Assistant => message
+                    .tool_calls
+                    .iter()
+                    .all(|call| pending.insert(call.id.as_str(), call).is_none()),
+                Role::Tool => message
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|id| pending.remove(id))
+                    .is_some_and(|call| {
+                        matches!(
+                            ToolReceipt::classify(call, message),
+                            ToolReceipt::Returned | ToolReceipt::Failed
+                        )
+                    }),
+                Role::System => true,
+                Role::User => message.source == Some(MessageSource::HostInstruction),
+            });
+            if verified && pending.is_empty() {
+                steps.extend(start + offset + 1..start + offset + keep_rel);
+            }
+            continue;
+        }
+        let [_, work @ .., answer] = slice else {
+            continue;
+        };
+        if answer.role != Role::Assistant
             || !answer.tool_calls.is_empty()
             || willdeep_core::conversation::visible_assistant_text(&answer.content)
                 .trim()

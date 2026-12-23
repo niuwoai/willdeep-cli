@@ -353,7 +353,6 @@ const THINKING_ROWS: usize = 3;
 
 /// 从尾部截取一段，使 `prefix + 结果` 在 `width` 列内不超过 `rows` 行。空白折叠成
 /// 单个空格，截过的以 `…` 开头。
-#[cfg(test)]
 pub(super) fn tail_within_rows(prefix: &str, text: &str, width: usize, rows: usize) -> String {
     let width = width.max(1);
     let fits = |candidate: &str| visual_lines(&format!("{prefix}{candidate}"), width) <= rows;

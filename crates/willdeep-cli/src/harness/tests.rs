@@ -1028,3 +1028,63 @@ fn approval_audit_separates_worker_and_decision_and_redacts_both_fields() {
     assert_eq!(entry["worker_attempt"], 2);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn background_wake_circuit_breaker_prevents_unverified_and_capped_loops() {
+    use willdeep_core::AgentStopReason;
+    let mut wakes = 0;
+
+    // Incomplete, MaxTurns and BudgetLimited never auto-wake without operator input.
+    for reason in [
+        AgentStopReason::Incomplete,
+        AgentStopReason::MaxTurns,
+        AgentStopReason::BudgetLimited,
+    ] {
+        assert!(!should_continue_after_background_wake(
+            reason, false, true, &mut wakes
+        ));
+    }
+
+    // Unverified without new background completions stops immediately.
+    assert!(!should_continue_after_background_wake(
+        AgentStopReason::Unverified,
+        false,
+        false,
+        &mut wakes
+    ));
+
+    // Unverified with a brand new background completion wakes at most once,
+    // then stops if it still ends Unverified.
+    assert!(should_continue_after_background_wake(
+        AgentStopReason::Unverified,
+        false,
+        true,
+        &mut wakes
+    ));
+    assert_eq!(wakes, 1);
+    assert!(!should_continue_after_background_wake(
+        AgentStopReason::Unverified,
+        false,
+        true,
+        &mut wakes
+    ));
+
+    // New operator input resets the counter and always resumes.
+    assert!(should_continue_after_background_wake(
+        AgentStopReason::Unverified,
+        true,
+        false,
+        &mut wakes
+    ));
+    assert_eq!(wakes, 0);
+
+    // Completed turns reset the counter and allow background follow-ups.
+    wakes = 1;
+    assert!(should_continue_after_background_wake(
+        AgentStopReason::Finished,
+        false,
+        true,
+        &mut wakes
+    ));
+    assert_eq!(wakes, 0);
+}
