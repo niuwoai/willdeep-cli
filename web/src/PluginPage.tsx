@@ -783,8 +783,10 @@ export function PluginPage({
             src={url}
             title={destination.title}
             className="plugin-frame"
-            // 工坊下载定稿，用量统计下载本地分享图。两个页面仍使用 opaque origin。
-            sandbox={plugin.id === "willdeep-video-studio" || plugin.id === "willdeep-token-stats"
+            // 工坊下载定稿，用量统计下载本地分享图，隐私打码导出脱敏 PNG。页面仍使用 opaque origin。
+            sandbox={plugin.id === "willdeep-video-studio"
+              || plugin.id === "willdeep-token-stats"
+              || plugin.id === "willdeep-image-redactor"
               ? "allow-scripts allow-downloads"
               : "allow-scripts"}
             onLoad={() => {
