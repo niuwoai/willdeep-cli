@@ -23,4 +23,33 @@ Windows 使用 WebView2 与本地命名管道，Linux 使用 WebKitGTK 与 Unix 
 
 运行 `ruby desktop/verify.rb <应用内的 willdeep 可执行文件>` 可用隔离 Runtime 和本地模拟模型复测鉴权、重连、审批和 Diff。报告写入 `.build/desktop/verification/`。
 
+## 自动更新（Tauri Updater + `some.im`）
+
+WillDeep Desktop 使用 Tauri 2 官方 `tauri-plugin-updater`（支持 macOS / Windows / Linux），默认指向 `some.im` 的独立频道 `app_id=willdeep-desktop`（与 Xedit 的 `app_id=willdeep` 隔离）：
+
+```text
+https://some.im/api/v1/public/app-updates/tauri.json?app_id=willdeep-desktop&platform={{target}}-{{arch}}&channel=stable&current_version={{current_version}}
+```
+
+1. **生成签名密钥对**（私钥只留在发布机/CI Secret，绝不提交仓库）：
+   ```sh
+   yarn --cwd desktop tauri signer generate -w ~/.tauri/willdeep-desktop.key
+   ```
+   将生成的公钥内容填入 `desktop/tauri.conf.json` 的 `plugins.updater.pubkey`（或在构建时通过 `WILLDEEP_UPDATER_PUBKEY` 注入）。
+2. **构建带更新签名的发布产物**：
+   ```sh
+   export TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/willdeep-desktop.key
+   yarn --cwd desktop bundle --sign --updater
+   ```
+   macOS 会在 Developer ID 签名与公证装订后生成 `.app.tar.gz` 与 `.app.tar.gz.sig`；Windows / Linux 也会产出对应的签名更新包。
+3. **生成更新清单**：
+   ```sh
+   ruby desktop/scripts/build_update_manifest.rb \
+     --version 0.199.0 \
+     --notes "Release notes" \
+     --format someim-admin \
+     --platform darwin-aarch64=https://.../WillDeep-Desktop-0.199.0-macOS-universal.app.tar.gz:.build/desktop/WillDeep-Desktop-0.199.0-macOS-universal.app.tar.gz.sig:.build/desktop/WillDeep-Desktop-0.199.0-macOS-universal.app.tar.gz
+   ```
+   `--format tauri-static` 可输出标准 Tauri `latest.json`（用于静态托管），`--format someim-admin` 输出与 `some.im` `/admin/app-updates` 对齐的发布记录。
+
 架构、功能范围和跨平台验收路径见[桌面版规划](../docs/product/desktop.md)。

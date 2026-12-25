@@ -163,11 +163,18 @@ impl Delivery {
         input: Value,
     ) -> Result<T> {
         let context = serde_json::to_string(&input)?;
+        let selected_skills = store::global_skills(&self.home).unwrap_or_default();
+        let skill_section = skills::render_prompt_section(&self.home, &self.root, &selected_skills);
+        let full_instructions = if skill_section.is_empty() {
+            instructions.to_owned()
+        } else {
+            format!("{instructions}{skill_section}")
+        };
         let previous = self.run.tokens;
         let limit = output_limit(
             self.config.token_budget,
             previous,
-            instructions.len() + context.len(),
+            full_instructions.len() + context.len(),
         )?;
         let seconds = self.guard()?;
         // An interrupted model request has unknown cost. Never carry an
@@ -177,7 +184,7 @@ impl Delivery {
             &self.home,
             &self.root,
             &route,
-            instructions,
+            &full_instructions,
             &context,
             limit,
             seconds,

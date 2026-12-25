@@ -454,89 +454,6 @@ pub(super) fn requeue_undelivered_steering(app: &mut App, agent: &Arc<Agent>) {
     }
 }
 
-/// 把输入框交给外部编辑器，读回来只填不发。
-async fn open_external_editor(
-    term: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    events: &mut EventStream,
-    app: &mut App,
-    language: Language,
-) -> Result<()> {
-    use external_editor::EditorOutcome;
-    let editor = external_editor::resolve_editor(|name| std::env::var(name).ok());
-    let original = app.input.text().to_owned();
-    let workspace = app.workspace.clone();
-    let session =
-        external_editor::edit(term, events, &editor, &original, workspace.as_deref()).await;
-    let notice = match session {
-        Err(error) => format!(
-            "{}: {error:#}",
-            language.text(
-                "外部编辑器出错",
-                "External editor failed",
-                "外部エディタでエラー"
-            )
-        ),
-        Ok(session) => {
-            let mut notice = match session.outcome {
-                EditorOutcome::Replaced(text) => {
-                    app.edit_input(|input| {
-                        input.take();
-                        input.insert(&text);
-                    });
-                    language
-                        .text(
-                            "已从编辑器读回 · Enter 发送",
-                            "Loaded from the editor · Enter to send",
-                            "エディタから読み込みました · Enter で送信",
-                        )
-                        .to_owned()
-                }
-                EditorOutcome::Unchanged => language
-                    .text("编辑器里没有改动", "No changes in the editor", "エディタで変更なし")
-                    .to_owned(),
-                EditorOutcome::Emptied => language
-                    .text(
-                        "编辑器里清空了内容，按放弃处理，保留原输入",
-                        "The draft was emptied in the editor; kept the original prompt",
-                        "エディタで空にされたため破棄し、元の入力を残しました",
-                    )
-                    .to_owned(),
-                EditorOutcome::Cancelled(code) => format!(
-                    "{}{}",
-                    language.text(
-                        "编辑已放弃，保留原输入",
-                        "Edit cancelled; kept the original prompt",
-                        "編集を破棄し、元の入力を残しました",
-                    ),
-                    code.map(|code| format!(" (exit {code})")).unwrap_or_default()
-                ),
-                EditorOutcome::NotFound => format!(
-                    "{} `{editor}` · {}",
-                    language.text("找不到编辑器", "Editor not found", "エディタが見つかりません"),
-                    language.text(
-                        "设置 WILLDEEP_EDITOR、VISUAL 或 EDITOR；GUI 编辑器要用阻塞写法，如 mate -w",
-                        "set WILLDEEP_EDITOR, VISUAL or EDITOR; GUI editors need a waiting form such as mate -w",
-                        "WILLDEEP_EDITOR / VISUAL / EDITOR を設定してください。GUI エディタは mate -w など待機する形で",
-                    )
-                ),
-            };
-            if let Some(leftover) = session.leftover {
-                notice.push_str(&format!(
-                    " · {}: {leftover}",
-                    language.text(
-                        "临时草稿未删除",
-                        "Draft file not removed",
-                        "一時ファイルを削除できません"
-                    )
-                ));
-            }
-            notice
-        }
-    };
-    app.notice = Some(notice);
-    Ok(())
-}
-
 /// Applies one request from the terminal's image column and tells the column what changed.
 /// Requests only arrive through the filtered pty.
 #[cfg(unix)]
@@ -650,6 +567,9 @@ pub(super) async fn event_loop(
     }
     if let Some(breathing) = crate::config::load_input_breathing(&runtime.home)? {
         app.ui.input_breathing = breathing;
+    }
+    if let Some(show_tips) = crate::config::load_tips_visibility(&runtime.home)? {
+        app.ui.show_tips = show_tips;
     }
     // 顺序有讲究：装载聊天记录是整体替换，必须排在 startup_notices 之前，
     // 否则「首次使用 / 旧配置写法」那几条 System 提示会被覆盖掉。
@@ -800,7 +720,7 @@ pub(super) async fn event_loop(
         update_notice::show_when_idle(&mut app, &runtime.home);
         // Ctrl+E / Ctrl+G：终端和事件流都在这一层，按键分支里交不出去。
         if app.credentials.is_none() && std::mem::take(&mut app.pending_external_editor) {
-            open_external_editor(term, &mut events, &mut app, language).await?;
+            external_editor::open(term, &mut events, &mut app, language).await?;
             terminal_input.external_editor_resumed(&mut app);
         }
         // 面板里选中的工作区在这里才真正切：切换要动会话、Runtime 与事件跟随器，
@@ -2079,7 +1999,10 @@ pub(super) async fn event_loop(
                         KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL)=>app.input.insert("\n"),
                         KeyCode::Char('g') | KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL)=>app.pending_external_editor=true,
                         KeyCode::Enter if !app.input.is_empty()||!app.attachments.is_empty()=>{
-                            if app.approval.is_some() && !app.input.text().trim_start().starts_with('/') {
+                            if app.approval.is_some()
+                                && !app.input.text().trim_start().starts_with('/')
+                                && !shell_command::is_bang_input(app.input.text())
+                            {
                                 approval_intent::submit(&mut app, session.id, &agent, &runtime.tx);
                                 continue;
                             }
@@ -2143,6 +2066,14 @@ pub(super) async fn event_loop(
                                 continue;
                             }
                             if confirmation_example::try_submit(&mut app, &runtime.tx) {
+                                continue;
+                            }
+                            if let Some(started) =
+                                shell_command::try_submit(&mut app, session, &runtime.tx)
+                            {
+                                if started {
+                                    terminal_input.redraw(term, &mut app, &runtime.skills, session)?;
+                                }
                                 continue;
                             }
                             // 压缩请求正在飞：插话进不了这次请求，改会话的命令也动不了正在
@@ -2471,6 +2402,7 @@ pub(super) async fn event_loop(
                                 Err(error)=>{submitted_draft.restore(&mut app);app.append_transcript(format!("Error: {}: {}",language.text("提交 Runtime 轮次失败","Submit Runtime turn failed","Runtime ターンの送信に失敗"),runtime_ui::submission_error(&app,&error)));},
                             }
                         }
+                        KeyCode::Esc if !app.running && app.has_active_shell_commands() => shell_command::cancel_with_notice(&mut app),
                         // 走到这里说明没有任何弹层、焦点在输入框：Esc 就是「停下当前这轮」。
                         // 连续两次按下可避免生成时误触中断。
                         KeyCode::Esc if app.running=>{
@@ -2576,6 +2508,8 @@ pub(super) async fn event_loop(
                 UiMessage::SentAttachments { session_id, items }=>{if session.id==session_id { app.sent_attachments=items;app.open_attachments(attachment_panel::Target::Sent); }},
                 UiMessage::MobileRelay(update)=>app.apply_mobile_relay(update),
                 UiMessage::Federation(message)=>app.append_transcript(message),
+                UiMessage::ShellCommandUpdated { session_id, entry } => shell_command::apply_ui_message(&mut app, session.id, session_id, entry, false),
+                UiMessage::ShellCommandFinished { session_id, entry } => shell_command::apply_ui_message(&mut app, session.id, session_id, entry, true),
                 UiMessage::ExtensionCommandResult { session_id, message } => {
                     if session_id == session.id { app.append_transcript(message); }
                 },

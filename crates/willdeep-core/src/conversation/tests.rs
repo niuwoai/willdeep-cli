@@ -1110,3 +1110,18 @@ fn explicit_skill_blocks_are_hidden_but_the_typed_text_stays() {
         assert_eq!(visible_user_text(quoted), quoted);
     }
 }
+
+#[test]
+fn local_shell_blocks_are_hidden_but_the_typed_text_stays() {
+    let content = "<local_shell command=\"git status\" status=\"succeeded\">\nOn branch develop\n</local_shell>\n\n帮我看一下这个变更";
+    assert_eq!(visible_user_text(content), "帮我看一下这个变更");
+    let multiple = "<local_shell command=\"git status\" status=\"succeeded\">\nclean\n</local_shell>\n\n<local_shell command=\"cargo test\" status=\"failed (exit 101)\">\nfailed\n</local_shell>\n\n修一下测试";
+    assert_eq!(visible_user_text(multiple), "修一下测试");
+    for quoted in [
+        "<local_shell command=\"git status\" status=\"succeeded\">\n只有开头",
+        "<local_shell command=\"git status\" status=\"succeeded\">\n输出\n</local_shell>\n\n```\n未闭合",
+        "解释这个块：\n\n<local_shell command=\"ls\" status=\"succeeded\">\na\n</local_shell>",
+    ] {
+        assert_eq!(visible_user_text(quoted), quoted);
+    }
+}

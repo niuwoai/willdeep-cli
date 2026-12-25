@@ -67,6 +67,17 @@ export type Run = {
   tokens: number | null;
 };
 export type Binding = { host: string; repo: string; repo_id?: number; remote?: string; login: string; branch: string; base_sha: string };
+export type AvailableSkill = { identifier: string; name: string; description: string; builtin: boolean };
+export type AvailableWorkspace = { id: string; path: string; name: string };
+export type TrackedProject = { workspace: string; workspace_id: string; name: string; writable: boolean; view: View };
+export type GlobalSettings = { skills: string[] };
+export type AutomationOverview = {
+  projects: TrackedProject[];
+  global: GlobalSettings;
+  available_skills: AvailableSkill[];
+  available_workspaces: AvailableWorkspace[];
+  added_workspace?: string;
+};
 export type View = {
   writable?: boolean;
   verification_programs?: string[];

@@ -79,6 +79,7 @@ pub(super) fn dispatch_prompt(
     let user = Message::user_with_attachments(enriched, attachments);
     session.messages.push(user.clone());
     store.save(session)?;
+    app.clear_pending_shell_context();
     let agent = agent.clone();
     let tx = tx.clone();
     // 句柄留着，Esc 中断本地轮次时要靠它把在途的 Harness 掐掉。

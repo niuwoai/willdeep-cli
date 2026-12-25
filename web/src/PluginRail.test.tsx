@@ -109,7 +109,7 @@ it.each<Language>(["zh-CN", "en", "ja"])("keeps configuration destinations under
   expect(configuration.getAttribute("aria-expanded")).toBe("true");
   expect(plugins.getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByRole("button", { name: text.configTitle })).toBeTruthy();
-  const labels = { "zh-CN": ["定时任务", "自动化"], en: ["Scheduled tasks", "Automations"], ja: ["定期タスク", "自動化"] };
+  const labels = { "zh-CN": ["定时任务", "GitHub 自动化"], en: ["Scheduled tasks", "GitHub Automations"], ja: ["定期タスク", "GitHub 自動化"] };
   const [scheduled, automations] = labels[language];
   expect(screen.getByRole("button", { name: scheduled })).toBeTruthy();
   expect(screen.getByRole("button", { name: automations })).toBeTruthy();
@@ -142,8 +142,8 @@ it("shows the command-line entry only in the desktop shell, after MCP access", (
   const menu = screen.getByRole("group", { name: text.configEntry });
   const labels = within(menu).getAllByRole("button").map(button => button.textContent);
   expect(labels.indexOf("定时任务")).toBe(labels.indexOf(text.configTitle) + 1);
-  expect(labels.indexOf("自动化")).toBe(labels.indexOf("定时任务") + 1);
-  expect(labels.indexOf(text.federationEntry)).toBe(labels.indexOf("自动化") + 1);
+  expect(labels.indexOf("GitHub 自动化")).toBe(labels.indexOf("定时任务") + 1);
+  expect(labels.indexOf(text.federationEntry)).toBe(labels.indexOf("GitHub 自动化") + 1);
   expect(labels.indexOf(text.intakeEntry)).toBe(labels.indexOf(text.federationEntry) + 1);
   expect(labels.indexOf(text.mcpServersEntry)).toBe(labels.indexOf(text.mcpAccess) + 1);
   expect(labels.indexOf(text.cliEntry)).toBe(labels.indexOf(text.mcpServersEntry) + 1);

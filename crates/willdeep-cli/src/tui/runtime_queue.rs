@@ -287,6 +287,7 @@ pub(super) async fn submit_input(
     .await;
     finish_input_submission(app, draft, expanded, row, defer_until_released, &result);
     result?;
+    app.clear_pending_shell_context();
     if let Ok(items) = crate::daemon::turn_queue::list(&runtime.home, session.id).await {
         app.sync_runtime_queue(items);
     }

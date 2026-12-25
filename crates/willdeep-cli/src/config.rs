@@ -27,6 +27,7 @@ pub use ui_settings::{AttachmentShortcut, UiMode, UiSettings};
 pub use ui_settings::{load_input_breathing, save_input_breathing};
 pub use ui_settings::{load_line_spacing, save_line_spacing};
 pub use ui_settings::{load_thinking_visibility, save_thinking_visibility};
+pub use ui_settings::{load_tips_visibility, save_tips_visibility};
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum ConfigAction {

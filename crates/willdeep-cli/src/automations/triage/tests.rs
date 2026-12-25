@@ -164,21 +164,42 @@ fn cache_binds_full_issue_route_and_base_but_not_pr_churn() {
     let mut binding = binding();
     let mut issue = issue();
     let mut route = dispatch::Route::default();
-    let original = fingerprint(&binding, &issue, &route).unwrap();
+    let skills = vec!["magpie-style-dev-paradigm".to_owned()];
+    let original = fingerprint(&binding, &issue, &route, &skills).unwrap();
     issue.blocked = true;
     issue.linked_prs.push(13);
-    assert_eq!(fingerprint(&binding, &issue, &route).unwrap(), original);
+    assert_eq!(
+        fingerprint(&binding, &issue, &route, &skills).unwrap(),
+        original
+    );
     issue.fingerprint = "c".repeat(64);
-    assert_ne!(fingerprint(&binding, &issue, &route).unwrap(), original);
+    assert_ne!(
+        fingerprint(&binding, &issue, &route, &skills).unwrap(),
+        original
+    );
     issue.fingerprint = "b".repeat(64);
     route.model = "other".into();
-    assert_ne!(fingerprint(&binding, &issue, &route).unwrap(), original);
+    assert_ne!(
+        fingerprint(&binding, &issue, &route, &skills).unwrap(),
+        original
+    );
     route.model.clear();
     route.profile = "alternate".into();
-    assert_ne!(fingerprint(&binding, &issue, &route).unwrap(), original);
+    assert_ne!(
+        fingerprint(&binding, &issue, &route, &skills).unwrap(),
+        original
+    );
     route.profile.clear();
     binding.base_sha = "c".repeat(40);
-    assert_ne!(fingerprint(&binding, &issue, &route).unwrap(), original);
+    assert_ne!(
+        fingerprint(&binding, &issue, &route, &skills).unwrap(),
+        original
+    );
+    binding.base_sha = "a".repeat(40);
+    assert_ne!(
+        fingerprint(&binding, &issue, &route, &[]).unwrap(),
+        original
+    );
 }
 
 fn item(number: u64) -> Item {
@@ -275,6 +296,8 @@ fn read_only_is_enough_but_revocation_cancel_and_supersession_stop_writes() {
         root: project.root.clone(),
         binding: project.binding.clone(),
         config: project.config.clone(),
+        global_skills: Vec::new(),
+        skill_section: String::new(),
         page: 2,
         access: Arc::new(|| Ok(false)),
         cancel: Arc::new(AtomicBool::new(false)),
@@ -299,6 +322,9 @@ fn assessment_survives_ledger_flatten_and_budget_fails_closed() {
     assert_eq!(stored["classification"], "ready");
     assert_eq!(stored["brief"]["scope"], "Save only");
     assert!(serde_json::from_value::<Item>(stored).is_ok());
-    assert_eq!(output_limit(None, 1024).unwrap(), MAX_OUTPUT_TOKENS);
-    assert!(output_limit(Some(1024), 1024).is_err());
+    assert_eq!(
+        output_limit(None, 1024, SYSTEM.len()).unwrap(),
+        MAX_OUTPUT_TOKENS
+    );
+    assert!(output_limit(Some(1024), 1024, SYSTEM.len()).is_err());
 }

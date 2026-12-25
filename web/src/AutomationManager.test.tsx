@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AutomationManager } from "./AutomationManager";
 import type { Language } from "./i18n";
 import {
   canResume, newAutomation, parseArgv, repositoryLink, safePath, safeText,
-  type Approval, type Item, type Operation, type Run, type View,
+  type Approval, type AutomationOverview, type Item, type Operation, type Run, type View,
 } from "./automationTypes";
 
 const workspaces = [{ id: "one", path: "/work/a #1&b", name: "alpha" }, { id: "two", path: "/work/b", name: "beta" }];
@@ -28,19 +28,27 @@ const run: Run = {
   branch: "repair-17", head_sha: "c".repeat(40), base_sha: binding.base_sha, pr_url: "", updated_at: 200, tokens: 1000,
 };
 type Body = Operation & { workspace: string; request_id: string };
+type GlobalBody =
+  | { action: "add_project"; path: string; request_id: string }
+  | { action: "remove_project"; workspace_id: string; request_id: string }
+  | { action: "save_global"; skills: string[]; request_id: string };
 let view: View;
 let workspaceViews: Record<string, View | Response>;
+let overviewState: AutomationOverview;
 let posts: Body[];
+let globalPosts: GlobalBody[];
 let client: QueryClient;
 let postResponse: () => Response;
+let globalResponse: (body: GlobalBody) => Response;
 const confirm = vi.fn(() => true);
 const dirty = vi.fn();
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
+const clickDialog = (name: string | RegExp) => fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name }));
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-function setup(language: Language = "zh-CN") {
-  const props = { language, workspace, workspaces, onDirty: dirty };
+function setup(language: Language = "zh-CN", extra?: { onPickFolder?: () => Promise<string | null> }) {
+  const props = { language, workspace, workspaces, onDirty: dirty, ...extra };
   render(<QueryClientProvider client={client}><AutomationManager {...props} /></QueryClientProvider>);
 }
 async function begin() {
@@ -60,11 +68,63 @@ async function refresh(path = workspace) {
 function setWorkspaceView(next: View) {
   view = next;
   workspaceViews[workspace] = next;
+  overviewState = {
+    ...overviewState,
+    projects: overviewState.projects.map((project) => project.workspace === workspace ? { ...project, view: next } : project),
+  };
 }
 beforeEach(() => {
-  view = { binding, config, items: [item], runs: [], scan: null };
-  workspaceViews = { [workspace]: view, [workspaces[1].path]: { ...view, binding: { ...binding, repo: "example/beta" } } };
-  posts = []; postResponse = () => json(view);
+  view = { binding, config, items: [item], runs: [], scan: null, writable: true };
+  const betaView: View = { ...view, binding: { ...binding, repo: "example/beta" } };
+  workspaceViews = { [workspace]: view, [workspaces[1].path]: betaView };
+  overviewState = {
+    projects: [
+      { workspace, workspace_id: "00000000-0000-4000-8000-0000000000a1", name: "alpha", writable: true, view },
+      { workspace: workspaces[1].path, workspace_id: "00000000-0000-4000-8000-0000000000b2", name: "beta", writable: true, view: betaView },
+    ],
+    global: { skills: ["magpie-style-dev-paradigm"] },
+    available_skills: [
+      { identifier: "magpie-style-dev-paradigm", name: "magpie-style-dev-paradigm", description: "Magpie 风格开发范式", builtin: true },
+      { identifier: "custom-review", name: "Custom Review", description: "自定义审查规范", builtin: false },
+    ],
+    available_workspaces: [
+      { id: "three", path: "/work/gamma", name: "gamma" },
+    ],
+  };
+  posts = [];
+  globalPosts = [];
+  postResponse = () => json(view);
+  globalResponse = (body) => {
+    if (body.action === "save_global") {
+      overviewState = { ...overviewState, global: { skills: body.skills } };
+      return json(overviewState);
+    }
+    if (body.action === "add_project") {
+      const addedView: View = { config: null, binding: null, items: [], runs: [], scan: null, writable: true };
+      workspaceViews[body.path] = addedView;
+      const name = body.path.split(/[\\/]/).pop() || body.path;
+      const project = { workspace: body.path, workspace_id: "00000000-0000-4000-8000-0000000000c3", name, writable: true, view: addedView };
+      overviewState = {
+        ...overviewState,
+        projects: [...overviewState.projects.filter((entry) => entry.workspace !== body.path), project],
+        available_workspaces: overviewState.available_workspaces.filter((entry) => entry.path !== body.path),
+        added_workspace: body.path,
+      };
+      return json(overviewState);
+    }
+    if (body.action === "remove_project") {
+      const removed = overviewState.projects.find((entry) => entry.workspace_id === body.workspace_id);
+      overviewState = {
+        ...overviewState,
+        projects: overviewState.projects.filter((entry) => entry.workspace_id !== body.workspace_id),
+        available_workspaces: removed
+          ? [...overviewState.available_workspaces, { id: removed.workspace_id, path: removed.workspace, name: removed.name }]
+          : overviewState.available_workspaces,
+      };
+      return json(overviewState);
+    }
+    return json(overviewState);
+  };
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal("confirm", confirm);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -72,6 +132,12 @@ beforeEach(() => {
     if (url.startsWith("/api/schedules/models?")) return json({ models: ["model"] });
     if (url === "/api/schedules") return json({ tasks: [], writable: true });
     if (url === "/api/schedules/deleted") return json([]);
+    if (url === "/api/automations/overview") return json(overviewState);
+    if (url === "/api/automations/global" && init?.method === "POST") {
+      const parsed = JSON.parse(String(init.body)) as GlobalBody;
+      globalPosts.push(parsed);
+      return globalResponse(parsed);
+    }
     if (url.startsWith("/api/automations?")) {
       const path = new URL(url, "http://localhost").searchParams.get("workspace") ?? "";
       const result = workspaceViews[path] ?? view;
@@ -91,33 +157,88 @@ describe("工作区与设置", () => {
     workspaceViews[workspaces[1].path] = { ...view, binding: { ...binding, repo: "example/beta" }, items: [] };
     setup("en");
     await screen.findByText("Sample issue");
-    expect(fetch).toHaveBeenCalledWith("/api/automations?workspace=%2Fwork%2Fa+%231%26b", expect.objectContaining({ mode: "same-origin", redirect: "error" }));
+    expect(fetch).toHaveBeenCalledWith("/api/automations?workspace=%2Fwork%2Fa+%231%26b", expect.objectContaining({ credentials: "same-origin", redirect: "error" }));
     click("Configuration"); change("Git remote", "upstream");
-    confirm.mockReturnValueOnce(false); change("Local repository", workspaces[1].path);
+    change("Local repository", workspaces[1].path);
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    clickDialog("Cancel");
     expect(screen.getByDisplayValue("upstream")).toBeTruthy();
     change("Local repository", workspaces[1].path);
+    clickDialog("Discard changes");
     await waitFor(() => expect((screen.getByLabelText("Local repository") as HTMLSelectElement).value).toBe(workspaces[1].path));
     expect(screen.getAllByText("beta").length).toBeGreaterThan(0);
     expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(confirm).not.toHaveBeenCalled();
   });
-  it("未登记和非回环地址均不查询", () => {
-    render(<AutomationManager workspace="" workspaces={[]} onDirty={dirty} language="ja" />);
-    expect(screen.getByText("ローカル Git ワークスペースを登録してください。")).toBeTruthy();
+  it("非回环地址不查询，未添加项目时展示引导空状态", async () => {
+    overviewState = { ...overviewState, projects: [] };
+    render(<QueryClientProvider client={client}><AutomationManager workspace="" workspaces={[]} onDirty={dirty} language="ja" /></QueryClientProvider>);
+    await screen.findByText("GitHub 自動化プロジェクトはまだありません");
+    cleanup();
+    vi.clearAllMocks();
     vi.stubGlobal("location", { hostname: "example.org", protocol: "http:" });
     setup(); expect(screen.getByRole("alert").textContent).toContain("本机回环");
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("初次保存沿用智能审批，巡检禁用外部模型，外部交付与硬预算互斥", async () => {
+  it("支持点击加号添加本地 Git 项目、移除后允许重新加回，并支持全局 Skill 配置", async () => {
+    const picker = vi.fn(async () => "/work/picked-repo");
+    setup("zh-CN", { onPickFolder: picker });
+    await screen.findByText("Sample issue");
+
+    // 切到全局 Skill，默认已选中内置 Magpie Skill，并可勾选额外 Skill 保存
+    click(/全局 Skill/);
+    const magpieCheckbox = screen.getByLabelText(/magpie-style-dev-paradigm/) as HTMLInputElement;
+    const customCheckbox = screen.getByLabelText(/Custom Review/) as HTMLInputElement;
+    expect(magpieCheckbox.checked).toBe(true);
+    expect(customCheckbox.checked).toBe(false);
+    fireEvent.click(customCheckbox);
+    click("保存全局 Skill");
+    await waitFor(() => expect(globalPosts[0]).toMatchObject({ action: "save_global", skills: ["magpie-style-dev-paradigm", "custom-review"] }));
+
+    // 点击 + 通过原生目录选择器添加本地 Git 项目
+    click("添加项目");
+    click("选择本地目录…");
+    await waitFor(() => expect(globalPosts[1]).toMatchObject({ action: "add_project", path: "/work/picked-repo" }));
+    await screen.findByText("/work/picked-repo");
+
+    // 移除项目后可以再加回来
+    click("移除项目");
+    clickDialog("移除项目");
+    await waitFor(() => expect(globalPosts[2]).toMatchObject({ action: "remove_project", workspace_id: "00000000-0000-4000-8000-0000000000c3" }));
+    click("添加项目");
+    click(/picked-repo/);
+    await waitFor(() => expect(globalPosts[3]).toMatchObject({ action: "add_project", path: "/work/picked-repo" }));
+  });
+  it("初次保存沿用智能审批，巡检分类开放外部执行器，外部执行器与硬预算互斥", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
     await screen.findByDisplayValue("智能审批");
     fireEvent.click(screen.getByLabelText("允许使用外部 Agent"));
-    expect(screen.getByLabelText("巡检分类 执行器").querySelectorAll("option")).toHaveLength(1);
+    expect(screen.getByLabelText("巡检分类 执行器").querySelectorAll("option")).toHaveLength(4);
+    change("巡检分类 执行器", "agy");
     change("代码实现 执行器", "codex"); change("Token 上限", "200");
     expect(button("保存配置").matches(":disabled")).toBe(true);
     change("Token 上限", "0");
-    confirm.mockReturnValueOnce(false); click("保存配置"); expect(posts).toHaveLength(0);
-    click("保存配置"); await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]).toMatchObject({ action: "save", config: { revision: 0, approval: "smart", roles: { triage: { executor: "builtin" }, implementation: { executor: "codex" } } } });
+    click("保存配置");
+    expect(screen.getByRole("alertdialog").textContent).toContain("保存外部执行器设置");
+    clickDialog("取消");
+    expect(posts).toHaveLength(0);
+    click("保存配置");
+    clickDialog("确认保存");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(posts[0]).toMatchObject({ action: "save", config: { revision: 0, approval: "smart", roles: { triage: { executor: "agy" }, implementation: { executor: "codex" } } } });
+  });
+  it("已知 GitHub 绑定错误展示可操作提示，未知 400 错误不泄露原文", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [] });
+    postResponse = () => json({ error: "Repository moved; review remote binding" }, 400);
+    setup();
+    await screen.findByDisplayValue("智能审批");
+    click("保存配置");
+    expect((await screen.findByRole("alert")).textContent).toContain("仓库可能已迁移或改名");
+    postResponse = () => json({ error: "secret internal detail" }, 400);
+    click("保存配置");
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("操作未获受理"));
+    expect(document.body.textContent).not.toContain("secret internal detail");
   });
   it("外部刷新保留编辑，修订变化阻止旧配置保存", async () => {
     setup(); await screen.findByText("Sample issue"); click("配置"); change("Git 远端", "my-remote");
@@ -126,7 +247,7 @@ describe("工作区与设置", () => {
     expect(button("保存配置").matches(":disabled")).toBe(true);
     click("重新核对"); await screen.findByDisplayValue("fresh"); expect(posts).toHaveLength(0);
   });
-  it("只读工作区可以巡检和停止，但无法放行修复或使用外部执行器", async () => {
+  it("只读工作区可以巡检和外部巡检分类，但无法放行修复或使用外部代码实现", async () => {
     setWorkspaceView({ ...view, runs: [{ ...run, number: 19, status: "awaiting_ci" }] });
     render(<QueryClientProvider client={client}><AutomationManager workspace={workspace} language="zh-CN" onDirty={dirty}
       workspaces={[{ ...workspaces[0], access: "read_only" }]} /></QueryClientProvider>);
@@ -136,7 +257,10 @@ describe("工作区与设置", () => {
     click(/运行历史/); fireEvent.click(screen.getByText("#19"));
     expect(button("检查 CI").matches(":disabled")).toBe(true);
     expect(button("取消交付").matches(":disabled")).toBe(false);
-    click("配置"); expect(screen.getByLabelText("允许使用外部 Agent").matches(":disabled")).toBe(true);
+    click("配置");
+    fireEvent.click(screen.getByLabelText("允许使用外部 Agent"));
+    expect(screen.getByLabelText("巡检分类 执行器").querySelectorAll("option")).toHaveLength(4);
+    expect(screen.getByLabelText("代码实现 执行器").querySelectorAll("option")).toHaveLength(1);
   });
   it("访问权被撤销时不再显示缓存里的简报或服务器错误正文", async () => {
     setup(); await screen.findByText("Sample issue");
@@ -151,7 +275,9 @@ describe("工作区与设置", () => {
     setWorkspaceView({ ...view, writable: false }); setup(); fireEvent.click(await screen.findByText("Sample issue"));
     expect(button("设置修复范围").matches(":disabled")).toBe(true);
     click("立即巡检"); await waitFor(() => expect(posts[0]?.action).toBe("scan"));
-    click("配置"); expect(screen.getByLabelText("允许使用外部 Agent").matches(":disabled")).toBe(true);
+    click("配置");
+    fireEvent.click(screen.getByLabelText("允许使用外部 Agent"));
+    expect(screen.getByLabelText("代码实现 执行器").querySelectorAll("option")).toHaveLength(1);
   });
 });
 
@@ -160,9 +286,10 @@ describe("巡检与授权", () => {
     const scan = { id: run.id, status: "partial", updated_at: 100, next_page: 2, message: "" };
     setWorkspaceView({ ...view, scan }); setup(); await screen.findByText("续扫第 2 页");
     setWorkspaceView({ ...view, scan: { ...scan, status: "running" } }); click("续扫第 2 页");
-    await screen.findByText("取消巡检"); setWorkspaceView({ ...view, scan }); click("取消巡检");
-    await screen.findByText("从头巡检"); click("从头巡检");
+    await screen.findByText("取消巡检"); setWorkspaceView({ ...view, scan }); click("取消巡检"); clickDialog("取消巡检");
+    await screen.findByText("从头巡检"); click("从头巡检"); clickDialog("从头巡检");
     await waitFor(() => expect(posts).toHaveLength(3));
+    expect(confirm).not.toHaveBeenCalled();
     expect(posts).toMatchObject([{ action: "scan", revision: 5, restart: false }, { action: "cancel_scan", scan_id: scan.id }, { action: "scan", revision: 5, restart: true }]);
     expect(new Set(posts.map((p) => p.request_id)).size).toBe(3);
   });
@@ -207,8 +334,9 @@ describe("巡检与授权", () => {
     postResponse = () => json({ error: "private error body" }, 409);
     setup(); fireEvent.click(await screen.findByText("Sample issue"));
     expect(screen.queryByText("设置修复范围")).toBeNull(); expect(screen.queryByRole("link")).toBeNull();
-    confirm.mockReturnValueOnce(false); click("拒绝此项"); expect(posts).toHaveLength(0);
-    click("拒绝此项"); await screen.findByText("重新核对");
+    click("拒绝此项"); clickDialog("取消"); expect(posts).toHaveLength(0);
+    click("拒绝此项"); clickDialog("拒绝此项"); await screen.findByText("重新核对");
+    expect(confirm).not.toHaveBeenCalled();
     expect(posts[0]).toMatchObject({ action: "reject", fingerprint: "first", revision: 5, number: 17, base_sha: item.base_sha });
     expect(document.body.textContent).not.toContain("private error body"); expect(button("拒绝此项").matches(":disabled")).toBe(true);
   });
@@ -234,14 +362,17 @@ describe("交付历史与校验", () => {
     await screen.findByText(/runtime note/); expect(screen.queryByText(/CI 检查全部通过/)).toBeNull();
   });
   it.each([
-    ["running", "取消交付", null, "cancel"],
-    ["awaiting_ci", "检查 CI", "确认检查 CI", "check_ci"],
-    ["interrupted", "恢复交付", "确认恢复", "resume"],
-  ] as const)("%s 只能提交明确确认的运行代次", async (status, action, final, expected) => {
+    ["running", "取消交付", "取消交付", "cancel", true],
+    ["awaiting_ci", "检查 CI", "确认检查 CI", "check_ci", false],
+    ["interrupted", "恢复交付", "确认恢复", "resume", false],
+  ] as const)("%s 只能提交明确确认的运行代次", async (status, action, final, expected, inDialog) => {
     setWorkspaceView({ ...view, runs: [{ ...run, status }] }); setup(); await screen.findByText("Sample issue"); click(/运行历史/);
     fireEvent.click(screen.getByText("#17")); expect(screen.getByText(/prepared/)).toBeTruthy(); click(action);
-    if (final) { expect(posts).toHaveLength(0); click(final); }
+    expect(posts).toHaveLength(0);
+    if (inDialog) clickDialog(final);
+    else click(final);
     await waitFor(() => expect(posts[0]).toMatchObject({ action: expected, run_id: run.id, generation: 6, revision: 5 }));
+    expect(confirm).not.toHaveBeenCalled();
   });
   it("未知意图不能重放，已确认的代次变更也不能继续", async () => {
     const interrupted = { ...run, status: "interrupted" as const };

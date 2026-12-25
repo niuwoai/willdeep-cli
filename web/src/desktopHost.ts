@@ -50,3 +50,11 @@ export function saveDesktopSelection(workspace: string, session: string | null) 
 export function pickDesktopWorkspace() {
   window.location.assign("/__willdeep_native/open-folder");
 }
+
+export function checkDesktopUpdates() {
+  window.location.assign("/__willdeep_native/check-update");
+}
+
+export function installDesktopUpdate() {
+  window.location.assign("/__willdeep_native/install-update");
+}

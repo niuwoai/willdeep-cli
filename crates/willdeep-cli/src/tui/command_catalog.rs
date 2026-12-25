@@ -29,9 +29,9 @@ pub(super) fn help_text(language: Language) -> String {
     lines.push(format!(
         "  {}",
         language.text(
-            "提示：在提示词里写 $技能名 直接调用技能；Ctrl+B 开关状态栏；Ctrl+E / Ctrl+G 外部编辑输入框。",
-            "Tip: write $skill-name in a prompt to invoke a skill; Ctrl+B toggles the sidebar; Ctrl+E / Ctrl+G open an external editor for the prompt.",
-            "ヒント：プロンプトに $skill-name と書くとスキルを呼び出せます。Ctrl+B でサイドバー切替、Ctrl+E / Ctrl+G で外部エディタ。",
+            "提示：以 ! 开头直接运行本地 Shell 命令（如 !git status）；在提示词里写 $技能名 直接调用技能；Ctrl+B 开关状态栏；Ctrl+E / Ctrl+G 外部编辑输入框。",
+            "Tip: start your message with ! to run a shell command (e.g. !git status); write $skill-name to invoke a skill; Ctrl+B toggles the sidebar; Ctrl+E / Ctrl+G open an external editor.",
+            "ヒント：先頭に ! を付けるとローカルシェルコマンドを実行できます（例: !git status）。$skill-name でスキル呼出、Ctrl+B でサイドバー切替、Ctrl+E / Ctrl+G で外部エディタ。",
         )
     ));
     lines.join("\n")
@@ -64,7 +64,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/webapp [status|start|stop|127.0.0.1:端口]",
             "/sidebar [on|off]",
             "/spacing [0-3]",
-            "/uistyle [full|compact|status|no-status|breath-on|breath-off]",
+            "/uistyle [full|compact|status|no-status|breath-on|breath-off|tips-on|tips-off]",
             "/daemon [status|start|stop|restart|upgrade]",
             "/runtime <任务>",
             "/local <任务>",
@@ -109,7 +109,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/webapp [status|start|stop|127.0.0.1:PORT]",
             "/sidebar [on|off]",
             "/spacing [0-3]",
-            "/uistyle [full|compact|status|no-status|breath-on|breath-off]",
+            "/uistyle [full|compact|status|no-status|breath-on|breath-off|tips-on|tips-off]",
             "/daemon [status|start|stop|restart|upgrade]",
             "/runtime <task>",
             "/local <task>",
@@ -154,7 +154,7 @@ fn command_usages(language: Language) -> Vec<(&'static str, &'static str)> {
             "/webapp [status|start|stop|127.0.0.1:ポート]",
             "/sidebar [on|off]",
             "/spacing [0-3]",
-            "/uistyle [full|compact|status|no-status|breath-on|breath-off]",
+            "/uistyle [full|compact|status|no-status|breath-on|breath-off|tips-on|tips-off]",
             "/daemon [status|start|stop|restart|upgrade]",
             "/runtime <タスク>",
             "/local <タスク>",

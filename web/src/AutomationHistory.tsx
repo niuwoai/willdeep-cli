@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Permissions } from "./AutomationApproval";
+import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
 import { automationStatus, automationText } from "./automationMessages";
 import { canResume, isActive, repositoryLink, safeText, type Operate, type Run, type View } from "./automationTypes";
 import type { Language } from "./i18n";
@@ -9,6 +10,7 @@ type HistoryProps = { view: View; language: Language; readOnly: boolean; disable
 
 function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryProps & { run: Run }) {
   const [confirm, setConfirm] = useState<"resume" | "check_ci" | null>(null);
+  const [cancelDialog, setCancelDialog] = useState(false);
   const t = automationText(language);
   const label = (value: string) => automationStatus(language, value);
   const timestamp = (time: number) => new Date(time * 1000).toLocaleString(language);
@@ -72,11 +74,20 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
         <details><summary>{t("authorized")}</summary><Permissions approval={run.approval} binding={stale ? null : view.binding} t={t} /></details>
         <div className="schedule-actions">
           {next && !stale && <button disabled={disabled || readOnly} onClick={() => setConfirm(next)}>{t(next === "resume" ? "resumeRun" : "checkCI")}</button>}
-          {(pending || (isActive(run.status) && run.status !== "cancelling")) && <button className="auto-stop" disabled={disabled} onClick={() => {
-            if (window.confirm(`#${run.number} ${t("cancelConfirm")}`)) request("cancel");
-          }}>{t("cancelRun")}</button>}
+          {(pending || (isActive(run.status) && run.status !== "cancelling")) && <button className="auto-stop" disabled={disabled} onClick={() => setCancelDialog(true)}>{t("cancelRun")}</button>}
         </div>
       </>}
+      <AutomationConfirmDialog
+        request={cancelDialog ? {
+          title: t("confirmCancelRunTitle"),
+          message: `#${run.number} ${t("cancelConfirm")}`,
+          confirmLabel: t("cancelRun"),
+          cancelLabel: t("cancelAction"),
+          tone: "danger",
+          onConfirm: () => request("cancel"),
+        } : null}
+        onCancel={() => setCancelDialog(false)}
+      />
     </div>
   </details>;
 }

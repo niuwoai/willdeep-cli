@@ -240,6 +240,8 @@ impl<'a> Request<'a> {
                 p.config = config;
                 p.binding = binding;
                 p.last_tick = now();
+                db.removed.remove(&self.id);
+                db.tracked.insert(self.id, self.root.to_owned());
                 Action::None
             }
             Operation::Scan {

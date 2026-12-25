@@ -7,7 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     EventStream,
@@ -65,27 +65,109 @@ pub(super) fn interpret_edit(original: &str, edited: &str) -> EditorOutcome {
     }
 }
 
-/// 构造编辑器进程。编辑器命令可以带参数（`mate -w`、`code --wait`），交给
-/// shell 解析，文件路径作为位置参数传进去，路径里的空格不用另行转义——
-/// 与 git 调用 `$GIT_EDITOR` 的方式一致。
-fn editor_process(editor: &str, file: &Path) -> tokio::process::Command {
-    #[cfg(windows)]
-    {
-        let mut parts = editor.split_whitespace();
-        let mut command = tokio::process::Command::new(parts.next().unwrap_or(FALLBACK_EDITOR));
-        command.args(parts).arg(file);
-        command
+/// 将编辑器配置拆分成可执行文件与参数，不经过 `sh -c` 或任何 shell 解释。
+///
+/// 支持带空格的引号路径和常规参数（如 `code --wait`、
+/// `"/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl" -w`），
+/// 同时拒绝控制字符、未闭合引号以及未加引号的 shell 拼接/重定向元字符。
+pub(super) fn parse_editor_command(editor: &str) -> Result<(String, Vec<String>)> {
+    if editor.chars().any(char::is_control) {
+        bail!("editor command cannot contain control characters");
     }
-    #[cfg(not(windows))]
-    {
-        let mut command = tokio::process::Command::new("sh");
-        command
-            .arg("-c")
-            .arg(format!("{editor} \"$@\""))
-            .arg(editor)
-            .arg(file);
-        command
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut token_started = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut chars = editor.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if escaped {
+            current.push(ch);
+            token_started = true;
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => {
+                    #[cfg(windows)]
+                    let escape_next = matches!(chars.peek(), Some('"'));
+                    #[cfg(not(windows))]
+                    let escape_next = matches!(chars.peek(), Some('"' | '\\'));
+                    if escape_next {
+                        escaped = true;
+                    } else {
+                        current.push(ch);
+                    }
+                }
+                _ => current.push(ch),
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_single = true;
+                token_started = true;
+            }
+            '"' => {
+                in_double = true;
+                token_started = true;
+            }
+            #[cfg(not(windows))]
+            '\\' => {
+                escaped = true;
+                token_started = true;
+            }
+            c if c.is_whitespace() => {
+                if token_started {
+                    tokens.push(std::mem::take(&mut current));
+                    token_started = false;
+                }
+            }
+            ';' | '|' | '&' | '<' | '>' | '`' => {
+                bail!("editor command contains disallowed shell metacharacter `{ch}`");
+            }
+            '$' if chars.peek() == Some(&'(') => {
+                bail!("editor command contains disallowed shell substitution `$()`");
+            }
+            _ => {
+                current.push(ch);
+                token_started = true;
+            }
+        }
     }
+
+    if in_single || in_double || escaped {
+        bail!("editor command has an unterminated quote or escape");
+    }
+    if token_started {
+        tokens.push(current);
+    }
+    let mut iter = tokens.into_iter();
+    let Some(program) = iter.next().filter(|value| !value.is_empty()) else {
+        bail!("editor command is empty");
+    };
+    Ok((program, iter.collect()))
+}
+
+/// 构造参数化编辑器进程：直接启动可执行文件并将临时文件路径作为独立参数传入，
+/// 路径里的空格无需转义，也绝不经由 shell 解析环境变量。
+fn editor_process(editor: &str, file: &Path) -> Result<tokio::process::Command> {
+    let (program, args) = parse_editor_command(editor)?;
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).arg(file);
+    Ok(command)
 }
 
 fn temp_file_path() -> PathBuf {
@@ -138,6 +220,8 @@ pub(super) async fn edit(
     original: &str,
     workspace: Option<&Path>,
 ) -> Result<EditorSession> {
+    // 挂起终端前先校验编辑器命令语法，避免非法配置导致屏幕闪烁或遗留草稿文件。
+    parse_editor_command(editor)?;
     let file = temp_file_path();
     std::fs::write(&file, original)
         .with_context(|| format!("write prompt draft to {}", file.display()))?;
@@ -175,7 +259,7 @@ enum EditorExit {
 }
 
 async fn run_editor(editor: &str, file: &Path, workspace: Option<&Path>) -> Result<EditorExit> {
-    let mut command = editor_process(editor, file);
+    let mut command = editor_process(editor, file)?;
     if let Some(workspace) = workspace.filter(|path| path.is_dir()) {
         command.current_dir(workspace);
     }
@@ -197,6 +281,87 @@ async fn run_editor(editor: &str, file: &Path, workspace: Option<&Path>) -> Resu
             Ok(EditorExit::Interrupted)
         }
     }
+}
+
+/// 把输入框交给外部编辑器，读回来只填不发。
+pub(super) async fn open(
+    term: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    events: &mut EventStream,
+    app: &mut super::App,
+    language: crate::i18n::Language,
+) -> Result<()> {
+    let editor = resolve_editor(|name| std::env::var(name).ok());
+    let original = app.input.text().to_owned();
+    let workspace = app.workspace.clone();
+    let session = edit(term, events, &editor, &original, workspace.as_deref()).await;
+    let notice = match session {
+        Err(error) => format!(
+            "{}: {error:#}",
+            language.text(
+                "外部编辑器出错",
+                "External editor failed",
+                "外部エディタでエラー"
+            )
+        ),
+        Ok(session) => {
+            let mut notice = match session.outcome {
+                EditorOutcome::Replaced(text) => {
+                    app.edit_input(|input| {
+                        input.take();
+                        input.insert(&text);
+                    });
+                    language
+                        .text(
+                            "已从编辑器读回 · Enter 发送",
+                            "Loaded from the editor · Enter to send",
+                            "エディタから読み込みました · Enter で送信",
+                        )
+                        .to_owned()
+                }
+                EditorOutcome::Unchanged => language
+                    .text("编辑器里没有改动", "No changes in the editor", "エディタで変更なし")
+                    .to_owned(),
+                EditorOutcome::Emptied => language
+                    .text(
+                        "编辑器里清空了内容，按放弃处理，保留原输入",
+                        "The draft was emptied in the editor; kept the original prompt",
+                        "エディタで空にされたため破棄し、元の入力を残しました",
+                    )
+                    .to_owned(),
+                EditorOutcome::Cancelled(code) => format!(
+                    "{}{}",
+                    language.text(
+                        "编辑已放弃，保留原输入",
+                        "Edit cancelled; kept the original prompt",
+                        "編集を破棄し、元の入力を残しました",
+                    ),
+                    code.map(|code| format!(" (exit {code})")).unwrap_or_default()
+                ),
+                EditorOutcome::NotFound => format!(
+                    "{} `{editor}` · {}",
+                    language.text("找不到编辑器", "Editor not found", "エディタが見つかりません"),
+                    language.text(
+                        "设置 WILLDEEP_EDITOR、VISUAL 或 EDITOR；GUI 编辑器要用阻塞写法，如 mate -w",
+                        "set WILLDEEP_EDITOR, VISUAL or EDITOR; GUI editors need a waiting form such as mate -w",
+                        "WILLDEEP_EDITOR / VISUAL / EDITOR を設定してください。GUI エディタは mate -w など待機する形で",
+                    )
+                ),
+            };
+            if let Some(leftover) = session.leftover {
+                notice.push_str(&format!(
+                    " · {}: {leftover}",
+                    language.text(
+                        "临时草稿未删除",
+                        "Draft file not removed",
+                        "一時ファイルを削除できません"
+                    )
+                ));
+            }
+            notice
+        }
+    };
+    app.notice = Some(notice);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -247,19 +412,79 @@ mod tests {
         assert_eq!(interpret_edit("草稿", "\n  \n"), EditorOutcome::Emptied);
     }
 
+    #[test]
+    fn parse_editor_command_splits_quoted_paths_and_rejects_shell_injection() {
+        assert_eq!(
+            parse_editor_command("code --wait").unwrap(),
+            ("code".to_owned(), vec!["--wait".to_owned()])
+        );
+        assert_eq!(
+            parse_editor_command(
+                "\"/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl\" -w --new-window"
+            )
+            .unwrap(),
+            (
+                "/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl".to_owned(),
+                vec!["-w".to_owned(), "--new-window".to_owned()]
+            )
+        );
+        assert_eq!(
+            parse_editor_command("'/tmp/my editor' '+set ft=markdown'").unwrap(),
+            (
+                "/tmp/my editor".to_owned(),
+                vec!["+set ft=markdown".to_owned()]
+            )
+        );
+        for invalid in [
+            "",
+            "   ",
+            "\"\"",
+            "vim 'unterminated",
+            "vim \"unterminated",
+            "vim\nid",
+            "vim; id",
+            "vim && id",
+            "vim || id",
+            "vim | cat",
+            "printf edited >",
+            "vim < /etc/passwd",
+            "$(id)",
+            "`id`",
+        ] {
+            assert!(
+                parse_editor_command(invalid).is_err(),
+                "expected invalid editor command to be rejected: {invalid:?}"
+            );
+        }
+    }
+
     #[cfg(not(windows))]
     #[tokio::test]
-    async fn editor_command_with_arguments_receives_the_file_path() {
+    async fn editor_command_with_arguments_receives_the_file_path_without_shell() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = std::env::temp_dir().join(format!("willdeep editor {}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("draft with space.md");
         std::fs::write(&file, "old").unwrap();
-        // 带参数的编辑器命令 + 含空格的路径：shell 解析命令、路径作为整体传入。
-        let exit = run_editor("printf '%s' edited >", &file, None)
-            .await
-            .unwrap();
+
+        let fake_editor = dir.join("my editor.sh");
+        std::fs::write(
+            &fake_editor,
+            "#!/bin/sh\nset -eu\nprintf '%s:%s' \"$1\" \"$2\" > \"$3\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // 带空格的编辑器路径 + 额外参数 + 含空格的草稿路径，全部直接参数化传给进程。
+        let command = format!("\"{}\" --mode 'edited value'", fake_editor.display());
+        let exit = run_editor(&command, &file, None).await.unwrap();
         assert!(matches!(exit, EditorExit::Code(Some(0))));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "--mode:edited value"
+        );
+
         let exit = run_editor("false", &file, None).await.unwrap();
         assert!(matches!(exit, EditorExit::Code(Some(1))));
         let exit = run_editor("willdeep-no-such-editor-xyz", &file, None)
@@ -269,6 +494,23 @@ mod tests {
             exit,
             EditorExit::Code(Some(COMMAND_NOT_FOUND_EXIT))
         ));
+
+        // 注入载荷既被解析器拒绝，也绝不会触发任何额外命令。
+        let marker = dir.join("pwned");
+        for payload in [
+            format!("true; touch \"{}\"", marker.display()),
+            format!("true && touch \"{}\"", marker.display()),
+            format!("$(touch \"{}\")", marker.display()),
+            format!("`touch \"{}\"`", marker.display()),
+            format!("printf pwn > \"{}\"", marker.display()),
+        ] {
+            assert!(run_editor(&payload, &file, None).await.is_err());
+            assert!(
+                !marker.exists(),
+                "shell injection payload executed: {payload}"
+            );
+        }
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

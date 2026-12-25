@@ -134,6 +134,22 @@ def report_image(image)
   puts "#{image}\nSHA-256 #{Digest::SHA256.file(image).hexdigest}"
 end
 
+def updater_signing_available?
+  !ENV.fetch("TAURI_SIGNING_PRIVATE_KEY", "").strip.empty? ||
+    !ENV.fetch("TAURI_SIGNING_PRIVATE_KEY_PATH", "").strip.empty?
+end
+
+def create_mac_updater_archive(app, target, version)
+  arch = target == UNIVERSAL_MAC ? "universal" : target.split("-").first
+  archive = File.join(BUILD, "WillDeep-Desktop-#{version}-macOS-#{arch}.app.tar.gz")
+  run!("tar", "-C", File.dirname(app), "-czf", archive, File.basename(app))
+  run!("node", TAURI_CLI, "signer", "sign", archive, directory: DESKTOP)
+  sig = "#{archive}.sig"
+  abort "Expected updater signature not found: #{sig}" unless File.exist?(sig)
+  puts "#{archive}\nSHA-256 #{Digest::SHA256.file(archive).hexdigest}\nSIG #{sig}"
+  [archive, sig]
+end
+
 # The DMG must be signed before notarization: stapling replaces the image payload,
 # so signing afterwards would drop the ticket.
 def notarize_and_staple(image)
@@ -153,11 +169,15 @@ host = capture!("rustc", "-vV").lines.grep(/^host: /).first.split.last
 mac = RbConfig::CONFIG.fetch("host_os").include?("darwin")
 target = mac ? UNIVERSAL_MAC : host
 sign = false
+updater = nil
 OptionParser.new do |parser|
   parser.on("--target TARGET") { |value| target = value }
   parser.on("--[no-]sign") { |value| sign = value }
+  parser.on("--[no-]updater") { |value| updater = value }
 end.parse!
 abort "Unexpected arguments: #{ARGV.join(' ')}" unless ARGV.empty?
+updater_enabled = updater.nil? ? (sign && updater_signing_available?) : updater
+abort "Updater artifacts require TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH" if updater_enabled && !updater_signing_available?
 identity = sign ? signing_identity(DEVELOPER_ID) : nil
 store_notary_credentials if sign
 
@@ -191,7 +211,8 @@ bundle = if mac
 # The bundle step never signs; signing happens here so Developer ID and notarization
 # stay in one place instead of depending on Tauri's signing environment.
 signing = mac ? ["--no-sign"] : []
-run!("node", TAURI_CLI, "build", "--ci", "--target", target, "--bundles", bundle, *signing, "--", "--locked",
+updater_config = !mac && updater_enabled ? ["--config", '{"bundle":{"createUpdaterArtifacts":true}}'] : []
+run!("node", TAURI_CLI, "build", "--ci", "--target", target, "--bundles", bundle, *signing, *updater_config, "--", "--locked",
      directory: DESKTOP, env: { "CARGO_TARGET_DIR" => desktop_target })
 
 bundles = File.join(desktop_target, target, "release", "bundle")
@@ -207,6 +228,11 @@ if mac
     run!("codesign", "--verify", "--deep", "--strict", app)
     run!("hdiutil", "verify", image)
     report_image(image)
+    if updater_enabled
+      run!("xcrun", "stapler", "staple", app)
+      run!("xcrun", "stapler", "validate", app)
+      create_mac_updater_archive(app, target, version)
+    end
   else
     check_universal_binaries(app, target)
     run!("codesign", "--force", "--sign", "-", "--timestamp=none", File.join(app, "Contents", "MacOS", "willdeep"))

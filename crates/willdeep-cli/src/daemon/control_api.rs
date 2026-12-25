@@ -930,6 +930,9 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "session.child.takeover",
     "session.child.detach",
     "session.child.task.subscription.set",
+    "automation.add_project",
+    "automation.remove_project",
+    "automation.save_global",
     "automation.save",
     "automation.scan",
     "automation.cancel_scan",
@@ -2501,6 +2504,15 @@ impl ApiFailure {
         Self {
             status: StatusCode::NOT_FOUND,
             code: ErrorCode::NotFound,
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    pub(super) fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: ErrorCode::Forbidden,
             message: message.into(),
             retryable: false,
         }

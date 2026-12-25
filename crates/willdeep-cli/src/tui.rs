@@ -102,6 +102,7 @@ mod runtime_ui;
 mod session_commands;
 mod session_maintenance;
 mod session_picker_ui;
+mod shell_command;
 mod sidebar;
 mod splash;
 mod status_line;
@@ -115,6 +116,7 @@ mod turn_projection;
 mod turn_projection_tests;
 mod turn_status;
 mod update_notice;
+mod usage_tips;
 mod user_message;
 mod viewport;
 mod webapp_commands;
@@ -240,6 +242,15 @@ pub enum UiMessage {
     MobileRelay(MobileRelayUpdate),
     /// `/fed` 的网络操作回来了。加入与发言都要打对端，结果进聊天记录。
     Federation(String),
+    /// TUI `!` 本地 Shell 命令的流式进度与最终结果。
+    ShellCommandUpdated {
+        session_id: uuid::Uuid,
+        entry: shell_command::ShellCommandEntry,
+    },
+    ShellCommandFinished {
+        session_id: uuid::Uuid,
+        entry: shell_command::ShellCommandEntry,
+    },
 }
 
 pub enum MobileRelayUpdate {
@@ -390,6 +401,8 @@ struct App {
     update_available: Option<update_notice::ReleaseNotice>,
     notice: Option<String>,
     notice_hold: Option<(String, Instant)>,
+    /// 单行使用技巧引导的计时起点（用于间歇出现与轮换）。
+    tips_started_at: Instant,
     /// 轮次结束后预测的「你可能想说的下一句」。只在空闲且输入框为空时以灰字显示，
     /// Tab 采用（只填入，不发送），打字 / Esc / 新一轮开始即清掉。只活在内存里。
     input_suggestion: Option<String>,
@@ -449,6 +462,10 @@ struct App {
     /// 进程内 Harness 当前轮次的句柄。Runtime 轮次由 Daemon 停，本地轮次只能靠
     /// 掐这个 Task——没有它，`/local` 跑飞了就只剩退出 TUI 一条路。
     local_turn: Option<tokio::task::JoinHandle<()>>,
+    /// 正在后台执行的 `!` 本地 Shell 命令取消句柄；按 Esc 或退出时终止其进程组。
+    active_shell_commands: Vec<(uuid::Uuid, oneshot::Sender<()>)>,
+    /// 本会话最近完成、尚未随下一条提示词发给模型的 `!` Shell 命令结果。
+    pending_shell_context: Vec<shell_command::ShellCommandEntry>,
     latest_usage: Usage,
     /// 本轮累计用量与第一次响应回来的时刻。
     ///
@@ -786,6 +803,9 @@ enum BusyInput {
 /// `/history` 打开面板是只读查询，真正的切换在消费那一步另有运行中保护。
 fn busy_input(prompt: &str) -> BusyInput {
     let value = prompt.trim();
+    if shell_command::is_bang_input(value) {
+        return BusyInput::RunNow;
+    }
     if !command_catalog::is_command(value) {
         return BusyInput::Queue;
     }
@@ -1611,14 +1631,25 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let input_width = canvas.width.saturating_sub(2).max(1) as usize;
         let input_lines = app.input.visual_line_count(input_width).clamp(3, 6);
         let input_height = (input_lines + 2) as u16;
+        let usage_tip = usage_tips::current_line(app, input_width, canvas.height);
         let mut constraints = composer_layout_constraints(
             app.composer_expanded, activity, attach, input_height,
         ).to_vec();
-        let fixed = if app.composer_expanded { 4 } else { activity.saturating_add(attach).saturating_add(input_height).saturating_add(2) };
+        let fixed = if app.composer_expanded {
+            4
+        } else {
+            activity
+                .saturating_add(attach)
+                .saturating_add(input_height)
+                .saturating_add(2)
+                .saturating_add(u16::from(usage_tip.is_some()))
+        };
         constraints.insert(3, Constraint::Length(human_gate_ui::approval_rows(app, canvas.width, canvas.height, fixed)));
+        constraints.insert(4, Constraint::Length(u16::from(usage_tip.is_some())));
         let layout = Layout::vertical(constraints).split(canvas);
         app.approval_rect = layout[3];
-        let areas: std::rc::Rc<[Rect]> = vec![layout[0], layout[1], layout[2], layout[4], layout[5]].into();
+        let tip_rect = layout[4];
+        let areas: std::rc::Rc<[Rect]> = vec![layout[0], layout[1], layout[2], layout[5], layout[6]].into();
         app.transcript_width = areas[0].width.saturating_sub(2).max(1) as usize;
         app.transcript_rect = areas[0];
         let lineage = session_lineage_line(app, session);
@@ -1836,6 +1867,12 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 areas[2],
             );
         }
+        if let Some(tip_line) = usage_tip {
+            f.render_widget(
+                Paragraph::new(tip_line).block(Block::default().padding(Padding::horizontal(1))),
+                tip_rect,
+            );
+        }
         app.prompt_rect = areas[3];
         let width = areas[3].width.saturating_sub(2).max(1) as usize;
         let (row, col) = app.input.cursor_visual(width);
@@ -1848,6 +1885,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             Some(suggestion) => suggestion,
             None => Text::from(wrapped_input),
         };
+        let bang_mode = shell_command::is_bang_input(app.input.text());
         let composer = Paragraph::new(composer_body)
                 .block(
                     Block::default()
@@ -1871,7 +1909,18 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                             }),
                             Span::raw(" · "),
                             // 轮到谁了必须一眼看出来：跑的时候回车只是排队，空闲时才轮到用户。
-                            {
+                            if bang_mode {
+                                Span::styled(
+                                    app.language.text(
+                                        "Shell 命令 (!)",
+                                        "Shell command (!)",
+                                        "シェルコマンド (!)",
+                                    ),
+                                    Style::default()
+                                        .fg(Color::Yellow)
+                                        .add_modifier(Modifier::BOLD),
+                                )
+                            } else {
                                 let (state, color) = app.composer_state();
                                 Span::styled(state, Style::default().fg(color))
                             },
@@ -1889,7 +1938,9 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                             ),
                         ]))
                         .borders(Borders::ALL)
-                        .border_style(Style::default().fg(if app.focus == FocusPane::Prompt {
+                        .border_style(Style::default().fg(if bang_mode {
+                            Color::Yellow
+                        } else if app.focus == FocusPane::Prompt {
                             Color::Cyan
                         } else {
                             Color::DarkGray
@@ -2908,58 +2959,7 @@ fn attention_style(status: RuntimeStatus) -> Style {
     Style::default().fg(color)
 }
 
-fn help_content(language: Language, shortcut: crate::config::AttachmentShortcut) -> String {
-    let content = match language {
-        Language::ZhCn => {
-            "全局\n  F1 / 空输入时 ?  打开帮助    Ctrl+C 退出\n  Ctrl+P 全局命令面板           Ctrl+R 或 /history 搜索历史会话并继续\n  Ctrl+X 停止当前轮次（含等待审批）\n  Esc 连按两次中断（无弹层时）    Ctrl+W 输入/聊天/活动/状态栏切换\n  Ctrl+B 或 /sidebar 显示/隐藏状态栏（默认隐藏）\n  Ctrl+S 文本选择/复制模式\n\n输入\n  空输入时 ↑ 历史输入选择（回填不发送）\n  Enter 发送                    Shift/Alt+Enter 或 Ctrl+J 换行\n  {attachment_key} 管理附件（保留草稿）\n  F2 展开/恢复大输入空间         Ctrl+A/E 行首/行尾\n  / 命令候选                    $ 技能候选\n  ↑/↓ 选择候选                  Enter/Tab 插入，Esc 关闭\n  Ctrl/Command+Shift+V 粘贴图片 Ctrl+D 删除附件\n  Ctrl+G 用外部编辑器编辑（$WILLDEEP_EDITOR / $VISUAL / $EDITOR）\n\n聊天与活动\n  直接拖动选择聊天文字           Ctrl/Cmd+C 或 Y 复制，Q 引用\n  双击代码块复制整块             MuseTerm 里点右上角 ⧉ 复制\n  Ctrl+F 搜索，Enter/Shift+Enter 前后跳转\n  PageUp/PageDown 翻页           Alt+↑/↓ 逐行滚动\n  Ctrl+Home/End 顶部/底部        Ctrl+O 展开工具活动\n  点击活动区聚焦，Enter/Space 展开或收起\n\n状态栏\n  Tab/Shift+Tab 选择分组         ↑/↓ 选择 Inbox 条目\n  Enter 详情，K 停止，R 重试     M 已读，Space 折叠，Esc 返回\n  点击标题折叠，点击条目看详情，滚轮滚动内容"
-        }
-        Language::En => {
-            "Global\n  F1 / ? on empty prompt  Open help    Ctrl+C Exit\n  Ctrl+P Command palette     Ctrl+R or /history Search and continue a Session\n  Ctrl+X Stop current turn (including approval waits)\n  Esc twice Interrupt (without a modal)   Ctrl+W Switch Prompt/Chat/Activity/Status\n  Ctrl+B or /sidebar Show/hide Status (hidden by default)\n  Ctrl+S Text selection mode\n\nPrompt\n  ↑ on empty prompt: history (insert without sending)\n  Enter Send                 Shift/Alt+Enter or Ctrl+J Newline\n  {attachment_key} Manage attachments (keep draft)\n  F2 Expand/restore composer Ctrl+A/E Line start/end\n  / Command suggestions      $ Skill suggestions\n  ↑/↓ Select                 Enter/Tab Insert, Esc Close\n  Ctrl/Command+Shift+V Paste image      Ctrl+D Remove attachment\n  Ctrl+G Edit in external editor ($WILLDEEP_EDITOR / $VISUAL / $EDITOR)\n\nChat and activity\n  Drag to select chat text   Ctrl/Cmd+C or Y copy, Q quote\n  Double-click a code block to copy it whole\n  MuseTerm: click ⧉ Copy at the block's top-right\n  Ctrl+F Search, Enter/Shift+Enter Previous/next match\n  PageUp/PageDown Page        Alt+↑/↓ Scroll one line\n  Ctrl+Home/End Top/Bottom    Ctrl+O Expand tool activity\n  Click activity to focus, Enter/Space to expand or collapse\n\nStatus sidebar\n  Tab/Shift+Tab Select section     ↑/↓ Select Inbox item\n  Enter Details, K Stop, R Retry   M Read, Space Toggle, Esc Return\n  Click headers to toggle, items for details, wheel to scroll"
-        }
-        Language::Ja => {
-            "グローバル\n  F1 / 空入力で ?  ヘルプ       Ctrl+C 終了\n  Ctrl+P コマンドパレット        Ctrl+R または /history 履歴セッションを検索して再開\n  Ctrl+X 現在のターンを停止（承認待ちも対象）\n  Esc 2回 中断（モーダルなし）    Ctrl+W 入力/チャット/アクティビティ/状態を切替\n  Ctrl+B または /sidebar で状態欄を表示/非表示（既定は非表示）\n  Ctrl+S テキスト選択モード\n\n入力\n  空入力で ↑ 入力履歴（挿入のみ）\n  Enter 送信                     Shift/Alt+Enter または Ctrl+J 改行\n  {attachment_key} 添付を管理（下書き保持）\n  F2 入力欄を拡大/復元            Ctrl+A/E 行頭/行末\n  / コマンド候補                 $ スキル候補\n  ↑/↓ 選択                       Enter/Tab 挿入、Esc 閉じる\n  Ctrl/Command+Shift+V 画像貼付   Ctrl+D 添付削除\n  Ctrl+G 外部エディタで編集（$WILLDEEP_EDITOR / $VISUAL / $EDITOR）\n\nチャットとアクティビティ\n  ドラッグで文字選択              Ctrl/Cmd+C / Y コピー、Q 引用\n  コードブロックをダブルクリックで全体コピー\n  MuseTerm では右上の ⧉ コピーをクリック\n  Ctrl+F 検索、Enter/Shift+Enter 前後の一致へ\n  PageUp/PageDown ページ移動      Alt+↑/↓ 1 行スクロール\n  Ctrl+Home/End 先頭/末尾         Ctrl+O ツール詳細\n  アクティビティをクリックして、Enter/Space で開閉\n\n状態サイドバー\n  Tab/Shift+Tab セクション選択    ↑/↓ Inbox 項目選択\n  Enter 詳細、K 停止、R 再実行    M 既読、Space 開閉、Esc 入力へ\n  見出しで開閉、項目で詳細、ホイールでスクロール"
-        }
-    };
-    content
-        .replace("{attachment_key}", shortcut.label())
-        .replace(
-            "Ctrl/Command+Shift+V",
-            "Alt+V / Ctrl+V / Ctrl/Command+Shift+V",
-        )
-        .replace("$ 技能候选", "$ 技能候选\n  @ MCP → 智能体 → 文件候选")
-        .replace(
-            "$ Skill suggestions",
-            "$ Skill suggestions\n  @ MCP → Agents → Files",
-        )
-        .replace(
-            "$ スキル候補",
-            "$ スキル候補\n  @ MCP → エージェント → ファイル",
-        )
-        .replace(
-            "Ctrl+S 文本选择/复制模式",
-            "Ctrl+S 文本选择/复制模式        Ctrl+L 链接与图片面板",
-        )
-        .replace(
-            "Ctrl+S Text selection mode",
-            "Ctrl+S Text selection mode      Ctrl+L Links and images",
-        )
-        .replace(
-            "Ctrl+S テキスト選択モード",
-            "Ctrl+S テキスト選択モード       Ctrl+L リンクと画像",
-        )
-        .replace(
-            "Enter 发送                    Shift/Alt+Enter 或 Ctrl+J 换行",
-            "Enter 发送（Cmd/Ctrl+Enter 入队） Shift/Alt+Enter 或 Ctrl+J 换行",
-        )
-        .replace(
-            "Enter Send                 Shift/Alt+Enter or Ctrl+J Newline",
-            "Enter Send (Cmd/Ctrl+Enter Queue) Shift/Alt+Enter or Ctrl+J Newline",
-        )
-        .replace(
-            "Enter 送信                     Shift/Alt+Enter または Ctrl+J 改行",
-            "Enter 送信（Cmd/Ctrl+Enter 追加） Shift/Alt+Enter または Ctrl+J 改行",
-        )
-}
+use usage_tips::help_content;
 
 pub fn channel() -> (
     mpsc::UnboundedSender<UiMessage>,

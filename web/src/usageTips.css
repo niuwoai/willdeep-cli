@@ -1,0 +1,45 @@
+.usage-tip-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  margin: 0 2px 4px;
+  padding: 0 6px;
+  min-width: 0;
+  color: var(--text-ghost);
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.usage-tip-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-tip-dismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-ghost);
+  cursor: pointer;
+}
+
+.usage-tip-dismiss:hover {
+  background: var(--bg-panel-hover);
+  color: var(--text-dim);
+}
+
+.usage-tip-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

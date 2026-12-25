@@ -154,6 +154,7 @@ pub(super) async fn submit_turn(
         }
     };
     app.runtime_queue_submission = None;
+    app.clear_pending_shell_context();
     let record = app.echo_runtime_submission(&visible, &turn, false, submission_record);
     if let Some(placeholder) = submission_record.filter(|placeholder| Some(*placeholder) != record)
     {

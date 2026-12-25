@@ -2,12 +2,46 @@
 //! No network, model, test or human wait takes place under the ledger lock.
 use super::*;
 use fs2::FileExt;
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GlobalSettings {
+    #[serde(default = "skills::default_skill_ids")]
+    pub skills: Vec<String>,
+}
+
+impl Default for GlobalSettings {
+    fn default() -> Self {
+        Self {
+            skills: skills::default_skill_ids(),
+        }
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Ledger {
     pub projects: BTreeMap<Uuid, Project>,
     pub requests: BTreeMap<Uuid, String>,
+    #[serde(default)]
+    pub global: GlobalSettings,
+    #[serde(default)]
+    pub tracked: BTreeMap<Uuid, PathBuf>,
+    #[serde(default)]
+    pub removed: BTreeSet<Uuid>,
+}
+
+impl Ledger {
+    pub(super) fn is_tracked(&self, id: Uuid, root: &Path) -> bool {
+        if self.removed.contains(&id) {
+            return false;
+        }
+        self.tracked.get(&id).is_some_and(|saved| saved == root)
+            || self.projects.get(&id).is_some_and(|p| p.root == root)
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Project {
@@ -185,25 +219,30 @@ pub(super) fn transaction<T>(
     }
     Ok(result)
 }
+pub(super) fn view_in_ledger(db: &Ledger, id: Uuid, root: &Path) -> Result<Value> {
+    let Some(project) = db.projects.get(&id) else {
+        return Ok(json!({"config":null,"binding":null,"items":[],"runs":[],"scan":null}));
+    };
+    ensure!(project.root == root, "Registered workspace changed");
+    let delivered = db
+        .projects
+        .values()
+        .filter(|p| {
+            p.binding.host == project.binding.host && p.binding.repo_id == project.binding.repo_id
+        })
+        .flat_map(|p| &p.runs)
+        .filter(|run| run.status == "completed")
+        .map(|run| run.item.fingerprint.as_str())
+        .collect();
+    Ok(project.view(&delivered))
+}
+
 pub(super) fn view(home: &Path, id: Uuid, root: &Path) -> Result<Value> {
-    transaction(home, false, |db| {
-        let Some(project) = db.projects.get(&id) else {
-            return Ok(json!({"config":null,"binding":null,"items":[],"runs":[],"scan":null}));
-        };
-        ensure!(project.root == root, "Registered workspace changed");
-        let delivered = db
-            .projects
-            .values()
-            .filter(|p| {
-                p.binding.host == project.binding.host
-                    && p.binding.repo_id == project.binding.repo_id
-            })
-            .flat_map(|p| &p.runs)
-            .filter(|run| run.status == "completed")
-            .map(|run| run.item.fingerprint.as_str())
-            .collect();
-        Ok(project.view(&delivered))
-    })
+    transaction(home, false, |db| view_in_ledger(db, id, root))
+}
+
+pub(super) fn global_skills(home: &Path) -> Result<Vec<String>> {
+    transaction(home, false, |db| Ok(db.global.skills.clone()))
 }
 pub(super) fn same_repo(a: &Binding, b: &Binding) -> bool {
     a.host == b.host
@@ -231,16 +270,17 @@ pub(crate) fn schedules(home: &Path) -> Result<Vec<(PathBuf, u64, u32, u64)>> {
     transaction(home, false, |db| {
         Ok(db
             .projects
-            .values()
-            .filter(|p| {
-                p.config.enabled
+            .iter()
+            .filter(|(id, p)| {
+                !db.removed.contains(id)
+                    && p.config.enabled
                     && !p.scanning()
                     && !p
                         .scan
                         .as_ref()
                         .is_some_and(|s| matches!(s.status.as_str(), "interrupted" | "failed"))
             })
-            .map(|p| {
+            .map(|(_, p)| {
                 (
                     p.root.clone(),
                     p.config.revision,

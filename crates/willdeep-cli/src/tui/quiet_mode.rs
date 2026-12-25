@@ -135,6 +135,7 @@ pub(super) fn render(
         );
     let width = canvas.width.saturating_sub(2).max(1) as usize;
     let live_ticker = compact_live_ticker(app, width);
+    let usage_tip = usage_tips::current_line(app, width, canvas.height);
     let preferred = app.input.visual_line_count(width).clamp(3, 6) as u16;
     let approval_rows = human_gate_ui::approval_rows(
         app,
@@ -143,7 +144,7 @@ pub(super) fn render(
         if app.composer_expanded {
             4
         } else {
-            preferred + 3 + u16::from(live_ticker.is_some())
+            preferred + 3 + u16::from(live_ticker.is_some()) + u16::from(usage_tip.is_some())
         },
     );
     let lines = if app.composer_expanded {
@@ -156,13 +157,15 @@ pub(super) fn render(
         Constraint::Length(u16::from(live_ticker.is_some())),
         Constraint::Length(u16::from(!app.attachments.is_empty())),
         Constraint::Length(approval_rows),
+        Constraint::Length(u16::from(usage_tip.is_some())),
         Constraint::Length(lines + 1),
         Constraint::Length(u16::from(show_status)),
     ])
     .split(canvas);
     app.approval_rect = layout[3];
+    let tip_rect = layout[4];
     let areas: std::rc::Rc<[Rect]> =
-        vec![layout[0], layout[1], layout[2], layout[4], layout[5]].into();
+        vec![layout[0], layout[1], layout[2], layout[5], layout[6]].into();
     app.transcript_rect = Rect {
         width: chat_canvas.width,
         ..areas[0]
@@ -202,6 +205,12 @@ pub(super) fn render(
     } else {
         app.activity_rect = Rect::default();
     }
+    if let Some(tip_line) = usage_tip {
+        frame.render_widget(
+            Paragraph::new(tip_line).block(Block::default().padding(Padding::horizontal(1))),
+            tip_rect,
+        );
+    }
     app.prompt_rect = areas[3];
     let (row, col) = app.input.cursor_visual(width);
     let visible = areas[3].height.saturating_sub(1).max(1) as usize;
@@ -226,7 +235,16 @@ pub(super) fn render(
         )),
         None => Text::from(app.input.wrapped_text(width)),
     };
-    let style = if app.composer_ready() {
+    let bang_mode = shell_command::is_bang_input(app.input.text());
+    let style = if bang_mode {
+        Style::default()
+            .fg(Color::Yellow)
+            .bg(if app.composer_ready() {
+                current_idle_input_background(app)
+            } else {
+                COMPOSER_BACKGROUND
+            })
+    } else if app.composer_ready() {
         app.composer_style().bg(current_idle_input_background(app))
     } else {
         Style::default().fg(Color::Cyan).bg(COMPOSER_BACKGROUND)

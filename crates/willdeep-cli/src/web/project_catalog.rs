@@ -78,6 +78,29 @@ async fn list(State(state): State<Arc<WebState>>) -> Result<Json<ProjectList>, W
     }))
 }
 
+fn origin_matches_http_host(origin: &str, host: &str) -> bool {
+    let Ok(origin_uri) = origin.parse::<axum::http::Uri>() else {
+        return false;
+    };
+    if origin_uri.scheme_str() != Some("http") {
+        return false;
+    }
+    if origin_uri
+        .path_and_query()
+        .is_some_and(|pq| pq.as_str() != "/")
+    {
+        return false;
+    }
+    let Some(origin_auth) = origin_uri.authority() else {
+        return false;
+    };
+    let Ok(host_auth) = host.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    origin_auth.host().eq_ignore_ascii_case(host_auth.host())
+        && origin_auth.port_u16().unwrap_or(80) == host_auth.port_u16().unwrap_or(80)
+}
+
 pub(super) fn require_local_edit(writable: bool, headers: &HeaderMap) -> Result<(), WebError> {
     let allowed_host = headers
         .get(header::HOST)
@@ -93,16 +116,28 @@ pub(super) fn require_local_edit(writable: bool, headers: &HeaderMap) -> Result<
                 })
         });
     let same_origin = allowed_host.is_some_and(|host| {
-        headers
-            .get(header::ORIGIN)
-            .is_none_or(|origin| origin == format!("http://{host}").as_str())
+        headers.get(header::ORIGIN).is_none_or(|origin| {
+            origin
+                .to_str()
+                .is_ok_and(|value| origin_matches_http_host(value, host))
+        })
     });
     let same_site = headers
         .get("sec-fetch-site")
         .is_none_or(|site| site == "same-origin" || site == "none");
-    if !writable || !same_origin || !same_site {
+    if !writable {
         return Err(WebError::forbidden(
-            "project editing requires a local, same-origin Web request",
+            "local settings are read-only on this listener",
+        ));
+    }
+    if !same_origin {
+        return Err(WebError::forbidden(
+            "request Host or Origin does not match the local loopback origin",
+        ));
+    }
+    if !same_site {
+        return Err(WebError::forbidden(
+            "cross-site requests are not allowed for local editing",
         ));
     }
     Ok(())

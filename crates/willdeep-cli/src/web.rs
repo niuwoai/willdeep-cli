@@ -493,6 +493,7 @@ async fn serve_internal(
             std::fs::create_dir_all(parent).context("create Web configuration directory")?;
         }
         crate::config_plugin::prepare_builtin_runtime(&config.home)?;
+        crate::automations::skills::ensure_builtin_skills(&config.home);
     }
     if shutdown.is_none() {
         for workspace in &config.workspaces {

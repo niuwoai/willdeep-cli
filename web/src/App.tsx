@@ -45,7 +45,9 @@ import type { ChildLink, ChildProposal } from "./childSessionsApi";
 import { childProposalText } from "./childProposalMessages";
 import { childSessionsText } from "./childSessionsMessages";
 import { PermissionsPanel } from "./PermissionsPanel";
+import { DesktopUpdateBanner } from "./DesktopUpdateBanner";
 import { SmartApprovalTip } from "./SmartApprovalTip";
+import { AppToast, UsageTipStrip, useAppToast, useUsageTipsPreference } from "./UsageTipStrip";
 import { WorkspaceApprovalGuide } from "./WorkspaceApprovalGuide";
 import { WorkspaceVerificationBanner } from "./WorkspaceVerificationBanner";
 import { isDegradedVerificationStatus, type VerificationIssue, type WorkspaceVerificationStatus } from "./workspaceVerificationApi";
@@ -108,7 +110,7 @@ import { SessionArtifactsPanel, SessionArtifactsToggle } from "./SessionArtifact
 import { DesktopChangesPanel, DesktopChangesToggle, DesktopVersions } from "./DesktopChanges";
 import { DesktopMobilePairing } from "./DesktopMobilePairing";
 import { useDesktopChanges } from "./useDesktopChanges";
-import { desktopDraftId, desktopLocation, isDesktop, pickDesktopWorkspace, saveDesktopSelection } from "./desktopHost";
+import { checkDesktopUpdates, desktopDraftId, desktopLocation, isDesktop, pickDesktopWorkspace, saveDesktopSelection } from "./desktopHost";
 import { desktopText } from "./desktopMessages";
 
 const DESKTOP_PLUGIN_REFRESH_MS = 15_000;
@@ -323,6 +325,7 @@ export function App() {
   const [sidePanel, setSidePanel] = useState<"changes" | "artifacts" | "team" | null>(null);
   const changesOpen = sidePanel === "changes";
   const [theme, setTheme] = useState<ThemeMode>(storedThemeMode);
+  const [usageTipsEnabled, handleUsageTipsChange] = useUsageTipsPreference();
   // 主题写在根元素上，样式表按 data-theme 取变量；跟随系统那档不写属性，交给
   // prefers-color-scheme。用 layout effect：它先于所有子组件的 effect 落地，
   // 插件页面在自己的 effect 里读 token 推主题时，拿到的已经是新配色。
@@ -1801,14 +1804,7 @@ export function App() {
   // 前端只问两件事——回到哪一步、文件跟不跟着回。
   const [rewindTarget, setRewindTarget] = useState<Session | null>(null);
   const [rewindPoints, setRewindPoints] = useState<RewindPoint[] | null>(null);
-  const [toast, setToast] = useState<{ kind: "success" | "error"; message: string } | null>(null);
-  const toastTimer = useRef<number | null>(null);
-  const showToast = useCallback((kind: "success" | "error", message: string) => {
-    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    setToast({ kind, message });
-    toastTimer.current = window.setTimeout(() => { setToast(null); toastTimer.current = null; }, 4500);
-  }, []);
-  useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current); }, []);
+  const { toast, show: showToast, dismiss: dismissToast } = useAppToast();
   const [rewindLoading, setRewindLoading] = useState(false);
   const [rewindSelection, setRewindSelection] = useState<number>(-1);
   const [rewindFiles, setRewindFiles] = useState(true);
@@ -2417,7 +2413,7 @@ export function App() {
   }
 
   if (rail.kind === "schedules" || rail.kind === "automations") {
-    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<ScheduleManager page={rail.kind} onNavigate={(kind) => navigateRail({ kind })} onDirty={trackScheduleDirty} workspaces={workspaces} workspace={workspace} language={language} messages={t} onOpenSession={(id, turnId) => {
+    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<ScheduleManager page={rail.kind} onNavigate={(kind) => navigateRail({ kind })} onDirty={trackScheduleDirty} workspaces={workspaces} workspace={workspace} language={language} messages={t} onPickFolder={isDesktop ? pickProjectFolder : undefined} onOpenSession={(id, turnId) => {
       if (!navigateRail({ kind: "conversation" })) return;
       if (busy) { setError(scheduleText("sessionSwitchBusy", language)); return; }
       void loadSessionRef.current(id, turnId ?? null);
@@ -2899,12 +2895,14 @@ export function App() {
         onUpdated={(next) => setWorkspaceVerification({ workspace, status: next })}
         onDismissRecovered={() => setWorkspaceVerification(null)}
       />
+      <DesktopUpdateBanner messages={t} enabled={isDesktop} />
       <SmartApprovalTip language={language}
         visible={Boolean(sessionId && chat.length && projectsWritable && !loadingSessionId && !childReadOnly
           && !selectedSession?.archived && !selectedSession?.active && !busy && !visibleHumanGates.length
           && !hasComposerDraft && !readingFiles && !permissionsOpen && !modelOpen && !selectionNotice && !error
           && workspacePolicy !== "read_only" && (approvalMode ?? workspacePolicy) === "strict")}
         onReview={() => { setSmartPreviewFor(sessionId); setPermissionsOpen(true); }} />
+    <UsageTipStrip language={language} messages={t} enabled={usageTipsEnabled} suppressed={Boolean(hasComposerDraft || references.query || commandMatches.length > 0 || (skillQuery !== undefined && !skillPickerDismissed) || visibleHumanGates.length > 0 || permissionsOpen || modelOpen || selectionNotice || error || readingFiles || (busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking)))} />
       <Box className="composer-shell">
         {references.query && <ComposerReferences entries={references.entries} selected={references.selected} status={references.status} messages={t} choose={chooseReference} />}
         {busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking) && <Flex className="thinking-strip"><Box className="thinking-pulse" /><Text title={activity}>{activity || t.thinking}</Text></Flex>}
@@ -2980,7 +2978,7 @@ export function App() {
             }} onSaved={setApprovalMode} onApplied={showSelectionNotice} />
         </div>
       </div>
-      <QuickSettings messages={t} language={language} onLanguageChange={setLanguage} theme={theme} onThemeChange={setTheme} />
+      <QuickSettings messages={t} language={language} onLanguageChange={setLanguage} theme={theme} onThemeChange={setTheme} usageTipsEnabled={usageTipsEnabled} onUsageTipsChange={handleUsageTipsChange} onCheckUpdates={isDesktop ? checkDesktopUpdates : undefined} />
     </Container>
     </Flex>
     {workspace && changesOpen && <DesktopChangesPanel key={desktopDraftId(workspace, sessionId)}
@@ -2991,8 +2989,5 @@ export function App() {
     {sessionId && sidePanel === "artifacts" && <SessionArtifactsPanel session={sessionId} language={language}
       busy={busy || !!selectedSession?.active} onClose={() => setSidePanel(null)} />}
     {pluginOverlays}
-  </Flex>{toast && <div className={`app-toast ${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"} aria-live={toast.kind === "error" ? "assertive" : "polite"}>
-    <span>{toast.message}</span>
-    <button type="button" className="app-toast-close" aria-label={t.close} title={t.close} onClick={() => setToast(null)}><X size={14} aria-hidden="true" /></button>
-  </div>}</Box>;
+  </Flex><AppToast toast={toast} closeLabel={t.close} onClose={dismissToast} /></Box>;
 }

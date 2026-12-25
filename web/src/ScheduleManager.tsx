@@ -17,7 +17,7 @@ type ScheduleFilter = (typeof scheduleFilters)[number];
 type ScheduleState = Exclude<ScheduleFilter, "all">;
 
 type ScheduleManagerProps = {
-  workspaces: ScheduleWorkspace[]; workspace: string; language: Language; messages: Messages; onOpenSession: (id: string, turnId?: string | null) => void; onDirty: (value: boolean) => void;
+  workspaces: ScheduleWorkspace[]; workspace: string; language: Language; messages: Messages; onOpenSession: (id: string, turnId?: string | null) => void; onDirty: (value: boolean) => void; onPickFolder?: () => Promise<string | null>;
 };
 
 type SchedulePage = "schedules" | "automations";

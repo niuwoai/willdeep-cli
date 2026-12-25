@@ -779,6 +779,8 @@ pub fn visible_user_text(content: &str) -> &str {
     let text = strip_goal_envelope(text);
     // `$技能` 会把 SKILL.md 全文拼进发给模型的提示词；聊天区只留用户写的那句。
     let text = strip_explicit_skills(text);
+    // TUI `!` 快捷 Shell 命令的上下文只给模型看，聊天区只留用户自己写的那句。
+    let text = strip_local_shell_context(text);
     let Some((authored, envelope)) = text.rsplit_once("\n\n<runtime-route ") else {
         return text;
     };
@@ -835,6 +837,30 @@ fn strip_explicit_skills(text: &str) -> &str {
             return rest;
         };
         let Some((_, after_block)) = after_open.split_once("</explicit_skill>") else {
+            return rest;
+        };
+        let Some(authored) = after_block.strip_prefix("\n\n").or_else(|| {
+            after_block
+                .strip_prefix('\n')
+                .filter(|authored| authored.is_empty())
+        }) else {
+            return rest;
+        };
+        if authored.matches("```").count() % 2 != 0 {
+            return rest;
+        }
+        rest = authored;
+    }
+}
+
+/// 去掉 TUI `!` 本地 Shell 命令拼在前面的 `<local_shell>` 上下文块，只留用户自己写的正文。
+fn strip_local_shell_context(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let Some(after_open) = rest.strip_prefix("<local_shell command=\"") else {
+            return rest;
+        };
+        let Some((_, after_block)) = after_open.split_once("\n</local_shell>") else {
             return rest;
         };
         let Some(authored) = after_block.strip_prefix("\n\n").or_else(|| {

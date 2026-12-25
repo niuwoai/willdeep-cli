@@ -98,6 +98,8 @@ pub struct UiSettings {
     /// 简洁 UI 输入框空闲时的呼吸底色；默认关（#177）。
     #[serde(default)]
     pub input_breathing: bool,
+    /// 单行间歇式使用技巧引导（! / $ / @ / / 等）；默认开启，可随时关闭。
+    pub show_tips: bool,
 }
 
 /// 行距的上限。再大就把一屏挤到只剩两三行字，得不偿失。
@@ -127,6 +129,7 @@ impl Default for UiSettings {
             copy_on_select: true,
             line_spacing: 0,
             input_breathing: false,
+            show_tips: true,
         }
     }
 }
@@ -228,6 +231,32 @@ pub fn save_input_breathing(home: &Path, enabled: bool) -> anyhow::Result<()> {
         "input_breathing".to_owned(),
         serde_json::Value::from(enabled),
     );
+    write_ui_preferences(home, &preference)
+}
+
+/// 单行使用技巧引导开关。没写过时返回 `None`。
+pub fn load_tips_visibility(home: &Path) -> anyhow::Result<Option<bool>> {
+    let path = home.join("ui-preferences.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let preference: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    Ok(preference
+        .get("show_tips")
+        .and_then(serde_json::Value::as_bool))
+}
+
+pub fn save_tips_visibility(home: &Path, show: bool) -> anyhow::Result<()> {
+    let path = home.join("ui-preferences.json");
+    let mut preference = if path.exists() {
+        serde_json::from_slice(&std::fs::read(&path)?)?
+    } else {
+        serde_json::Value::Object(serde_json::Map::new())
+    };
+    let object = preference
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("ui-preferences.json is not an object"))?;
+    object.insert("show_tips".to_owned(), serde_json::Value::from(show));
     write_ui_preferences(home, &preference)
 }
 
@@ -365,6 +394,24 @@ mod tests {
         assert_eq!(load_input_breathing(&root).unwrap(), Some(true));
         save_input_breathing(&root, false).unwrap();
         assert_eq!(load_input_breathing(&root).unwrap(), Some(false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn show_tips_defaults_true_and_persists_beside_other_preferences() {
+        let defaults: ConfigFile = toml::from_str("[ui]").unwrap();
+        assert!(defaults.ui.show_tips);
+        let disabled: ConfigFile = toml::from_str("[ui]\nshow_tips = false").unwrap();
+        assert!(!disabled.ui.show_tips);
+
+        let root = std::env::temp_dir().join(format!("ui-tips-{}", uuid::Uuid::new_v4()));
+        assert_eq!(load_tips_visibility(&root).unwrap(), None);
+        save_thinking_visibility(&root, false).unwrap();
+        save_tips_visibility(&root, false).unwrap();
+        assert_eq!(load_thinking_visibility(&root).unwrap(), Some(false));
+        assert_eq!(load_tips_visibility(&root).unwrap(), Some(false));
+        save_tips_visibility(&root, true).unwrap();
+        assert_eq!(load_tips_visibility(&root).unwrap(), Some(true));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

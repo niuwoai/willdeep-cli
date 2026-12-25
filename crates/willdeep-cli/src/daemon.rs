@@ -1860,6 +1860,7 @@ async fn run_daemon_services(
         web_app: Arc::new(web_app::WebAppService::new(home)),
         intake: Arc::new(intake::IntakeService::new(home)),
     });
+    crate::automations::skills::ensure_builtin_skills(home);
     crate::automations::recover(home)?;
     server_state.mobile.bind(&server_state);
     // Web 页保存入口配置后要按新配置重开监听，把同一份句柄交过去。

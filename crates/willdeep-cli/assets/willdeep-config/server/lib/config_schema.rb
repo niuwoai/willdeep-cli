@@ -106,6 +106,8 @@ module ConfigSchema
           description: "模型给出的输入建议文字颜色；支持终端 16 色名称" },
         { key: "copy_on_select", label: "拖选后自动复制", type: "bool", default: true,
           description: "在聊天区拖选文字，松手就写进剪贴板；关掉之后仍可用 Ctrl+C 或 y 手动复制。只想看不想覆盖剪贴板时关掉它" },
+        { key: "show_tips", label: "显示使用技巧引导", type: "bool", default: true,
+          description: "在 TUI 中以单行间歇方式轮换提示 !、$、@、/ 等快捷用法；关闭后不再显示" },
         { key: "input_suggestion_italic", label: "输入建议斜体", type: "bool", default: false },
         { key: "input_suggestion_underline", label: "输入建议下划线", type: "bool", default: false }
       ]

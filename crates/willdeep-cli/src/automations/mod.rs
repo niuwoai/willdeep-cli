@@ -22,6 +22,7 @@ mod delivery;
 mod dispatch;
 mod github;
 mod policy;
+pub(crate) mod skills;
 mod store;
 mod triage;
 
@@ -37,6 +38,33 @@ pub(crate) type Access = Arc<dyn Fn() -> Result<bool> + Send + Sync>;
 #[derive(Debug, thiserror::Error)]
 #[error("Check the repository, provider settings and approved test command")]
 pub(crate) struct InvalidSetup;
+
+/// Return a static, non-secret detail string for known setup/binding errors so
+/// the UI can give actionable guidance without exposing raw stderr or URLs.
+pub(crate) fn safe_invalid_detail(error: &anyhow::Error) -> &'static str {
+    const KNOWN: &[&str] = &[
+        "Repository moved; review remote binding",
+        "Select a unique GitHub remote explicitly",
+        "Select an explicit target remote for a fork",
+        "Expected an SSH or HTTPS GitHub remote without credentials",
+        "Ambiguous GitHub remote",
+        "Select an enterprise host explicitly via GH_HOST",
+        "Select a remote with a single destination",
+        "Select the workspace at the Git repository root",
+        "Invalid target branch",
+        "gh failed; check credentials, rate limits and remote state",
+        "git failed; check credentials, rate limits and remote state",
+        "External triage routing requires explicit permission and no hard token budget",
+        "External routing requires a writable project, explicit permission and no hard token budget",
+    ];
+    for cause in error.chain() {
+        let message = cause.to_string();
+        if let Some(&matched) = KNOWN.iter().find(|&&known| message == known) {
+            return matched;
+        }
+    }
+    "Check the repository, provider settings and approved test command"
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -73,7 +101,10 @@ pub(crate) fn running(home: &Path) -> bool {
 pub(crate) fn active(home: &Path) -> bool {
     running(home)
         || store::transaction(home, false, |db| {
-            Ok(db.projects.values().any(|p| p.config.enabled))
+            Ok(db
+                .projects
+                .iter()
+                .any(|(id, p)| !db.removed.contains(id) && p.config.enabled))
         })
         .unwrap_or(true)
 }
@@ -220,6 +251,69 @@ pub(crate) async fn execute(
         }
     }
     view(home, workspace_id, root, access()?)
+}
+
+pub(crate) fn overview(home: &Path, registered: &[(Uuid, PathBuf, String, bool)]) -> Result<Value> {
+    let programs = checkout::verification_programs();
+    let (global, projects, tracked_roots) = store::transaction(home, false, |db| {
+        let mut items = Vec::new();
+        let mut tracked_roots = Vec::new();
+        for (id, root, name, writable) in registered {
+            let is_tracked = db.is_tracked(*id, root);
+            if !is_tracked {
+                continue;
+            }
+            tracked_roots.push(root.clone());
+            let mut project_view = store::view_in_ledger(db, *id, root)?;
+            project_view["writable"] = json!(*writable);
+            project_view["verification_programs"] = json!(&programs);
+            items.push(json!({
+                "workspace": root.to_string_lossy(),
+                "workspace_id": id.to_string(),
+                "name": name,
+                "writable": *writable,
+                "view": project_view,
+            }));
+        }
+        Ok((db.global.clone(), items, tracked_roots))
+    })?;
+    let available_skills = skills::list_available(home, &tracked_roots);
+    Ok(json!({
+        "projects": projects,
+        "global": global,
+        "available_skills": available_skills,
+    }))
+}
+
+pub(crate) fn add_project(home: &Path, id: Uuid, root: &Path) -> Result<()> {
+    store::transaction(home, true, |db| {
+        db.removed.remove(&id);
+        db.tracked.insert(id, root.to_path_buf());
+        if let Some(project) = db.projects.get_mut(&id) {
+            project.root = root.to_path_buf();
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn remove_project(home: &Path, id: Uuid) -> Result<()> {
+    store::transaction(home, true, |db| {
+        db.tracked.remove(&id);
+        db.removed.insert(id);
+        if let Some(project) = db.projects.get_mut(&id) {
+            project.config.enabled = false;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn save_global_skills(home: &Path, selected: Vec<String>) -> Result<Value> {
+    let sanitized = skills::sanitize_selection(selected);
+    let global = store::transaction(home, true, |db| {
+        db.global.skills = sanitized;
+        Ok(db.global.clone())
+    })?;
+    Ok(json!({ "global": global }))
 }
 
 fn view(home: &Path, id: Uuid, root: &Path, writable: bool) -> Result<Value> {

@@ -57,6 +57,7 @@ impl App {
             update_available: None,
             notice: None,
             notice_hold: None,
+            tips_started_at: Instant::now(),
             input_suggestion: None,
             input_suggestion_epoch: 0,
             suggestion_track: None,
@@ -82,6 +83,8 @@ impl App {
             reply_model: None,
             pending_provider: None,
             local_turn: None,
+            active_shell_commands: Vec::new(),
+            pending_shell_context: Vec::new(),
             latest_usage: Usage::default(),
             turn_input_tokens: 0,
             turn_output_tokens: 0,
@@ -306,6 +309,7 @@ impl App {
         self.stale_awaiting_reply_snapshots = 0;
         // 过程行属于上一份记录，换了会话就没有可替的了。
         self.pending_notice_rows.clear();
+        self.pending_shell_context.clear();
         self.pending_reasoning_level = None;
         self.pending_provider = None;
         self.display_model = session.model.clone().filter(|model| !model.is_empty());
@@ -2326,9 +2330,41 @@ impl App {
                             "簡潔 UI の入力欄の呼吸背景をオフにしました",
                         )
                     }
+                    "tips" | "tips-on" => {
+                        self.ui.show_tips = true;
+                        if let Some(home) = self.display_home.as_deref()
+                            && let Err(error) = crate::config::save_tips_visibility(home, true)
+                        {
+                            self.append_transcript(format!(
+                                "Error: could not save usage tips preference: {error}"
+                            ));
+                            return true;
+                        }
+                        self.language.text(
+                            "使用技巧引导已开启",
+                            "Usage tips enabled",
+                            "使い方のヒント表示をオンにしました",
+                        )
+                    }
+                    "tips-off" => {
+                        self.ui.show_tips = false;
+                        if let Some(home) = self.display_home.as_deref()
+                            && let Err(error) = crate::config::save_tips_visibility(home, false)
+                        {
+                            self.append_transcript(format!(
+                                "Error: could not save usage tips preference: {error}"
+                            ));
+                            return true;
+                        }
+                        self.language.text(
+                            "使用技巧引导已关闭",
+                            "Usage tips disabled",
+                            "使い方のヒント表示をオフにしました",
+                        )
+                    }
                     other => {
                         self.append_transcript(format!(
-                            "Error: usage: {command} [full|compact|status|no-status|breath-on|breath-off] (got `{other}`)"
+                            "Error: usage: {command} [full|compact|status|no-status|breath-on|breath-off|tips-on|tips-off] (got `{other}`)"
                         ));
                         return true;
                     }
@@ -2481,6 +2517,7 @@ impl App {
                 self.reset_transcript_viewport();
                 self.expanded_user_messages.clear();
                 self.pending_notice_rows.clear();
+                self.pending_shell_context.clear();
                 // 清空之后也是首屏：给回欢迎语，而不是留一整屏空白。
                 self.ensure_welcome(&self.workspace.clone().unwrap_or_default(), self.language);
                 self.scroll_to_bottom();
@@ -2793,6 +2830,7 @@ impl App {
             }
         }
     }
+
     pub(super) fn enrich_prompt(&self, prompt: &str, skills: &SkillCatalog) -> String {
         let mut blocks = Vec::new();
         if let Some(goal) = &self.goal {
@@ -2815,6 +2853,9 @@ impl App {
                 ));
             }
         }
+        blocks.extend(shell_command::format_context_blocks(
+            &self.pending_shell_context,
+        ));
         if blocks.is_empty() {
             prompt.to_owned()
         } else {

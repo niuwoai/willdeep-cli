@@ -114,9 +114,12 @@ pub(super) fn protect(app: Router, address: SocketAddr) -> Result<Router> {
     Ok(app.layer(middleware::from_fn_with_state(access, authorize)))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DesktopAuthenticated;
+
 async fn authorize(
     State(access): State<Arc<DesktopAccess>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if !access.allowed_origin(request.headers()) {
@@ -126,6 +129,7 @@ async fn authorize(
     let mut response = if path.starts_with(BOOTSTRAP_PREFIX) {
         access.claim(request.method(), path)
     } else if access.authenticated(request.headers()) {
+        request.extensions_mut().insert(DesktopAuthenticated);
         next.run(request).await
     } else {
         StatusCode::UNAUTHORIZED.into_response()
@@ -141,15 +145,23 @@ async fn authorize(
 
 impl DesktopAccess {
     fn allowed_origin(&self, headers: &HeaderMap) -> bool {
-        headers
+        let host_ok = headers
             .get(header::HOST)
-            .is_some_and(|host| host == self.host.as_str())
-            && headers
-                .get(header::ORIGIN)
-                .is_none_or(|origin| origin == self.origin.as_str())
-            && headers
-                .get("sec-fetch-site")
-                .is_none_or(|site| site != "cross-site")
+            .is_some_and(|host| host == self.host.as_str());
+        let site_ok = headers
+            .get("sec-fetch-site")
+            .is_none_or(|site| site != "cross-site");
+        let origin_ok = headers.get(header::ORIGIN).is_none_or(|origin| {
+            origin == self.origin.as_str()
+                // macOS WebKit sends `Origin: null` for `mode: "same-origin"` POST
+                // requests when the page carries `Referrer-Policy: no-referrer`.
+                // Sandboxed / opaque frames still send `Sec-Fetch-Site: cross-site`.
+                || (origin == "null"
+                    && headers
+                        .get("sec-fetch-site")
+                        .is_some_and(|site| site == "same-origin"))
+        });
+        host_ok && origin_ok && site_ok
     }
 
     fn claim(&self, method: &Method, path: &str) -> Response {
@@ -1697,6 +1709,34 @@ mod tests {
             access.claim(&Method::GET, &access.bootstrap).status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn desktop_origin_allows_webkit_same_origin_null_but_rejects_cross_site_null() {
+        let access = DesktopAccess {
+            host: "127.0.0.1:12345".into(),
+            origin: "http://127.0.0.1:12345".into(),
+            bootstrap: format!("{BOOTSTRAP_PREFIX}test"),
+            claimed: AtomicBool::new(true),
+            cookie_name: "desktop_test".into(),
+            cookie_secret: "fixture".into(),
+        };
+        let make = |origin: Option<&str>, site: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, "127.0.0.1:12345".parse().unwrap());
+            if let Some(value) = origin {
+                headers.insert(header::ORIGIN, value.parse().unwrap());
+            }
+            if let Some(value) = site {
+                headers.insert("sec-fetch-site", value.parse().unwrap());
+            }
+            headers
+        };
+        assert!(access.allowed_origin(&make(Some("http://127.0.0.1:12345"), Some("same-origin"))));
+        assert!(access.allowed_origin(&make(Some("null"), Some("same-origin"))));
+        assert!(!access.allowed_origin(&make(Some("null"), Some("cross-site"))));
+        assert!(!access.allowed_origin(&make(Some("null"), None)));
+        assert!(!access.allowed_origin(&make(Some("http://127.0.0.1:54321"), Some("same-site"))));
     }
 
     #[test]

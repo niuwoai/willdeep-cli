@@ -11,9 +11,21 @@ type Props = {
   onLanguageChange: (language: Language) => void;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
+  usageTipsEnabled?: boolean;
+  onUsageTipsChange?: (enabled: boolean) => void;
+  onCheckUpdates?: () => void;
 };
 
-export function QuickSettings({ messages: t, language, onLanguageChange, theme, onThemeChange }: Props) {
+export function QuickSettings({
+  messages: t,
+  language,
+  onLanguageChange,
+  theme,
+  onThemeChange,
+  usageTipsEnabled = true,
+  onUsageTipsChange,
+  onCheckUpdates,
+}: Props) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -70,6 +82,35 @@ export function QuickSettings({ messages: t, language, onLanguageChange, theme, 
         <NativeSelect.Indicator />
       </NativeSelect.Root>
     </Box>
+    {onUsageTipsChange && <Box>
+      <Text className="quick-settings-label">{t.usageTips}</Text>
+      <NativeSelect.Root size="xs">
+        <NativeSelect.Field
+          aria-label={t.usageTips}
+          value={usageTipsEnabled ? "on" : "off"}
+          onChange={(event) => onUsageTipsChange(event.target.value === "on")}
+          className="quick-settings-field"
+        >
+          <option value="on">{t.usageTipsOn}</option>
+          <option value="off">{t.usageTipsOff}</option>
+        </NativeSelect.Field>
+        <NativeSelect.Indicator />
+      </NativeSelect.Root>
+    </Box>}
+    {onCheckUpdates && <Box>
+      <Text className="quick-settings-label">{t.checkUpdates}</Text>
+      <button
+        type="button"
+        className="quick-settings-field"
+        style={{ padding: "0 10px", border: "1px solid var(--border)", borderRadius: "6px", cursor: "pointer" }}
+        onClick={() => {
+          setOpen(false);
+          onCheckUpdates();
+        }}
+      >
+        {t.checkUpdates}
+      </button>
+    </Box>}
   </Flex>}
   </Box>;
 }

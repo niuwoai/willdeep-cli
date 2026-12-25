@@ -7,16 +7,43 @@ import { canResume, claimed, currentDecision, isActive, type Operation, type Vie
 const endpoint = "/api/automations";
 const activeRefresh = 3000;
 const idleRefresh = 15000;
-const localRequest = { mode: "same-origin", redirect: "error", cache: "no-store" } as const;
+const localRequest = { credentials: "same-origin", redirect: "error", cache: "no-store" } as const;
 type Request = Operation & { workspace: string; request_id: string };
 
-type Failure = "denied" | "stale" | "upgrade" | "invalid" | "uncertainRequest" | "loadFailed";
+type Failure =
+  | "denied"
+  | "stale"
+  | "upgrade"
+  | "invalid"
+  | "invalidRepoMoved"
+  | "invalidMultipleRemotes"
+  | "invalidForkRemote"
+  | "invalidRemoteUrl"
+  | "invalidBranch"
+  | "invalidGhAccess"
+  | "uncertainRequest"
+  | "loadFailed";
+
+const knownInvalidMessages: Record<string, Failure> = {
+  "Repository moved; review remote binding": "invalidRepoMoved",
+  "Select a unique GitHub remote explicitly": "invalidMultipleRemotes",
+  "Select an explicit target remote for a fork": "invalidForkRemote",
+  "Expected an SSH or HTTPS GitHub remote without credentials": "invalidRemoteUrl",
+  "Ambiguous GitHub remote": "invalidRemoteUrl",
+  "Select an enterprise host explicitly via GH_HOST": "invalidRemoteUrl",
+  "Select a remote with a single destination": "invalidRemoteUrl",
+  "Invalid target branch": "invalidBranch",
+  "gh failed; check credentials, rate limits and remote state": "invalidGhAccess",
+};
+
 export function failureKey(error: Error, write: boolean): Failure {
   if (error instanceof ScheduleRequestError) {
     if ([401, 403].includes(error.status)) return "denied";
     if ([409, 412].includes(error.status)) return "stale";
     if (error.status === 404 || error.status === 426) return "upgrade";
-    if (write && error.status < 500 && error.status !== 408) return "invalid";
+    if (write && error.status < 500 && error.status !== 408) {
+      return knownInvalidMessages[error.message] ?? "invalid";
+    }
   }
   return write ? "uncertainRequest" : "loadFailed";
 }
@@ -24,7 +51,11 @@ export function failureKey(error: Error, write: boolean): Failure {
 function matches(view: View, request: Request, readOnly: boolean) {
   const revision = view.config?.revision ?? 0;
   switch (request.action) {
-    case "save": return request.config.revision === revision && (!readOnly || !request.config.allow_external);
+    case "save": {
+      const externalDelivery = (["implementation", "review", "diagnosis"] as const)
+        .some((stage) => request.config.roles[stage].executor !== "builtin");
+      return request.config.revision === revision && (!readOnly || !externalDelivery);
+    }
     case "cancel_scan": return request.scan_id === view.scan?.id && isActive(view.scan.status);
     case "scan": return request.revision === revision && !isActive(view.scan?.status ?? "");
     case "reject": return currentDecision(view, request);
@@ -62,9 +93,11 @@ export function useAutomation(workspace: string, workspaceReadOnly: boolean, onS
       // A focus-triggered GET may have started while the POST was pending.
       await client.cancelQueries({ queryKey: key });
       client.setQueryData(key, view);
+      void client.invalidateQueries({ queryKey: ["automations-overview"] });
       onSuccess(request.action);
     },
     onError: (error) => {
+      console.warn("Automation request failed", error);
       if (failureKey(error, true) !== "uncertainRequest") void client.invalidateQueries({ queryKey: key });
     },
     onSettled: () => { lock.current = false; },

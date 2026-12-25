@@ -1,6 +1,7 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { GitBranch, Route as Routing, ShieldCheck } from "lucide-react";
+import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
 import { scheduleJson, type ScheduleModels } from "./scheduleTypes";
 import { stages, type AutomationConfig, type Route, type Stage } from "./automationTypes";
 import type { Translation } from "./automationMessages";
@@ -23,8 +24,8 @@ function StageRoute({ stage, workspace, route, allowExternal, profiles, change, 
       <select value={route.executor} aria-label={t(stage) + " " + t("executor")}
         onChange={(event) => change({ executor: event.target.value as Route["executor"], profile: "", model: "" })}>
         <option value="builtin">{t("builtin")}</option>
-        {allowExternal && stage !== "triage" && <><option value="codex">Codex</option><option value="agy">agy</option><option value="claude">Claude Code</option></>}
-        {!builtin && (!allowExternal || stage === "triage") && <option value={route.executor} disabled>{t("invalidRoute")}</option>}
+        {allowExternal && <><option value="codex">Codex</option><option value="agy">agy</option><option value="claude">Claude Code</option></>}
+        {!builtin && !allowExternal && <option value={route.executor} disabled>{t("invalidRoute")}</option>}
       </select>
     </label>
     <label>{t("profile")}
@@ -47,6 +48,7 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
   config: AutomationConfig; workspace: string; pending: boolean; readOnly: boolean;
   onChange: (value: AutomationConfig) => void; onSave: () => void; t: Translation;
 }) {
+  const [confirmExternalOpen, setConfirmExternalOpen] = useState(false);
   const models = useQuery({
     queryKey: ["schedule-model-options"],
     queryFn: ({ signal }) => scheduleJson<ScheduleModels>("/api/settings/model-routing", { signal }),
@@ -54,15 +56,22 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
   });
   const change = (patch: Partial<AutomationConfig>) => onChange({ ...config, ...patch });
   const external = stages.some((stage) => config.roles[stage].executor !== "builtin");
+  const externalDelivery = (["implementation", "review", "diagnosis"] as const).some((stage) => config.roles[stage].executor !== "builtin");
   const externalBudget = config.token_budget > 0 && external;
-  const invalidRoute = config.roles.triage.executor !== "builtin" || (external && !config.allow_external) || (readOnly && config.allow_external);
+  const invalidRoute = (external && !config.allow_external) || (readOnly && externalDelivery);
   const numberField = (key: "page_size" | "max_repairs" | "interval_minutes" | "timeout_secs" | "token_budget", label: string, min: number, max?: number) =>
     <label>{label}<input required type="number" value={Number.isNaN(config[key]) ? "" : config[key]} min={min} max={max}
       onChange={(e) => change({ [key]: e.target.valueAsNumber })} /></label>;
-  return <form className="auto-settings" onSubmit={(event) => {
-    event.preventDefault();
-    if (!externalBudget && !invalidRoute && !pending && (!external || window.confirm(t("confirmExternal")))) onSave();
-  }}>
+  return <>
+    <form className="auto-settings" onSubmit={(event) => {
+      event.preventDefault();
+      if (externalBudget || invalidRoute || pending) return;
+      if (external) {
+        setConfirmExternalOpen(true);
+        return;
+      }
+      onSave();
+    }}>
     <fieldset disabled={pending}>
       <section>
         <h3><GitBranch size={16} />{t("scheduled")}</h3>
@@ -89,7 +98,7 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
       </section>
       <section>
         <h3><Routing size={16} />{t("routes")}</h3>
-        <label className="auto-check"><input type="checkbox" checked={config.allow_external} disabled={readOnly && !config.allow_external} onChange={(e) => {
+        <label className="auto-check"><input type="checkbox" checked={config.allow_external} onChange={(e) => {
           const roles = { ...config.roles };
           if (!e.target.checked) for (const stage of stages) {
             if (roles[stage].executor !== "builtin") roles[stage] = { executor: "builtin", model: "", profile: "" };
@@ -97,15 +106,26 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
           change({ allow_external: e.target.checked, roles });
         }} />{t("allowExternal")}</label>
         {config.allow_external && <p className="auto-note">{t("externalNote")}</p>}
-        <p className="auto-note">{t("builtinTriage")}</p>
         {models.error && <p role="alert">{t("modelWarning")}</p>}
         {invalidRoute && <p role="alert">{t("invalidRoute")}</p>}
         {stages.map((stage) => <StageRoute key={stage} stage={stage} route={config.roles[stage]} workspace={workspace}
-          profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={config.allow_external && !readOnly}
+          profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={config.allow_external && (stage === "triage" || !readOnly)}
           change={(route) => change({ roles: { ...config.roles, [stage]: route } })} />)}
         {externalBudget && <p role="alert" className="schedule-error">{t("externalBudget")}</p>}
       </section>
       <button className="auto-primary" type="submit" disabled={externalBudget || invalidRoute}>{t("save")}</button>
     </fieldset>
-  </form>;
+  </form>
+    <AutomationConfirmDialog
+      request={confirmExternalOpen ? {
+        title: t("confirmExternalTitle"),
+        message: t("confirmExternal"),
+        confirmLabel: t("confirmSaveAction"),
+        cancelLabel: t("cancelAction"),
+        tone: "primary",
+        onConfirm: onSave,
+      } : null}
+      onCancel={() => setConfirmExternalOpen(false)}
+    />
+  </>;
 }

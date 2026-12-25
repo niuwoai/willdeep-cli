@@ -6,7 +6,6 @@ use super::{
     workspace_store::WorkspaceStore,
 };
 use anyhow::{Context, Result, ensure};
-use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -33,6 +32,16 @@ pub(crate) fn valid_automation_params(operation: &str, fields: &Map<String, Valu
             .is_some_and(|s| Uuid::try_parse(s).is_ok_and(|id| !id.is_nil()))
     };
     match operation {
+        "automation.overview" => fields.is_empty(),
+        "automation.add_project" => fields.len() == 1 && text("path"),
+        "automation.remove_project" => fields.len() == 1 && id("workspace_id"),
+        "automation.save_global" => {
+            fields.len() == 1
+                && fields
+                    .get("skills")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().all(|item| item.as_str().is_some()))
+        }
         "automation.list" => fields.is_empty(),
         "automation.save" => {
             fields.len() == 1
@@ -143,11 +152,189 @@ async fn resolve(state: &ServerState, root: PathBuf, expected: Option<Uuid>) -> 
     .context("Automation workspace validation interrupted")?
 }
 
+fn resolve_git_repo_root(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_absolute(), "An absolute directory path is required");
+    ensure!(path.is_dir(), "Selected path is not an existing directory");
+    let canonical = path
+        .canonicalize()
+        .context("Cannot access selected directory")?;
+    if canonical.join(".git").exists() {
+        return Ok(canonical);
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&canonical)
+        .args(["rev-parse", "--show-toplevel"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .context("Cannot run git to verify repository")?;
+    ensure!(
+        output.status.success(),
+        "Selected directory is not a Git repository"
+    );
+    let toplevel =
+        String::from_utf8(output.stdout).context("Git repository path is not valid UTF-8")?;
+    let trimmed = toplevel.trim();
+    ensure!(
+        !trimmed.is_empty(),
+        "Selected directory is not a Git repository"
+    );
+    let root = PathBuf::from(trimmed)
+        .canonicalize()
+        .context("Cannot resolve Git repository root")?;
+    ensure!(root.is_dir(), "Selected directory is not a Git repository");
+    Ok(root)
+}
+
+fn ensure_project_registered(store: &WorkspaceStore, root: &Path) -> Result<Uuid> {
+    if let Some(existing) = store.projects()?.into_iter().find_map(|project| {
+        project
+            .folders
+            .into_iter()
+            .find(|folder| folder.root == root)
+            .map(|folder| folder.id)
+    }) {
+        return Ok(existing);
+    }
+    let candidate = store
+        .prepare_project_folder(root)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let saved = store
+        .save_project(
+            Uuid::new_v4(),
+            super::SaveProject {
+                operation_id: Uuid::new_v4(),
+                name: candidate.name,
+                revision: 0,
+                confirm_delete: false,
+                folders: vec![
+                    super::workspace_store::project_catalog::ProjectFolder::Candidate {
+                        candidate_id: candidate.candidate_id,
+                    },
+                ],
+            },
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .context("Project registration failed")?;
+    saved
+        .folders
+        .into_iter()
+        .find(|folder| folder.root == root)
+        .map(|folder| folder.id)
+        .context("Registered Git project folder not found")
+}
+
+async fn registered_project_folders(
+    state: &ServerState,
+) -> Result<Vec<(Uuid, PathBuf, String, bool)>> {
+    let store = state.workspaces.clone();
+    tokio::task::spawn_blocking(move || {
+        let projects = store.projects()?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut items = Vec::new();
+        for project in projects {
+            for folder in project.folders {
+                if seen.insert(folder.id) {
+                    items.push((
+                        folder.id,
+                        folder.root,
+                        folder.name,
+                        folder.access != WorkspaceAccess::ReadOnly,
+                    ));
+                }
+            }
+        }
+        Ok(items)
+    })
+    .await
+    .context("Loading registered workspaces interrupted")?
+}
+
+async fn overview_response(state: &ServerState) -> ApiResult {
+    let registered = registered_project_folders(state)
+        .await
+        .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?;
+    let home = state.home.clone();
+    tokio::task::spawn_blocking(move || crate::automations::overview(&home, &registered))
+        .await
+        .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?
+        .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))
+}
+
 pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiResult {
     let invalid = || ApiFailure::invalid("Invalid automation request");
     let Value::Object(mut params) = request.params.clone() else {
         return Err(invalid());
     };
+    if request.request_id.is_nil() {
+        return Err(invalid());
+    }
+    match request.operation.as_str() {
+        "automation.overview" => {
+            if !valid_automation_params(&request.operation, &params) {
+                return Err(invalid());
+            }
+            return overview_response(state).await;
+        }
+        "automation.add_project" => {
+            if !valid_automation_params(&request.operation, &params) {
+                return Err(invalid());
+            }
+            let Some(Value::String(raw_path)) = params.remove("path") else {
+                return Err(invalid());
+            };
+            let store = state.workspaces.clone();
+            let home = state.home.clone();
+            let added = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+                let repo_root = resolve_git_repo_root(Path::new(&raw_path))?;
+                let id = ensure_project_registered(&store, &repo_root)?;
+                crate::automations::add_project(&home, id, &repo_root)?;
+                Ok(repo_root)
+            })
+            .await
+            .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?
+            .map_err(|error| ApiFailure::invalid(safe_error_detail(&error.to_string())))?;
+            let mut result = overview_response(state).await?;
+            result["added_workspace"] = json!(added.to_string_lossy());
+            return Ok(result);
+        }
+        "automation.remove_project" => {
+            if !valid_automation_params(&request.operation, &params) {
+                return Err(invalid());
+            }
+            let Some(Value::String(workspace_id)) = params.remove("workspace_id") else {
+                return Err(invalid());
+            };
+            let id = Uuid::try_parse(&workspace_id).map_err(|_| invalid())?;
+            let home = state.home.clone();
+            tokio::task::spawn_blocking(move || crate::automations::remove_project(&home, id))
+                .await
+                .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?
+                .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?;
+            return overview_response(state).await;
+        }
+        "automation.save_global" => {
+            if !valid_automation_params(&request.operation, &params) {
+                return Err(invalid());
+            }
+            let Some(Value::Array(items)) = params.remove("skills") else {
+                return Err(invalid());
+            };
+            let selected = items
+                .into_iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            let home = state.home.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::automations::save_global_skills(&home, selected)
+            })
+            .await
+            .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?
+            .map_err(|error| ApiFailure::conflict(safe_error_detail(&error.to_string())))?;
+            return overview_response(state).await;
+        }
+        _ => {}
+    }
     let Some(Value::String(workspace)) = params.remove("workspace") else {
         return Err(invalid());
     };
@@ -155,10 +342,7 @@ pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiRe
         return Err(invalid());
     };
     let id = Uuid::try_parse(&workspace_id).map_err(|_| invalid())?;
-    if request.request_id.is_nil()
-        || id.is_nil()
-        || !valid_automation_params(&request.operation, &params)
-    {
+    if id.is_nil() || !valid_automation_params(&request.operation, &params) {
         return Err(invalid());
     }
     let Workspace {
@@ -168,14 +352,14 @@ pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiRe
         ..
     } = resolve(state, workspace.into(), Some(id))
         .await
-        .map_err(|_| ApiFailure::from_status(StatusCode::FORBIDDEN))?;
+        .map_err(|error| ApiFailure::forbidden(safe_error_detail(&error.to_string())))?;
     if !writable
         && matches!(
             request.operation.as_str(),
             "automation.approve" | "automation.resume" | "automation.check_ci"
         )
     {
-        return Err(ApiFailure::from_status(StatusCode::FORBIDDEN));
+        return Err(ApiFailure::forbidden("This workspace is read-only"));
     }
     crate::automations::execute(
         &state.home,
@@ -188,10 +372,10 @@ pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiRe
     )
     .await
     .map_err(|error| {
-        let detail = safe_error_detail(&error.to_string());
         if error.is::<crate::automations::InvalidSetup>() {
-            ApiFailure::invalid(detail)
+            ApiFailure::invalid(crate::automations::safe_invalid_detail(&error))
         } else {
+            let detail = safe_error_detail(&error.to_string());
             ApiFailure::conflict(detail)
         }
     })
@@ -245,6 +429,16 @@ mod tests {
         let mut approval = issue.clone();
         approval["approval"] = json!({});
         let actions = [
+            ("automation.overview", json!({})),
+            ("automation.add_project", json!({"path": "/tmp/repo"})),
+            (
+                "automation.remove_project",
+                json!({"workspace_id": Uuid::new_v4()}),
+            ),
+            (
+                "automation.save_global",
+                json!({"skills": ["magpie-style-dev-paradigm"]}),
+            ),
             ("automation.list", json!({})),
             ("automation.save", json!({"config":{"revision":0}})),
             ("automation.scan", json!({"revision":4,"restart":true})),
@@ -358,6 +552,50 @@ mod tests {
         #[cfg(unix)]
         fs::create_dir(&root).unwrap();
         assert!(scheduled().is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn add_project_registers_new_and_existing_git_directories() {
+        let home = std::env::temp_dir().join(format!("automation-add-git-{}", Uuid::new_v4()));
+        let existing_repo = home.join("existing");
+        let brand_new_repo = home.join("brand-new");
+        let non_git_dir = home.join("plain");
+        fs::create_dir_all(existing_repo.join(".git")).unwrap();
+        fs::create_dir_all(brand_new_repo.join(".git")).unwrap();
+        fs::create_dir_all(&non_git_dir).unwrap();
+        let existing_root = existing_repo.canonicalize().unwrap();
+        let new_root = brand_new_repo.canonicalize().unwrap();
+        let non_git_root = non_git_dir.canonicalize().unwrap();
+
+        assert!(resolve_git_repo_root(&non_git_root).is_err());
+        assert_eq!(
+            resolve_git_repo_root(&existing_root).unwrap(),
+            existing_root
+        );
+        assert_eq!(resolve_git_repo_root(&new_root).unwrap(), new_root);
+
+        let store = Arc::new(WorkspaceStore::open(home.join("workspaces.json")).unwrap());
+        let (legacy, _) = store
+            .register(RegisterWorkspace {
+                root: existing_root.clone(),
+                name: None,
+                access: WorkspaceAccess::Smart,
+                provider_profile: None,
+                skills: vec![],
+                mcp_servers: vec![],
+            })
+            .unwrap();
+        assert_eq!(
+            ensure_project_registered(&store, &existing_root).unwrap(),
+            legacy.id
+        );
+
+        let added_id = ensure_project_registered(&store, &new_root).unwrap();
+        assert_ne!(added_id, legacy.id);
+        let (_, access) = workspace_access(store.clone(), &new_root, Some(added_id)).unwrap();
+        assert!(access().unwrap());
+
         fs::remove_dir_all(home).unwrap();
     }
 }

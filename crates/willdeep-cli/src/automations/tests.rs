@@ -141,6 +141,19 @@ fn approval_has_an_exact_scope_and_never_inherits_remote_permissions() {
     external["token_budget"] = json!(0);
     external["roles"]["triage"]["executor"] = json!("codex");
     assert!(
+        serde_json::from_value::<Config>(external.clone())
+            .unwrap()
+            .validate(true)
+            .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<Config>(external.clone())
+            .unwrap()
+            .validate(false)
+            .is_ok()
+    );
+    external["allow_external"] = json!(false);
+    assert!(
         serde_json::from_value::<Config>(external)
             .unwrap()
             .validate(true)
@@ -238,6 +251,73 @@ fn an_unknown_remote_outcome_survives_cancellation_and_blocks_a_second_claim() {
     })
     .unwrap();
     std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn global_skills_default_to_magpie_and_projects_can_be_added_removed_and_readded() {
+    let home = std::env::temp_dir().join(format!("wd-auto-global-{}", Uuid::new_v4()));
+    let repo = home.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let id = Uuid::new_v4();
+
+    // Fresh overview starts with no tracked projects and defaults to the built-in Magpie skill.
+    let registered = vec![(id, repo.clone(), "repo".to_owned(), true)];
+    let initial = overview(&home, &registered).unwrap();
+    assert_eq!(initial["projects"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        initial["global"]["skills"],
+        json!([skills::DEFAULT_MAGPIE_SKILL_ID])
+    );
+    assert!(initial["available_skills"].as_array().unwrap().iter().any(
+        |skill| skill["identifier"] == skills::DEFAULT_MAGPIE_SKILL_ID && skill["builtin"] == true
+    ));
+
+    // Adding a project tracks it; removing pauses its schedule & hides it; re-adding brings it back.
+    add_project(&home, id, &repo).unwrap();
+    let added = overview(&home, &registered).unwrap();
+    assert_eq!(added["projects"].as_array().unwrap().len(), 1);
+
+    let mut cfg = config();
+    cfg["enabled"] = json!(true);
+    store::transaction(&home, true, |db| {
+        Request::new(
+            id,
+            &repo,
+            "automation.save",
+            Uuid::new_v4(),
+            json!({"config": cfg}),
+        )
+        .unwrap()
+        .admit(db, Some(binding()), true)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(schedules(&home).unwrap().len(), 1);
+
+    remove_project(&home, id).unwrap();
+    assert_eq!(
+        overview(&home, &registered).unwrap()["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(schedules(&home).unwrap().len(), 0);
+
+    add_project(&home, id, &repo).unwrap();
+    let readded = overview(&home, &registered).unwrap();
+    assert_eq!(readded["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        readded["projects"][0]["view"]["config"]["enabled"],
+        json!(false)
+    );
+
+    // Saving empty skills persists an explicit empty selection without re-adding default.
+    save_global_skills(&home, vec![]).unwrap();
+    let after_clear = overview(&home, &registered).unwrap();
+    assert_eq!(after_clear["global"]["skills"], json!([]));
+
+    let _ = std::fs::remove_dir_all(home);
 }
 
 #[test]

@@ -147,6 +147,20 @@ function mount(options: { setupResponse?: Promise<Response>; composerError?: str
     if (url === "/api/schedules/deleted") return Response.json([]);
     if (url === "/api/schedules/timezones") return Response.json(["UTC"]);
     if (url.startsWith("/api/schedules/models?")) return Response.json({ models: [] });
+    if (url === "/api/automations/overview") {
+      return Response.json({
+        projects: [{
+          workspace: first.path,
+          workspace_id: first.id,
+          name: first.name,
+          writable: first.access !== "read_only",
+          view: { config: null, binding: null, items: [], runs: [], scan: null },
+        }],
+        global: { skills: ["magpie-style-dev-paradigm"] },
+        available_skills: [],
+        available_workspaces: [],
+      });
+    }
     if (url.startsWith("/api/automations?")) return Response.json({ config: null, binding: null, items: [], runs: [], scan: null });
     if (url === "/api/settings/model-routing") return Response.json({ providers: [] });
     if (url === "/api/sessions") return Response.json([...sessions, ...(fork ? [fork] : [])]);
@@ -201,14 +215,14 @@ it("从设置直达自动化，菜单和页签切换共用一次草稿确认", a
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   const { requests, posts } = mount();
   await ready();
-  fireEvent.click(openSettings().getByRole("button", { name: "自动化" }));
+  fireEvent.click(openSettings().getByRole("button", { name: "GitHub 自动化" }));
   const remote = await screen.findByLabelText("Git 远端");
   expect(location.hash).toBe("#automations");
   expect(requests).not.toContain("/api/schedules");
   fireEvent.change(remote, { target: { value: "upstream" } });
   const menu = openSettings();
-  expect(menu.getByRole("button", { name: "自动化" }).getAttribute("aria-current")).toBe("page");
-  fireEvent.click(menu.getByRole("button", { name: "自动化" }));
+  expect(menu.getByRole("button", { name: "GitHub 自动化" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(menu.getByRole("button", { name: "GitHub 自动化" }));
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(openSettings().getByRole("button", { name: "定时任务" }));
   expect(confirm).toHaveBeenCalledTimes(1);
@@ -219,7 +233,7 @@ it("从设置直达自动化，菜单和页签切换共用一次草稿确认", a
   expect(confirm).toHaveBeenCalledTimes(2);
   expect(location.hash).toBe("#schedules");
   expect(screen.getByRole("heading", { name: "定时任务" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.click(screen.getByRole("button", { name: "GitHub 自动化" }));
   expect((await screen.findByLabelText("Git 远端") as HTMLInputElement).value).toBe("");
   expect(location.hash).toBe("#automations");
   expect(posts).toEqual([]);
@@ -233,13 +247,13 @@ it("定时任务草稿也受自动化入口保护，取消后不读取自动化�
   fireEvent.click(create);
   fireEvent.change(screen.getByLabelText("任务名称"), { target: { value: "未保存的计划" } });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(openSettings().getByRole("button", { name: "自动化" }));
+  fireEvent.click(openSettings().getByRole("button", { name: "GitHub 自动化" }));
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(screen.getByDisplayValue("未保存的计划")).toBeTruthy();
   expect(location.hash).toBe("#schedules");
   expect(requests.some(url => url.startsWith("/api/automations"))).toBe(false);
   confirm.mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.click(screen.getByRole("button", { name: "GitHub 自动化" }));
   await screen.findByLabelText("Git 远端");
   expect(location.hash).toBe("#automations");
   expect(confirm).toHaveBeenCalledTimes(2);
@@ -271,7 +285,7 @@ it("自动化深链接和浏览器前进后退保持页签、草稿与查询参�
   mount();
   await screen.findByLabelText("Git 远端");
   fireEvent.click(openSettings().getByRole("button", { name: "定时任务" }));
-  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.click(screen.getByRole("button", { name: "GitHub 自动化" }));
   fireEvent.change(await screen.findByLabelText("Git 远端"), { target: { value: "draft" } });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   window.history.back();
@@ -294,7 +308,7 @@ it("跨过两个相同的自动化地址后，取消前进仍回到原记录", a
   await screen.findByLabelText("Git 远端");
   const firstEntry = history.state;
   fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
-  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.click(screen.getByRole("button", { name: "GitHub 自动化" }));
   await screen.findByLabelText("Git 远端");
   window.history.go(-2);
   await waitFor(() => expect(history.state).toEqual(firstEntry));
@@ -308,7 +322,7 @@ it("跨过两个相同的自动化地址后，取消前进仍回到原记录", a
 it("手动切换地址取消后，下一次后退不会停在重复的自动化记录", async () => {
   window.history.replaceState(null, "", "/#schedules");
   mount();
-  fireEvent.click(screen.getByRole("button", { name: "自动化" }));
+  fireEvent.click(screen.getByRole("button", { name: "GitHub 自动化" }));
   fireEvent.change(await screen.findByLabelText("Git 远端"), { target: { value: "draft" } });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   window.location.hash = "#configuration";

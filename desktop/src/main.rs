@@ -4,6 +4,7 @@
 )]
 
 mod service;
+mod updater;
 
 use std::sync::{Mutex, OnceLock};
 
@@ -20,6 +21,7 @@ const MAIN: &str = "main";
 const OPEN_FOLDER: &str = "open-folder";
 const NEW_SESSION: &str = "new-session";
 const TOGGLE_CHANGES: &str = "toggle-changes";
+const CHECK_UPDATES: &str = "check-updates";
 const PICKER_ROUTE: &str = "/__willdeep_native/open-folder";
 const DESKTOP_MARKER: &str = "Object.defineProperty(window, '__willdeepDesktop', { value: true });";
 
@@ -33,7 +35,10 @@ fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Desktop::default())
+        .manage(updater::UpdateManager::default())
         .menu(menu)
         .on_menu_event(|app, event| native_action(app, event.id().as_ref()))
         .setup(|app| {
@@ -46,9 +51,7 @@ fn main() {
     match result {
         Ok(app) => app.run(|handle, event| match event {
             RunEvent::Exit => {
-                if let Ok(mut service) = handle.state::<Desktop>().service.lock() {
-                    service.take();
-                }
+                stop_web_service(handle);
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
@@ -101,10 +104,17 @@ fn show_service(handle: &AppHandle, service: std::io::Result<Service>) {
         }
         *slot = Some(service);
         if window.navigate(url).is_ok() {
+            updater::schedule_startup_check(handle.clone());
             return;
         }
     }
     let _ = window.eval("window.willdeepStartupFailed()");
+}
+
+pub(crate) fn stop_web_service(handle: &AppHandle) {
+    if let Ok(mut service) = handle.state::<Desktop>().service.lock() {
+        service.take();
+    }
 }
 
 /// The adapter's stdout is read on its own thread. This one only forwards each
@@ -198,6 +208,14 @@ fn can_navigate(app: &AppHandle, label: &str, url: &Url) -> bool {
             });
             false
         }
+        Destination::CurrentWindow if url.path() == updater::CHECK_UPDATE_ROUTE => {
+            updater::check_for_updates(app.clone(), true);
+            false
+        }
+        Destination::CurrentWindow if url.path() == updater::INSTALL_UPDATE_ROUTE => {
+            updater::install_pending_update(app.clone());
+            false
+        }
         Destination::CurrentWindow => true,
         Destination::ExternalBrowser => {
             open_external(url);
@@ -224,6 +242,10 @@ fn navigate_current_window(app: &AppHandle, label: &str, url: Url) {
 }
 
 fn native_action(app: &AppHandle, action: &str) {
+    if action == CHECK_UPDATES {
+        updater::check_for_updates(app.clone(), true);
+        return;
+    }
     let windows = app.webview_windows();
     let Some(window) = windows
         .values()
@@ -271,7 +293,7 @@ fn select_folder(window: WebviewWindow) {
         });
 }
 
-fn dispatch(window: &WebviewWindow, event: &str, detail: serde_json::Value) {
+pub(crate) fn dispatch(window: &WebviewWindow, event: &str, detail: serde_json::Value) {
     let name = serde_json::json!(event);
     if let Err(error) = window.eval(format!(
         "window.dispatchEvent(new CustomEvent({name}, {{ detail: {detail} }}));"
@@ -296,12 +318,16 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         Some("CmdOrCtrl+Shift+B"),
     )?;
+    let check_updates =
+        MenuItem::with_id(app, CHECK_UPDATES, "Check for Updates…", true, None::<&str>)?;
     let application = SubmenuBuilder::new(app, APP_NAME)
         .about(Some(AboutMetadata {
             name: Some(APP_NAME.into()),
             version: Some(env!("CARGO_PKG_VERSION").into()),
             ..Default::default()
         }))
+        .separator()
+        .item(&check_updates)
         .separator()
         .quit()
         .build()?;

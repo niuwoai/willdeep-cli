@@ -44,18 +44,19 @@ impl Config {
             "Invalid interval, page size, repair limit or timeout"
         );
         ensure!(
-            self.roles.triage.executor == "builtin",
-            "Read-only scanning requires a built-in model"
-        );
-        ensure!(
             self.remote.len() <= 255
                 && self.branch.len() <= 255
                 && clean(&self.remote) == self.remote
                 && clean(&self.branch) == self.branch,
             "Invalid repository settings"
         );
+        self.roles.triage.validate()?;
+        ensure!(
+            self.roles.triage.executor == "builtin"
+                || (self.allow_external && self.token_budget == 0),
+            "External triage routing requires explicit permission and no hard token budget"
+        );
         for r in [
-            &self.roles.triage,
             &self.roles.implementation,
             &self.roles.review,
             &self.roles.diagnosis,

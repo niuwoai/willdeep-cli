@@ -587,6 +587,10 @@ fn colored_transcript_rows(
             lines.extend(ask_user_ui::render(&ask_user, language));
             continue;
         }
+        if let Some(shell) = shell_command::decode(value) {
+            lines.extend(shell_command::render(&shell, language));
+            continue;
+        }
         if let Some(card) = decode_plan_entry(value) {
             lines.extend(render_plan(&card.plan, width, language));
             if card.expanded {
@@ -2317,13 +2321,13 @@ pub(super) fn welcome_message(workspace: &std::path::Path, language: Language) -
     // 问候走默认助手记录行，显示时和别的回复一样换成实例名。
     match language {
         Language::ZhCn => format!(
-            "{header}\n{ASSISTANT_ROW_PREFIX}你好，我已经进入 {project}。你可以直接告诉我想实现、修复或调查什么；我会先了解项目，再开始动手。输入 `/help` 查看全部命令，`/model` 切换模型。"
+            "{header}\n{ASSISTANT_ROW_PREFIX}你好，我已经进入 {project}。你可以直接告诉我想实现、修复或调查什么；我会先了解项目，再开始动手。输入 `/help` 查看全部命令，`/model` 切换模型，或以 `!` 开头直接运行 Shell 命令。"
         ),
         Language::En => format!(
-            "{header}\n{ASSISTANT_ROW_PREFIX}Hello, I’m in {project}. Tell me what you want to build, fix, or investigate; I’ll inspect the project before making changes. Type `/help` for every command, or `/model` to switch models."
+            "{header}\n{ASSISTANT_ROW_PREFIX}Hello, I’m in {project}. Tell me what you want to build, fix, or investigate; I’ll inspect the project before making changes. Type `/help` for every command, `/model` to switch models, or start with `!` to run a shell command."
         ),
         Language::Ja => format!(
-            "{header}\n{ASSISTANT_ROW_PREFIX}こんにちは。{project} を開きました。実装、修正、調査したいことを教えてください。まずプロジェクトを確認してから作業します。`/help` で全コマンド、`/model` でモデルを切り替えられます。"
+            "{header}\n{ASSISTANT_ROW_PREFIX}こんにちは。{project} を開きました。実装、修正、調査したいことを教えてください。まずプロジェクトを確認してから作業します。`/help` で全コマンド、`/model` でモデル切替、先頭に `!` でシェルコマンドを実行できます。"
         ),
     }
 }

@@ -104,11 +104,12 @@ fn fingerprint(
     binding: &Binding,
     issue: &github::Issue,
     route: &dispatch::Route,
+    skills: &[String],
 ) -> Result<String> {
     // GitHub hashes the full issue material (including discussion), before
     // truncation. PR ownership can change without invalidating that material.
     let key = serde_json::to_vec(&(
-        "triage-v1",
+        "triage-v2",
         SYSTEM,
         &binding.host,
         binding.repo_id,
@@ -117,6 +118,7 @@ fn fingerprint(
         issue.number,
         &issue.fingerprint,
         route,
+        skills,
     ))?;
     Ok(format!("{:x}", Sha256::digest(key)))
 }
@@ -128,6 +130,8 @@ struct Job<'a> {
     root: PathBuf,
     binding: Binding,
     config: Config,
+    global_skills: Vec<String>,
+    skill_section: String,
     page: u32,
     access: Access,
     cancel: Arc<AtomicBool>,
@@ -189,7 +193,7 @@ impl Job<'_> {
             if !issue.open {
                 continue;
             }
-            let key = fingerprint(&self.binding, &issue, route)?;
+            let key = fingerprint(&self.binding, &issue, route, &self.global_skills)?;
             if rejected
                 .get(&number)
                 .is_some_and(|hash| hash == &key || hash == &issue.fingerprint)
@@ -247,12 +251,17 @@ impl Job<'_> {
             })
             .await?;
         self.check()?;
-        let max_output = output_limit(*budget, input.len())?;
+        let system = if self.skill_section.is_empty() {
+            SYSTEM.to_owned()
+        } else {
+            format!("{SYSTEM}{}", self.skill_section)
+        };
+        let max_output = output_limit(*budget, input.len(), system.len())?;
         let reply = dispatch::run(
             self.home,
             &self.root,
             &self.config.roles.triage,
-            SYSTEM,
+            &system,
             &input,
             max_output,
             self.config.timeout_secs,
@@ -269,14 +278,14 @@ impl Job<'_> {
     }
 }
 
-fn output_limit(budget: Option<u64>, bytes: usize) -> Result<u32> {
+fn output_limit(budget: Option<u64>, bytes: usize, system_bytes: usize) -> Result<u32> {
     // Reserve one token per UTF-8 byte, plus dispatch's boundary and framing.
     // Actual metering still governs the next call, and must be available.
     const FRAMING: usize = 256;
     let Some(left) = budget else {
         return Ok(MAX_OUTPUT_TOKENS);
     };
-    let input = (bytes + SYSTEM.len() + FRAMING) as u64;
+    let input = (bytes + system_bytes + FRAMING) as u64;
     ensure!(left > input, "Insufficient triage token budget");
     Ok((left - input).min(u64::from(MAX_OUTPUT_TOKENS)) as u32)
 }
@@ -344,10 +353,8 @@ pub(super) async fn scan(
             .filter(|s| s.id == scan_id && s.status == "running")
             .and_then(|s| s.next_page)
             .context("Scan is no longer active")?;
-        ensure!(
-            project.config.roles.triage.executor == "builtin",
-            "Triage requires a built-in model"
-        );
+        let global_skills = db.global.skills.clone();
+        let skill_section = skills::render_prompt_section(home, &project.root, &global_skills);
         Ok(Job {
             home,
             id,
@@ -355,6 +362,8 @@ pub(super) async fn scan(
             root: project.root.clone(),
             binding: project.binding.clone(),
             config: project.config.clone(),
+            global_skills,
+            skill_section,
             page,
             access,
             cancel,
