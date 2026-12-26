@@ -1,3 +1,4 @@
+import { safeText } from "./automationTypes";
 import type { Language } from "./i18n";
 import { scheduleText, type ScheduleTextKey } from "./scheduleMessages";
 
@@ -212,7 +213,29 @@ const words = {
   autoComment: ["待澄清时自动在 GitHub Issue 下发表评论", "Automatically comment on GitHub issues needing clarification", "要確認の Issue に自動で質問コメントを投稿する"],
   autoCommentNote: ["当巡检判定缺少复现信息或需提报人补充时，自动在 Issue 下留言追问（同一版本自动去重，对方回复后自动重评）。", "Posts a concise clarification comment when key details are missing (deduplicated per issue version; re-evaluated when the reporter replies).", "再現手順や決定事項が不足している場合、自動で質問コメントを投稿します（同一版は重複防止、返信時に再評価）。"],
   autoDeliver: ["可修复时自动在独立 Worktree 开工写代码", "Automatically start worktree repair for ready issues", "承認可能な Issue を独立 Worktree で自動修正開始する"],
-  autoDeliverNote: ["巡检判定信息充分且已配置外部代码实现执行器（codex / agy / claude）时，自动创建独立分支修复、测试并独立审查。", "Automatically creates an isolated branch, implements, tests, and reviews fixes when an external implementation executor (codex / agy / claude) is configured.", "外部実装エグゼキュータ（codex / agy / claude）設定時、自動で独立ブランチを作成して実装・テスト・レビューを行います。"],
+  planning: ["规划修改范围","Plan file scope","変更範囲の計画"],
+  merge: ["合并候选提交","Merge verified candidate","検証済み変更をマージ"],
+  batchSize: ["每批最多处理的 Issue 数","Issues per batch","1 バッチの最大件数"],
+  issueScope: ["自动修复来源","Eligible issues","自動修正の対象"],
+  members: ["成员、所有者和协作者","Members, owners and collaborators","メンバー、所有者、共同作業者"],
+  tagged: ["限 willdeep-auto 标签","Only willdeep-auto","willdeep-auto ラベルのみ"],
+  allIssues: ["所有符合条件的 Issue","All eligible issues","条件を満たす全件"],
+  continuous: ["持续处理队列并自动检查 CI","Process the queue and monitor CI","継続処理と CI の自動確認"],
+  continuousNote: ["同时开启定时巡检。每批共用一个分支和 PR，按队列逐批处理。CI 未通过不会合并。","Also enables scheduled scans. Each batch shares a branch and PR. Batches run sequentially. Merge requires passing CI.","定期スキャンも有効になります。バッチごとにブランチと PR を共有し順次処理。CI 成功がマージ条件です。"],
+  autoMerge: ["独立审查和 CI 通过后自动合并到目标分支","Automatically merge into target after independent review and passing CI","独立レビューと CI の合格後に対象ブランチへ自動マージ"],
+  merged: ["已确认合并","Merge confirmed","マージ確認済み"],
+  fallback: ["外部执行器异常时切换到内置模型","Fall back to the built-in model on executor errors","外部実行エラー時は内蔵モデルに切り替え"],
+  fallbackRole: ["内置接手","Built-in fallback","内蔵の代替モデル"],
+  fallbackNote: ["可在下方指定接手模型，留空时跟随默认设置。保留异常工作树，重新实施并在沙箱运行固定测试。有效的审查拒绝仍须修复。","Select a fallback model below or inherit the default. The original is retained. Fixed tests run in isolation. Review findings still require repairs.","下で代替モデルを指定できます。未指定時は既定モデルを使用。指定テストは隔離して実行し、レビュー指摘は修正します。"],
+  executorTimeout: ["外部执行超时（秒）","External timeout (seconds)","外部実行タイムアウト（秒）"],
+  testCommand: ["沙箱验证命令","Sandbox test command","隔離テストコマンド"],
+  testNote: ["内置实现或自动切换时必填。只允许直接执行测试，不能串联命令。本机可用程序如下。","Required for built-in repairs or fallback. Enter a direct test command using an available runner.","内蔵実装・切り替え時は必須。利用可能なテストコマンドを直接指定してください。"],
+  invalidCommand: ["请输入本机支持的测试命令，例如 python3 -m unittest discover。","Enter a supported test command such as python3 -m unittest discover.","対応するテストコマンドを入力してください。例 python3 -m unittest discover"],
+  runnerUnavailable: ["没有取得完整的测试结果。检查本机测试程序、依赖和离线镜像。","No conclusive test result. Check the runner, dependencies and offline image.","テスト結果が不完全です。実行環境、依存関係、オフラインイメージを確認してください。"],
+  dockerNote: ["docker-cargo 需要本机 Docker 和离线镜像。首次使用及依赖变化后运行 ruby scripts/prepare_automation_rust.rb。","docker-cargo requires local Docker. Run ruby scripts/prepare_automation_rust.rb before use and after dependency changes.","docker-cargo にはローカル Docker が必要です。初回と依存関係の変更時に ruby scripts/prepare_automation_rust.rb を実行してください。"],
+  invalidReport: ["执行器已返回，但实现报告格式无效。可启用内置模型接手，重新测试后再审查。","The executor returned an invalid report. Enable built-in fallback to retry and verify.","実装結果の形式が不正です。内蔵モデルでの再試行と検証を有効にできます。"],
+  autoDeliverNote: ["同一批次在独立工作树中修复、测试并接受独立审查。","Each batch is implemented, tested and independently reviewed in an isolated checkout.","バッチごとに隔離環境で実装、テスト、独立レビューを実施します。"],
+  needExternalImpl: ["请配置内置模型的沙箱验证命令，或选择外部实现执行器。","Set a sandbox test command for built-in repair or choose an external executor.","内蔵モデルの検証コマンドまたは外部実装環境を設定してください。"],
   deliveryTarget: ["自动修复交付终点", "Autonomous delivery target", "自動修正の完了ターゲット"],
   targetLocal: ["仅本地分支提交", "Local branch commit only", "ローカルブランチへのコミットのみ"],
   targetPush: ["自动推送独立分支", "Push delivery branch", "専用ブランチを自動プッシュ"],
@@ -234,8 +257,8 @@ const words = {
   commentPosted: ["已在 GitHub Issue 下发表澄清评论。", "Clarification comment posted to GitHub.", "GitHub Issue にコメントを投稿しました。"],
   quickRepair: ["一键开始修复", "Start autonomous repair", "ワンクリックで修正開始"],
   quickRepairTitle: ["确认开始自动修复", "Start autonomous repair", "自動修正の開始を確認"],
-  quickRepairConfirm: ["将在独立 Git Worktree 中由外部执行器编码、测试并独立审查，交付终点为「{target}」。确认启动？", "Start autonomous coding, testing and independent review in an isolated Git worktree (target: {target})?", "独立 Git Worktree で自動実装・テスト・独立レビューを開始します（完了先: {target}）。よろしいですか？"],
-  needExternalImpl: ["自动/一键修复需先在「配置」中为「代码实现」选择外部执行器（codex / agy / claude）。", "Configure an external implementation executor (codex / agy / claude) in Configuration to use autonomous repair.", "自動修正を使うには「設定」で「実装」に外部実行環境（codex / agy / claude）を選択してください。"],
+  quickRepairConfirm: ["将在独立 Git Worktree 中按项目设置编码、测试并独立审查，交付终点为「{target}」。确认启动？", "Start autonomous coding, testing and independent review in an isolated Git worktree (target: {target})?", "独立 Git Worktree で自動実装・テスト・独立レビューを開始します（完了先: {target}）。よろしいですか？"],
+
   fetch: ["拉取 Issue", "Fetch issues", "Issue 取得"],
   comment: ["发表评论", "Comment", "コメント投稿"],
   deliver: ["启动修复", "Start delivery", "修正開始"],
@@ -247,6 +270,13 @@ export function automationText(language: Language): Translation {
   return (key) => Object.hasOwn(words, key)
     ? words[key as keyof typeof words][index[language]]
     : scheduleText(key as ScheduleTextKey, language);
+}
+
+export function automationDetail(t: Translation, value: string) {
+  if (value === "Invalid implementation report" || value.startsWith("Implementation report") || value.startsWith("Implementation returned no JSON")) return t("invalidReport");
+  if (value === "Sandbox test unavailable or evidence incomplete") return t("runnerUnavailable");
+  if (value === "Merge confirmed for the verified candidate") return t("merged");
+  return safeText(value);
 }
 
 export function automationStatus(language: Language, value: string) {

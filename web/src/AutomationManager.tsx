@@ -8,7 +8,7 @@ import { AutomationApproval } from "./AutomationApproval";
 import { AutomationConfirmDialog, type ConfirmDialogRequest } from "./AutomationConfirmDialog";
 import { AutomationHistory } from "./AutomationHistory";
 import { AutomationSettings } from "./AutomationSettings";
-import { automationStatus, automationText, type Translation } from "./automationMessages";
+import { automationDetail, automationStatus, automationText, type Translation } from "./automationMessages";
 import {
   briefFields, claimed, currentDecision, decisionFor, isActive, newAutomation, repositoryLink, safeText,
   type AutomationConfig, type AutomationOverview, type AvailableSkill, type AvailableWorkspace,
@@ -94,7 +94,7 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
   if (!config || !binding) return <p className="auto-note">{t("bindFirst")}</p>;
   if (!items.length) return <p className="auto-note">{t("emptyInbox")}</p>;
   const target = config.delivery_target ?? "local";
-  const hasExternalImpl = config.roles.implementation.executor !== "builtin";
+  const hasImplementation = config.roles.implementation.executor !== "builtin" || Boolean(config.test_command?.length);
   return items.map((item) => {
     const decision = decisionFor(item, config.revision);
     const taken = item.issue.blocked || claimed(view.runs, item.issue.number);
@@ -118,11 +118,11 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
             onPost={(body) => operate({ action: "comment", ...decision, body })}
           />
         )}
-        {!taken && !stale && item.classification === "ready" && !hasExternalImpl && (
+        {!taken && !stale && item.classification === "ready" && !hasImplementation && (
           <p className="auto-note">{t("needExternalImpl")}</p>
         )}
         <div className="schedule-actions">
-          {!taken && !stale && item.classification === "ready" && hasExternalImpl && (
+          {!taken && !stale && item.classification === "ready" && hasImplementation && (
             <button
               type="button"
               className="auto-primary"
@@ -153,7 +153,7 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
             </button>
           )}
           {!taken && !stale && item.classification === "ready" && (
-            <button className={hasExternalImpl ? undefined : "auto-primary"} disabled={disabled || readOnly} onClick={() => select({ decision, binding })}>
+            <button className={hasImplementation ? undefined : "auto-primary"} disabled={disabled || readOnly} onClick={() => select({ decision, binding })}>
               {t("reviewTask")}
             </button>
           )}
@@ -179,6 +179,8 @@ function pipelineIndex(stage: string): number {
     case "deliver":
     case "approved":
     case "checkout":
+    case "planning":
+    case "fallback":
     case "implement":
     case "repair":
     case "regression":
@@ -192,6 +194,7 @@ function pipelineIndex(stage: string): number {
     case "ci":
     case "check_ci":
     case "awaiting_ci":
+    case "merge": return 6;
     case "completed": return 5;
     default: return 0;
   }
@@ -209,14 +212,14 @@ function LivePipeline({ view, language, t }: { view: View; language: Language; t
   const running = focusRun ? isActive(focusRun.status) : scanActive;
   const hasComment = scan?.steps?.some(step => step.stage === "comment");
   const end = focusRun?.approval.allow_pr ? t("stageShip") : focusRun?.approval.allow_push ? t("targetPush") : t("targetLocal");
-  const steps = focusRun ? [t("stageImplement"), t("stageReview"), end]
+  const steps = focusRun ? [t("stageImplement"), t("stageReview"), end, ...(focusRun.merged || (focusRun.automatic && view.config?.auto_merge && focusRun.revision === view.config.revision) ? [t("merge")] : [])]
     : [t("stageFetch"), t("stageTriage"), ...(hasComment ? [t("stageComment")] : [])];
   const completed = (focusRun?.status ?? scan?.status) === "completed";
   const activeIdx = completed ? steps.length : focusRun
     ? Math.max(0, pipelineIndex(currentStage) - 3)
     : Math.min(steps.length - 1, pipelineIndex(currentStage));
   const headline = focusRun
-    ? `#${focusRun.number} · ${automationStatus(language, focusRun.stage || focusRun.status)}${focusRun.message ? ` · ${safeText(focusRun.message)}` : ""}`
+    ? `${(focusRun.numbers ?? [focusRun.number]).map(n => "#" + n).join(", ")} · ${automationStatus(language, focusRun.stage || focusRun.status)}${focusRun.message ? ` · ${automationDetail(t, focusRun.message)}` : ""}`
     : `${scan?.current_issue ? `#${scan.current_issue} · ` : ""}${automationStatus(language, scan?.stage || scan?.status || "running")}${scan?.message ? ` · ${safeText(scan.message)}` : ""}`;
   const timeline = focusRun ? focusRun.events : (scan?.steps ?? []);
 
@@ -244,7 +247,7 @@ function LivePipeline({ view, language, t }: { view: View; language: Language; t
         {timeline.slice(-8).reverse().map((event, i) => (
           <li key={`${event.at}-${event.stage}-${i}`}>
             <time>{new Date(event.at * 1000).toLocaleTimeString(language)}</time>
-            <div><strong>{automationStatus(language, event.stage)}</strong> {safeText(event.message)}</div>
+            <div><strong>{automationStatus(language, event.stage)}</strong> {automationDetail(t, event.message)}</div>
           </li>
         ))}
       </ol>
@@ -370,7 +373,7 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
       {error && error !== "stale" && <p role="alert">{t(error)} {retry && !stale && <button onClick={retry}>{t("retrySame")}</button>}</p>}
       {stale && <p role="alert">{t("stale")} <button disabled={query.isFetching} onClick={() => void refresh()}>{t("recheck")}</button></p>}
       <LivePipeline view={view} language={language} t={t} />
-      {tab === "config" && <AutomationSettings workspace={workspace} config={config} t={t} readOnly={readOnly} pending={busy} onChange={setDraft} onSave={() => operate({ action: "save", config })} />}
+      {tab === "config" && <AutomationSettings programs={view.verification_programs} workspace={workspace} config={config} t={t} readOnly={readOnly} pending={busy} onChange={setDraft} onSave={() => operate({ action: "save", config })} />}
       {tab === "inbox" && !selection && <><Scan view={view} language={language} disabled={busy} operate={operate} askConfirm={setConfirmRequest} /><Inbox view={view} t={t} readOnly={readOnly} disabled={busy} operate={operate} select={setSelection} askConfirm={setConfirmRequest} /></>}
       {selection && !stale && item && binding && <><h2>#{item.issue.number} <bdi>{safeText(item.issue.title)}</bdi></h2><details><summary>{t("scope")}</summary><Brief item={item} binding={binding} t={t} /></details><p>{t("base")} <code>{item.base_sha}</code></p><AutomationApproval config={config} binding={selection.binding} programs={view.verification_programs} decision={selection.decision} t={t} disabled={busy || readOnly} operate={operate} onBack={() => runAfterDiscard(() => {})} /></>}
       {tab === "history" && <AutomationHistory view={view} language={language} readOnly={readOnly} disabled={busy} operate={operate} />}

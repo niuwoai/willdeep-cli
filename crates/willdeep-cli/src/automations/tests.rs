@@ -49,6 +49,161 @@ fn auto_delivery_uses_saved_target_and_timeout_and_respects_cancellation() {
     run.status = "cancelled".into();
     assert!(start(&mut db, true).is_none());
 }
+fn continuous_queue(count: u64) -> (Uuid, Ledger) {
+    let id = Uuid::new_v4();
+    let (mut db, _) = approved_project(id, Uuid::new_v4());
+    let p = db.projects.get_mut(&id).unwrap();
+    p.runs.clear();
+    p.config.continuous = true;
+    p.config.enabled = true;
+    p.config.auto_deliver = true;
+    p.config.batch_size = 3;
+    p.config.allow_external = true;
+    p.config.roles.implementation.executor = "agy".into();
+    p.config.token_budget = 0;
+    let mut sample = p.items.pop().unwrap();
+    for n in 7..7 + count {
+        sample.issue.number = n;
+        sample.fingerprint = format!("issue{n}");
+        p.items.push(sample.clone());
+        p.pending.push(triage::AutoDeliverTarget {
+            number: n,
+            fingerprint: sample.fingerprint.clone(),
+            base_sha: sample.base_sha.clone(),
+        });
+    }
+    (id, db)
+}
+
+#[test]
+fn ten_issues_survive_restart_as_three_three_three_one_without_duplicate_claims() {
+    let (id, mut db) = continuous_queue(10);
+    for expected in [vec![7, 8, 9], vec![10, 11, 12], vec![13, 14, 15], vec![16]] {
+        db = serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap();
+        let Some(Job::Delivery(run_id)) =
+            continuous::next(&mut db, id, Path::new("project"), true).unwrap()
+        else {
+            panic!("expected batch")
+        };
+        let r = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+        assert_eq!(r.numbers(), expected);
+        for n in expected {
+            assert!(store::claim(&db, &binding(), n).is_err());
+        }
+        assert!(
+            continuous::next(&mut db, id, Path::new("project"), true)
+                .unwrap()
+                .is_none()
+        );
+        db.projects
+            .get_mut(&id)
+            .unwrap()
+            .run_mut(run_id)
+            .unwrap()
+            .status = "completed".into();
+    }
+    assert!(
+        store::view_in_ledger(&db, id, Path::new("project")).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        continuous::next(&mut db, id, Path::new("project"), true)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn scheduling_never_extends_manual_or_revoked_grants() {
+    let (id, mut db) = continuous_queue(2);
+    let root = Path::new("project");
+    assert!(
+        continuous::next(&mut db, id, root, false)
+            .unwrap()
+            .is_none()
+    );
+    let Some(Job::Delivery(run_id)) = continuous::next(&mut db, id, root, true).unwrap() else {
+        panic!()
+    };
+    let r = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+    r.status = "awaiting_ci".into();
+    r.pr = Some(3);
+    r.updated_at = 0;
+    r.expires = 0;
+    r.automatic = false;
+    assert!(continuous::next(&mut db, id, root, true).unwrap().is_none());
+    let p = db.projects.get_mut(&id).unwrap();
+    p.run_mut(run_id).unwrap().automatic = true;
+    p.config.revision += 1;
+    assert!(continuous::next(&mut db, id, root, true).unwrap().is_none());
+    assert_eq!(db.projects[&id].runs[0].expires, 0);
+}
+
+#[test]
+fn changing_fallback_only_releases_unpublished_automatic_provider_failures() {
+    let root = Path::new("project");
+    for (automatic, published, expected) in [
+        (true, false, "blocked"),
+        (false, false, "interrupted"),
+        (true, true, "interrupted"),
+    ] {
+        let (id, mut db) = continuous_queue(2);
+        let Some(Job::Delivery(run_id)) = continuous::next(&mut db, id, root, true).unwrap() else {
+            panic!()
+        };
+        let project = db.projects.get_mut(&id).unwrap();
+        let run = project.run_mut(run_id).unwrap();
+        run.status = "interrupted".into();
+        run.note("interrupted", "automation provider request failed");
+        run.automatic = automatic;
+        run.builtin = true;
+        if published {
+            run.pushed = "b".repeat(40);
+        }
+        let mut cfg = project.config.clone();
+        cfg.test_command = vec!["ruby".into(), "test.rb".into()];
+        cfg.builtin_fallback = true;
+        cfg.fallback_route.model = "group/never-stuck".into();
+        let save = admission::Request::new(
+            id,
+            root,
+            "automation.save",
+            Uuid::new_v4(),
+            json!({"config":cfg}),
+        )
+        .unwrap();
+        save.admit(&mut db, Some(binding()), true).unwrap();
+        assert_eq!(db.projects[&id].runs[0].status, expected);
+    }
+}
+
+#[test]
+fn merge_and_fallback_require_explicit_valid_policy() {
+    let mut cfg: Config = serde_json::from_value(config()).unwrap();
+    assert!(!cfg.continuous && !cfg.builtin_fallback && !cfg.auto_merge);
+    assert_eq!(cfg.batch_size, 1);
+    assert_eq!(cfg.fallback_route, dispatch::Route::default());
+    cfg.fallback_route.executor = "agy".into();
+    assert!(cfg.validate(true).is_err());
+    cfg.fallback_route.executor = "builtin".into();
+    cfg.fallback_route.model = "group/never-stuck".into();
+    assert!(cfg.validate(true).is_ok());
+    cfg.auto_merge = true;
+    assert!(cfg.validate(true).is_err());
+    cfg.auto_merge = false;
+    cfg.builtin_fallback = true;
+    assert!(cfg.validate(true).is_err());
+    cfg.test_command = vec!["sh".into(), "unsafe".into()];
+    assert!(cfg.validate(true).is_err());
+    assert_eq!(cfg.external_timeout(120), 60);
+    cfg.builtin_fallback = false;
+    cfg.test_command.clear();
+    cfg.batch_size = 4;
+    assert!(cfg.validate(true).is_err());
+}
+
 fn config() -> Value {
     json!({"revision":0,"enabled":false,"interval_minutes":120,"remote":"upstream","branch":"develop",
         "approval":"smart","max_repairs":3,"timeout_secs":300,"token_budget":4000,

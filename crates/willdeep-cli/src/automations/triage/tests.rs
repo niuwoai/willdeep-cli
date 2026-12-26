@@ -24,6 +24,7 @@ fn issue() -> github::Issue {
         fingerprint: "b".repeat(64),
         open: true,
         labels: vec![],
+        member: true,
         linked_prs: vec![],
         blocked: false,
     }
@@ -244,6 +245,7 @@ fn project() -> store::Project {
             "allow_external":false, "roles":{"triage":route,"implementation":route,"review":route,"diagnosis":route}
         })).unwrap(),
         binding: binding(),
+        pending: vec![],
         last_tick: 0,
         scan: Some(Scan {
             id: Uuid::new_v4(),

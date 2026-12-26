@@ -12,7 +12,10 @@ use tokio::{
 };
 
 mod delivery;
-pub(crate) use delivery::{checks, comment_issue, find_pr, get_remote_head, publish, push};
+pub(crate) use delivery::{
+    checks, comment_issue, confirm_merge, find_pr, get_remote_head, merge, merge_ready, publish,
+    push,
+};
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +43,8 @@ pub(crate) struct Issue {
     pub fingerprint: String,
     pub open: bool,
     pub labels: Vec<String>,
+    #[serde(default)]
+    pub member: bool,
     pub linked_prs: Vec<u64>,
     pub blocked: bool,
 }
@@ -319,7 +324,7 @@ async fn graphql(root: &Path, b: &Binding, selection: &str) -> Result<Value> {
 
 // The list and single-item checks use precisely the same fields, including
 // changes to labels, milestone and recent discussion, excluding PR link churn.
-const FIELDS:&str = "id number title body state updatedAt url milestone{id}
+const FIELDS:&str = "id number title body authorAssociation state updatedAt url milestone{id}
     labels(first:100){pageInfo{hasNextPage} nodes{name}}
     closedByPullRequestsReferences(first:100){pageInfo{hasNextPage} nodes{number repository{databaseId}}}
     comments(last:3){totalCount nodes{id body url}}";
@@ -402,6 +407,10 @@ fn parse_issue(b: &Binding, number: u64, i: &Value) -> Result<Issue> {
         fingerprint: format!("{:x}", Sha256::digest(serde_json::to_vec(&material)?)),
         open: i["state"] == "OPEN",
         labels,
+        member: matches!(
+            i["authorAssociation"].as_str(),
+            Some("MEMBER" | "OWNER" | "COLLABORATOR")
+        ),
         linked_prs,
         blocked: false,
     };

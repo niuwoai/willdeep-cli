@@ -411,6 +411,24 @@ Dir.mktmpdir("willdeep-config-test") do |dir|
     text = File.read(target)
     raise "sites were dropped" unless text.include?("[[intake.sites]]") && text.include?('slug = "docs"')
   end
+
+  check(failures, "provider models_uri appends /v1 only for root paths and preserves custom prefixes") do
+    cases = {
+      "https://api.openai.com" => "https://api.openai.com/v1/models",
+      "https://api.openai.com/" => "https://api.openai.com/v1/models",
+      "https://api.openai.com/v1" => "https://api.openai.com/v1/models",
+      "https://api.openai.com/v1/" => "https://api.openai.com/v1/models",
+      "https://example.invalid/v3/" => "https://example.invalid/v3/models",
+      "https://ark.cn-beijing.volces.com/api/v3" => "https://ark.cn-beijing.volces.com/api/v3/models",
+      "https://ark.cn-beijing.volces.com/api/v3/" => "https://ark.cn-beijing.volces.com/api/v3/models",
+      "https://open.bigmodel.cn/api/paas/v4" => "https://open.bigmodel.cn/api/paas/v4/models",
+      "https://example.invalid/v3/models" => "https://example.invalid/v3/models"
+    }
+    cases.each do |input, expected|
+      actual = WilldeepConfig::ProviderModels.models_uri(input).to_s
+      assert_equal(expected, actual, "models_uri(#{input})")
+    end
+  end
 end
 
 if failures.empty?

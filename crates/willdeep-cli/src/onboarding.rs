@@ -70,19 +70,22 @@ pub async fn run(explicit_path: Option<&Path>) -> Result<bool> {
             model,
         )
     } else if choice.trim() == "3" {
-        let base = required("API Base: ")?;
-        let model = required("模型名: ")?;
+        let base = validate_api_base(&required("API Base（例如 https://example.com/v3/）: ")?)?;
+        let model = validate_model(&required("模型名: ")?)?;
         let auth = match crate::credential_api::origin(&base) {
             Ok(origin) if credentials::CAN_REMEMBER => {
                 println!("default · {origin} · API Key 将加密存入本地密钥库");
                 Authorization::Managed(hidden_key()?)
             }
             _ => {
+                println!(
+                    "当前地址不使用本地加密密钥库（仅 HTTPS 地址支持本地加密存储），将改用环境变量。"
+                );
                 let name = required("请输入已设置密钥的环境变量名，请勿输入密钥本身: ")?;
-                crate::provider_cmd::ensure_env_name(&name)?;
+                crate::provider_cmd::ensure_env_name(&name).context("环境变量名无效")?;
                 anyhow::ensure!(
                     std::env::var(&name).is_ok_and(|value| !value.trim().is_empty()),
-                    "环境变量不可用"
+                    "环境变量 `{name}` 未设置或为空，请先 export {name}=<你的密钥> 后重试"
                 );
                 Authorization::Environment(name)
             }
@@ -374,6 +377,51 @@ enum Authorization {
     Environment(String),
 }
 
+fn validate_api_base(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let url = reqwest::Url::parse(trimmed).map_err(|_| {
+        anyhow::anyhow!(
+            "API Base 无效：请输入完整的 HTTP(S) 地址（如 https://example.com/v3/），不要包含账号、查询参数或 # 片段"
+        )
+    })?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "API Base 无效：请输入完整的 HTTP(S) 地址（如 https://example.com/v3/），不要包含账号、查询参数或 # 片段"
+    );
+    Ok(trimmed.to_owned())
+}
+
+fn validate_model(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    anyhow::ensure!(
+        !trimmed.is_empty() && trimmed.len() <= 256 && !trimmed.chars().any(char::is_control),
+        "模型名无效：请输入 1–256 字节的模型 ID，不能包含控制字符"
+    );
+    Ok(trimmed.to_owned())
+}
+
+fn validate_secret_input(raw: String) -> Result<credentials::Secret> {
+    let raw = Zeroizing::new(raw);
+    if raw.is_empty() {
+        bail!("API Key 不能为空");
+    }
+    if raw
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        || raw.eq_ignore_ascii_case("bearer")
+    {
+        bail!("API Key 无效：请只输入密钥本身，不要包含 Bearer 前缀");
+    }
+    credentials::Secret::new(raw.to_string()).map_err(|_| {
+        anyhow::anyhow!("API Key 无效：请只粘贴密钥本身，不要包含空格、换行或非 ASCII 字符")
+    })
+}
+
 // Read events only while raw mode is active. In particular, never fall back
 // to read_line (which echoes) if the terminal cannot disable echo.
 fn hidden_key() -> Result<credentials::Secret> {
@@ -400,7 +448,7 @@ fn hidden_key() -> Result<credentials::Secret> {
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc => bail!("已取消密钥输入"),
-                KeyCode::Enter => return credentials::Secret::new(std::mem::take(&mut *value)),
+                KeyCode::Enter => return validate_secret_input(std::mem::take(&mut *value)),
                 KeyCode::Backspace => {
                     value.pop();
                 }
@@ -412,7 +460,7 @@ fn hidden_key() -> Result<credentials::Secret> {
                 KeyCode::Char(c) => {
                     anyhow::ensure!(
                         c.is_ascii_graphic() && value.len() < credentials::MAX_SECRET_BYTES,
-                        "无效密钥"
+                        "API Key 无效：仅支持不含空格的可见 ASCII 字符"
                     );
                     value.push(c);
                 }
@@ -423,7 +471,7 @@ fn hidden_key() -> Result<credentials::Secret> {
                 anyhow::ensure!(
                     text.len() <= credentials::MAX_SECRET_BYTES - value.len()
                         && text.bytes().all(|b| b.is_ascii_graphic()),
-                    "密钥不可包含空格或换行"
+                    "API Key 无效：请只粘贴密钥本身，不要包含空格、换行或非 ASCII 字符"
                 );
                 value.push_str(&text);
             }
@@ -622,5 +670,56 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_onboarding_validators_preserve_custom_prefixes_and_report_field_errors() {
+        assert_eq!(
+            validate_api_base(" https://ark.cn-beijing.volces.com/api/v3/ ").unwrap(),
+            "https://ark.cn-beijing.volces.com/api/v3/"
+        );
+        assert_eq!(
+            validate_api_base("https://open.bigmodel.cn/api/paas/v4").unwrap(),
+            "https://open.bigmodel.cn/api/paas/v4"
+        );
+        for bad in [
+            "ark.cn-beijing.volces.com/api/v3",
+            "https://example.invalid/v3/?a=1",
+            "https://user:pass@example.invalid/v3",
+        ] {
+            let err = validate_api_base(bad).unwrap_err().to_string();
+            assert!(err.contains("API Base"), "{bad}: {err}");
+        }
+
+        assert_eq!(validate_model(" glm-4.5 ").unwrap(), "glm-4.5");
+        assert!(
+            validate_model("   ")
+                .unwrap_err()
+                .to_string()
+                .contains("模型名")
+        );
+        assert!(
+            validate_model("bad\nmodel")
+                .unwrap_err()
+                .to_string()
+                .contains("模型名")
+        );
+
+        assert_eq!(
+            validate_secret_input("sk-valid-key".into())
+                .unwrap()
+                .expose(),
+            "sk-valid-key"
+        );
+        for bad in [
+            "",
+            "Bearer sk-canary-do-not-echo",
+            "sk-with space-canary",
+            "sk-中文-canary",
+        ] {
+            let err = validate_secret_input(bad.into()).unwrap_err().to_string();
+            assert!(err.contains("API Key"), "{bad}: {err}");
+            assert!(!err.contains("canary"), "secret leaked: {err}");
+        }
     }
 }

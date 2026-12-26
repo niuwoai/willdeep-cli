@@ -22,7 +22,7 @@ options = {
 
 OptionParser.new do |parser|
   parser.banner = "Usage: build_update_manifest.rb --version VER --platform TARGET=URL:SIG_PATH[:ARTIFACT_PATH] ..."
-  parser.on("--version VERSION", "Release semver version (e.g. 0.199.0)") { |v| options[:version] = v }
+  parser.on("--version VERSION", "Release semver version (e.g. 0.200.0)") { |v| options[:version] = v }
   parser.on("--app-id ID", "App ID on some.im (default: willdeep-desktop)") { |v| options[:app_id] = v }
   parser.on("--channel CHANNEL", "Release channel (default: stable)") { |v| options[:channel] = v }
   parser.on("--notes TEXT", "Release notes text") { |v| options[:notes] = v }

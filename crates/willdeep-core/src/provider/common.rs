@@ -943,4 +943,32 @@ mod tests {
                 .contains_key(reqwest::header::AUTHORIZATION)
         );
     }
+
+    #[test]
+    fn endpoint_preserves_custom_version_prefixes_without_appending_v1() {
+        assert_eq!(
+            endpoint("https://example.invalid/v3/", "chat/completions")
+                .unwrap()
+                .as_str(),
+            "https://example.invalid/v3/chat/completions"
+        );
+        assert_eq!(
+            endpoint("https://ark.cn-beijing.volces.com/api/v3", "models")
+                .unwrap()
+                .as_str(),
+            "https://ark.cn-beijing.volces.com/api/v3/models"
+        );
+        assert_eq!(
+            endpoint("https://open.bigmodel.cn/api/paas/v4/", "chat/completions")
+                .unwrap()
+                .as_str(),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            endpoint("https://example.invalid/v3", "responses")
+                .unwrap()
+                .as_str(),
+            "https://example.invalid/v3/responses"
+        );
+    }
 }

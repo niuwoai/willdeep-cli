@@ -62,6 +62,7 @@ mod herdr;
 mod idle_exit;
 mod internal_transport;
 mod local_transport;
+pub(crate) mod mcp_automations;
 pub(crate) mod mcp_server;
 pub(crate) mod mcp_tokens;
 mod mobile_cli;

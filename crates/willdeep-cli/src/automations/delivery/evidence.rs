@@ -88,7 +88,7 @@ fn no_tests(output: &str) -> bool {
             }))
 }
 
-fn check_result(check: &checkout::Check, expected: Option<&str>) -> Result<bool> {
+pub(super) fn check_result(check: &checkout::Check, expected: Option<&str>) -> Result<bool> {
     ensure!(
         !no_tests(&check.output),
         Block("No regression tests were selected by the approved command")
@@ -134,7 +134,18 @@ impl Delivery {
             &r.approval.command,
             &r.approval.expected_failure,
         ))?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        let mut digest = Sha256::new();
+        digest.update(bytes);
+        if !r.companions.is_empty() || r.builtin || r.automatic {
+            digest.update(serde_json::to_vec(&(
+                &r.companions,
+                r.builtin,
+                &r.builtin_paths,
+                r.automatic,
+                &self.config.test_command,
+            ))?);
+        }
+        Ok(format!("{:x}", digest.finalize()))
     }
 
     pub(super) fn check_proof(&self) -> Result<()> {
@@ -155,7 +166,7 @@ impl Delivery {
         Ok(())
     }
 
-    async fn model<T: DeserializeOwned>(
+    pub(super) async fn model<T: DeserializeOwned>(
         &mut self,
         stage: &'static str,
         route: dispatch::Route,
@@ -200,14 +211,27 @@ impl Delivery {
             |r| r.tokens = total,
         )?;
         self.guard()?;
-        serde_json::from_str(&reply.text)
-            .map_err(|_| Block("Malformed structured model response. Delivery paused.").into())
+        serde_json::from_str(triage::extract_json_object(&reply.text)).map_err(|_| {
+            if stage == "review"
+                && self.run.automatic
+                && self.config.continuous
+                && self.run.approval.autonomous
+                && !self.config.test_command.is_empty()
+                && self.run.verified.is_empty()
+                && !self.run.head_sha.is_empty()
+                && self.run.head_sha != self.run.pushed
+            {
+                anyhow::anyhow!("Invalid review response. Retry requires sandbox verification.")
+            } else {
+                Block("Malformed structured model response. Delivery paused.").into()
+            }
+        })
     }
 
     pub(super) async fn implement(&mut self, failure: Option<Failure>) -> Result<()> {
         self.guard()?;
         let files = self.sources().await?;
-        let mut context = json!({"task":self.run.item, "files":files, "tests":self.run.approval.test_files,
+        let mut context = json!({"task":self.run.item, "files":candidate::preview(&files), "tests":self.run.approval.test_files,
             "expected_failure":self.run.approval.expected_failure, "base":self.run.base_sha, "head":self.head()});
         if let Some(failure) = failure {
             ensure!(
@@ -263,12 +287,16 @@ impl Delivery {
         self.commit(files, plan).await
     }
 
-    async fn test(&mut self, baseline: bool) -> Result<checkout::Check> {
+    pub(super) async fn test(&mut self, baseline: bool) -> Result<checkout::Check> {
         let dir = self.dir();
         let base = self.run.base_sha.clone();
         let head = self.run.head_sha.clone();
         let tests = self.run.approval.test_files.clone();
-        let command = self.run.approval.command.clone();
+        let command = if self.run.approval.autonomous {
+            self.config.test_command.clone()
+        } else {
+            self.run.approval.command.clone()
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
         let stage = if baseline {

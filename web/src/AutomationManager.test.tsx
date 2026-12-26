@@ -222,6 +222,26 @@ describe("工作区与设置", () => {
     expect(button("保存配置").matches(":disabled")).toBe(true);
     expect(posts).toHaveLength(0);
   });
+  it("持续模式显式选择批次、测试和合并，切回本地会撤销合并授权", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [], verification_programs: ["python3"] }); setup();
+    fireEvent.click(await screen.findByLabelText(/可修复时自动/));
+    fireEvent.click(screen.getByLabelText(/持续处理队列/));
+    fireEvent.click(screen.getByLabelText("允许使用外部 Agent"));
+    fireEvent.click(screen.getByLabelText(/外部执行器异常时切换/));
+    fireEvent.change(screen.getByLabelText(/内置接手 .*模型/), { target: { value: "group/never-stuck" } });
+    fireEvent.change(screen.getByLabelText(/每批最多/), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("沙箱验证命令"), { target: { value: "sh evil.sh" } });
+    expect(button("保存配置").matches(":disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("沙箱验证命令"), { target: { value: "python3 -m unittest discover" } });
+    const target=screen.getByLabelText(/自动修复交付终点/);
+    fireEvent.change(target,{target:{value:"pr"}});
+    fireEvent.click(screen.getByLabelText(/自动合并到目标分支/));
+    fireEvent.change(target,{target:{value:"local"}});
+    expect(screen.queryByLabelText(/自动合并到目标分支/)).toBeNull();
+    click("保存配置");
+    clickDialog("确认保存");
+    await waitFor(()=>expect(posts[0]).toMatchObject({config:{enabled:true,continuous:true,batch_size:3,auto_merge:false,fallback_route:{executor:'builtin',model:'group/never-stuck'},test_command:["python3","-m","unittest","discover"]}}));
+  });
   it("初次保存沿用智能审批，巡检分类开放外部执行器，外部执行器与硬预算互斥", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
     await screen.findByDisplayValue("智能审批");

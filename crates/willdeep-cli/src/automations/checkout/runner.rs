@@ -32,7 +32,7 @@ impl Runner {
         );
         let args: Vec<_> = argv.iter().map(String::as_str).collect();
         let (runner, rest) = match args.as_slice() {
-            ["cargo", "test", rest @ ..] => (Self::Cargo, rest),
+            ["cargo" | "docker-cargo", "test", rest @ ..] => (Self::Cargo, rest),
             ["go", "test", rest @ ..] => (Self::Go, rest),
             ["node", "--test", rest @ ..] => (Self::Node, rest),
             ["python3", "-m", "unittest", rest @ ..] => (Self::Unittest, rest),

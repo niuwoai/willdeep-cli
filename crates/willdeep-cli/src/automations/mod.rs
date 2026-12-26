@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 mod admission;
 mod checkout;
+mod continuous;
+pub(crate) use continuous::{drive, waiting};
 mod delivery;
 mod dispatch;
 mod github;
@@ -212,6 +214,11 @@ fn launch(home: PathBuf, id: Uuid, job: Job, access: Access, cancel: Arc<AtomicB
                     let Some(root) = db.projects.get(&id).map(|p| p.root.clone()) else {
                         return Ok(jobs);
                     };
+                    if db.projects[&id].config.continuous {
+                        return Ok(continuous::next(db, id, &root, writable)?
+                            .into_iter()
+                            .collect());
+                    }
                     for target in &auto_deliver {
                         if let Some(run_id) = admission::admit_auto_delivery(
                             db,
@@ -222,6 +229,7 @@ fn launch(home: PathBuf, id: Uuid, job: Job, access: Access, cancel: Arc<AtomicB
                             &target.base_sha,
                             writable,
                         )? {
+                            let refs = admission::group(db, id, run_id, &auto_deliver)?;
                             let delivery_job = Job::Delivery(run_id);
                             if !signals.contains_key(&(home.clone(), delivery_job)) {
                                 jobs.push(delivery_job);
@@ -231,10 +239,7 @@ fn launch(home: PathBuf, id: Uuid, job: Job, access: Access, cancel: Arc<AtomicB
                                     scan.note(
                                         "deliver",
                                         Some(target.number),
-                                        &format!(
-                                            "Auto-started autonomous repair for issue #{}",
-                                            target.number
-                                        ),
+                                        &format!("Auto-started autonomous repair for {refs}"),
                                     );
                                 }
                             }
@@ -373,6 +378,9 @@ pub(crate) fn remove_project(home: &Path, id: Uuid) -> Result<()> {
         db.removed.insert(id);
         if let Some(project) = db.projects.get_mut(&id) {
             project.config.enabled = false;
+            project.pending.clear();
+            project.config.continuous = false;
+            project.config.auto_merge = false;
         }
         Ok(())
     })

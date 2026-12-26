@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { mapProviderSaveError, saveCloud } from "./setupApi";
 import { QuickSetup } from "./QuickSetup";
 import { messages } from "./i18n";
 import { setupText } from "./setupMessages";
 
 const t = messages["zh-CN"];
 const copy = setupText("zh-CN");
+it("does not echo raw provider errors or accept malformed success responses", async () => {
+  const error = mapProviderSaveError(400, { error: "untrusted", field: "api_key" }, copy, "");
+  expect(error).toMatchObject({ field: "api_key", message: copy.failed });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("invalid", { status: 200 })));
+  await expect(saveCloud("{}", copy, "")).rejects.toThrow(copy.failed);
+});
+
 const snapshot = { providers: [], default_provider: null, revision: "v1", config_path: "" };
 const catalog = { name: "magpie", models: ["demo/chat"], base: "http://127.0.0.1:9000/v1" };
 const field = (label: string) => screen.getByLabelText(label);
@@ -122,4 +130,35 @@ it("配置冲突时保留提示，不进入聊天", async () => {
   submit();
   expect(await screen.findByText(t.configStale)).toBeTruthy();
   expect(done).not.toHaveBeenCalled();
+});
+
+it("服务端返回字段级错误时高亮并聚焦对应输入框，不吞成底部笼统提示", async () => {
+  const { request, done } = mount();
+  fill(t.configApiBase, "https://ark.cn-beijing.volces.com/api/v3/");
+  fill(t.configModel, "doubao-pro");
+  fill(t.configApiKey, "fixture-secret");
+  request.mockResolvedValueOnce(
+    Response.json({ error: "API key invalid", field: "api_key", code: "invalid_api_key" }, { status: 400 }),
+  );
+  submit();
+  expect(await screen.findByText(copy.invalidKey)).toBeTruthy();
+  expect(field(t.configApiKey).getAttribute("aria-invalid")).toBe("true");
+  await waitFor(() => expect(document.activeElement).toBe(field(t.configApiKey)));
+  expect(screen.queryByText(copy.failed)).toBeNull();
+  expect(done).not.toHaveBeenCalled();
+});
+
+it("服务端返回高级字段 id 错误时自动展开更多设置并聚焦到配置名", async () => {
+  const { request } = mount();
+  fill(t.configApiBase, "https://open.bigmodel.cn/api/paas/v4");
+  fill(t.configModel, "glm-4.5");
+  fill(t.configApiKey, "fixture-secret");
+  request.mockResolvedValueOnce(
+    Response.json({ error: "reserved id", field: "id", code: "reserved_id" }, { status: 400 }),
+  );
+  submit();
+  expect(await screen.findByText(copy.reserved)).toBeTruthy();
+  const idInput = field(t.configProviderId);
+  expect(idInput.getAttribute("aria-invalid")).toBe("true");
+  await waitFor(() => expect(document.activeElement).toBe(idInput));
 });

@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "docker.rs"]
+mod docker;
 #[path = "runner.rs"]
 mod runner;
 pub(crate) use runner::Runner;
@@ -22,7 +24,16 @@ mod sandbox;
 
 pub(super) fn verification_programs() -> Vec<&'static str> {
     [
-        "cargo", "go", "node", "python3", "pytest", "ruby", "npm", "yarn", "pnpm",
+        "cargo",
+        "docker-cargo",
+        "go",
+        "node",
+        "python3",
+        "pytest",
+        "ruby",
+        "npm",
+        "yarn",
+        "pnpm",
     ]
     .into_iter()
     .filter(|program| sandbox::supported(program).is_ok())
@@ -302,6 +313,16 @@ pub(super) fn run_check(
     verify(dir, head)?;
     active(deadline, cancel)?;
     let snapshot = Snapshot::create(dir, head, regression)?;
+    if argv[0] == "docker-cargo" {
+        let (code, output) = docker::check(&snapshot, argv, deadline, cancel)?;
+        active(deadline, cancel)?;
+        verify(dir, head)?;
+        runner.assess(code, &output)?;
+        return Ok(Check {
+            passed: code == 0,
+            output,
+        });
+    }
     let cmd = sandbox::command(&snapshot, argv)?;
     let (status, out, err) = run(cmd, deadline, cancel, LOG_LIMIT)?;
     active(deadline, cancel)?;

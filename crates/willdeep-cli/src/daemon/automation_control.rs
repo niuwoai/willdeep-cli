@@ -392,6 +392,19 @@ pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiRe
     })
 }
 
+pub(super) async fn scheduled_delivery(state: &ServerState, root: PathBuf) -> Result<()> {
+    let Workspace {
+        id, root, access, ..
+    } = resolve(state, root, None).await?;
+    let Ok(gate) = state.work_gate.try_read() else {
+        return Ok(());
+    };
+    if *gate {
+        return Ok(());
+    }
+    crate::automations::drive(&state.home, id, &root, access)
+}
+
 pub(super) async fn scheduled_scan(
     state: &ServerState,
     root: PathBuf,

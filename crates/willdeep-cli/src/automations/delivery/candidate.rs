@@ -4,9 +4,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::ErrorKind, process::Stdio};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use willdeep_core::{judge::redact_credentials_preserving_layout, tools::read_workspace_artifact};
+use willdeep_core::tools::read_workspace_artifact;
 
-const MAX_FILES_BYTES: usize = 192 * 1024;
+pub(super) const MAX_FILES_BYTES: usize = 192 * 1024;
 const MAX_EDITS: usize = 64;
 const MAX_GIT_OUTPUT: u64 = 64 * 1024;
 const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,7 +27,7 @@ struct Edit {
     after: String,
 }
 
-fn safe_name(name: &str) -> bool {
+pub(super) fn safe_name(name: &str) -> bool {
     policy::safe_path(name)
         && !name.contains(['*', '?', '[', ']', '"', '<', '>', '|'])
         && name.to_ascii_lowercase().split('/').all(|part| {
@@ -128,7 +128,7 @@ pub(super) async fn fast_forward(root: &Path, old: &str, new: &str) -> Result<bo
     Ok(git(root, &["merge-base", old, new], None).await?.trim_end() == old)
 }
 
-fn regular(root: &Path, name: &str) -> Result<bool> {
+pub(super) fn regular(root: &Path, name: &str) -> Result<bool> {
     ensure!(safe_name(name), Block("Unsafe delivery path"));
     let mut path = root.to_owned();
     let mut parts = name.split('/').peekable();
@@ -167,7 +167,7 @@ fn snapshot(dir: &Path, names: &[String], indexed: &str) -> Result<Sources> {
             let text =
                 String::from_utf8(data).context(Block("Only UTF-8 text files may be edited"))?;
             ensure!(
-                !text.contains('\0') && redact_credentials_preserving_layout(&text) == text,
+                !text.contains('\0') && !text.contains("PRIVATE KEY-----"),
                 Block("An approved file contains binary or sensitive data")
             );
             Some(text)
@@ -177,6 +177,40 @@ fn snapshot(dir: &Path, names: &[String], indexed: &str) -> Result<Sources> {
         files.insert(name.clone(), content);
     }
     Ok(files)
+}
+
+// Keep the original only in the host. A CLI example or a React key can
+// resemble a credential. Mask the entire affected line and freeze it.
+fn source_lines(source: &str) -> impl Iterator<Item = (&str, bool)> {
+    let redacted = triage::redact_source(source);
+    let shape_changed = redacted.lines().count() != source.lines().count();
+    let flags: Vec<_> = source
+        .lines()
+        .zip(redacted.lines())
+        .map(|(a, b)| a != b)
+        .collect();
+    source
+        .split_inclusive('\n')
+        .enumerate()
+        .map(move |(i, line)| (line, shape_changed || flags.get(i).copied().unwrap_or(true)))
+}
+
+pub(super) fn preview(files: &Sources) -> Sources {
+    files
+        .iter()
+        .map(|(path, text)| {
+            let visible = text.as_deref().map(|source| {
+                source_lines(source)
+                    .map(|(line, hidden)| if hidden { "[REDACTED]\n" } else { line })
+                    .collect()
+            });
+            (path.clone(), visible)
+        })
+        .collect()
+}
+
+fn protected_lines(text: &str) -> impl Iterator<Item = &str> {
+    source_lines(text).filter_map(|(line, hidden)| hidden.then_some(line))
 }
 
 fn lines(out: &mut String, sign: char, text: &str) {
@@ -200,7 +234,11 @@ fn patch(files: &Sources, plan: Edits) -> Result<(String, Sources)> {
             .get_mut(&edit.path)
             .context(Block("Worker attempted an unapproved file"))?;
         ensure!(
-            safe_name(&edit.path) && !edit.after.contains('\0') && edit.before != edit.after,
+            safe_name(&edit.path)
+                && !edit.after.contains('\0')
+                && edit.before != edit.after
+                && !edit.before.contains("[REDACTED]")
+                && !edit.after.contains("[REDACTED]"),
             Block("Invalid or ineffective file edit")
         );
         let text = current.get_or_insert_with(String::new);
@@ -226,7 +264,9 @@ fn patch(files: &Sources, plan: Edits) -> Result<(String, Sources)> {
             continue;
         }
         ensure!(
-            !new.trim().is_empty() && redact_credentials_preserving_layout(new) == new,
+            !new.trim().is_empty()
+                && !new.contains("PRIVATE KEY-----")
+                && protected_lines(new).eq(protected_lines(before.as_deref().unwrap_or_default())),
             Block("Refusing an empty or sensitive replacement")
         );
         let old = before.as_deref().unwrap_or_default();
@@ -313,7 +353,7 @@ impl Delivery {
 
     pub(super) async fn sources(&self) -> Result<Sources> {
         let dir = self.dir();
-        let names = self.run.approval.files.clone();
+        let names = self.edit_paths()?;
         let mut args = vec!["ls-files", "-z", "--"];
         args.extend(names.iter().map(String::as_str));
         let indexed = git(&dir, &args, None).await?;
@@ -355,8 +395,8 @@ impl Delivery {
             .to_owned();
         self.guard()?;
         let base = self.run.base_sha.clone();
-        let scope = self.run.approval.files.clone();
-        let message = format!("Address regression for issue #{}", self.run.number);
+        let scope = self.edit_paths()?;
+        let message = format!("Address regression for {}", self.run.references());
         let path = dir.clone();
         let head = blocking(move || checkout::commit(&path, &base, &scope, &message)).await?;
         ensure!(
@@ -447,6 +487,27 @@ mod tests {
         let (_, result) = patch(&files, one("src/lib.rs", "abab", "abc")).unwrap();
         assert_eq!(result["src/lib.rs"].as_deref(), Some("abc\n"));
         assert!(serde_json::from_str::<Edits>(r#"{"edits":[],"command":"ignored"}"#).is_err());
+    }
+
+    #[test]
+    fn model_sees_only_unmasked_lines_and_cannot_change_protected_content() {
+        let path = "src/view.tsx";
+        let source = "const token = 'fixture';\n<option key={item.id} />\nreturn 1;\n";
+        let files = Sources::from([(path.to_owned(), Some(source.into()))]);
+        let visible = preview(&files);
+        assert_eq!(
+            visible[path].as_deref(),
+            Some("[REDACTED]\n[REDACTED]\nreturn 1;\n")
+        );
+        assert!(patch(&files, one(path, "return 1;", "return 2;")).is_ok());
+        for (before, after) in [
+            ("fixture", "value"),
+            ("item.id", "other"),
+            ("return 1;", "token=example"),
+            ("return 1;", "[REDACTED]"),
+        ] {
+            assert!(patch(&files, one(path, before, after)).is_err());
+        }
     }
 
     #[test]

@@ -41,8 +41,8 @@ module WilldeepConfig
         raise ArgumentError, "invalid API base"
       end
       path = uri.path.to_s.sub(%r{/+\z}, "")
-      path += "/v1" unless path.end_with?("/v1")
-      uri.path = path + "/models"
+      path = "/v1" if path.empty?
+      uri.path = path.end_with?("/models") ? path : "#{path}/models"
       uri
     end
 

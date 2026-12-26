@@ -197,7 +197,7 @@ willdeep provider list --json
 willdeep provider remove someim
 ```
 
-`add` 只写入 `api_base` 与按 host 推断的 `provider`/`api`（openai-compatible / some-im 会补齐 `/v1`），可选 `--api-key-env` 与 `--model`，**不写明文 `api_key`**。同名直接报错；删除时若仍被 `agent.compressor_profile`、`subagents.*.provider_profile` 或 `worker_tiers.*.provider_profile` 引用则拒绝。完整参数见 [CLI 参考](CLI_REFERENCE.md#willdeep-provider--provider-档案)。
+`add` 只写入 `api_base` 与按 host 推断的 `provider`/`api`（openai-compatible / some-im 仅在根路径时补齐 `/v1`，显式填写的 `/v3/`、`/api/v3`、`/api/paas/v4` 等自定义路径前缀会原样保留，在快速设置、内置配置工作台模型发现与实际请求中均不会强行追加 `/v1`），可选 `--api-key-env` 与 `--model`，**不写明文 `api_key`**。同名直接报错；删除时若仍被 `agent.compressor_profile`、`subagents.*.provider_profile` 或 `worker_tiers.*.provider_profile` 引用则拒绝。完整参数见 [CLI 参考](CLI_REFERENCE.md#willdeep-provider--provider-档案)。全新空白设备的 Docker 端到端配置验证流程见 [首次使用指南](FIRST_USE_SETUP.md#docker-全新空白环境回归验证)。
 
 ### 思考等级映射
 

@@ -333,14 +333,43 @@ pub(super) async fn list(
         .map_err(WebError::from_anyhow)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProviderFieldError {
+    pub(super) field: &'static str,
+    pub(super) code: &'static str,
+    pub(super) message: String,
+}
+
+impl std::fmt::Display for ProviderFieldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ProviderFieldError {}
+
+fn field_error(
+    field: &'static str,
+    code: &'static str,
+    message: impl Into<String>,
+) -> anyhow::Error {
+    ProviderFieldError {
+        field,
+        code,
+        message: message.into(),
+    }
+    .into()
+}
+
 pub(super) async fn update(
     State(state): State<Arc<WebState>>,
     request: Request,
-) -> Result<Json<ProviderSettings>, WebError> {
+) -> Result<Json<ProviderSettings>, Response> {
     if !state.settings_writable {
         return Err(WebError::forbidden(
             "provider settings can only be changed from a loopback Web server",
-        ));
+        )
+        .into_response());
     }
     // Avoid axum's JSON rejection body, which may quote the invalid input.
     let secure = crate::credential_api::local_request(request.headers(), true);
@@ -350,35 +379,57 @@ pub(super) async fn update(
         .and_then(|value| value.to_str().ok())
         .is_none_or(|v| v.split(';').next() != Some("application/json"))
     {
-        return Err(WebError::bad_request("Expected JSON"));
+        return Err(WebError::bad_request("Expected JSON").into_response());
     }
     let bytes = axum::body::to_bytes(request.into_body(), 256 * 1024)
         .await
-        .map_err(|_| WebError::bad_request("Provider update is too large"))?;
+        .map_err(|_| WebError::bad_request("Provider update is too large").into_response())?;
     let update: ProviderUpdate = serde_json::from_slice(&bytes)
-        .map_err(|_| WebError::bad_request("Invalid provider settings"))?;
+        .map_err(|_| WebError::bad_request("Invalid provider settings").into_response())?;
     if !update.api_key.is_empty() && !secure {
-        return Err(WebError::forbidden(
-            "Credentials require the local settings page",
-        ));
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Credentials require the local settings page",
+                "code": "local_credentials_required",
+            })),
+        )
+            .into_response());
     }
     let _guard = state.settings_write_lock.lock().await;
     save_provider(&state.config_path, &state.home, update)
         .await
         .map_err(|error| {
-            if error
+            if let Some(field_err) = error.downcast_ref::<ProviderFieldError>() {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": willdeep_core::provider::safe_error_detail(&field_err.message),
+                        "field": field_err.field,
+                        "code": field_err.code,
+                    })),
+                )
+                    .into_response()
+            } else if error
                 .to_string()
                 .contains(crate::model_routing::STALE_CONFIG_MESSAGE)
             {
-                WebError::conflict(error.to_string())
+                (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": crate::model_routing::STALE_CONFIG_MESSAGE,
+                        "code": "stale_config",
+                    })),
+                )
+                    .into_response()
             } else {
-                WebError::bad_request(error.to_string())
+                WebError::bad_request(error.to_string()).into_response()
             }
         })?;
     read_settings(&state.config_path, Some(&state.home))
         .await
         .map(Json)
-        .map_err(WebError::from_anyhow)
+        .map_err(|error| WebError::from_anyhow(error).into_response())
 }
 
 async fn read_settings(
@@ -468,7 +519,11 @@ async fn save_provider(
         bail!(crate::model_routing::STALE_CONFIG_MESSAGE);
     }
     if !safe_provider_id(&update.id) {
-        bail!("provider id must use ASCII letters, numbers, '_' or '-' (1 to 64 characters)");
+        return Err(field_error(
+            "id",
+            "invalid_id",
+            "provider id must use ASCII letters, numbers, '_' or '-' (1 to 64 characters)",
+        ));
     }
     // The reasoning panel hides connection fields. Their summary values may be
     // inferred defaults or empty (for api_base_env), never connection edits.
@@ -482,19 +537,40 @@ async fn save_provider(
         anyhow::ensure!(update.reasoning.is_some(), "reasoning update is required");
         return save_reasoning_only(path, &current, &old, &update);
     }
+    if update.id == crate::magpie_integration::PROFILE_ID {
+        return Err(field_error(
+            "id",
+            "reserved_id",
+            "this provider id is reserved",
+        ));
+    }
     if !matches!(
         update.provider.as_str(),
         "openai-compatible" | "anthropic" | "some-im"
     ) {
-        bail!("unsupported provider type");
+        return Err(field_error(
+            "provider",
+            "invalid_provider",
+            "unsupported provider type",
+        ));
     }
     if !matches!(
         update.api.as_str(),
         "chat-completions" | "anthropic-messages" | "responses"
     ) {
-        bail!("unsupported API protocol");
+        return Err(field_error(
+            "api",
+            "invalid_api",
+            "unsupported API protocol",
+        ));
     }
-    let base = reqwest::Url::parse(update.api_base.trim()).context("invalid API Base URL")?;
+    let base = reqwest::Url::parse(update.api_base.trim()).map_err(|_| {
+        field_error(
+            "api_base",
+            "invalid_api_base",
+            "API Base URL must be a valid HTTP or HTTPS address without credentials, query, or fragment",
+        )
+    })?;
     if !matches!(base.scheme(), "http" | "https")
         || base.host_str().is_none()
         || !base.username().is_empty()
@@ -502,17 +578,27 @@ async fn save_provider(
         || base.query().is_some()
         || base.fragment().is_some()
     {
-        bail!("API Base URL must use http or https and include a host");
+        return Err(field_error(
+            "api_base",
+            "invalid_api_base",
+            "API Base URL must use http or https and include a host without credentials, query, or fragment",
+        ));
     }
     let key = raw_key.as_str();
     if (update.provider == "anthropic") != (update.api == "anthropic-messages") {
-        bail!(
-            "Anthropic providers require Anthropic Messages; other provider types require a compatible API protocol"
-        );
+        return Err(field_error(
+            "api",
+            "protocol_mismatch",
+            "Anthropic providers require Anthropic Messages; other provider types require a compatible API protocol",
+        ));
     }
     let model = update.model.trim();
     if model.is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
-        bail!("model must contain 1 to 256 characters without control characters");
+        return Err(field_error(
+            "model",
+            "invalid_model",
+            "model must contain 1 to 256 characters without control characters",
+        ));
     }
     let old: crate::config::ConfigFile = if current.trim().is_empty() {
         crate::config::ConfigFile::default()
@@ -521,16 +607,27 @@ async fn save_provider(
     };
     let existing = old.providers.get(&update.id);
     if key.is_empty() && existing.is_none() {
-        bail!("API key is required for a new provider");
+        return Err(field_error(
+            "api_key",
+            "api_key_required",
+            "API key is required for a new provider",
+        ));
     }
     if let Some(profile) = existing
         && (profile.api_key.is_some() || profile.api_key_env.is_some())
         && (profile.api_base.as_deref().map(str::trim) != Some(update.api_base.trim())
             || !key.is_empty())
     {
-        bail!(
-            "Migrate the existing key in Credentials or keep the original API base and environment binding"
-        );
+        let target_field = if !key.is_empty() {
+            "api_key"
+        } else {
+            "api_base"
+        };
+        return Err(field_error(
+            target_field,
+            "managed_credential",
+            "Migrate the existing key in Credentials or keep the original API base and environment binding",
+        ));
     }
 
     // The legacy form knows only whether a key exists. Never let it shadow
@@ -550,9 +647,16 @@ async fn save_provider(
                 != Some(&origin))
     {
         if crate::credentials::configured(home, &update.id, &origin).await? {
-            bail!(
-                "Manage the saved key in Credentials before changing the API key or service origin"
-            );
+            let target_field = if !key.is_empty() {
+                "api_key"
+            } else {
+                "api_base"
+            };
+            return Err(field_error(
+                target_field,
+                "managed_credential",
+                "Manage the saved key in Credentials before changing the API key or service origin",
+            ));
         }
         // An external editor can change the file while the vault worker runs.
         if std::fs::read_to_string(path)? != current {
@@ -593,17 +697,32 @@ async fn save_provider(
         );
     }
     if !key.is_empty() {
-        let target = crate::credential_api::origin(update.api_base.trim())?;
+        let target = crate::credential_api::origin(update.api_base.trim()).map_err(|_| {
+            field_error(
+                "api_base",
+                "https_required",
+                "Saving an API key requires an HTTPS API Base URL without credentials, query, or fragment",
+            )
+        })?;
+        let secret = crate::credentials::Secret::new(key.to_owned()).map_err(|_| {
+            field_error(
+                "api_key",
+                "invalid_api_key",
+                "API key must be 1 to 4096 printable ASCII characters without spaces",
+            )
+        })?;
         return crate::credential_api::provider::install(
-            home,
-            path,
-            &current,
-            &patched,
-            &update.id,
-            &target,
-            crate::credentials::Secret::new(key.to_owned())?,
+            home, path, &current, &patched, &update.id, &target, secret,
         )
-        .await;
+        .await
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.contains("Credentials") || text.contains("already exists") {
+                field_error("api_key", "managed_credential", text)
+            } else {
+                error
+            }
+        });
     }
     save_validated_configuration(path, &patched)
 }

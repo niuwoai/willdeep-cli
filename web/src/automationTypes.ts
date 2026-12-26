@@ -18,6 +18,14 @@ export type AutomationConfig = {
   auto_comment?: boolean;
   auto_deliver?: boolean;
   delivery_target?: DeliveryTarget;
+  continuous?: boolean;
+  batch_size?: number;
+  builtin_fallback?: boolean;
+  fallback_route?: Route;
+  test_command?: string[];
+  executor_timeout_secs?: number;
+  issue_scope?: "all" | "members" | "label";
+  auto_merge?: boolean;
 };
 export function newAutomation(): AutomationConfig {
   const builtin = (): Route => ({ executor: "builtin", profile: "", model: "" });
@@ -25,6 +33,8 @@ export function newAutomation(): AutomationConfig {
     revision: 0, enabled: false, interval_minutes: 120, remote: "", branch: "",
     approval: "smart", max_repairs: 3, timeout_secs: 1800, token_budget: 0,
     page_size: 10, allow_external: false,
+    batch_size: 1, issue_scope: "members", continuous: false, builtin_fallback: false,
+    test_command: [], executor_timeout_secs: 600, auto_merge: false,
     auto_comment: false, auto_deliver: false, delivery_target: "local",
     roles: { triage: builtin(), implementation: builtin(), review: builtin(), diagnosis: builtin() },
   };
@@ -53,6 +63,10 @@ export type Approval = {
   exclusive_writer: boolean;
 };
 export type Run = {
+  numbers?: number[];
+  automatic?: boolean;
+  builtin?: boolean;
+  merged?: boolean;
   id: string;
   number: number;
   revision: number;
@@ -115,9 +129,9 @@ export type Operation =
   | { action: "cancel" | "resume" | "check_ci"; revision: number; run_id: string; generation: number };
 export type Operate = (payload: Operation) => void;
 
-function testEntry([program, subcommand, ...rest]: string[]) {
+export function testEntry([program, subcommand, ...rest]: string[]) {
   switch (program) {
-    case "cargo": case "go": return subcommand === "test";
+    case "docker-cargo": case "cargo": case "go": return subcommand === "test";
     case "npm": case "yarn": case "pnpm": return subcommand === "test" && rest.length === 0;
     case "node": return subcommand === "--test";
     case "python3": return subcommand === "-m" && ["pytest", "unittest"].includes(rest[0]);
@@ -184,7 +198,7 @@ export function canResume(run: Run, now = Date.now() / 1000) {
 }
 
 export function claimed(runs: Run[], number: number) {
-  return runs.some((run) => run.number === number && (isActive(run.status) || run.status === "awaiting_ci" || run.intent != null));
+  return runs.some((run) => (run.numbers ?? [run.number]).includes(number) && (isActive(run.status) || run.status === "awaiting_ci" || run.intent != null));
 }
 
 export function decisionFor(item: Item, revision: number): Decision {

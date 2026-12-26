@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Permissions } from "./AutomationApproval";
 import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
-import { automationStatus, automationText } from "./automationMessages";
+import { automationDetail, automationStatus, automationText } from "./automationMessages";
 import { canResume, isActive, repositoryLink, safeText, type Operate, type Run, type View } from "./automationTypes";
 import type { Language } from "./i18n";
 
@@ -26,11 +26,12 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
   // outcome using the recorded commits rather than parsing Runtime prose.
   const outcome = () => {
     if (run.status === "completed" && run.head_sha && run.verified === run.head_sha) {
+      if (run.merged) return t("merged");
       if (!run.pushed && !run.approval.allow_push) return t("keptLocal");
       if (run.pushed === run.head_sha && !run.approval.allow_pr) return t("pushOnly");
       if (run.pushed === run.head_sha && run.pr_url) return t("ciPassed");
     }
-    return safeText(run.message);
+    return automationDetail(t, run.message);
   };
   const pending = run.status === "awaiting_ci";
   const stale = !view.config || view.config.revision !== run.revision;
@@ -41,7 +42,7 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
     setConfirm(null);
   };
   return <details className="auto-entry">
-    <summary><strong>#{run.number}</strong> <span className="auto-state" data-state={run.status}>{label(run.status)}</span> <time>{timestamp(run.updated_at)}</time></summary>
+    <summary><strong>{(run.numbers ?? [run.number]).map(n => "#" + n).join(", ")}</strong> <span className="auto-state" data-state={run.status}>{label(run.status)}</span> <time>{timestamp(run.updated_at)}</time></summary>
     <div className="auto-detail">
       <p><strong>{label(run.stage)}</strong> {outcome()}</p>
       <dl className="auto-facts">
@@ -58,7 +59,7 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
       {link && <a href={link} target="_blank" rel="noopener noreferrer">{t("viewPR")} <ExternalLink size={14} /></a>}
       {!!run.events.length && <><h3>{t("events")}</h3><ol className="auto-events">
         {run.events.map((event) => <li key={eventKey(event)}>
-          <time>{timestamp(event.at)}</time><div><strong>{label(event.stage)}</strong> {safeText(event.message)}</div>
+          <time>{timestamp(event.at)}</time><div><strong>{label(event.stage)}</strong> {automationDetail(t, event.message)}</div>
         </li>)}
       </ol></>}
       {run.status === "interrupted" && !next && <p className="auto-caution">{t("reconcile")}</p>}
@@ -80,7 +81,7 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
       <AutomationConfirmDialog
         request={cancelDialog ? {
           title: t("confirmCancelRunTitle"),
-          message: `#${run.number} ${t("cancelConfirm")}`,
+          message: `${(run.numbers ?? [run.number]).map(n => "#" + n).join(", ")} ${t("cancelConfirm")}`,
           confirmLabel: t("cancelRun"),
           cancelLabel: t("cancelAction"),
           tone: "danger",

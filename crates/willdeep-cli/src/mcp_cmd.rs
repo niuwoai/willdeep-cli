@@ -115,6 +115,12 @@ pub(crate) enum McpAction {
         /// Server name, as in $WILLDEEP_HOME/.mcp/<name>.toml.
         name: String,
     },
+    /// Run a local stdio MCP server exposing WillDeep GitHub Automations.
+    Serve {
+        /// Restrict the MCP server to read-only inspection tools and resources.
+        #[arg(long)]
+        read_only: bool,
+    },
 }
 
 pub(crate) async fn run(
@@ -123,9 +129,13 @@ pub(crate) async fn run(
     config_path: Option<&Path>,
     language: Language,
 ) -> Result<()> {
+    if let McpAction::Serve { read_only } = action {
+        return crate::daemon::mcp_automations::serve_stdio(home, read_only).await;
+    }
     let loaded = LoadedConfig::load(config_path)?;
     let servers = &loaded.file.mcp_servers;
     match action {
+        McpAction::Serve { .. } => unreachable!(),
         McpAction::List { json } => list(home, servers, json, language),
         McpAction::Login {
             name,

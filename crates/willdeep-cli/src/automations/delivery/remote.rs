@@ -105,15 +105,20 @@ impl Delivery {
     }
 
     async fn check_issue(&self, current: &Binding) -> Result<()> {
-        let item = self
-            .remote(github::issue(&self.root, current, self.run.number))
-            .await?;
-        ensure!(
-            item.number == self.run.number
-                && item.fingerprint == self.run.item.issue_hash
-                && !item.blocked_except(self.run.pr),
-            Block("The issue changed, closed or was claimed by another writer. Review it again.")
-        );
+        for approved in self.run.items() {
+            let item = self
+                .remote(github::issue(&self.root, current, approved.issue.number))
+                .await?;
+            ensure!(
+                item.number == approved.issue.number
+                    && item.fingerprint == approved.issue_hash
+                    && (!self.run.automatic || self.config.accepts(&item))
+                    && !item.blocked_except(self.run.pr),
+                Block(
+                    "The issue changed, closed or was claimed by another writer. Review it again."
+                )
+            );
+        }
         Ok(())
     }
 
@@ -286,9 +291,9 @@ impl Delivery {
     pub(super) async fn open_pr(&mut self) -> Result<()> {
         self.authorize_write(PR).await?;
         let r = &self.run;
-        let title = format!("Regression fix for issue #{}", r.number);
+        let title = format!("Regression fix for {}", r.references());
         // Do not copy issue markdown, check output, command arguments or model
-        // text into a public write. The adapter supplies the sole issue link.
+        // text into a public write. The adapter supplies only the approved issue links.
         let body = if r.approval.autonomous {
             format!(
                 "Candidate change for issue #{} against `{}`.\n\n\
@@ -308,17 +313,88 @@ impl Delivery {
             )
         };
         let pr = self
-            .remote(github::publish(
-                &self.root,
-                &self.binding,
-                &r.item.issue_hash,
-                &r.branch,
-                &r.head_sha,
-                &title,
-                &body,
-            ))
+            .remote(github::publish(&self.root, &self.binding, r, &title, &body))
             .await?;
         self.published(pr)
+    }
+
+    fn merge_permission(&self) -> Result<u64> {
+        let r = &self.run;
+        self.check_proof()?;
+        ensure!(
+            self.config.auto_merge
+                && self.config.continuous
+                && self.config.enabled
+                && r.automatic
+                && r.approval.autonomous
+                && r.approval.allow_pr
+                && r.approval.allow_push
+                && r.approval.exclusive_writer
+                && !r.head_sha.is_empty()
+                && r.verified == r.head_sha
+                && r.pushed == r.head_sha,
+            Block("Missing automatic merge permission or evidence")
+        );
+        r.pr.context("Missing PR")
+    }
+
+    pub(super) async fn merge_verified(&mut self) -> Result<()> {
+        let pr = self.merge_permission()?;
+        ensure!(
+            self.run.intent.is_none(),
+            Block("Pending write must be reconciled")
+        );
+        if !self
+            .remote(github::merge_ready(
+                &self.root,
+                &self.binding,
+                pr,
+                &self.run.branch,
+                &self.run.head_sha,
+                &self.run.numbers(),
+            ))
+            .await?
+        {
+            return self.finish(
+                "awaiting_ci",
+                "Waiting for GitHub branch protection and merge checks",
+            );
+        }
+        self.check_issue(&self.binding).await?;
+        self.guard()?;
+        self.record("merge", "Requesting merge of the verified PR head", |r| {
+            r.intent = Some("merge".into())
+        })?;
+        self.remote(github::merge(
+            &self.root,
+            &self.binding,
+            pr,
+            &self.run.head_sha,
+        ))
+        .await?;
+        self.confirm_merge().await
+    }
+
+    pub(super) async fn confirm_merge(&mut self) -> Result<()> {
+        let pr = self.merge_permission()?;
+        let binding = self.current_binding().await?;
+        self.remote(github::confirm_merge(
+            &self.root,
+            &binding,
+            pr,
+            &self.run.branch,
+            &self.run.head_sha,
+        ))
+        .await?;
+        self.record(
+            "completed",
+            "Merge confirmed for the verified candidate",
+            |r| {
+                r.merged = true;
+                r.intent = None;
+                r.status = "completed".into();
+            },
+        )
     }
 
     pub(super) async fn check_ci(&self) -> Result<github::Checks> {

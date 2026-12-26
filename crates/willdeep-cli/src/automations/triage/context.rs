@@ -109,7 +109,7 @@ fn prefix(s: &str, bytes: usize) -> &str {
 
 // Redact fields before JSON encoding: keys, quotes and escaped newlines in a
 // serialized message can obscure credential boundaries from token redactors.
-fn redact(text: &str) -> String {
+pub(in crate::automations) fn redact(text: &str) -> String {
     static ASSIGNMENT: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?im)\b(?:[\w-]*_)?(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|token|authorization|cookie)["']?[ \t]*(?:=>|=|:)[ \t]*[^\r\n]+"#)
             .expect("triage redaction pattern")

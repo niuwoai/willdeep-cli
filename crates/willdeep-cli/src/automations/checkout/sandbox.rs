@@ -9,6 +9,10 @@ const SEATBELT: &str = "/usr/bin/sandbox-exec";
 const PYTHON: &str = "/Library/Developer/CommandLineTools/usr/bin/python3";
 
 pub(super) fn supported(program: &str) -> Result<()> {
+    if program == "docker-cargo" {
+        ensure!(super::docker::available(), "Local Docker unavailable");
+        return Ok(());
+    }
     if cfg!(target_os = "linux") {
         ensure!(
             Path::new(BWRAP).is_file(),

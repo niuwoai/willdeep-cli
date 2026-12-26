@@ -521,7 +521,7 @@ mod tests {
     fn update_snapshot_serializes_clean_camel_case_payload() {
         let snapshot = UpdateSnapshot {
             status: UpdateStatus::Available,
-            version: Some("0.199.0".to_owned()),
+            version: Some("0.200.0".to_owned()),
             notes: Some("Highlights".to_owned()),
             progress: None,
             message: None,
@@ -529,7 +529,7 @@ mod tests {
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(value["status"], "available");
-        assert_eq!(value["version"], "0.199.0");
+        assert_eq!(value["version"], "0.200.0");
         assert_eq!(value["notes"], "Highlights");
         assert_eq!(value["interactive"], false);
         assert!(value.get("progress").is_none());
