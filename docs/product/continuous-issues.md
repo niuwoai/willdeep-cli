@@ -1,6 +1,6 @@
 # 按批处理 GitHub Issue
 
-适用于 WillDeep 0.200.0。Desktop、Web 和本地 API 共用 Runtime 的项目配置与运行历史。Runtime 必须在运行，电脑休眠期间不会轮询。
+适用于 WillDeep 0.200.0-rc1。Desktop、Web 和本地 API 共用 Runtime 的项目配置与运行历史。Runtime 必须在运行，电脑休眠期间不会轮询。
 
 ## 配置一个项目
 

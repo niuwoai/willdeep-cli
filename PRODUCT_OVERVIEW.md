@@ -1,6 +1,6 @@
 # Product Overview
 
-> 最后更新：2026-12-27 | 当前版本：v0.200.0
+> 最后更新：2026-12-27 | 当前版本：v0.200.0-rc1
 
 通过 `willdeep mcp serve --read-only` 可从外部客户端查看 GitHub 自动化项目和运行状态。需要写入时，使用 `willdeep mcp serve` 复用 Runtime 权限、请求 ID 和冲突检查。参见 [MCP 接入](docs/SKILLS_AND_MCP.md)。
 

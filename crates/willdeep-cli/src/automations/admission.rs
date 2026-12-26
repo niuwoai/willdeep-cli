@@ -230,6 +230,30 @@ pub(super) struct Request<'a> {
     operation: Operation,
 }
 
+// Called only after admission has validated the runner and write access.
+pub(super) fn supersede_provider_failures(p: &mut Project, config: &Config, binding: &Binding) {
+    // A new fallback route can replace an exhausted automatic attempt
+    // only before publication. Keep its original grant and files intact.
+    if config.continuous
+        && config.builtin_fallback
+        && store::same_repo(&p.binding, binding)
+        && config.fallback_route != p.config.fallback_route
+    {
+        for r in p.runs.iter_mut().filter(|r| {
+            r.automatic
+                && r.builtin
+                && r.status == "interrupted"
+                && r.pushed.is_empty()
+                && r.pr.is_none()
+                && r.intent.is_none()
+                && r.message == "automation provider request failed"
+        }) {
+            r.status = "blocked".into();
+            r.note("blocked", "Provider unavailable. Superseded by a new fallback route; retained local worktrees.");
+        }
+    }
+}
+
 fn current(project: &Project, revision: u64) -> Result<()> {
     ensure!(
         project.config.revision == revision,
@@ -441,26 +465,7 @@ impl<'a> Request<'a> {
                     p.rejected.clear();
                     p.scan = None;
                 }
-                // A new fallback route can replace an exhausted automatic attempt
-                // only before publication. Keep its original grant and files intact.
-                if config.continuous
-                    && config.builtin_fallback
-                    && store::same_repo(&p.binding, &binding)
-                    && config.fallback_route != p.config.fallback_route
-                {
-                    for r in p.runs.iter_mut().filter(|r| {
-                        r.automatic
-                            && r.builtin
-                            && r.status == "interrupted"
-                            && r.pushed.is_empty()
-                            && r.pr.is_none()
-                            && r.intent.is_none()
-                            && r.message == "automation provider request failed"
-                    }) {
-                        r.status = "blocked".into();
-                        r.note("blocked","Provider unavailable. Superseded by a new fallback route; retained local worktrees.");
-                    }
-                }
+                supersede_provider_failures(p, &config, &binding);
                 p.pending.clear();
                 p.config = config;
                 p.binding = binding;
