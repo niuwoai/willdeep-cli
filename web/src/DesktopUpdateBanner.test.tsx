@@ -24,11 +24,11 @@ describe("DesktopUpdateBanner", () => {
 
     emitUpdate({
       status: "available",
-      version: "0.199.0",
+      version: "0.200.0",
       notes: "Auto-update support\nMore details",
       interactive: false,
     });
-    expect(screen.getByRole("status").textContent).toContain("v0.199.0");
+    expect(screen.getByRole("status").textContent).toContain("v0.200.0");
     expect(screen.getByRole("status").textContent).toContain("Auto-update support");
 
     fireEvent.click(screen.getByRole("button", { name: messages.en.desktopUpdateInstall }));
@@ -36,7 +36,7 @@ describe("DesktopUpdateBanner", () => {
 
     emitUpdate({
       status: "downloading",
-      version: "0.199.0",
+      version: "0.200.0",
       progress: 48,
       interactive: true,
     });
@@ -57,7 +57,7 @@ describe("DesktopUpdateBanner", () => {
     const { container } = render(
       <DesktopUpdateBanner messages={messages["zh-CN"]} enabled={false} />,
     );
-    emitUpdate({ status: "available", version: "0.199.0", interactive: true });
+    emitUpdate({ status: "available", version: "0.200.0", interactive: true });
     expect(container.firstChild).toBeNull();
   });
 });

@@ -191,6 +191,24 @@ fn mcp_add_parses_transport_and_oauth_flags_around_name_and_url() {
 }
 
 #[test]
+fn mcp_serve_accepts_default_and_read_only_flag() {
+    let normal = Cli::try_parse_from(["willdeep", "mcp", "serve"]).unwrap();
+    assert!(matches!(
+        normal.command,
+        Some(CliCommand::Mcp {
+            action: mcp_cmd::McpAction::Serve { read_only: false }
+        })
+    ));
+    let ro = Cli::try_parse_from(["willdeep", "mcp", "serve", "--read-only"]).unwrap();
+    assert!(matches!(
+        ro.command,
+        Some(CliCommand::Mcp {
+            action: mcp_cmd::McpAction::Serve { read_only: true }
+        })
+    ));
+}
+
+#[test]
 fn external_command_requires_explicit_run_flag_and_rejects_unknown_arguments() {
     let inspect = Cli::try_parse_from(["willdeep", "external", "hermes"]).unwrap();
     assert!(matches!(

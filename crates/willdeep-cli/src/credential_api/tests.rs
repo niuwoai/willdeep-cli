@@ -39,7 +39,6 @@ fn local_writes_require_exact_loopback_origin_and_credential_header() {
     for (field, value) in [
         ("origin", "http://127.0.0.1:8272"),
         ("origin", "https://other.example.test"),
-        ("origin", "null"),
         ("sec-fetch-site", "cross-site"),
         ("sec-fetch-site", "same-site"),
         ("x-willdeep-credentials", "0"),
@@ -62,6 +61,53 @@ fn local_writes_require_exact_loopback_origin_and_credential_header() {
     }
     headers.remove("x-willdeep-credentials");
     assert!(!local_request(&headers, true));
+}
+
+#[test]
+fn webkit_null_origin_is_allowed_only_for_same_origin_loopback_credential_requests() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "127.0.0.1:8271".parse().unwrap());
+    headers.insert(header::ORIGIN, "null".parse().unwrap());
+    headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
+    headers.insert("x-willdeep-credentials", "1".parse().unwrap());
+    assert!(local_request(&headers, true));
+    assert!(local_request(&headers, false));
+
+    // Missing Sec-Fetch-Site must be rejected even with Origin: null + credential header.
+    let mut missing_site = headers.clone();
+    missing_site.remove("sec-fetch-site");
+    assert!(!local_request(&missing_site, true));
+    assert!(!local_request(&missing_site, false));
+
+    // Cross-site / same-site with Origin: null must be rejected.
+    for site in ["cross-site", "same-site", "none"] {
+        let mut bad_site = headers.clone();
+        bad_site.insert("sec-fetch-site", site.parse().unwrap());
+        assert!(!local_request(&bad_site, true), "site={site}");
+        assert!(!local_request(&bad_site, false), "site={site}");
+    }
+
+    // Without the custom credential header, same_origin_loopback must still reject Origin: null.
+    let mut no_cred = headers.clone();
+    no_cred.remove("x-willdeep-credentials");
+    assert!(!same_origin_loopback(&no_cred, true));
+    assert!(!same_origin_loopback(&no_cred, false));
+
+    // Non-loopback host with Origin: null must be rejected.
+    let mut remote_host = headers.clone();
+    remote_host.insert(header::HOST, "10.0.0.1:8271".parse().unwrap());
+    assert!(!local_request(&remote_host, true));
+
+    // Duplicate origin / sec-fetch-site / credential headers must be rejected.
+    for (field, extra) in [
+        ("origin", "http://127.0.0.1:8271"),
+        ("sec-fetch-site", "cross-site"),
+        ("x-willdeep-credentials", "1"),
+    ] {
+        let mut dup = headers.clone();
+        dup.append(field, extra.parse().unwrap());
+        assert!(!local_request(&dup, true), "dup {field}");
+    }
 }
 
 #[test]

@@ -387,3 +387,76 @@ async fn invalid_or_locked_provider_updates_preserve_configuration_and_do_not_ec
         assert_eq!(std::fs::read_to_string(&fixture.path).unwrap(), source);
     }
 }
+
+#[tokio::test]
+async fn save_provider_returns_structured_field_errors_without_echoing_secret() {
+    let source = "version = 1\n";
+    let fixture = Fixture::new(source);
+    let base_request = || {
+        let mut request = update(source, serde_json::Value::Null);
+        request.id = "cloud".into();
+        request.api_base = "https://example.invalid/api/v3/".into();
+        request.api_key = "canary-field-secret-value".into();
+        request.model = "demo-model".into();
+        request.reasoning_only = false;
+        request.reasoning = None;
+        request
+    };
+
+    let cases: Vec<(&str, &str, ProviderUpdate)> = vec![
+        ("id", "invalid_id", {
+            let mut r = base_request();
+            r.id = "bad id!".into();
+            r
+        }),
+        ("id", "reserved_id", {
+            let mut r = base_request();
+            r.id = crate::magpie_integration::PROFILE_ID.into();
+            r
+        }),
+        ("api_base", "https_required", {
+            let mut r = base_request();
+            r.api_base = "http://example.invalid/v3/".into();
+            r
+        }),
+        ("api_base", "invalid_api_base", {
+            let mut r = base_request();
+            r.api_base = "https://example.invalid/v3/?q=1".into();
+            r
+        }),
+        ("api", "protocol_mismatch", {
+            let mut r = base_request();
+            r.provider = "anthropic".into();
+            r.api = "chat-completions".into();
+            r
+        }),
+        ("model", "invalid_model", {
+            let mut r = base_request();
+            r.model = "   ".into();
+            r
+        }),
+        ("api_key", "api_key_required", {
+            let mut r = base_request();
+            r.api_key = String::new();
+            r
+        }),
+        ("api_key", "invalid_api_key", {
+            let mut r = base_request();
+            r.api_key = "Bearer canary-field-secret-value".into();
+            r
+        }),
+    ];
+
+    for (expected_field, expected_code, req) in cases {
+        let error = save_provider(&fixture.path, &fixture.root, req)
+            .await
+            .unwrap_err();
+        let structured = error
+            .downcast_ref::<ProviderFieldError>()
+            .unwrap_or_else(|| panic!("expected ProviderFieldError for {expected_field}/{expected_code}, got {error:?}"));
+        assert_eq!(structured.field, expected_field);
+        assert_eq!(structured.code, expected_code);
+        assert!(!structured.message.contains("canary-field-secret-value"));
+    }
+    assert_eq!(std::fs::read_to_string(&fixture.path).unwrap(), source);
+}

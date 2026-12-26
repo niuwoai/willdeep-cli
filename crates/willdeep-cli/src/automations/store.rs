@@ -58,6 +58,8 @@ pub(super) struct Project {
     pub scan: Option<Scan>,
     pub items: Vec<Item>,
     pub runs: Vec<Run>,
+    #[serde(default)]
+    pub pending: Vec<triage::AutoDeliverTarget>,
     pub rejected: BTreeMap<u64, String>,
     #[serde(default)]
     pub commented: BTreeMap<u64, CommentReceipt>,
@@ -123,6 +125,16 @@ pub(super) struct Run {
     pub revision: u64,
     pub approval: Approval,
     pub item: Item,
+    #[serde(default)]
+    pub companions: Vec<Item>,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub builtin_paths: Vec<String>,
     pub status: String,
     pub stage: String,
     pub message: String,
@@ -146,6 +158,23 @@ pub(super) struct Run {
     pub checkout_generation: u32,
 }
 impl Run {
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        std::iter::once(&self.item).chain(self.companions.iter())
+    }
+    pub fn owns(&self, number: u64) -> bool {
+        self.items().any(|item| item.issue.number == number)
+    }
+    pub fn numbers(&self) -> Vec<u64> {
+        self.items().map(|i| i.issue.number).collect()
+    }
+    pub fn references(&self) -> String {
+        self.numbers()
+            .iter()
+            .map(|n| format!("#{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub fn local_branch(&self) -> String {
         if self.checkout_generation == 0 {
             self.branch.clone()
@@ -210,7 +239,7 @@ impl Project {
             .iter()
             .map(|r| {
                 json!({
-                    "id":r.id,"number":r.number,"revision":r.revision,"approval":r.approval,
+                    "id":r.id,"number":r.number,"numbers":r.numbers(),"automatic":r.automatic,"merged":r.merged,"builtin":r.builtin,"revision":r.revision,"approval":r.approval,
                     "status":r.status,"stage":r.stage,"message":r.message,"repairs":r.repairs,
                     "events":r.events,"branch":r.branch,"base_sha":r.base_sha,"head_sha":r.head_sha,
                     "pushed":r.pushed,"pr":r.pr,"pr_url":r.pr_url,"updated_at":r.updated_at,
@@ -280,7 +309,7 @@ pub(super) fn view_in_ledger(db: &Ledger, id: Uuid, root: &Path) -> Result<Value
         })
         .flat_map(|p| &p.runs)
         .filter(|run| run.status == "completed")
-        .map(|run| run.item.fingerprint.as_str())
+        .flat_map(|run| run.items().map(|i| i.fingerprint.as_str()))
         .collect();
     Ok(project.view(&delivered))
 }
@@ -308,7 +337,7 @@ pub(super) fn claim(db: &Ledger, b: &Binding, number: u64) -> Result<()> {
             && p.binding.host == b.host
             && p.runs
                 .iter()
-                .any(|r| r.number == number && (r.live() || r.intent.is_some()))),
+                .any(|r| r.owns(number) && (r.live() || r.intent.is_some()))),
         "An active delivery or an unresolved remote write already owns this issue"
     );
     Ok(())
@@ -323,10 +352,13 @@ pub(crate) fn schedules(home: &Path) -> Result<Vec<(PathBuf, u64, u32, u64)>> {
                 !db.removed.contains(id)
                     && p.config.enabled
                     && !p.scanning()
-                    && !p
-                        .scan
-                        .as_ref()
-                        .is_some_and(|s| matches!(s.status.as_str(), "interrupted" | "failed"))
+                    && (!p.config.continuous
+                        || (p.pending.is_empty() && !p.runs.iter().any(Run::live)))
+                    && (p.config.continuous
+                        || !p
+                            .scan
+                            .as_ref()
+                            .is_some_and(|s| matches!(s.status.as_str(), "interrupted" | "failed")))
             })
             .map(|(_, p)| {
                 (
@@ -349,7 +381,12 @@ pub(crate) fn recover(home: &Path) -> Result<()> {
                 && let Some(s) = project.scan.as_mut()
             {
                 s.status = "interrupted".into();
-                s.message = "Runtime restarted; resume this scan manually".into();
+                s.message = if project.config.continuous {
+                    "Runtime restarted; scan will retry on schedule"
+                } else {
+                    "Runtime restarted; resume this scan manually"
+                }
+                .into();
             }
             // Waiting for a manual CI check has no worker to interrupt. Keep
             // the original expiry and claim, including across an idle exit.

@@ -96,6 +96,16 @@ async fn poll_automations(state: Arc<ServerState>) {
         Ok(due) => due,
         Err(error) => return report(error),
     };
+    match crate::automations::waiting(&state.home) {
+        Ok(roots) => {
+            for root in roots {
+                if let Err(e) = automation_control::scheduled_delivery(&state, root).await {
+                    report(e);
+                }
+            }
+        }
+        Err(e) => report(e),
+    }
     for (root, revision, last) in due {
         if let Err(error) = automation_control::scheduled_scan(&state, root, revision, last).await {
             report(error);

@@ -29,6 +29,14 @@ class AutomationModelFixture < ModelFixture
 
     text = request.fetch('messages').map { |m| m.fetch('content').to_s }.join("\n")
     payload = case text
+              when /Implement every listed issue/
+                raise 'incomplete batch' unless text.include?('issue-9') || text.include?('/issues/9')
+                { edits: [{ path: 'count.py', before: 'return len(items) + 1', after: 'return len(items)' },
+                          { path: 'test_count.py', before: 'import unittest', after: TESTS.rstrip }] }
+              when /independent reviewer inspecting/
+                raise 'missing actual results' unless text.include?('Ran 2 tests') && text.include?('OK') && text.include?('/issues/9')
+                @reviews = @reviews.to_i + 1
+                @reviews == 1 ? { invalid: true } : { approved: true, reason: 'Both cases pass in the host sandbox.' }
               when /Independently review the actual/
                 raise 'missing independent evidence' unless text.include?('AssertionError: 1 != 0') && text.include?('Ran 2 tests') && text.include?('OK')
                 raise 'implementation context leaked' if text.include?('fixture diagnosis')
@@ -67,6 +75,7 @@ class AutomationProbe
     { 'git' => 'automation_git.sh', 'gh' => 'automation_github.rb' }.each do |name, fixture|
       FileUtils.install(File.join(__dir__, 'test/fixtures', fixture), File.join(bin, name), mode: 0o700)
     end
+    FileUtils.install('/usr/bin/false', File.join(bin, 'agy'), mode: 0o700)
     git = ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'git') }.find { |exe| File.executable?(exe) }
     @env = { 'HOME' => @home, 'PATH' => [bin, ENV.fetch('PATH')].join(File::PATH_SEPARATOR),
              'WILLDEEP_HOME' => @home, 'WILLDEEP_LANGUAGE' => 'zh-CN', 'WILLDEEP_TELEMETRY_DISABLED' => '1',
@@ -230,6 +239,38 @@ class AutomationProbe
     @checks << '仅向本地裸仓库推送；模拟建 PR 回执丢失，连续两次恢复只创建一次 PR，按原 SHA 核验模拟 CI，预算不重置'
   end
 
+  def verify_batch
+    File.write(File.join(@root, 'batch'), '1')
+    config = CONFIG.merge(enabled: true, auto_deliver: true, continuous: true, auto_merge: true,
+                          issue_scope: 'members', batch_size: 2, delivery_target: 'pr',
+                          allow_external: true, builtin_fallback: true, executor_timeout_secs: 15,
+                          fallback_route: { executor: 'builtin', profile: 'fixture', model: 'fixture-model' },
+                          test_command: %w[python3 -m unittest discover],
+                          roles: CONFIG[:roles].merge(implementation: { executor: 'agy' }))
+    post('save', { config: config.merge(test_command: %w[sh test.sh]) }, refused: true)
+    post('save', { config: config })
+    scan
+    run = wait_for('automatic batch') { state['runs'].first }
+    raise 'not grouped' unless run['numbers'] == [7, 9] && run['automatic']
+    @checks << '两条 Issue 共用一次授权、隔离工作树和 PR'
+    observed = wait_for('scheduled CI and merge', timeout: 300) do
+      data = state
+      raise 'duplicate' unless data['runs'].length == 1
+      r = data['runs'].first
+      raise "unexpected stop: #{r['message']}" if %w[blocked cancelled].include?(r['status'])
+      r if r['status'] == 'completed'
+    end
+    raise 'fallback missing' unless observed['builtin'] && observed['events'].any? { |e| e['stage'] == 'fallback' }
+    stages = observed['events'].map { |event| event['stage'] }
+    raise 'review interruption was not recovered' unless stages.include?('interrupted') && stages.count('verification') >= 2
+    @checks << '审查返回无效结构后，自动对原提交重新测试并独立审查'
+    raise 'unverified' unless observed['head_sha'] == observed['verified'] && observed['merged']
+    raise 'unexpected external actions' unless File.readlines(File.join(@root, 'writes'), chomp: true) == %w[pr merge]
+    raise 'user worktree changed' unless @before == command('git', 'status', '--porcelain')
+    @checks << '外部不可用后内置实现、沙箱测试、独立审查和按 SHA 自动核验模拟 CI'
+    @checks << '模拟 GitHub 只建一次 PR、合并一次，未触碰主工作树'
+  end
+
   def verify
     health = @http.get('/health')
     raise 'version mismatch' unless health['x-app-version'] == @version && JSON.parse(health.body)['version'] == @version
@@ -258,7 +299,7 @@ class AutomationProbe
   end
 
   def report(error)
-    directory = File.join(ROOT, 'target/automation-verification')
+    directory = File.join(ROOT, ARGV.include?('--batch') ? 'target/automation-batch' : 'target/automation-verification')
     FileUtils.mkdir_p(directory)
     summary = { passed: !error, checks: @checks, model_calls: @model.requests.size, loopback_only: true }
     File.write(File.join(directory, 'report.json'), JSON.pretty_generate(summary) + "\n")
@@ -289,7 +330,7 @@ if $PROGRAM_NAME == __FILE__
     probe = AutomationProbe.new(File.realpath(dir), model, Integer(ARGV.fetch(0)))
     begin
       probe.prepare
-      probe.verify
+      ARGV.include?('--batch') ? probe.verify_batch : probe.verify
       probe.report(false)
       sleep 0.2 until stopping || ARGV.include?('--assert-only')
     rescue StandardError

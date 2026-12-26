@@ -19,6 +19,23 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn additions_distinguish_structure_from_credentials() {
+    assert!(!adds_credentials(
+        " key=previous\n-token=deleted\n+<option key={item.id} />\n+token_budget=0,"
+    ));
+    for delta in [
+        "+key=\"literal\"",
+        "+key={\"literal\"}",
+        "+token_budget=opaque",
+        "+Authorization: Bearer\n+value",
+        "+++token=value",
+        "+token=value",
+    ] {
+        assert!(adds_credentials(delta));
+    }
+}
+
+#[test]
 fn exact_files_only_and_sensitive_drift_requires_review() {
     let scope = ["src/main.rs".to_owned()];
     assert!(allowed("src/main.rs\0", &scope).is_ok());
@@ -83,7 +100,10 @@ fn local_candidate_replay_and_forward_only_integration() -> Result<()> {
     git(root, &["config", "core.autocrlf", "false"])?;
     git(root, &["remote", "add", "local", "."])?;
     fs::write(root.join("impl.txt"), "old\n")?;
-    fs::write(root.join(".gitignore"), "ignored.txt\n")?;
+    fs::write(
+        root.join(".gitignore"),
+        "ignored.txt\n/target/\n/web/node_modules/\n/web/tsconfig.app.tsbuildinfo\n",
+    )?;
     git(root, &["add", "--", "impl.txt", ".gitignore"])?;
     git(root, &["commit", "-qm", "base"])?;
     let base = git(root, &["rev-parse", "HEAD"])?;
@@ -95,9 +115,29 @@ fn local_candidate_replay_and_forward_only_integration() -> Result<()> {
     fs::write(auto.join("secrets.yml"), "private")?;
     assert!(commit_autonomous(&auto, base, base, "repair", "unsafe").is_err());
     fs::remove_file(auto.join("secrets.yml"))?;
+    fs::create_dir_all(auto.join("target/debug"))?;
+    fs::write(auto.join("target/debug/.cargo-lock"), "retained")?;
+    fs::create_dir_all(auto.join("web/node_modules"))?;
+    fs::write(auto.join("web/tsconfig.app.tsbuildinfo"), "retained")?;
+    fs::write(auto.join("ignored.txt"), "unexpected")?;
+    assert!(commit_autonomous(&auto, base, base, "repair", "unexpected").is_err());
+    assert!(auto.join("target/debug/.cargo-lock").is_file());
+    fs::remove_file(auto.join("ignored.txt"))?;
     fs::write(auto.join("test example.rb"), "test\n")?;
     let candidate = commit_autonomous(&auto, base, base, "repair", "automatic")?;
     verify(&auto, &candidate)?;
+    assert!(!auto.join("target").exists());
+    let outputs = fs::read_dir(&fixture.0)?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("build-"))
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read_to_string(outputs.join("target/debug/.cargo-lock"))?,
+        "retained"
+    );
+    assert!(outputs.join("web/node_modules").is_dir());
+    assert!(outputs.join("web/tsconfig.app.tsbuildinfo").is_file());
     assert!(diff(&auto, base, &candidate)?.contains("+test"));
     assert!(commit_autonomous(&auto, base, base, "repair", "stale").is_err());
     let empty = fixture.0.join("empty");

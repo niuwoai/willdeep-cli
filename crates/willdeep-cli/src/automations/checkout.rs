@@ -261,6 +261,13 @@ pub(crate) fn prepare(
     );
     branch_name(root, branch)?;
     fetch(root, remote, target, base)?;
+    fork_candidate(root, dir, base, branch)
+}
+
+pub(super) fn fork_candidate(root: &Path, dir: &Path, base: &str, branch: &str) -> Result<()> {
+    sha(base)?;
+    branch_name(root, branch)?;
+    ensure!(!dir.try_exists()?, "candidate path already exists");
     directory(dir.parent().context("missing checkout parent")?, true)?;
     private_directory(dir)?;
     git(
@@ -471,7 +478,97 @@ pub(super) fn commit_autonomous(
         current == format!("refs/heads/{branch}") && head == expected,
         "candidate checkout changed"
     );
+    retain_build_outputs(dir, base)?;
     commit_tree(dir, base, None, message)
+}
+
+// A real test run can leave tens of thousands of ignored files. Never
+// expand those trees into the commit, carry them into the next repair, or
+// weaken verify() for unrelated hidden files. Preserve them beside the
+// automation checkout and only move explicitly ignored, untracked outputs.
+fn retain_build_outputs(dir: &Path, base: &str) -> Result<()> {
+    const OUTPUTS: &[&str] = &[
+        "target/",
+        "node_modules/",
+        "web/node_modules/",
+        "web/dist/",
+        "web/tsconfig.app.tsbuildinfo",
+        "web/tsconfig.node.tsbuildinfo",
+    ];
+    let status = git(
+        dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignored=matching",
+        ],
+    )?;
+    let outputs: Vec<_> = paths(&status)
+        .filter_map(|s| s.strip_prefix("!! "))
+        .collect();
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        outputs.iter().all(|path| OUTPUTS.contains(path)),
+        "unexpected ignored files in automation checkout"
+    );
+    for path in &outputs {
+        let name = path.trim_end_matches('/');
+        let source = dir.join(name);
+        directory(source.parent().context("missing output parent")?, false)?;
+        let entry = fs::symlink_metadata(&source)?;
+        ensure!(
+            if path.ends_with('/') {
+                entry.is_dir()
+            } else {
+                entry.is_file()
+            },
+            "unexpected build output type"
+        );
+        ensure!(
+            git(dir, &["ls-files", "-z", "--", name])?.is_empty()
+                && git(dir, &["ls-tree", "-z", base, "--", name])?.is_empty(),
+            "build output overlaps tracked sources"
+        );
+    }
+    let parent = dir.parent().context("missing checkout parent")?;
+    let stash = parent.join(format!("build-{}", Uuid::new_v4()));
+    private_directory(&stash)?;
+    for path in outputs {
+        let name = path.trim_end_matches('/');
+        let dest = stash.join(name);
+        directory(dest.parent().context("missing output destination")?, true)?;
+        fs::rename(dir.join(name), dest).context("retaining isolated build outputs")?;
+    }
+    Ok(())
+}
+
+// The command redactor is deliberately broad. Existing context and deleted
+// lines are still redacted before review, but are not additions to the repo.
+// Exempt only structural syntax, never quoted values or template strings.
+fn adds_credentials(delta: &str) -> bool {
+    static STRUCTURE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:key=\{[a-zA-Z_][a-zA-Z_0-9.]*\}|token_budget=0[,.]?)$")
+            .expect("static structural token pattern")
+    });
+    let additions = delta
+        .lines()
+        .filter_map(|line| line.strip_prefix('+'))
+        .flat_map(str::split_whitespace)
+        .map(|word| {
+            if STRUCTURE.is_match(word) {
+                "field"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    willdeep_core::judge::redact_credentials(&additions) != additions
 }
 
 fn commit_tree(dir: &Path, base: &str, scope: Option<&[String]>, message: &str) -> Result<String> {
@@ -519,10 +616,7 @@ fn commit_tree(dir: &Path, base: &str, scope: Option<&[String]>, message: &str) 
     raw_delta(dir, base, tree)?;
     if scope.is_none() {
         let delta = tree_diff(dir, base, tree)?;
-        ensure!(
-            willdeep_core::judge::redact_credentials_preserving_layout(&delta) == delta,
-            "candidate contains credentials"
-        );
+        ensure!(!adds_credentials(&delta), "candidate contains credentials");
     }
     publish_local(dir, &parent, tree, None, message)
 }
@@ -605,9 +699,7 @@ pub(crate) fn diff(dir: &Path, base: &str, head: &str) -> Result<String> {
     sha(base)?;
     verify(dir, head)?;
     let content = tree_diff(dir, base, head)?;
-    Ok(willdeep_core::judge::redact_credentials_preserving_layout(
-        &content,
-    ))
+    Ok(super::triage::redact_source(&content))
 }
 
 fn tree_diff(dir: &Path, base: &str, head: &str) -> Result<String> {

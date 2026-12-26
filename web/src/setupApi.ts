@@ -4,9 +4,64 @@ import type { gatewayNames, setupText } from "./setupMessages";
 export type Gateway = keyof typeof gatewayNames;
 export type Catalog = { name: Gateway; base: string; models: string[]; requires_key?: boolean };
 export type CloudDraft = { id: string; provider: string; api: string; api_base: string; model: string };
-export type InvalidField = "id" | "api_base" | "model" | "api_key";
+export type InvalidField = "id" | "provider" | "api" | "api_base" | "model" | "api_key";
 export type Errors = Partial<Record<InvalidField, string>>;
 type Labels = ReturnType<typeof setupText>;
+
+const KNOWN_FIELDS = new Set<InvalidField>(["id", "provider", "api", "api_base", "model", "api_key"]);
+
+export class ProviderSaveError extends Error {
+  field?: InvalidField;
+  code?: string;
+
+  constructor(message: string, field?: InvalidField, code?: string) {
+    super(message);
+    this.name = "ProviderSaveError";
+    this.field = field;
+    this.code = code;
+  }
+}
+
+export function mapProviderSaveError(
+  status: number,
+  result: { error?: string; field?: string; code?: string } | null,
+  copy: Labels,
+  stale: string,
+): ProviderSaveError {
+  if (status === 409) return new ProviderSaveError(stale, undefined, "stale_config");
+  if (status === 403) return new ProviderSaveError(copy.unsupported, undefined, "forbidden");
+  const field = result?.field && KNOWN_FIELDS.has(result.field as InvalidField)
+    ? (result.field as InvalidField)
+    : undefined;
+  const code = typeof result?.code === "string" ? result.code : undefined;
+  const raw = typeof result?.error === "string" ? result.error : "";
+  switch (code) {
+    case "invalid_id":
+      return new ProviderSaveError(copy.id, field ?? "id", code);
+    case "reserved_id":
+      return new ProviderSaveError(copy.reserved, field ?? "id", code);
+    case "invalid_api_base":
+    case "https_required":
+      return new ProviderSaveError(copy.base, field ?? "api_base", code);
+    case "protocol_mismatch":
+    case "invalid_api":
+    case "invalid_provider":
+      return new ProviderSaveError(copy.mismatch, field ?? "api", code);
+    case "invalid_model":
+      return new ProviderSaveError(copy.model, field ?? "model", code);
+    case "api_key_required":
+      return new ProviderSaveError(copy.key, field ?? "api_key", code);
+    case "invalid_api_key":
+      return new ProviderSaveError(copy.invalidKey, field ?? "api_key", code);
+    case "managed_credential":
+      return new ProviderSaveError(copy.managed, field ?? "api_key", code);
+    default:
+      if (/Credentials|already exists/i.test(raw)) {
+        return new ProviderSaveError(copy.managed, field, "managed_credential");
+      }
+      return new ProviderSaveError(copy.failed, field, code);
+  }
+}
 
 export function defaults(provider = "openai-compatible") {
   const anthropic = provider === "anthropic";
@@ -32,6 +87,7 @@ export function validate(draft: CloudDraft, key: string, saved: boolean, copy: L
   const errors: Errors = {};
   const base = baseError(draft, copy);
   if (base && !(saved && !key && draft.api_base.startsWith("http://"))) errors.api_base = base;
+  if ((draft.provider === "anthropic") !== (draft.api === "anthropic-messages")) errors.api = copy.mismatch;
   if (!draft.model.trim() || new TextEncoder().encode(draft.model.trim()).length > 256 || /\p{Cc}/u.test(draft.model)) errors.model = copy.model;
   if (!key && !saved) errors.api_key = copy.key;
   else if (key && !validKey(key)) errors.api_key = copy.invalidKey;
@@ -58,12 +114,12 @@ export async function scan(type: Gateway, signal: AbortSignal | undefined, copy:
 
 export async function saveCloud(body: string, copy: Labels, stale: string): Promise<ProviderSettingsSnapshot> {
   const response = await fetch("/api/settings/providers", { ...localRequest, method: "PUT", body });
-  if (response.status === 409) throw new Error(stale);
-  if (response.status === 403) throw new Error(copy.unsupported);
-  const result = await response.json();
+  const result = await response.json().catch(() => null);
   if (!response.ok) {
-    if (/Credentials|already exists/i.test(result.error)) throw new Error(copy.managed);
-    throw new Error(copy.failed);
+    throw mapProviderSaveError(response.status, result, copy, stale);
+  }
+  if (!result || !Array.isArray(result.providers) || typeof result.revision !== "string") {
+    throw new ProviderSaveError(copy.failed);
   }
   return result;
 }

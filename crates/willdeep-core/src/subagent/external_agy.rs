@@ -171,6 +171,20 @@ fn build_agy_args(
         "--settings".to_owned(),
         settings.to_string(),
     ];
+    // The write-enabled automation route is used only for the host's
+    // implementation step. Ordinary AGY conversations keep their own format.
+    if matches!(access, ExternalAccess::Automation) {
+        args.extend([
+            "--json-schema".to_owned(),
+            serde_json::json!({
+                "type":"object","additionalProperties":false,
+                "required":["summary","tests_run","tests_passed","blocked_reason"],
+                "properties":{"summary":{"type":"string"},"tests_run":{"type":"string"},
+                    "tests_passed":{"type":"boolean"},"blocked_reason":{"type":"string"}}
+            })
+            .to_string(),
+        ]);
+    }
     if auto {
         args.push("--dangerously-skip-permissions".to_owned());
     } else {
@@ -695,10 +709,14 @@ fn parse_agy_result_envelope(envelope: &Value) -> Option<(String, Option<Usage>)
     {
         return None;
     }
-    Some((
-        envelope["response"].as_str()?.to_owned(),
-        usage(&envelope["usage"]),
-    ))
+    // In stream-json mode the CLI can put only prose in response and
+    // the schema-constrained object in the separate terminal result.
+    let report = match &envelope["structured_output"] {
+        Value::Null => envelope["response"].as_str()?.to_owned(),
+        value @ Value::Object(_) => value.to_string(),
+        _ => return None,
+    };
+    Some((report, usage(&envelope["usage"])))
 }
 
 fn parse_agy(bytes: &[u8]) -> Option<(String, Option<Usage>)> {
@@ -1134,6 +1152,49 @@ pub async fn automation_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_prefers_terminal_structured_output_and_never_accepts_a_timeout() {
+        let report = serde_json::json!({
+            "summary":"done", "tests_run":"unit", "tests_passed":false, "blocked_reason":"failed"
+        });
+        let mut terminal = serde_json::json!({
+            "status":"SUCCESS", "response":"See report", "structured_output":report
+        });
+        let stream = serde_json::json!({"event":"result","result":terminal});
+        let (text, _) = parse_agy(stream.to_string().as_bytes()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), report);
+        terminal["finished_reason"] = "print_timeout".into();
+        assert!(parse_agy_result_envelope(&terminal).is_none());
+        terminal["finished_reason"] = Value::Null;
+        terminal["structured_output"] = true.into();
+        assert!(parse_agy_result_envelope(&terminal).is_none());
+        terminal["structured_output"] = Value::Null;
+        assert_eq!(
+            parse_agy_result_envelope(&terminal).unwrap().0,
+            "See report"
+        );
+    }
+
+    #[test]
+    fn agy_only_constrains_automation_implementation_reports() {
+        let cfg = AgySubagentConfig::default();
+        let args = build_agy_args(&cfg, None, ExternalAccess::Automation, None);
+        let pair = args.windows(2).find(|w| w[0] == "--json-schema").unwrap();
+        let schema: Value = serde_json::from_str(&pair[1]).unwrap();
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["summary", "tests_run", "tests_passed", "blocked_reason"])
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        for access in [ExternalAccess::Workspace, ExternalAccess::StagedFiles] {
+            assert!(
+                !build_agy_args(&cfg, None, access, None)
+                    .iter()
+                    .any(|s| s == "--json-schema")
+            );
+        }
+    }
 
     #[test]
     fn agy_auto_mode_allows_executor_commands_and_writes() {

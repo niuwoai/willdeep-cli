@@ -495,12 +495,10 @@ fn normalize_api_base(url: &str) -> Result<String> {
             }
         }
         ProviderKind::OpenAiCompatible | ProviderKind::SomeIm => {
-            if path.is_empty() || path == "/" || path == "/v1" {
+            if path.is_empty() || path == "/" {
                 normalized.set_path("/v1");
-            } else if path.ends_with("/v1") {
-                normalized.set_path(&path);
             } else {
-                normalized.set_path(&format!("{path}/v1"));
+                normalized.set_path(&path);
             }
         }
     }
@@ -605,14 +603,30 @@ mod tests {
     }
 
     #[test]
-    fn normalize_appends_v1_for_openai_compatible_and_some_im() {
+    fn normalize_appends_v1_for_root_paths_and_preserves_custom_prefixes() {
         assert_eq!(
             normalize_api_base("https://some.im/").unwrap(),
             "https://some.im/v1"
         );
         assert_eq!(
+            normalize_api_base("https://api.openai.com").unwrap(),
+            "https://api.openai.com/v1"
+        );
+        assert_eq!(
             normalize_api_base("https://api.openai.com/v1/").unwrap(),
             "https://api.openai.com/v1"
+        );
+        assert_eq!(
+            normalize_api_base("https://example.invalid/v3/").unwrap(),
+            "https://example.invalid/v3"
+        );
+        assert_eq!(
+            normalize_api_base("https://ark.cn-beijing.volces.com/api/v3/").unwrap(),
+            "https://ark.cn-beijing.volces.com/api/v3"
+        );
+        assert_eq!(
+            normalize_api_base("https://open.bigmodel.cn/api/paas/v4").unwrap(),
+            "https://open.bigmodel.cn/api/paas/v4"
         );
         assert_eq!(
             normalize_api_base("https://api.anthropic.com").unwrap(),

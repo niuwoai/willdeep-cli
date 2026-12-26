@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Cloud, Server, RefreshCw, ChevronDown } from "lucide-react";
 import type { Language, Messages } from "./i18n";
 import type { ProviderSettingsSnapshot } from "./ConfigurationSettings";
-import { defaults, saveCloud, saveLocal, scan, validate, validKey, type Catalog, type CloudDraft, type Errors, type Gateway, type InvalidField } from "./setupApi";
+import { defaults, ProviderSaveError, saveCloud, saveLocal, scan, validate, validKey, type Catalog, type CloudDraft, type Errors, type Gateway, type InvalidField } from "./setupApi";
 import { gatewayNames, setupText } from "./setupMessages";
 import brand from "./assets/willdeep-app-icon.png";
 import "./QuickSetup.css";
@@ -31,6 +31,7 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
   const [verified, setVerified] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [advanced, setAdvanced] = useState(Boolean(initial));
+  const formRef = useRef<HTMLFormElement>(null);
   const secret = useRef<HTMLInputElement>(null);
   const alert = useRef<HTMLDivElement>(null);
   const existing = providers.find(p => p.id === draft.id);
@@ -84,7 +85,7 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
     if (existing && editing !== draft.id) issues.id = copy.reserved;
     setErrors(issues);
     if (!Object.keys(issues).length) return true;
-    if (issues.id) setAdvanced(true);
+    if (issues.id || issues.api) setAdvanced(true);
     requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
     return false;
   }
@@ -119,6 +120,13 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
         requestAnimationFrame(() => secret.current?.focus());
         return;
       }
+      if (cloud && reason instanceof ProviderSaveError && reason.field) {
+        const field = reason.field;
+        setErrors({ [field]: reason.message });
+        if (field === "id" || field === "api") setAdvanced(true);
+        requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+        return;
+      }
       const known = [copy.localFailed, copy.managed, copy.notReady, copy.offline, copy.blocked, copy.changed, copy.unsupported, t.configStale];
       setFailure(reason instanceof Error && known.includes(reason.message) ? reason.message : cloud ? copy.failed : copy.localFailed);
       requestAnimationFrame(() => alert.current?.focus());
@@ -133,7 +141,7 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
   }
 
   return <main className="setup-page">
-    <form className="setup-card" onSubmit={submit} noValidate>
+    <form className="setup-card" ref={formRef} onSubmit={submit} noValidate>
       <header><img src={brand} alt="" /><strong>{t.appName}</strong>
         {onLater && <button type="button" disabled={saving} onClick={onLater}>{t.setupLater}</button>}</header>
       <h1>{copy.title}</h1><p>{copy.intro}</p>
@@ -167,11 +175,11 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
           <button type="button" className="setup-more" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><ChevronDown />{copy.advanced}</button>
           {advanced && <div className="setup-fields">
             <label>{t.configProviderId}<input {...attributes("id", t.configProviderId)} required value={draft.id} onChange={e => change({ id: e.target.value })} />{hint("id")}</label>
-            <label>{t.configProtocol}<select value={draft.api} onChange={e => change({ api: e.target.value })}>
+            <label>{t.configProtocol}<select {...attributes("api", t.configProtocol)} value={draft.api} onChange={e => change({ api: e.target.value })}>
               {draft.provider === "anthropic" ? <option value="anthropic-messages">{t.configAnthropicMessages}</option> : <>
                 <option value="chat-completions">{t.configChatCompletions}</option><option value="responses">{t.configResponses}</option>
               </>}
-            </select></label>
+            </select>{hint("api")}</label>
           </div>}
         </> : <div className="setup-local" key={mode}>
           <p>{copy.localHint}</p>

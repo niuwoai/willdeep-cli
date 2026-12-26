@@ -149,6 +149,63 @@ Always Allow 对 MCP 的粒度仍是精确的 `server/tool` 组合，不是通�
 
 详见 [审批与自动化](APPROVALS.md)。
 
+### 对外开放 GitHub 自动化 MCP Server（`willdeep mcp serve`）
+
+除作为 MCP 客户端连接外部工具外，WillDeep 也可作为标准 **stdio MCP Server（`2025-06-18`）** 对外开放 GitHub 自动化能力，供 Codex、Claude Code、Antigravity、Cursor 等外部 AI 客户端编排：
+
+```bash
+willdeep daemon start               # 需先启动本机 Runtime Daemon
+willdeep mcp serve                  # 完整读写与控制模式（仅本机 LocalTransport）
+willdeep mcp serve --read-only      # 只读巡检模式：仅暴露只读 Tools 与 Resources
+```
+
+- **单一状态账本与传输边界**：所有请求统一经本机 Unix socket / Windows named pipe 转发到 Runtime Daemon 的 `automation.*` 控制协议，不另起调度器，也不直接读写 `ledger.json`；标准输出严格只输出换行分隔的 JSON-RPC 帧。Web 端既有 `POST /mcp` 继续保持原有只读限制，不暴露写操作。
+- **开放的 Tools（13 项）**：
+  - 项目与总览：`automation_overview`（含未跟踪的本地 Git 候选 `available_workspaces`）、`automation_add_project`、`automation_remove_project`
+  - 全局与仓库配置：`automation_save_global`、`automation_save`
+  - 巡检与待办：`automation_list`、`automation_scan`、`automation_cancel_scan`、`automation_reject`
+  - 交付审批与运行控制：`automation_approve`、`automation_cancel`、`automation_resume`、`automation_check_ci`
+- **只读 Resources**：
+  - `willdeep://automations/overview` — 全部已跟踪项目、可用工作区与全局 Skill 状态
+  - `willdeep://automations/skills` — 全部可用 Skill（含内置 `magpie-style-dev-paradigm`）及当前全局选中列表
+  - `willdeep://automations/projects/{workspace_id}` — 单个已跟踪仓库的完整自动化状态视图
+- **幂等、并发与安全约束**：
+  - 所有写操作均支持可选 `request_id`（非零 UUID）幂等重放；同 `request_id` 异参或过期的 `revision` / `fingerprint` / `base_sha` / `generation` 返回结构化 `conflict` 错误。
+  - `--read-only` 模式仅列出 `automation_overview`、`automation_list` 与只读 Resources，并拒绝一切写类 Tool 调用（返回 `read_only` 错误）。
+  - 仍强制校验工作区登记状态、只读工作区权限和本地测试沙箱边界；`automation_save`（`allow_external` / `auto_deliver`）与 `automation_approve`（`allow_push` / `allow_pr`）在 Tool 描述与 annotations 中标注高风险提示。
+  - 所有错误正文均经脱敏处理，不透出原始 stderr、Runtime token 或凭据；Runtime 未运行时返回明确 `unavailable` 错误。
+
+#### 外部 AI 客户端接入配置示例
+
+**Codex（`~/.codex/config.toml`）**：
+
+```toml
+[mcp_servers.willdeep-automations]
+command = "willdeep"
+args = ["mcp", "serve"]
+# 仅允许查询时改为：args = ["mcp", "serve", "--read-only"]
+```
+
+**Claude Code（CLI 或 `.mcp.json`）**：
+
+```bash
+claude mcp add willdeep-automations -- willdeep mcp serve
+# 只读模式：claude mcp add willdeep-automations -- willdeep mcp serve --read-only
+```
+
+**Antigravity / Cursor / 标准 MCP JSON 配置**：
+
+```json
+{
+  "mcpServers": {
+    "willdeep-automations": {
+      "command": "willdeep",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
+```
+
 ## 项目上下文文件
 
 除 Skills 外，WillDeep 每轮还会加载规则文件；产品概览最多 20,000 个 Unicode 字符时直接注入，超限后只带摘要/索引提示：

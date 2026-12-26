@@ -4,6 +4,7 @@ use super::*;
 use std::future::Future;
 
 mod autonomous;
+mod builtin;
 mod candidate;
 mod evidence;
 mod remote;
@@ -90,6 +91,12 @@ impl Delivery {
                     && live.revision == self.run.revision
                     && live.expires == self.run.expires
                     && live.number == self.run.number
+                    && !live.merged
+                    && live.builtin_paths == self.run.builtin_paths
+                    && live.builtin == self.run.builtin
+                    && live.automatic == self.run.automatic
+                    && serde_json::to_vec(&live.companions)?
+                        == serde_json::to_vec(&self.run.companions)?
                     && live.item.fingerprint == self.run.item.fingerprint
                     && live.item.issue_hash == self.run.item.issue_hash
                     && live.branch == self.run.branch
@@ -107,7 +114,14 @@ impl Delivery {
                         == serde_json::to_vec(&self.run.approval)?,
                 "Delivery stopped or approval changed"
             );
-            Ok(f(live))
+            let value = f(live);
+            if live.merged {
+                // Re-plan the rest against the merge commit, never stale briefs.
+                p.pending.clear();
+                p.last_tick = now().saturating_sub(u64::from(p.config.interval_minutes) * 60);
+                p.scan = None;
+            }
+            Ok(value)
         })
     }
 

@@ -45,10 +45,10 @@ https://some.im/api/v1/public/app-updates/tauri.json?app_id=willdeep-desktop&pla
 3. **生成更新清单**：
    ```sh
    ruby desktop/scripts/build_update_manifest.rb \
-     --version 0.199.0 \
+     --version 0.200.0 \
      --notes "Release notes" \
      --format someim-admin \
-     --platform darwin-aarch64=https://.../WillDeep-Desktop-0.199.0-macOS-universal.app.tar.gz:.build/desktop/WillDeep-Desktop-0.199.0-macOS-universal.app.tar.gz.sig:.build/desktop/WillDeep-Desktop-0.199.0-macOS-universal.app.tar.gz
+     --platform darwin-aarch64=https://.../WillDeep-Desktop-0.200.0-macOS-universal.app.tar.gz:.build/desktop/WillDeep-Desktop-0.200.0-macOS-universal.app.tar.gz.sig:.build/desktop/WillDeep-Desktop-0.200.0-macOS-universal.app.tar.gz
    ```
    `--format tauri-static` 可输出标准 Tauri `latest.json`（用于静态托管），`--format someim-admin` 输出与 `some.im` `/admin/app-updates` 对齐的发布记录。
 

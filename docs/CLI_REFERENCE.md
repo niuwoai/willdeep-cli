@@ -307,7 +307,10 @@ willdeep mcp remove <name>
 willdeep mcp login <name> [--timeout 300] [--no-browser]
 willdeep mcp logout <name>
 willdeep mcp tools <name> [--json]      # 连上去列工具；--json 带完整输入 schema
+willdeep mcp serve [--read-only]        # 启动本机 stdio MCP Server 对外开放 GitHub 自动化能力
 ```
+
+`serve` 以标准 stdio JSON-RPC（MCP `2025-06-18`）暴露 13 项 GitHub 自动化 Tools 与只读 Resources，底层经本机 LocalTransport 复用正在运行的 Runtime Daemon（未启动时返回明确 `unavailable` 错误，不会向 stdout 输出日志）。传入 `--read-only` 后仅保留只读查询工具与只读 Resources，拒绝一切写入或运行控制调用。外部客户端接入示例见 [Skills 与 MCP](SKILLS_AND_MCP.md#对外开放-github-自动化-mcp-serverwilldeep-mcp-serve)。
 
 服务定义在 `$WILLDEEP_HOME/.mcp/<name>.toml`，一个服务一个文件，不在 `config.toml` 里。
 `add` 写这个文件：stdio 用 `command` 与 `args`，`--env` 原样进 `env`；http 只收一个 URL，
@@ -335,8 +338,9 @@ Anthropic 为 `GET /v1/models` 于 Messages 根路径），打印模型 ID；省
 虚拟模型链、目录内显式声明的模型可能不在远端列表中，见 [SHARED_MODEL_CATALOG.md](SHARED_MODEL_CATALOG.md)。
 
 
-`add` 从 API Base URL 写入 `[providers.<id>]`：按 host 推断 `some-im` / `anthropic` / `openai-compatible`，
-openai-compatible 与 some-im 会补齐 `/v1`，anthropic 保持根路径。只持久化 `api_base` 与
+`add` 从 API Base URL 写入 `[providers.<id>]`：按 host 推断 `some-im` / `anthropic` / `openai-compatible`；
+对 openai-compatible 与 some-im 仅在路径为空或根路径 `/` 时补齐 `/v1`，显式填写的自定义版本路径前缀
+（如 `/v3/`、`/api/v3`、`/api/paas/v4`）原样保留且不强行追加 `/v1`，anthropic 保持根路径。只持久化 `api_base` 与
 `provider`/`api`；不写明文 `api_key`。省略 `--api-key-env` 时打印厂商环境变量提示。`--name`
 已存在则直接报错（须先 `remove`）。省略 `--name` 时从 host 派生安全 id。首个档案且尚无
 `default_provider` 时自动写入默认。

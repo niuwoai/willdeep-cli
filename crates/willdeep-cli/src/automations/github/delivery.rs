@@ -242,12 +242,13 @@ pub(crate) async fn comment_issue(
 pub(crate) async fn publish(
     root: &Path,
     b: &Binding,
-    issue_hash: &str,
-    branch: &str,
-    commit: &str,
+    run: &super::super::Run,
     title: &str,
     body: &str,
 ) -> Result<PullRequest> {
+    let (branch, commit) = (run.branch.as_str(), run.head_sha.as_str());
+    let issue_hash = run.item.issue_hash.as_str();
+    let companions = &run.companions;
     let number = branch_issue(branch)?;
     sha(commit)?;
     current(root, b).await?;
@@ -272,8 +273,22 @@ pub(crate) async fn publish(
             && body.len() <= 60_000,
         "Invalid PR title or body"
     );
-    let payload =
-        json!({"title":title,"body":pr_body(b,number,body)?,"head":branch,"base":b.branch});
+    let mut description = pr_body(b, number, body)?;
+    let action = if b.branch == b.default_branch {
+        "Closes"
+    } else {
+        "Refs"
+    };
+    for extra in companions {
+        let n = extra.issue.number;
+        let fresh = issue(root, b, n).await?;
+        ensure!(
+            fresh.fingerprint == extra.issue_hash && !fresh.blocked_except(None),
+            "Batch issue changed before publication"
+        );
+        description.push_str(&format!("\n{action} #{n}"));
+    }
+    let payload = json!({"title":title,"body":description,"head":branch,"base":b.branch});
     let response = api(
         root,
         &b.host,
@@ -354,6 +369,98 @@ pub(crate) async fn checks(
         }}} }");
     let result = graphql(root, b, &selection).await?;
     candidate_checks(&result["pullRequest"], b, branch, commit)
+}
+
+pub(crate) async fn merge_ready(
+    root: &Path,
+    b: &Binding,
+    number: u64,
+    branch: &str,
+    head: &str,
+    issues: &[u64],
+) -> Result<bool> {
+    current(root, b).await?;
+    let path = format!("repos/{}/pulls/{number}", b.repo);
+    let pr = api(root, &b.host, &path, None).await?;
+    ensure!(
+        confirm_pr(b, &pr, branch, head)?.number == number && pr["draft"] == false,
+        "PR identity or draft status changed"
+    );
+    let action = if b.branch == b.default_branch {
+        "Closes"
+    } else {
+        "Refs"
+    };
+    let links = issues
+        .iter()
+        .map(|n| format!("{action} #{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = field(&pr, "body")?;
+    let prefix = body.strip_suffix(&links).context("PR issue list changed")?;
+    ensure!(
+        !regex::Regex::new(r"(?i)\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b")?.is_match(prefix),
+        "Unexpected PR closing reference"
+    );
+    Ok(pr["mergeable"] == true
+        && pr["mergeable_state"] == "clean"
+        && matches!(checks(root, b, number, branch, head).await?, Checks::Passed))
+}
+
+pub(crate) async fn merge(root: &Path, b: &Binding, number: u64, head: &str) -> Result<()> {
+    sha(head)?;
+    let path = format!("repos/{}/pulls/{number}", b.repo);
+    let payload = serde_json::to_vec(&json!({"sha":head,"merge_method":"merge"}))?;
+    let result = command(
+        root,
+        "gh",
+        &[
+            "api",
+            "--hostname",
+            &b.host,
+            "--method",
+            "PUT",
+            &format!("{path}/merge"),
+            "--input",
+            "-",
+        ],
+        Some(&payload),
+        64 * 1024,
+    )
+    .await?;
+    let receipt: Value = serde_json::from_slice(&result)?;
+    ensure!(receipt["merged"] == true, "Merge not confirmed");
+    Ok(())
+}
+
+pub(crate) async fn confirm_merge(
+    root: &Path,
+    b: &Binding,
+    number: u64,
+    branch: &str,
+    head: &str,
+) -> Result<()> {
+    branch_issue(branch)?;
+    sha(head)?;
+    let pr = api(
+        root,
+        &b.host,
+        &format!("repos/{}/pulls/{number}", b.repo),
+        None,
+    )
+    .await?;
+    ensure!(
+        pr["number"] == number
+            && pr["merged"] == true
+            && pr["state"] == "closed"
+            && pr["head"]["repo"]["id"] == b.repo_id
+            && pr["base"]["repo"]["id"] == b.repo_id
+            && pr["head"]["sha"] == head
+            && pr["head"]["ref"] == branch
+            && pr["base"]["ref"] == b.branch,
+        "Merge outcome unknown; do not repeat the write"
+    );
+    Ok(())
 }
 
 fn candidate_checks(pr: &Value, b: &Binding, branch: &str, commit: &str) -> Result<Checks> {

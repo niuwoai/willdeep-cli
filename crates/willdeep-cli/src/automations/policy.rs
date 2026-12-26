@@ -48,8 +48,63 @@ pub(super) struct Config {
     pub auto_deliver: bool,
     #[serde(default)]
     pub delivery_target: DeliveryTarget,
+    #[serde(default)]
+    pub continuous: bool,
+    #[serde(default)]
+    pub auto_merge: bool,
+    #[serde(default = "one")]
+    pub batch_size: usize,
+    #[serde(default)]
+    pub builtin_fallback: bool,
+    #[serde(default)]
+    pub fallback_route: Route,
+    #[serde(default)]
+    pub test_command: Vec<String>,
+    #[serde(default = "external_timeout")]
+    pub executor_timeout_secs: u64,
+    #[serde(default)]
+    pub issue_scope: IssueScope,
 }
+fn one() -> usize {
+    1
+}
+fn external_timeout() -> u64 {
+    600
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum IssueScope {
+    #[default]
+    All,
+    Members,
+    Label,
+}
+
 impl Config {
+    pub fn accepts(&self, issue: &github::Issue) -> bool {
+        match self.issue_scope {
+            IssueScope::All => true,
+            IssueScope::Members => issue.member,
+            IssueScope::Label => issue
+                .labels
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case("willdeep-auto")),
+        }
+    }
+
+    pub fn can_implement(&self) -> bool {
+        self.roles.implementation.is_external() || !self.test_command.is_empty()
+    }
+
+    pub fn external_timeout(&self, remaining: u64) -> u64 {
+        if self.builtin_fallback {
+            self.executor_timeout_secs.min((remaining / 2).max(1))
+        } else {
+            remaining
+        }
+    }
+
     pub fn validate(&self, writable: bool) -> Result<()> {
         ensure!(
             (15..=10080).contains(&self.interval_minutes)
@@ -70,8 +125,41 @@ impl Config {
             "Automatic actions require a writable workspace"
         );
         ensure!(
-            !self.auto_deliver || self.roles.implementation.is_external(),
-            "Automatic delivery requires an external implementation executor"
+            !self.auto_deliver || self.can_implement(),
+            "Automatic delivery requires a verification command or external executor"
+        );
+        ensure!(
+            (1..=3).contains(&self.batch_size)
+                && (10..=86400).contains(&self.executor_timeout_secs),
+            "Invalid batch size or executor timeout"
+        );
+        ensure!(
+            !self.continuous || (self.enabled && self.auto_deliver),
+            "Continuous delivery requires scheduled scans and auto delivery"
+        );
+        ensure!(
+            !self.builtin_fallback || !self.test_command.is_empty(),
+            "A fixed test command is required for fallback"
+        );
+        if !self.test_command.is_empty() {
+            checkout::Runner::parse(&self.test_command)?;
+            ensure!(
+                checkout::verification_programs().contains(&self.test_command[0].as_str()),
+                "Unsupported verification runner"
+            );
+        }
+        ensure!(
+            !self.builtin_fallback || writable,
+            "Read-only workspace cannot enable fallback"
+        );
+        ensure!(
+            !self.auto_merge || (self.continuous && self.delivery_target == DeliveryTarget::Pr),
+            "Automatic merge requires continuous PR delivery"
+        );
+        self.fallback_route.validate()?;
+        ensure!(
+            !self.fallback_route.is_external(),
+            "Fallback must use a built-in provider"
         );
         self.roles.triage.validate()?;
         ensure!(

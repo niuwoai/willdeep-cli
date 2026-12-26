@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod context;
+pub(super) use context::redact as redact_source;
 #[cfg(test)]
 mod tests;
 
@@ -327,20 +328,45 @@ impl Job<'_> {
                         );
                     }
                 }
-                if let Some(Ok(source)) = &inspection {
-                    self.classify_workspace(&issue, tree, source.source(), &mut budget)
-                        .await
-                        .with_context(|| format!("Could not classify issue #{number}"))?
+                let external = if let Some(Ok(source)) = &inspection {
+                    Some(
+                        self.classify_workspace(&issue, tree, source.source(), &mut budget)
+                            .await,
+                    )
                 } else {
+                    None
+                };
+                let result = if let Some(Ok(assessment)) = external {
+                    Ok(assessment)
+                } else if external.is_some() && !self.config.builtin_fallback {
+                    Err(anyhow::anyhow!("External triage failed"))
+                } else {
+                    let mut selected = route.clone();
+                    if route.is_external() && self.config.builtin_fallback {
+                        self.check()?;
+                        selected = self.config.fallback_route.clone();
+                        self.note_step(
+                            "fallback",
+                            Some(number),
+                            "Using built-in triage with pinned excerpts",
+                        );
+                    }
                     let current = match &mut snapshot {
                         Some(current) => current,
                         None => {
                             snapshot.insert(context::Snapshot::new(&self.binding, tree.clone()))
                         }
                     };
-                    self.classify(&issue, current, &mut budget)
-                        .await
-                        .with_context(|| format!("Could not classify issue #{number}"))?
+                    self.classify(&issue, current, &mut budget, &selected).await
+                };
+                match result {
+                    Ok(assessment) => assessment,
+                    Err(_) if self.config.continuous && budget.is_none() => {
+                        self.check()?;
+                        self.note_step("triage",Some(number),"Classification failed; continuing with other issues. Will retry on next scan.");
+                        continue;
+                    }
+                    Err(e) => return Err(e.context(format!("Could not classify issue #{number}"))),
                 }
             };
 
@@ -417,6 +443,7 @@ impl Job<'_> {
 
             if assessment.classification == "ready"
                 && self.config.auto_deliver
+                && self.config.accepts(&issue)
                 && !issue.blocked
                 && !waiting
             {
@@ -485,7 +512,7 @@ impl Job<'_> {
             &system,
             &input,
             max_output,
-            self.config.timeout_secs,
+            self.config.external_timeout(self.config.timeout_secs),
             &self.cancel,
         )
         .await?;
@@ -503,6 +530,7 @@ impl Job<'_> {
         issue: &github::Issue,
         snapshot: &mut context::Snapshot<'_>,
         budget: &mut Option<u64>,
+        route: &dispatch::Route,
     ) -> Result<Assessment> {
         self.check()?;
         let (input, paths) = snapshot
@@ -521,7 +549,7 @@ impl Job<'_> {
         let reply = dispatch::run(
             self.home,
             &self.root,
-            &self.config.roles.triage,
+            route,
             &system,
             &input,
             max_output,
@@ -551,6 +579,7 @@ fn output_limit(budget: Option<u64>, bytes: usize, system_bytes: usize) -> Resul
     Ok((left - input).min(u64::from(MAX_OUTPUT_TOKENS)) as u32)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct AutoDeliverTarget {
     pub(super) number: u64,
     pub(super) fingerprint: String,
@@ -666,7 +695,14 @@ pub(super) async fn scan(
     job.check()?;
     let ready_targets = std::mem::take(&mut progress.ready_targets);
     if result.is_ok() || !progress.items.is_empty() {
-        store::transaction(home, true, |db| progress.save(job.project(db)?, &result))?;
+        store::transaction(home, true, |db| {
+            let p = job.project(db)?;
+            progress.save(p, &result)?;
+            if p.config.continuous && result.is_ok() {
+                p.pending = ready_targets.iter().rev().cloned().collect();
+            }
+            Ok(())
+        })?;
     }
     result.map(|_| ready_targets)
 }

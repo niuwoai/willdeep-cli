@@ -291,15 +291,27 @@ pub(crate) fn routes() -> Router<Arc<WebState>> {
 // The ordinary Web listener has no authentication. Only accept same-origin
 // requests on a loopback-only listener. Desktop also checks its private cookie.
 pub(crate) fn local_request(headers: &HeaderMap, write: bool) -> bool {
-    headers
-        .get("x-willdeep-credentials")
-        .is_some_and(|h| h == "1")
+    single_header(headers, "x-willdeep-credentials") == Some("1")
         && same_origin_loopback(headers, write)
 }
 
+fn single_header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(key).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
 pub(crate) fn same_origin_loopback(headers: &HeaderMap, write: bool) -> bool {
-    let field = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
-    let Some(host) = field("host") else {
+    if ["host", "origin", "sec-fetch-site", "x-willdeep-credentials"]
+        .iter()
+        .any(|key| headers.get_all(*key).iter().count() > 1)
+    {
+        return false;
+    }
+    let Some(host) = single_header(headers, "host") else {
         return false;
     };
     let Ok(authority) = host.parse::<http::uri::Authority>() else {
@@ -307,11 +319,23 @@ pub(crate) fn same_origin_loopback(headers: &HeaderMap, write: bool) -> bool {
     };
     let local = matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]");
     let expected = format!("http://{host}");
+    let sec_fetch_site = single_header(headers, "sec-fetch-site");
+    let has_credential_header = single_header(headers, "x-willdeep-credentials") == Some("1");
     local
         && !host.contains('@')
-        && field("sec-fetch-site").is_none_or(|s| s == "same-origin")
-        && match field("origin") {
-            Some(origin) => origin == expected,
+        && sec_fetch_site.is_none_or(|s| s == "same-origin")
+        && match single_header(headers, "origin") {
+            Some(origin) => {
+                origin == expected
+                    // macOS WebKit sends `Origin: null` for `mode: "same-origin"`
+                    // requests when the page or fetch uses `Referrer-Policy: no-referrer`.
+                    // Only allow it when paired with both the custom credential header
+                    // and `Sec-Fetch-Site: same-origin` (sandboxed/opaque cross-site
+                    // frames send `Sec-Fetch-Site: cross-site`).
+                    || (origin == "null"
+                        && has_credential_header
+                        && sec_fetch_site == Some("same-origin"))
+            }
             None => !write,
         }
 }

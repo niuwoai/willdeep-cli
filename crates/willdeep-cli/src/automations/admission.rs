@@ -115,18 +115,7 @@ pub(super) fn admit_auto_delivery(
             p.config.delivery_target,
         )
     };
-    let already_exists = db.projects.values().any(|project| {
-        project.binding.host == binding.host
-            && project.binding.repo_id == binding.repo_id
-            && project.runs.iter().any(|r| {
-                r.number == number
-                    && (r.live()
-                        || r.intent.is_some()
-                        || r.status == "interrupted"
-                        || r.item.fingerprint == fingerprint)
-            })
-    });
-    if already_exists {
+    if !available(db, &binding, number, fingerprint, revision) {
         return Ok(None);
     }
     let id = Uuid::new_v4();
@@ -136,14 +125,101 @@ pub(super) fn admit_auto_delivery(
         "automation.approve",
         id,
         json!({
-            "revision":revision,"number":number,"fingerprint":fingerprint,"base_sha":base_sha,
-            "approval":Approval::autonomous_for(target)
+                "revision":revision,"number":number,"fingerprint":fingerprint,"base_sha":base_sha,
+                "approval":Approval::autonomous_for(target)
         }),
     )?;
     match request.admit(db, Probe::None, writable)? {
-        Action::Start(Job::Delivery(run)) => Ok(Some(run)),
+        Action::Start(Job::Delivery(run)) => {
+            db.projects
+                .get_mut(&project_id)
+                .context("Missing project")?
+                .run_mut(run)?
+                .automatic = true;
+            Ok(Some(run))
+        }
         _ => Ok(None),
     }
+}
+
+// Claims cover every member, including across separate local checkouts.
+// A new policy revision may retry a blocked grant, never a cancellation.
+fn available(
+    db: &Ledger,
+    binding: &Binding,
+    number: u64,
+    fingerprint: &str,
+    revision: u64,
+) -> bool {
+    !db.projects.values().any(|project| {
+        project.binding.host == binding.host
+            && project.binding.repo_id == binding.repo_id
+            && project.runs.iter().any(|r| {
+                r.owns(number)
+                    && (r.live()
+                        || r.intent.is_some()
+                        || r.status == "interrupted"
+                        || (r
+                            .items()
+                            .any(|i| i.issue.number == number && i.fingerprint == fingerprint)
+                            && !(r.status == "blocked"
+                                && r.revision < revision
+                                && r.pushed.is_empty())))
+            })
+    })
+}
+
+pub(super) fn group(
+    db: &mut Ledger,
+    id: Uuid,
+    run_id: Uuid,
+    targets: &[triage::AutoDeliverTarget],
+) -> Result<String> {
+    let p = db.projects.get(&id).context("Missing automation project")?;
+    let primary = p
+        .runs
+        .iter()
+        .find(|r| r.id == run_id)
+        .context("Missing primary")?;
+    let mut companions = Vec::new();
+    for target in targets {
+        if companions.len() + 1 >= p.config.batch_size {
+            break;
+        }
+        if target.base_sha != primary.base_sha
+            || target.number == primary.number
+            || companions
+                .iter()
+                .any(|i: &Item| i.issue.number == target.number)
+            || !available(
+                db,
+                &p.binding,
+                target.number,
+                &target.fingerprint,
+                p.config.revision,
+            )
+        {
+            continue;
+        }
+        if let Ok(item) = selected(p, target.number, &target.fingerprint, &target.base_sha)
+            && !item.issue.blocked
+            && item.assessment.classification == "ready"
+        {
+            companions.push(item);
+        }
+    }
+    let run = db
+        .projects
+        .get_mut(&id)
+        .context("Missing project")?
+        .run_mut(run_id)?;
+    run.companions = companions;
+    let refs = run.references();
+    run.note(
+        "approved",
+        &format!("Scheduled one isolated candidate for {refs}"),
+    );
+    Ok(refs)
 }
 
 pub(super) struct Request<'a> {
@@ -344,6 +420,7 @@ impl<'a> Request<'a> {
                     scan: None,
                     items: vec![],
                     runs: vec![],
+                    pending: vec![],
                     rejected: Default::default(),
                     commented: Default::default(),
                 });
@@ -364,6 +441,27 @@ impl<'a> Request<'a> {
                     p.rejected.clear();
                     p.scan = None;
                 }
+                // A new fallback route can replace an exhausted automatic attempt
+                // only before publication. Keep its original grant and files intact.
+                if config.continuous
+                    && config.builtin_fallback
+                    && store::same_repo(&p.binding, &binding)
+                    && config.fallback_route != p.config.fallback_route
+                {
+                    for r in p.runs.iter_mut().filter(|r| {
+                        r.automatic
+                            && r.builtin
+                            && r.status == "interrupted"
+                            && r.pushed.is_empty()
+                            && r.pr.is_none()
+                            && r.intent.is_none()
+                            && r.message == "automation provider request failed"
+                    }) {
+                        r.status = "blocked".into();
+                        r.note("blocked","Provider unavailable. Superseded by a new fallback route; retained local worktrees.");
+                    }
+                }
+                p.pending.clear();
                 p.config = config;
                 p.binding = binding;
                 p.last_tick = now();
@@ -469,7 +567,7 @@ impl<'a> Request<'a> {
                 if approval.autonomous {
                     let limit = Approval::autonomous_for(p.config.delivery_target);
                     ensure!(
-                        p.config.roles.implementation.is_external()
+                        p.config.can_implement()
                             && (!approval.allow_push || limit.allow_push)
                             && (!approval.allow_pr || limit.allow_pr),
                         "Autonomous approval exceeds saved executor or publication permissions"
@@ -490,9 +588,9 @@ impl<'a> Request<'a> {
                         project.binding.host == binding.host
                             && project.binding.repo_id == binding.repo_id
                             && project.runs.iter().any(|r| {
-                                r.item.fingerprint == *fingerprint
-                                    && r.number == *number
-                                    && r.status == "completed"
+                                r.items().any(|i| {
+                                    i.fingerprint == *fingerprint && i.issue.number == *number
+                                }) && r.status == "completed"
                             })
                     }),
                     "This brief was already delivered"
@@ -507,7 +605,7 @@ impl<'a> Request<'a> {
                     for run in other
                         .runs
                         .iter_mut()
-                        .filter(|run| run.number == *number && run.status == "interrupted")
+                        .filter(|run| run.owns(*number) && run.status == "interrupted")
                     {
                         run.status = "cancelled".into();
                         run.note(
@@ -524,6 +622,11 @@ impl<'a> Request<'a> {
                     revision: *revision,
                     approval: approval.clone(),
                     item,
+                    companions: vec![],
+                    automatic: false,
+                    merged: false,
+                    builtin: false,
+                    builtin_paths: vec![],
                     status: "running".into(),
                     stage: String::new(),
                     message: String::new(),
@@ -609,12 +712,12 @@ impl<'a> Request<'a> {
                         "Delivery cannot be resumed"
                     );
                 }
-                let number = r.number;
+                let numbers = r.numbers();
                 ensure!(
                     !db.projects.values().any(|p| p.binding.host == binding.host
                         && p.binding.repo_id == binding.repo_id
                         && p.runs.iter().any(|other| other.id != *run_id
-                            && other.number == number
+                            && numbers.iter().any(|&n| other.owns(n))
                             && (other.live() || other.intent.is_some()))),
                     "Issue is owned by another delivery"
                 );
@@ -653,9 +756,11 @@ fn can_scan(p: &Project, revision: u64, scheduled: bool) -> Result<()> {
             "Scan is paused or not due"
         );
         ensure!(
-            !p.scan
-                .as_ref()
-                .is_some_and(|s| matches!(s.status.as_str(), "interrupted" | "failed")),
+            p.config.continuous
+                || !p
+                    .scan
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.status.as_str(), "interrupted" | "failed")),
             "Manual scan required after interruption"
         );
     }
