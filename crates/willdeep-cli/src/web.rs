@@ -529,6 +529,12 @@ async fn serve_internal(
         )
         .route("/api/setup", get(setup::setup_status))
         .route(
+            "/api/setup/local/{name}",
+            get(setup::local::preview)
+                .post(setup::local::verify)
+                .put(setup::local::save),
+        )
+        .route(
             "/api/settings/providers",
             get(configuration::list).put(configuration::update),
         )

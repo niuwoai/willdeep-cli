@@ -1,5 +1,4 @@
-//! Admission is the only place that creates a grant. A scheduler tick can only
-//! request another page of a scan; it never inherits credentials to deliver.
+//! Both explicit approvals and scheduled repairs pass through the same admission checks.
 use super::*;
 use sha2::{Digest, Sha256};
 use store::{Ledger, Project};
@@ -25,6 +24,13 @@ enum Operation {
         number: u64,
         fingerprint: String,
         base_sha: String,
+    },
+    Comment {
+        revision: u64,
+        number: u64,
+        fingerprint: String,
+        base_sha: String,
+        body: String,
     },
     Approve {
         revision: u64,
@@ -54,6 +60,90 @@ pub(super) enum Action {
     None,
     Start(Job),
     Cancel(Job),
+}
+
+pub(super) enum Probe {
+    None,
+    Binding(Binding),
+    Commented { url: String, issue_hash: String },
+}
+
+impl From<Option<Binding>> for Probe {
+    fn from(value: Option<Binding>) -> Self {
+        match value {
+            Some(binding) => Self::Binding(binding),
+            None => Self::None,
+        }
+    }
+}
+
+pub(super) fn admit_auto_delivery(
+    db: &mut Ledger,
+    project_id: Uuid,
+    root: &Path,
+    number: u64,
+    fingerprint: &str,
+    base_sha: &str,
+    writable: bool,
+) -> Result<Option<Uuid>> {
+    if !writable {
+        return Ok(None);
+    }
+    let (binding, revision, target) = {
+        let Some(p) = db.projects.get(&project_id) else {
+            return Ok(None);
+        };
+        if p.root != root || !p.config.auto_deliver || p.binding.base_sha != base_sha {
+            return Ok(None);
+        }
+        let Some(item) = p
+            .items
+            .iter()
+            .find(|i| {
+                i.issue.number == number && i.fingerprint == fingerprint && i.base_sha == base_sha
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if item.assessment.classification != "ready" || item.issue.blocked {
+            return Ok(None);
+        }
+        (
+            p.binding.clone(),
+            p.config.revision,
+            p.config.delivery_target,
+        )
+    };
+    let already_exists = db.projects.values().any(|project| {
+        project.binding.host == binding.host
+            && project.binding.repo_id == binding.repo_id
+            && project.runs.iter().any(|r| {
+                r.number == number
+                    && (r.live()
+                        || r.intent.is_some()
+                        || r.status == "interrupted"
+                        || r.item.fingerprint == fingerprint)
+            })
+    });
+    if already_exists {
+        return Ok(None);
+    }
+    let id = Uuid::new_v4();
+    let request = Request::new(
+        project_id,
+        root,
+        "automation.approve",
+        id,
+        json!({
+            "revision":revision,"number":number,"fingerprint":fingerprint,"base_sha":base_sha,
+            "approval":Approval::autonomous_for(target)
+        }),
+    )?;
+    match request.admit(db, Probe::None, writable)? {
+        Action::Start(Job::Delivery(run)) => Ok(Some(run)),
+        _ => Ok(None),
+    }
 }
 
 pub(super) struct Request<'a> {
@@ -142,7 +232,8 @@ impl<'a> Request<'a> {
         Ok(p)
     }
 
-    pub(super) async fn probe(&self, home: &Path, writable: bool) -> Result<Option<Binding>> {
+    pub(super) async fn probe(&self, home: &Path, access: &Access) -> Result<Probe> {
+        let writable = access()?;
         match &self.operation {
             Operation::Save { config } => {
                 config.validate(writable).context(InvalidSetup)?;
@@ -158,10 +249,10 @@ impl<'a> Request<'a> {
                         && config.branch == p.config.branch)
                         .then(|| p.binding.clone()))
                 })?;
-                if paused.is_some() {
-                    return Ok(paused);
+                if let Some(binding) = paused {
+                    return Ok(Probe::Binding(binding));
                 }
-                Ok(Some(
+                Ok(Probe::Binding(
                     github::bind(self.root, &config.remote, &config.branch)
                         .await
                         .context(InvalidSetup)?,
@@ -182,23 +273,53 @@ impl<'a> Request<'a> {
                     store::same_repo(&expected, &actual),
                     "Repository or GitHub identity changed; check settings"
                 );
-                Ok(Some(actual))
+                Ok(Probe::Binding(actual))
+            }
+            Operation::Comment {
+                revision,
+                number,
+                fingerprint,
+                base_sha,
+                body,
+            } => {
+                ensure!(writable, "This workspace is read-only");
+                let (binding, issue_hash) = store::transaction(home, false, |db| {
+                    let project = self.project(db)?;
+                    current(project, *revision)?;
+                    let item = selected(project, *number, fingerprint, base_sha)?;
+                    ensure!(
+                        !project.scanning()
+                            && project.binding.base_sha == *base_sha
+                            && !item.issue.blocked
+                            && item.assessment.classification == "needs-human",
+                        "Scan again before posting a clarification"
+                    );
+                    Ok((project.binding.clone(), item.issue_hash))
+                })?;
+                let url =
+                    github::comment_issue(self.root, &binding, *number, &issue_hash, body, || {
+                        access()
+                    })
+                    .await
+                    .context(InvalidSetup)?;
+                Ok(Probe::Commented { url, issue_hash })
             }
             Operation::Approve { approval, .. } => {
                 ensure!(writable, "This workspace is read-only");
                 delivery::preflight(approval).context(InvalidSetup)?;
-                Ok(None)
+                Ok(Probe::None)
             }
-            _ => Ok(None),
+            _ => Ok(Probe::None),
         }
     }
 
     pub(super) fn admit(
         self,
         db: &mut Ledger,
-        binding: Option<Binding>,
+        probe: impl Into<Probe>,
         writable: bool,
     ) -> Result<Action> {
+        let probe = probe.into();
         if self.replayed(db)? {
             return Ok(Action::None);
         }
@@ -206,7 +327,9 @@ impl<'a> Request<'a> {
             Operation::Save { config } => {
                 config.validate(writable).context(InvalidSetup)?;
                 let mut config = *config.clone();
-                let binding = binding.context("Missing verified binding")?;
+                let Probe::Binding(binding) = probe else {
+                    bail!("Missing verified binding");
+                };
                 let expected = db.projects.get(&self.id).map_or(0, |p| p.config.revision);
                 ensure!(
                     config.revision == expected,
@@ -222,12 +345,16 @@ impl<'a> Request<'a> {
                     items: vec![],
                     runs: vec![],
                     rejected: Default::default(),
+                    commented: Default::default(),
                 });
                 ensure!(p.root == self.root, "Registered workspace changed");
                 ensure!(
                     !p.scanning() && !p.runs.iter().any(|r| r.live() || r.intent.is_some()),
                     "Finish or cancel active work before editing settings"
                 );
+                if !store::same_repo(&p.binding, &binding) {
+                    p.commented.clear();
+                }
                 if !store::same_repo(&p.binding, &binding)
                     || p.binding.base_sha != binding.base_sha
                     || p.config.roles.triage != config.roles.triage
@@ -251,7 +378,9 @@ impl<'a> Request<'a> {
             } => {
                 let p = self.project(db)?;
                 can_scan(p, *revision, *scheduled)?;
-                let binding = binding.context("Missing scan snapshot")?;
+                let Probe::Binding(binding) = probe else {
+                    bail!("Missing scan snapshot");
+                };
                 ensure!(
                     store::same_repo(&p.binding, &binding),
                     "Repository identity changed"
@@ -262,14 +391,19 @@ impl<'a> Request<'a> {
                 let page = previous.as_ref().and_then(|s| s.next_page).unwrap_or(1);
                 p.binding = binding;
                 p.last_tick = now();
-                p.scan = Some(Scan {
+                let mut scan = Scan {
                     id: self.request_id,
                     status: "running".into(),
                     message: String::new(),
                     updated_at: p.last_tick,
                     next_page: Some(page),
                     seen: previous.map(|s| s.seen).unwrap_or_default(),
-                });
+                    stage: "fetch".into(),
+                    current_issue: None,
+                    steps: vec![],
+                };
+                scan.note("fetch", None, &format!("Starting scan on page {page}"));
+                p.scan = Some(scan);
                 Action::Start(Job::Scan(self.request_id))
             }
             Operation::CancelScan { scan_id } => {
@@ -296,6 +430,30 @@ impl<'a> Request<'a> {
                 p.items.retain(|i| i.issue.number != *number);
                 Action::None
             }
+            Operation::Comment {
+                revision,
+                number,
+                fingerprint,
+                base_sha,
+                ..
+            } => {
+                ensure!(writable, "This workspace is read-only");
+                let Probe::Commented { url, issue_hash } = probe else {
+                    bail!("Missing posted comment receipt");
+                };
+                let p = self.project(db)?;
+                current(p, *revision)?;
+                selected(p, *number, fingerprint, base_sha)?;
+                p.commented.insert(
+                    *number,
+                    store::CommentReceipt {
+                        issue_hash,
+                        url,
+                        at: now(),
+                    },
+                );
+                Action::None
+            }
             Operation::Approve {
                 revision,
                 number,
@@ -308,6 +466,15 @@ impl<'a> Request<'a> {
                 let p = self.project(db)?;
                 current(p, *revision)?;
                 p.config.validate(writable).context(InvalidSetup)?;
+                if approval.autonomous {
+                    let limit = Approval::autonomous_for(p.config.delivery_target);
+                    ensure!(
+                        p.config.roles.implementation.is_external()
+                            && (!approval.allow_push || limit.allow_push)
+                            && (!approval.allow_pr || limit.allow_pr),
+                        "Autonomous approval exceeds saved executor or publication permissions"
+                    );
+                }
                 ensure!(
                     !p.scanning() && p.binding.base_sha == *base_sha,
                     "Scan again before authorizing this snapshot"

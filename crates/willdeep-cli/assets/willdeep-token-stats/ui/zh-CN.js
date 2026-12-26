@@ -15,7 +15,7 @@ const strings = Object.freeze({
   day: '单日详情', back: '返回用量日历', previous: '上个月', next: '下个月', current: '本月',
   source: '来源', all: '全部来源', cli: 'CLI', tui: 'TUI', mobile: '移动端', unknown: '未知来源',
   agentRange: '时间范围', hours24: '最近 24 小时', days7: '最近一周（7 天）',
-  days30: '最近一个月（30 天）', days90: '最近 90 天', refresh: '刷新', refreshed: '已刷新。', loading: '正在读取用量…',
+  days30: '最近一个月（30 天）', days90: '最近 90 天', refresh: '刷新用量数据', refreshed: '已刷新。', loading: '正在读取用量…',
   missing: '请在 Willdeep 中打开用量统计。', denied: '无法访问用量统计。请检查插件是否已启用并获得授权。',
   error: '读取用量失败，请重试。', retry: '重试',
   empty: '这个时段还没有用量记录。', filteredEmpty: '这个来源在所选时段没有用量记录。',

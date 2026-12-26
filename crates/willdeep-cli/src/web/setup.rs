@@ -2,6 +2,8 @@ use super::*;
 use crate::provider_settings::ProviderEnvironment;
 use std::path::Path;
 
+pub(super) mod local;
+
 #[derive(Serialize)]
 pub(super) struct SetupStatus {
     ready: bool,
@@ -13,12 +15,23 @@ pub(super) async fn setup_status(State(state): State<Arc<WebState>>) -> Json<Set
     let path = state.config_path.clone();
     let mut cli = crate::Cli::bare();
     cli.profile = state.profile.clone();
-    let ready = setup_ready(
-        &path,
-        &cli,
-        state.settings_writable.then_some(state.home.as_path()),
-    )
-    .await;
+    cli.config = crate::magpie_integration::custom_config(&path);
+    let ready = if crate::magpie_integration::claims_configuration(&cli) {
+        match crate::config::LoadedConfig::load(cli.config.as_deref()) {
+            Ok(loaded) => crate::magpie_integration::EffectiveProviders::load(&loaded.file)
+                .await
+                .config(crate::magpie_integration::PROFILE_ID)
+                .is_ok(),
+            Err(_) => false,
+        }
+    } else {
+        setup_ready(
+            &path,
+            &cli,
+            state.settings_writable.then_some(state.home.as_path()),
+        )
+        .await
+    };
     let ruby_available = tokio::task::spawn_blocking(|| {
         std::process::Command::new("/usr/bin/ruby")
             .arg("--version")
@@ -79,7 +92,7 @@ async fn setup_ready_with_env(
     let (Some(home), Some(service), Some(profile)) = (home, name, profile) else {
         return false;
     };
-    let Ok(target) = crate::credential_api::origin(&provider.base_url) else {
+    let Ok(target) = crate::credential_api::provider_origin(service, &provider.base_url) else {
         return false;
     };
     if profile_origin(env, service, profile).as_deref() != Some(target.as_str()) {
@@ -99,7 +112,7 @@ pub(super) fn profile_origin(
         return None;
     }
     let base = env.profile_base(profile).ok()?;
-    crate::credential_api::origin(&base).ok()
+    crate::credential_api::provider_origin(service, &base).ok()
 }
 
 #[cfg(test)]

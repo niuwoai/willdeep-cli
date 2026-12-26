@@ -103,8 +103,8 @@ def call_api(env, operation, params = {})
   response.fetch('data')
 end
 
-def wait_for(description)
-  Timeout.timeout(60) do
+def wait_for(description, timeout: 60)
+  Timeout.timeout(timeout) do
     loop do
       value = yield
       return value if value

@@ -3,6 +3,7 @@
 use super::*;
 use std::future::Future;
 
+mod autonomous;
 mod candidate;
 mod evidence;
 mod remote;
@@ -24,6 +25,9 @@ struct Delivery {
 
 pub(super) fn preflight(approval: &Approval) -> Result<()> {
     approval.validate()?;
+    if approval.autonomous {
+        return Ok(());
+    }
     candidate::scope(approval)?;
     ensure!(
         checkout::verification_programs().contains(&approval.command[0].as_str()),
@@ -193,6 +197,9 @@ impl Delivery {
     }
 
     async fn execute(&mut self) -> Result<()> {
+        if self.run.approval.autonomous {
+            return self.execute_autonomous().await;
+        }
         self.guard()?;
         self.config.validate(true)?;
         preflight(&self.run.approval)?;

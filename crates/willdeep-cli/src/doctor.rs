@@ -380,7 +380,7 @@ async fn check_config(options: &DoctorOptions, checks: &mut Vec<DoctorCheck>) {
                 && name != crate::magpie_integration::PROFILE_ID
                 && let Ok(target) = environment
                     .profile_base(provider)
-                    .and_then(|base| crate::credential_api::origin(&base))
+                    .and_then(|base| crate::credential_api::provider_origin(name, &base))
             {
                 credentials = crate::credentials::configured(&options.home, name, &target)
                     .await

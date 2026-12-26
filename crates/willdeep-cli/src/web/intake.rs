@@ -393,6 +393,9 @@ async fn write(
 
 /// 读 `[intake]`。配置文件里没有这一段时按默认值（关闭、回环地址）。
 fn load_settings(path: &std::path::Path) -> Result<IntakeSettings, WebError> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(IntakeSettings::default());
+    }
     match crate::config::LoadedConfig::load(Some(path)) {
         Ok(loaded) => Ok(loaded.file.intake),
         Err(error) => Err(WebError::from_anyhow(anyhow::anyhow!(
@@ -812,6 +815,13 @@ mod tests {
     /// 也没有盘符，配置校验会拒绝它。
     fn absolute(name: &str) -> PathBuf {
         std::env::temp_dir().join(name)
+    }
+
+    #[test]
+    fn fresh_intake_is_disabled_without_creating_configuration() {
+        let path = std::env::temp_dir().join(format!("absent-{}.toml", uuid::Uuid::new_v4()));
+        assert!(!load_settings(&path).unwrap().enabled);
+        assert!(!path.exists());
     }
 
     fn settings() -> IntakeSettings {

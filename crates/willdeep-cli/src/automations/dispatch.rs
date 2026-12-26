@@ -42,6 +42,10 @@ impl Default for Route {
 }
 
 impl Route {
+    pub(crate) fn is_external(&self) -> bool {
+        matches!(self.executor.as_str(), "codex" | "agy" | "claude")
+    }
+
     fn external(&self) -> Result<Option<ExternalKind>> {
         match self.executor.as_str() {
             "builtin" => Ok(None),
@@ -195,6 +199,96 @@ pub(crate) async fn run(
     };
     // Dropping the external runner tears down its process group and private
     // stage via the same guards used by ordinary delegated workers.
+    tokio::select! {
+        biased;
+        () = cancelled(cancel) => anyhow::bail!("automation dispatch cancelled"),
+        result = tokio::time::timeout(Duration::from_secs(timeout_secs), call) => {
+            result.context("automation dispatch timed out")?
+        }
+    }
+}
+
+/// Dispatch an external executor with real workspace access (read-only on the
+/// a pinned snapshot or a review checkout, or read-write inside an
+/// isolated Git worktree for autonomous issue delivery). Built-in routes fall
+/// back to single-shot `run`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_workspace(
+    home: &Path,
+    project_root: &Path,
+    workdir: &Path,
+    route: &Route,
+    allow_writes: bool,
+    system: &str,
+    context: &str,
+    max_output_tokens: u32,
+    timeout_secs: u64,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    if !route.is_external() {
+        return run(
+            home,
+            project_root,
+            route,
+            system,
+            context,
+            max_output_tokens,
+            timeout_secs,
+            cancel,
+        )
+        .await;
+    }
+    route.validate()?;
+    ensure!(
+        max_output_tokens > 0 && timeout_secs > 0,
+        "automation budget exhausted"
+    );
+    ensure!(
+        !context.is_empty()
+            && context.len() <= MAX_CONTEXT_BYTES
+            && !system.trim().is_empty()
+            && system.len() <= MAX_SYSTEM_BYTES,
+        "invalid automation input size"
+    );
+    let call = async {
+        let path = home.join("config.toml");
+        let explicit = path.try_exists()? || crate::config::default_config_path()? != path;
+        let loaded = LoadedConfig::load(explicit.then_some(path.as_path())).map_err(|_| {
+            anyhow::anyhow!("cannot load current automation provider configuration")
+        })?;
+        let ledger = crate::harness::standalone_usage_ledger(home, None, Some(project_root));
+        let context = willdeep_core::judge::redact_credentials_preserving_layout(context);
+        let kind = route
+            .external()?
+            .context("expected external executor for workspace dispatch")?;
+        use willdeep_core::sandbox::{SandboxPolicy, SandboxSpec};
+        ensure!(
+            loaded.file.agent.sandbox_network != Some(SandboxNetwork::Deny),
+            "external automation denied by sandbox network policy"
+        );
+        let project = project_root.canonicalize()?;
+        let workdir = workdir.canonicalize()?;
+        let sandbox = SandboxSpec::new(SandboxPolicy::WorkspaceWrite, []);
+        let (text, model, usage) = external_agy::automation_workspace(
+            &loaded.file.external_agents,
+            kind,
+            (!route.model.is_empty()).then_some(route.model.as_str()),
+            &workdir,
+            &project,
+            &sandbox,
+            &ledger,
+            allow_writes,
+            system,
+            &context,
+            timeout_secs,
+        )
+        .await?;
+        Ok(Reply {
+            text,
+            model,
+            tokens: billable(usage.as_ref()),
+        })
+    };
     tokio::select! {
         biased;
         () = cancelled(cancel) => anyhow::bail!("automation dispatch cancelled"),

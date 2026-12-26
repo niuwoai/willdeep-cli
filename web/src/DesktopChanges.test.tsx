@@ -20,7 +20,7 @@ function Workbench() {
   const query = useDesktopChanges(workspace, session, 0, open);
   return <>
     <DesktopChangesToggle language="zh-CN" open={open} summary={query.data?.snapshot?.summary} onToggle={() => setOpen(!open)} />
-    {open && <DesktopChangesPanel language="zh-CN" workspace={workspace} session={session} query={query} onClose={() => setOpen(false)} />}
+    {open && <DesktopChangesPanel language="zh-CN" workspace={workspace} session={session} query={query} folders={[workspace, "/fixture/repo"]} onClose={() => setOpen(false)} />}
   </>;
 }
 
@@ -153,6 +153,21 @@ it("keeps a staged deletion distinct from its untracked replacement and skips bi
   fireEvent.click(within(staged).getByRole("button"));
   expect(within(screen.getByRole("region", { name: "文件差异" })).getByText("二进制文件")).toBeTruthy();
   expect(responses).toHaveBeenCalledTimes(1);
+});
+
+it("previews another workspace without attributing its files to the chat", async () => {
+  const requests = vi.fn(async (request: string) => params(request).get("workspace") === workspace
+    ? Response.json({ git: false, snapshot: null }) : changes("other", []));
+  vi.stubGlobal("fetch", requests);
+  fireEvent.click(workbench());
+  const pick = await screen.findByRole("combobox", { name: "选择工作区查看 Git 改动" });
+  fireEvent.change(pick, { target: { value: "/fixture/repo" } });
+  expect(await screen.findByText("当前工作区没有改动")).toBeTruthy();
+  const query = params(requests.mock.calls.at(-1)![0]);
+  expect(query.get("workspace")).toBe("/fixture/repo");
+  expect(query.has("session")).toBe(false);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: workspace } });
+  expect(await screen.findByText("请打开 Git 工作树的根目录查看改动")).toBeTruthy();
 });
 
 it("distinguishes a clean tree, a non-Git workspace and a failed refresh", async () => {

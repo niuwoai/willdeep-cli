@@ -133,7 +133,7 @@ async fn list(config_path: Option<&Path>, json: bool) -> Result<()> {
             && name != crate::magpie_integration::PROFILE_ID
             && let Ok(origin) = env
                 .profile_base(profile)
-                .and_then(|base| crate::credential_api::origin(&base))
+                .and_then(|base| crate::credential_api::provider_origin(name, &base))
         {
             status = match crate::credentials::configured(&home, name, &origin).await {
                 Ok(true) => "vault".to_owned(),

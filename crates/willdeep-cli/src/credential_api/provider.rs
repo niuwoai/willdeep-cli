@@ -1,6 +1,6 @@
 //! Provider files carry routing metadata. A new key is installed under the
 //! exact profile and origin before switching the file to the managed route.
-use super::{credentials, origin};
+use super::{credentials, provider_origin};
 use crate::{config, model_routing};
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
@@ -25,11 +25,12 @@ pub(crate) async fn install(
         profile.api_key.is_none()
             && profile.api_key_env.is_none()
             && profile.api_base_env.is_none()
-            && origin(
+            && provider_origin(
+                service,
                 profile
                     .api_base
                     .as_deref()
-                    .context("explicit HTTPS API base required")?
+                    .context("explicit API base required")?
             )? == target,
         "credential target mismatch"
     );

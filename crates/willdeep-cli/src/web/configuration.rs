@@ -289,6 +289,7 @@ struct ProviderSummary {
     api_base: String,
     model: String,
     api_key_configured: bool,
+    credential_source: &'static str,
     reasoning: Option<willdeep_core::provider::ReasoningProfile>,
     /// 界面可选档位：配置映射的键，或未配置映射时的内置档位。
     reasoning_levels: Vec<String>,
@@ -397,19 +398,27 @@ async fn read_settings(
     let env = crate::provider_settings::ProviderEnvironment::read();
     let mut providers = Vec::with_capacity(file.providers.len());
     for (id, profile) in &file.providers {
-        let mut api_key_configured = profile.api_key.as_ref().is_some_and(|key| !key.is_empty())
-            || profile
-                .api_key_env
-                .as_ref()
-                .is_some_and(|key| !key.is_empty());
-        if !api_key_configured
-            && let Some(home) = home
+        let credential_source = if crate::local_provider_discovery::is_gateway_profile(profile) {
+            "gateway"
+        } else if profile
+            .api_key_env
+            .as_ref()
+            .is_some_and(|key| !key.is_empty())
+        {
+            "environment"
+        } else if profile.api_key.as_ref().is_some_and(|key| !key.is_empty()) {
+            "inline"
+        } else if let Some(home) = home
             && let Some(origin) = super::setup::profile_origin(&env, id, profile)
         {
-            api_key_configured = crate::credentials::configured(home, id, &origin)
-                .await
-                .unwrap_or(false);
-        }
+            match crate::credentials::configured(home, id, &origin).await {
+                Ok(true) => "vault",
+                Ok(false) => "missing",
+                Err(_) => "unknown",
+            }
+        } else {
+            "unknown"
+        };
         let reasoning = profile.reasoning.clone();
         let reasoning_levels = willdeep_core::provider::reasoning_levels(reasoning.as_ref());
         let reasoning_builtin = reasoning
@@ -427,7 +436,8 @@ async fn read_settings(
                 .unwrap_or_else(|| "chat-completions".to_owned()),
             api_base: profile.api_base.clone().unwrap_or_default(),
             model: profile.model.clone().unwrap_or_default(),
-            api_key_configured,
+            api_key_configured: !matches!(credential_source, "missing" | "unknown"),
+            credential_source,
             reasoning,
             reasoning_levels,
             reasoning_builtin,
@@ -534,7 +544,7 @@ async fn save_provider(
             profile,
         )
         && (!key.is_empty()
-            || crate::credential_api::origin(update.api_base.trim())
+            || crate::credential_api::provider_origin(&update.id, update.api_base.trim())
                 .ok()
                 .as_ref()
                 != Some(&origin))

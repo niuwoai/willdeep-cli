@@ -86,7 +86,21 @@ impl Snapshot {
         head: &str,
         regression: Option<(&str, &[String])>,
     ) -> Result<Self> {
-        let snapshot = Self::empty(dir.parent().context("missing checkout parent")?)?;
+        Self::create_in(
+            dir,
+            head,
+            regression,
+            dir.parent().context("missing checkout parent")?,
+        )
+    }
+
+    pub(super) fn create_in(
+        dir: &Path,
+        head: &str,
+        regression: Option<(&str, &[String])>,
+        parent: &Path,
+    ) -> Result<Self> {
+        let snapshot = Self::empty(parent)?;
         let index = |args: &[&str]| {
             let mut cmd = git_command(dir);
             cmd.env("GIT_INDEX_FILE", snapshot.root.join("index"))

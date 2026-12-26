@@ -23,7 +23,9 @@ import {
 import { federationText } from "./federationMessages";
 import "./intake.css";
 
-export function FederationPanel({ language, onOpenSession }: { language: Language; onOpenSession: (sessionId: string) => void }) {
+export function FederationPanel({ language, onOpenSession, onOpenIntake }: {
+  language: Language; onOpenSession: (sessionId: string) => void; onOpenIntake: () => void;
+}) {
   const t = federationText(language);
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["federation"], queryFn: ({ signal }) => loadFederation(signal) });
@@ -46,20 +48,29 @@ export function FederationPanel({ language, onOpenSession }: { language: Languag
   }
 
   if (query.isLoading) return <section className="intake-section"><Text>{t.loading}</Text></section>;
-  if (query.error) return <section className="intake-section"><Text role="alert">{t.loadFailed}: {query.error.message}</Text></section>;
+  if (query.error) return <section className="intake-section"><Text role="alert">{t.loadFailed}: {query.error.message}</Text>
+    <button type="button" onClick={() => void query.refetch()}>{t.recheck}</button></section>;
   if (!view) return <section className="intake-section"><Text>{t.loading}</Text></section>;
 
   const apply = (next: FederationView) => { setView(next); client.setQueryData(["federation"], next); };
+  const needsIntake = view.intake_enabled === false || !view.invite_base.trim();
+  const blocker = needsIntake ? (view.intake_enabled === false ? t.intake : t.noPublicUrl)
+    : !view.workspace.trim() || view.workspace_absolute === false ? t.workspace : !view.enabled ? t.disabled : null;
 
   return <section className="intake-section">
-    <p className="intake-hint">{t.hint}</p>
-    {!view.enabled && <p className="intake-notice">{t.disabled}</p>}
     <div className="intake-card federation-me">
       <div className="intake-card-title"><strong>{t.me}</strong><Text as="code">{view.me.name} · {view.me.id.slice(0, 8)}</Text></div>
-      {!view.invite_base && <p className="intake-hint intake-wide">{t.noPublicUrl}</p>}
+      <p className="intake-hint intake-wide">{t.hint}</p>
     </div>
 
-    <div className="intake-card">
+    {blocker ? <div className="intake-card">
+      <div className="intake-card-title"><strong>{t.setup}</strong></div>
+      <p className="intake-wide" role="status">{blocker}</p>
+      <div className="intake-row intake-wide">
+        {needsIntake && <button type="button" className="intake-save" onClick={onOpenIntake}>{t.openIntake}</button>}
+        <button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>{t.recheck}</button>
+      </div>
+    </div> : <div className="intake-card">
       <div className="intake-card-title"><strong>{t.pairing}</strong></div>
       <div className="intake-wide intake-row">
         <button type="button" className="intake-add" disabled={busy || !view.invite_base} onClick={() => void run(async () => {
@@ -67,7 +78,7 @@ export function FederationPanel({ language, onOpenSession }: { language: Languag
           setInvite(created.url);
           setNotice({ tone: "ok", text: t.inviteReady });
         })}>{t.invite}</button>
-        <input value={joinUrl} placeholder={t.joinPlaceholder} onChange={(event) => setJoinUrl(event.target.value)} />
+        <input aria-label={t.joinPlaceholder} value={joinUrl} placeholder={t.joinPlaceholder} onChange={(event) => setJoinUrl(event.target.value)} />
         <button type="button" disabled={busy || !joinUrl.trim() || !view.invite_base} onClick={() => void run(async () => {
           apply(await joinPeer(joinUrl.trim()));
           setJoinUrl("");
@@ -78,9 +89,9 @@ export function FederationPanel({ language, onOpenSession }: { language: Languag
         <code>{invite}</code>
         <span className="intake-hint">{t.inviteHint}</span>
       </div>}
-    </div>
+    </div>}
 
-    <div className="intake-card">
+    {!blocker && view.contacts.length > 0 && <div className="intake-card">
       <div className="intake-card-title"><strong>{t.groups}</strong></div>
       <p className="intake-hint intake-wide">{t.groupHint}</p>
       <div className="intake-wide intake-row">
@@ -93,7 +104,7 @@ export function FederationPanel({ language, onOpenSession }: { language: Languag
           setNotice({ tone: "ok", text: t.groupCreated });
         })}>{t.createGroup}</button>
       </div>
-    </div>
+    </div>}
 
     {notice && <p role={notice.tone === "error" ? "alert" : "status"} className={notice.tone === "error" ? "intake-error" : "intake-notice"}>{notice.text}</p>}
 
@@ -107,7 +118,7 @@ export function FederationPanel({ language, onOpenSession }: { language: Languag
       onPause={() => void run(async () => { apply(await pauseGroup(group.id)); setNotice({ tone: "ok", text: t.groupStopped }); })}
       onOpenSession={onOpenSession} t={t} />)}
 
-    {view.contacts.length === 0 && <p>{t.empty}</p>}
+    {!blocker && view.contacts.length === 0 && <p>{t.empty}</p>}
     {view.contacts.map((contact) => <ContactCard key={contact.id} contact={contact} draft={drafts[contact.id] ?? ""} busy={busy}
       onDraft={(text) => setDrafts((current) => ({ ...current, [contact.id]: text }))}
       onSend={() => void run(async () => {

@@ -1,6 +1,7 @@
 export const stages = ["triage", "implementation", "review", "diagnosis"] as const;
 export type Stage = typeof stages[number];
 export type Route = { executor: "builtin" | "codex" | "agy" | "claude"; profile: string; model: string };
+export type DeliveryTarget = "local" | "push" | "pr";
 export type AutomationConfig = {
   revision: number;
   enabled: boolean;
@@ -14,6 +15,9 @@ export type AutomationConfig = {
   allow_external: boolean;
   roles: Record<Stage, Route>;
   page_size: number;
+  auto_comment?: boolean;
+  auto_deliver?: boolean;
+  delivery_target?: DeliveryTarget;
 };
 export function newAutomation(): AutomationConfig {
   const builtin = (): Route => ({ executor: "builtin", profile: "", model: "" });
@@ -21,11 +25,13 @@ export function newAutomation(): AutomationConfig {
     revision: 0, enabled: false, interval_minutes: 120, remote: "", branch: "",
     approval: "smart", max_repairs: 3, timeout_secs: 1800, token_budget: 0,
     page_size: 10, allow_external: false,
+    auto_comment: false, auto_deliver: false, delivery_target: "local",
     roles: { triage: builtin(), implementation: builtin(), review: builtin(), diagnosis: builtin() },
   };
 }
 
 export const briefFields = ["trigger", "current", "expected", "impact", "references", "scope", "verification", "done", "escalate"] as const;
+export type ItemCommentReceipt = { url: string; at: number; current: boolean };
 export type Item = {
   issue: { number: number; title: string; url: string; blocked: boolean };
   fingerprint: string;
@@ -33,8 +39,11 @@ export type Item = {
   brief: Record<typeof briefFields[number], string>;
   base_sha: string;
   files: string[];
+  comment_draft?: string;
+  comment?: ItemCommentReceipt | null;
 };
 export type Approval = {
+  autonomous?: boolean;
   files: string[];
   test_files: string[];
   command: string[];
@@ -78,6 +87,7 @@ export type AutomationOverview = {
   available_workspaces: AvailableWorkspace[];
   added_workspace?: string;
 };
+export type ScanStep = { stage: string; message: string; at: number };
 export type View = {
   writable?: boolean;
   verification_programs?: string[];
@@ -85,14 +95,23 @@ export type View = {
   binding: Binding | null;
   items: Item[];
   runs: Run[];
-  scan: { id: string; status: string; message: string; next_page: number | null; updated_at: number } | null;
+  scan: {
+    id: string;
+    status: string;
+    message: string;
+    next_page: number | null;
+    updated_at: number;
+    stage?: string;
+    current_issue?: number | null;
+    steps?: ScanStep[];
+  } | null;
 };
 export type Decision = { revision: number; number: number; fingerprint: string; base_sha: string };
 export type Operation =
   | { action: "save"; config: AutomationConfig }
   | { action: "scan"; revision: number; restart: boolean }
   | { action: "cancel_scan"; scan_id: string }
-  | (Decision & ({ action: "reject" } | { action: "approve"; approval: Approval }))
+  | (Decision & ({ action: "reject" } | { action: "comment"; body: string } | { action: "approve"; approval: Approval }))
   | { action: "cancel" | "resume" | "check_ci"; revision: number; run_id: string; generation: number };
 export type Operate = (payload: Operation) => void;
 

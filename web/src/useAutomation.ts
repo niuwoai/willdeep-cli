@@ -59,6 +59,9 @@ function matches(view: View, request: Request, readOnly: boolean) {
     case "cancel_scan": return request.scan_id === view.scan?.id && isActive(view.scan.status);
     case "scan": return request.revision === revision && !isActive(view.scan?.status ?? "");
     case "reject": return currentDecision(view, request);
+    case "comment": return !readOnly && !isActive(view.scan?.status ?? "") && currentDecision(view, request)
+      && request.body.trim().length > 0 && request.base_sha === view.binding?.base_sha
+      && view.items.some(item => item.issue.number === request.number && item.classification === "needs-human" && !item.issue.blocked);
     case "approve": return !readOnly && currentDecision(view, request) && request.base_sha === view.binding?.base_sha
       && !claimed(view.runs, request.number) && view.items.some((item) =>
         item.issue.number === request.number && item.classification === "ready" && !item.issue.blocked);

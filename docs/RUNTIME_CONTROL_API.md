@@ -246,21 +246,24 @@ diff.revert
 
 ### 本机自动化
 
-通过 `operations` 判断 Runtime 是否支持 `automation.*`。直接调用需要已认证的本机 Unix socket 或 Windows 命名管道，并在 `params` 同时提供登记的绝对路径 `workspace` 和项目 UUID `workspace_id`。视图中的 `writable` 表示工作区写权限，只读仍可巡检或停止任务。`verification_programs` 列出本机隔离环境可用的测试程序，空列表表示无法批准自动交付。Web 适配层按路径补全项目 UUID，使用 `GET /api/automations?workspace=…`，写请求使用 `POST /api/automations`，JSON 中的 `action` 为下表操作名去掉 `automation.` 后的部分，`request_id` 为请求 UUID。管理入口限制在本机，未加入手机中继白名单。
+通过 `operations` 判断 Runtime 是否支持 `automation.*`。直接调用需要已认证的本机 Unix socket 或 Windows 命名管道，并在 `params` 同时提供登记的绝对路径 `workspace` 和项目 UUID `workspace_id`。视图中的 `writable` 表示工作区写权限，只读仍可巡检或停止任务。`verification_programs` 列出本机隔离环境可用的测试程序，空列表表示无法批准由宿主执行测试命令的交付。Web 适配层按路径补全项目 UUID，使用 `GET /api/automations?workspace=…`，写请求使用 `POST /api/automations`，JSON 中的 `action` 为下表操作名去掉 `automation.` 后的部分，`request_id` 为请求 UUID。管理入口限制在本机，未加入手机中继白名单。
 
 | 操作 | 除工作区外的参数 | 行为 |
 | --- | --- | --- |
 | `automation.list` | 无 | 查询当前权限、配置、仓库绑定、巡检进度、简报和运行记录 |
 | `automation.save` | `config`，首次保存时 `revision` 为 0 | 绑定仓库，校验模型及限制，成功后配置修订递增 |
-| `automation.scan` | `revision`、`restart` | 从第一页或未完成页执行一页只读巡检。调度标记由守护进程设置 |
+| `automation.scan` | `revision`、`restart` | 从第一页或未完成页巡检一页，仅在项目明确授权时执行自动动作。调度标记由守护进程设置 |
 | `automation.cancel_scan` | `scan_id` | 仅取消匹配的在途巡检 |
 | `automation.reject` | `revision`、`number`、`fingerprint`、`base_sha` | 忽略当前版本的本地简报 |
-| `automation.approve` | 同上，另带 `approval` | 核验并保存文件、测试、预期失败和远端权限，开始一次交付 |
+| `automation.comment` | 同上，另带 `body` | 对待澄清的未认领 Issue 复查当前内容和写权限，发布评论并记录 URL |
+| `automation.approve` | 与 reject 相同，另带 `approval` | 核验文件、测试和授权。选择 `autonomous` 时使用外部实现和独立审查，发布权限不得超过项目设置 |
 | `automation.cancel` | `revision`、`run_id`、`generation` | 停止后续派工，保留已产生的变更和待对账意图 |
 | `automation.resume` | 同上 | 明确续期，沿用原授权和剩余预算，先核验现场 |
 | `automation.check_ci` | 同上 | 针对已批准的 PR 候选检查 CI，确认失败后才可在授权内修复 |
 
-写请求发生传输错误时使用同一 ID 和原始参数重试。重复受理返回最新视图，异参拒绝。启动响应只表示受理，完成状态从 `automation.list` 查询。恢复和检查 CI 每次递增 `generation`，旧页面不能控制新一轮工作。已批准的动作仅限单个 Issue，不包含合并、打标或发布。详见[自动化方案](AUTOMATIONS_PLAN.md)。
+项目字段 `auto_comment`、`auto_deliver` 缺省关闭，`delivery_target` 缺省 `local`，另可选择 `push`、`pr`。手动与定时巡检共用这些选项。
+
+评论请求结果未知时先核对 GitHub 和本机回执，避免重复发言。其他写请求发生传输错误时使用同一 ID 和原始参数重试。重复受理返回最新视图，异参拒绝。启动响应只表示受理，完成状态从 `automation.list` 查询。恢复和检查 CI 每次递增 `generation`，旧页面不能控制新一轮工作。已批准的动作仅限单个 Issue，不包含合并、打标或发布。详见[自动化方案](AUTOMATIONS_PLAN.md)。
 
 ### 工作流与专业智能体管理（0.141.0-rc1）
 

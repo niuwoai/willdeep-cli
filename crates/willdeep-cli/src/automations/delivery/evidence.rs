@@ -119,7 +119,7 @@ fn check_result(check: &checkout::Check, expected: Option<&str>) -> Result<bool>
 impl Delivery {
     // A renewal may extend time or change publication permissions. It cannot
     // turn earlier tests into evidence for a different command or file scope.
-    fn proof(&self) -> Result<String> {
+    pub(super) fn proof(&self) -> Result<String> {
         let r = &self.run;
         let bytes = serde_json::to_vec(&(
             &self.binding,

@@ -227,7 +227,7 @@ impl ProviderEnvironment {
                 eligible && base.trim() == config.base_url,
                 "credential target mismatch"
             );
-            let origin = crate::credential_api::origin(&config.base_url)?;
+            let origin = crate::credential_api::provider_origin(name, &config.base_url)?;
             let key = crate::credentials::lookup_binding(home, name, &origin)?
                 .context("API key is required for this provider profile")?;
             config.api_key = key.expose().to_owned();

@@ -173,29 +173,93 @@ fn finish(home: &Path, id: Uuid, job: Job, cancelled: bool, result: Result<()>) 
 
 fn launch(home: PathBuf, id: Uuid, job: Job, access: Access, cancel: Arc<AtomicBool>) {
     tokio::spawn(async move {
+        let mut auto_deliver = Vec::new();
         let result = std::panic::AssertUnwindSafe(async {
             match job {
                 Job::Scan(scan_id) => {
-                    triage::scan(&home, id, scan_id, access, cancel.clone())
+                    let targets = triage::scan(&home, id, scan_id, access.clone(), cancel.clone())
                         .boxed()
-                        .await
+                        .await?;
+                    auto_deliver = targets;
+                    Ok(())
                 }
                 Job::Delivery(run_id) => {
-                    delivery::run(&home, id, run_id, access, cancel.clone()).await
+                    delivery::run(&home, id, run_id, access.clone(), cancel.clone()).await
                 }
             }
         })
         .catch_unwind()
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Automation task interrupted")));
-        let mut signals = SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(err) = finish(&home, id, job, cancel.load(Ordering::Acquire), result) {
-            eprintln!(
-                "automation.finish_failed project={id} error={}",
-                clean(&err.to_string())
-            );
+        let mut to_launch = Vec::new();
+        {
+            let mut signals = SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(err) = finish(&home, id, job, cancel.load(Ordering::Acquire), result) {
+                auto_deliver.clear();
+                eprintln!(
+                    "automation.finish_failed project={id} error={}",
+                    clean(&err.to_string())
+                );
+            }
+            signals.remove(&(home.clone(), job));
+            if !auto_deliver.is_empty()
+                && !cancel.load(Ordering::Acquire)
+                && let Ok(writable) = access()
+                && writable
+            {
+                let pending = store::transaction(&home, true, |db| {
+                    let mut jobs = Vec::new();
+                    let Some(root) = db.projects.get(&id).map(|p| p.root.clone()) else {
+                        return Ok(jobs);
+                    };
+                    for target in &auto_deliver {
+                        if let Some(run_id) = admission::admit_auto_delivery(
+                            db,
+                            id,
+                            &root,
+                            target.number,
+                            &target.fingerprint,
+                            &target.base_sha,
+                            writable,
+                        )? {
+                            let delivery_job = Job::Delivery(run_id);
+                            if !signals.contains_key(&(home.clone(), delivery_job)) {
+                                jobs.push(delivery_job);
+                                if let Some(scan) =
+                                    db.projects.get_mut(&id).and_then(|p| p.scan.as_mut())
+                                {
+                                    scan.note(
+                                        "deliver",
+                                        Some(target.number),
+                                        &format!(
+                                            "Auto-started autonomous repair for issue #{}",
+                                            target.number
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(jobs)
+                });
+                match pending {
+                    Ok(jobs) => {
+                        for job in jobs {
+                            let flag = Arc::default();
+                            signals.insert((home.clone(), job), Arc::clone(&flag));
+                            to_launch.push((job, flag));
+                        }
+                    }
+                    Err(err) => eprintln!(
+                        "automation.admission_failed project={id} error={}",
+                        clean(&err.to_string())
+                    ),
+                }
+            }
         }
-        signals.remove(&(home, job));
+        for (delivery_job, run_cancel) in to_launch {
+            launch(home.clone(), id, delivery_job, access.clone(), run_cancel);
+        }
     });
 }
 
@@ -216,8 +280,15 @@ pub(crate) async fn execute(
     }
     let request = admission::Request::new(workspace_id, root, operation, request_id, params)
         .context(InvalidSetup)?;
+    // Serialize comment retries until the persisted receipt can be replayed.
+    static COMMENTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _comment_guard = if operation == "automation.comment" {
+        Some(COMMENTS.lock().await)
+    } else {
+        None
+    };
     if !store::transaction(home, false, |db| request.replayed(db))? {
-        let binding = request.probe(home, writable).await?;
+        let binding = request.probe(home, &access).await?;
         let writable = access()?;
         let mut signals = SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
         let action = store::transaction(home, true, |db| {

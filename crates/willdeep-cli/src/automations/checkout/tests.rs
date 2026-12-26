@@ -90,6 +90,16 @@ fn local_candidate_replay_and_forward_only_integration() -> Result<()> {
     let base = base.trim();
     assert!(verify(root, base).is_err());
     prepare(root, dir, "local", "trunk", base, "candidate")?;
+    let auto = fixture.0.join("auto");
+    prepare(root, &auto, "local", "trunk", base, "repair")?;
+    fs::write(auto.join("secrets.yml"), "private")?;
+    assert!(commit_autonomous(&auto, base, base, "repair", "unsafe").is_err());
+    fs::remove_file(auto.join("secrets.yml"))?;
+    fs::write(auto.join("test example.rb"), "test\n")?;
+    let candidate = commit_autonomous(&auto, base, base, "repair", "automatic")?;
+    verify(&auto, &candidate)?;
+    assert!(diff(&auto, base, &candidate)?.contains("+test"));
+    assert!(commit_autonomous(&auto, base, base, "repair", "stale").is_err());
     let empty = fixture.0.join("empty");
     prepare(root, &empty, "local", "trunk", base, "early")?;
     let scope = ["impl.txt".to_owned(), "case.rb".to_owned()];

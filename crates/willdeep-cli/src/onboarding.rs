@@ -144,7 +144,8 @@ pub(crate) async fn offer_missing_key(cli: &crate::Cli) -> Result<bool> {
     {
         return Ok(false);
     }
-    let Ok(target) = crate::credential_api::origin(&route.config.base_url) else {
+    let Ok(target) = crate::credential_api::provider_origin(&service, &route.config.base_url)
+    else {
         return Ok(false);
     };
     let home = crate::willdeep_home()?;

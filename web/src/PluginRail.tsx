@@ -153,7 +153,7 @@ export function PluginRail({ entries, selection, messages, language, agentsLabel
             {menuItem("federation", messages.federationEntry, <Waypoints size={16} />, selection.kind === "federation", () => onSelect({ kind: "federation" }))}
             {menuItem("intake", messages.intakeEntry, <Globe size={16} />, selection.kind === "intake", () => onSelect({ kind: "intake" }))}
             {menuItem("mcp", messages.mcpAccess, <Plug size={16} />, selection.kind === "mcp", () => onSelect({ kind: "mcp" }))}
-            {menuItem("mcp-servers", messages.mcpServersEntry, <Waypoints size={16} />, selection.kind === "mcp-servers", () => onSelect({ kind: "mcp-servers" }))}
+            {showCli && menuItem("mcp-servers", messages.mcpServersEntry, <Waypoints size={16} />, selection.kind === "mcp-servers", () => onSelect({ kind: "mcp-servers" }))}
             {showCli && menuItem("cli", messages.cliEntry, <Terminal size={16} />, selection.kind === "cli", () => onSelect({ kind: "cli" }))}
             {(agentsLabel || experimentsLabel) && <>
               <Box className="rail-menu-divider" />

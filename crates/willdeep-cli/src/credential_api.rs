@@ -61,9 +61,13 @@ pub(crate) enum Action {
 }
 
 pub(crate) fn origin(base: &str) -> Result<String> {
+    provider_origin("", base)
+}
+
+pub(crate) fn provider_origin(service: &str, base: &str) -> Result<String> {
     let url = reqwest::Url::parse(base)?;
     ensure!(
-        url.scheme() == "https"
+        (url.scheme() == "https" || credentials::gateway_origin_allowed(service, &url))
             && url.host_str().is_some()
             && url.username().is_empty()
             && url.password().is_none()
@@ -82,6 +86,7 @@ fn services(config: &Path) -> Result<Vec<Service>> {
     let mut entries = Vec::new();
     for (id, profile) in &file.providers {
         if id == crate::magpie_integration::PROFILE_ID
+            || crate::local_provider_discovery::is_gateway_profile(profile)
             || id.is_empty()
             || id.len() > 96
             || !id
@@ -95,7 +100,7 @@ fn services(config: &Path) -> Result<Vec<Service>> {
         } else {
             env.profile_base(profile)
         };
-        if let Ok(origin) = base.and_then(|base| origin(&base)) {
+        if let Ok(origin) = base.and_then(|base| provider_origin(id, &base)) {
             entries.push(Service {
                 service: id.clone(),
                 origin,
@@ -138,8 +143,11 @@ pub(crate) async fn profile_key_for_turn(
         "integration credentials are managed separately"
     );
     let registered = crate::provider_settings::ProviderEnvironment::read().profile_base(profile)?;
-    let target = origin(base)?;
-    ensure!(target == origin(&registered)?, "credential target mismatch");
+    let target = provider_origin(service, base)?;
+    ensure!(
+        target == provider_origin(service, &registered)?,
+        "credential target mismatch"
+    );
     if interactive && profile.api_key_env.is_none() {
         return credentials::request(home, service, &target, "WillDeep · Chat / 主模型对话").await;
     }

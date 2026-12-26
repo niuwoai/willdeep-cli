@@ -1,4 +1,4 @@
-//! Credential-free, bounded loopback discovery. No prompts or cloud keys are sent.
+//! Startup discovery is credential-free. Only explicit Web verification accepts a gateway key.
 use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
@@ -77,11 +77,81 @@ fn policy_context_before_startup_selection(
 const PROBE_TIMEOUT: Duration = Duration::from_millis(700);
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
-struct LocalProvider {
-    name: &'static str,
-    base: String,
-    models: Vec<String>,
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct LocalProvider {
+    pub name: &'static str,
+    pub base: String,
+    pub models: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Preview {
+    #[serde(flatten)]
+    pub provider: LocalProvider,
+    pub requires_key: bool,
+}
+
+/// Explicit Web setup never accepts a client-supplied probe destination.
+pub(crate) async fn preview(
+    name: &str,
+    roots: &[std::path::PathBuf],
+    binding: Option<(&str, &crate::credentials::Secret)>,
+) -> Result<Option<Preview>> {
+    anyhow::ensure!(
+        !std::env::var("WILLDEEP_LOCAL_DISCOVERY").is_ok_and(|value| value == "0"),
+        "discovery disabled"
+    );
+    let (name, base) = match name {
+        "magpie" => ("magpie", magpie_base()),
+        "ollama" => (
+            "ollama",
+            loopback_base(
+                &std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://127.0.0.1:11434".into()),
+            ),
+        ),
+        _ => anyhow::bail!("unknown gateway"),
+    };
+    let base = base
+        .context("gateway unavailable")?
+        .replace("http://localhost", "http://127.0.0.1");
+    if let Some((expected, _)) = binding {
+        anyhow::ensure!(expected == format!("{base}/v1"), "gateway changed");
+    }
+    let context =
+        ModelPolicyContext::unambiguous_workspace(None, roots)?.context("missing project")?;
+    let config = probe_config(&base, &context);
+    willdeep_core::provider::policy::check_route(
+        &config,
+        "",
+        &reqwest::Url::parse(&config.base_url)?,
+    )?;
+    let mut auth = ProbeAuth {
+        key: binding.map(|(_, key)| key),
+        rejected: false,
+    };
+    let result = inspect_gateway(&probe_client()?, name, &base, &context, &mut auth).await;
+    if auth.rejected {
+        return Ok(Some(Preview {
+            provider: LocalProvider {
+                name,
+                base: format!("{base}/v1"),
+                models: vec![],
+            },
+            requires_key: true,
+        }));
+    }
+    Ok(result.map(|provider| Preview {
+        provider,
+        requires_key: false,
+    }))
+}
+
+fn probe_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROBE_TIMEOUT)
+        .build()?)
 }
 
 pub(crate) async fn discover(
@@ -123,11 +193,7 @@ async fn discover_with_bases(
         .unwrap_or_else(crate::config::default_config_path)?;
     // Validate before probing or appending to a user file.
     crate::config::LoadedConfig::load(config)?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(PROBE_TIMEOUT)
-        .build()?;
+    let client = probe_client()?;
     let (ollama, magpie) = tokio::join!(
         probe(&client, "ollama", ollama, policy_context),
         probe(&client, "magpie", magpie, policy_context),
@@ -137,6 +203,17 @@ async fn discover_with_bases(
         return Ok(0);
     }
     tokio::task::spawn_blocking(move || persist(&path, &providers)).await?
+}
+
+pub(crate) fn is_gateway_profile(profile: &crate::config::ProviderProfile) -> bool {
+    matches!(
+        profile.api_key.as_deref(),
+        Some("magpie-willdeep" | "magpie" | "ollama")
+    ) && profile
+        .api_base
+        .as_deref()
+        .and_then(loopback_base)
+        .is_some()
 }
 
 fn loopback_base(value: &str) -> Option<String> {
@@ -196,11 +273,32 @@ fn magpie_base() -> Option<String> {
     loopback_base(&format!("http://127.0.0.1:{port}"))
 }
 
+#[derive(Default)]
+struct ProbeAuth<'a> {
+    key: Option<&'a crate::credentials::Secret>,
+    rejected: bool,
+}
+
+#[cfg(test)]
 async fn json(client: &reqwest::Client, config: &ProviderConfig, url: String) -> Option<Value> {
+    probe_json(client, config, url, &mut ProbeAuth::default()).await
+}
+
+async fn probe_json(
+    client: &reqwest::Client,
+    config: &ProviderConfig,
+    url: String,
+    auth: &mut ProbeAuth<'_>,
+) -> Option<Value> {
+    let mut request = client.get(url);
+    if let Some(key) = auth.key {
+        request = request.bearer_auth(key.expose());
+    }
     let mut response =
-        willdeep_core::provider::policy::send_bound_request(config, client.get(url), &config.model)
+        willdeep_core::provider::policy::send_bound_request(config, request, &config.model)
             .await
             .ok()?;
+    auth.rejected = matches!(response.status().as_u16(), 401 | 403);
     if !response.status().is_success() {
         return None;
     }
@@ -217,7 +315,11 @@ async fn json(client: &reqwest::Client, config: &ProviderConfig, url: String) ->
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).ok()
+    let value = serde_json::from_slice(&bytes).ok()?;
+    if let Some(key) = auth.key {
+        crate::credential_api::reject_echo(&value, key.expose()).ok()?;
+    }
+    Some(value)
 }
 
 fn probe_config(base: &str, policy_context: &ModelPolicyContext) -> ProviderConfig {
@@ -241,24 +343,43 @@ async fn probe(
     base: Option<String>,
     policy_context: &ModelPolicyContext,
 ) -> Option<LocalProvider> {
-    let base = base?;
-    let config = probe_config(&base, policy_context);
+    inspect_gateway(
+        client,
+        name,
+        &base?,
+        policy_context,
+        &mut ProbeAuth::default(),
+    )
+    .await
+}
+
+async fn inspect_gateway(
+    client: &reqwest::Client,
+    name: &'static str,
+    base: &str,
+    policy_context: &ModelPolicyContext,
+    auth: &mut ProbeAuth<'_>,
+) -> Option<LocalProvider> {
+    let config = probe_config(base, policy_context);
     let (path, field, id) = if name == "ollama" {
         ("/api/tags", "models", "name")
     } else {
-        let info = json(client, &config, format!("{base}/api/hello")).await?;
+        let info = probe_json(client, &config, format!("{base}/api/hello"), auth).await?;
         if info.get("name")?.as_str()? != "magpie" {
             return None;
         }
         ("/v1/models", "data", "id")
     };
-    let value = json(client, &config, format!("{base}{path}")).await?;
+    let value = probe_json(client, &config, format!("{base}{path}"), auth).await?;
     let items = value.get(field)?.as_array()?;
     let mut models = items
         .iter()
         .filter_map(|item| item.get(id)?.as_str())
         .filter(|model| {
-            !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control)
+            !model.trim().is_empty()
+                && model.trim() == *model
+                && model.len() <= 256
+                && !model.chars().any(char::is_control)
         })
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -330,15 +451,7 @@ fn persist_locked(path: &Path, providers: &[LocalProvider]) -> Result<usize> {
     if added == 0 {
         return Ok(0);
     }
-    let validated = crate::config::parse_config_text(&patched)
-        .context("parse discovered Provider configuration")?;
-    // Existing credentials were validated above. New values are public local
-    // placeholders; the atomic writer creates the final file with mode 0600.
-    let mut semantic = validated.clone();
-    for provider in semantic.providers.values_mut() {
-        provider.api_key = None;
-    }
-    crate::config::validate(&semantic, path)?;
+    validate_local_update(path, &patched)?;
     let current = std::fs::read_to_string(path).unwrap_or_default();
     anyhow::ensure!(
         current == original,
@@ -346,6 +459,18 @@ fn persist_locked(path: &Path, providers: &[LocalProvider]) -> Result<usize> {
     );
     crate::model_routing::write_private_atomic(path, patched.as_bytes())?;
     Ok(added)
+}
+
+pub(crate) fn validate_local_update(path: &Path, patched: &str) -> Result<()> {
+    let validated = crate::config::parse_config_text(patched)
+        .context("parse discovered Provider configuration")?;
+    // Existing credentials were validated above. New values are public local
+    // placeholders; the atomic writer creates the final file with mode 0600.
+    let mut semantic = validated.clone();
+    for provider in semantic.providers.values_mut() {
+        provider.api_key = None;
+    }
+    crate::config::validate(&semantic, path)
 }
 
 fn quote(value: &str) -> String {

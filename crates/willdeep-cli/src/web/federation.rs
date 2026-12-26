@@ -34,6 +34,8 @@ struct FederationView {
     /// 本机身份，界面上用来标「我」。
     me: IdentityView,
     enabled: bool,
+    intake_enabled: bool,
+    workspace_absolute: bool,
     workspace: String,
     reply: String,
     max_auto_turns: u32,
@@ -79,12 +81,6 @@ struct GroupRequest {
     members: Vec<String>,
 }
 
-fn settings(state: &WebState) -> crate::config::FederationSettings {
-    crate::config::LoadedConfig::load(Some(&state.config_path))
-        .map(|loaded| loaded.file.federation)
-        .unwrap_or_default()
-}
-
 fn invite_base(state: &WebState) -> String {
     crate::config::LoadedConfig::load(Some(&state.config_path))
         .map(|loaded| {
@@ -107,17 +103,29 @@ async fn list(State(state): State<Arc<WebState>>) -> Result<Json<FederationView>
     }
     let identity = crate::identity::load(&state.home).map_err(WebError::from_anyhow)?;
     let store = crate::federation::load(&state.home).map_err(WebError::from_anyhow)?;
-    let settings = settings(&state);
+    let file = match crate::config::LoadedConfig::load(Some(&state.config_path)) {
+        Ok(config) => config.file,
+        Err(_) if !state.config_path.try_exists().unwrap_or(true) => Default::default(),
+        Err(error) => return Err(WebError::from_anyhow(error)),
+    };
+    let settings = file.federation;
     Ok(Json(FederationView {
         me: IdentityView {
             id: identity.id.to_string(),
             name: identity.name,
         },
         enabled: settings.enabled,
+        intake_enabled: file.intake.enabled,
+        workspace_absolute: std::path::Path::new(settings.workspace.trim()).is_absolute(),
         workspace: settings.workspace,
         reply: settings.reply,
         max_auto_turns: settings.max_auto_turns,
-        invite_base: invite_base(&state),
+        invite_base: file
+            .intake
+            .public_url
+            .trim()
+            .trim_end_matches('/')
+            .to_owned(),
         groups: store
             .groups
             .iter()

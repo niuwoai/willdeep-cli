@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Box, Button, Flex, Heading, Input, NativeSelect, Text } from "@chakra-ui/react";
 import { ModelRoutingSettings } from "./ModelRoutingSettings";
+import { QuickSetup } from "./QuickSetup";
+import { defaults, localRequest } from "./setupApi";
 import type { Language, Messages } from "./i18n";
 import { ReasoningFields } from "./ReasoningFields";
 import { reasoningDraft, reasoningProfile, type ReasoningDraft, type ReasoningProfile } from "./reasoningDraft";
 import { reasoningText } from "./reasoningMessages";
 
-type Provider = { id: string; provider: string; api: string; api_base: string; model: string; api_key_configured: boolean; reasoning?: ReasoningProfile | null };
+type Provider = { id: string; provider: string; api: string; api_base: string; model: string; api_key_configured: boolean; credential_source?: "gateway" | "environment" | "inline" | "vault" | "missing" | "unknown"; reasoning?: ReasoningProfile | null };
 export type ProviderSettingsSnapshot = { persistent_credentials?: boolean; revision: string; default_provider: string | null; providers: Provider[]; config_path: string };
 type Draft = { id: string; provider: string; api: string; api_base: string; model: string; set_default: boolean; reasoning: ReasoningDraft };
 
@@ -14,7 +16,8 @@ const emptyDraft = (): Draft => ({ id: "default", provider: "openai-compatible",
 
 const control = { color: "var(--text)", bg: "var(--bg-raised)", borderColor: "var(--border-strong)" };
 
-export function ConfigurationSettings({ messages: t, language, compact = false, reasoningOnly = false, onDone }: { messages: Messages; language: Language; compact?: boolean; reasoningOnly?: boolean; onDone?: () => void }) {
+export function ConfigurationSettings({ messages: t, language, compact = false, reasoningOnly = false, onDone, onLater }: { messages: Messages; language: Language; compact?: boolean; reasoningOnly?: boolean; onDone?: () => void; onLater?: () => void }) {
+  const [reload, setReload] = useState(0);
   const reasoning = reasoningText(language);
   const secret = useRef<HTMLInputElement>(null);
   const keyHint = {
@@ -56,7 +59,15 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
     }
     void load();
     return () => { cancelled = true; };
-  }, [t.configLoadFailed]);
+  }, [t.configLoadFailed, reload]);
+
+  if (compact && !reasoningOnly) {
+    const retry = () => { setProviderSettingsSnapshot(null); setReload(reload + 1); };
+    if (!snapshot) return <main className="setup-page">{error
+      ? <div role="alert">{t.configLoadFailed} <Button onClick={retry}>{t.retry}</Button></div>
+      : <p role="status">{t.setupChecking}</p>}</main>;
+    return <QuickSetup snapshot={snapshot} language={language} messages={t} onDone={onDone} onLater={onLater} onReload={retry} />;
+  }
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -68,12 +79,11 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
           api_key: secret.current?.value ?? "", model: draft.model, set_default: draft.set_default,
           revision: snapshot.revision,
           ...(reasoningOnly ? { reasoning_only: true } : {}),
-          ...((!compact || reasoningOnly) ? { reasoning: reasoningProfile(draft.reasoning, reasoning) } : {}),
+          reasoning: reasoningProfile(draft.reasoning, reasoning),
       });
       if (secret.current) secret.current.value = "";
       const response = await fetch("/api/settings/providers", {
-        method: "PUT", headers: { "content-type": "application/json", "X-WillDeep-Credentials": "1" },
-        mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer", body,
+        ...localRequest, method: "PUT", body,
       });
       const value = await response.json() as ProviderSettingsSnapshot & { error?: string };
       if (!response.ok) {
@@ -108,11 +118,13 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
     <form onSubmit={(event) => void save(event)} className="configuration-form">
       {!reasoningOnly && <>
       <label><span>{t.configProviderId}</span><Input required maxLength={64} pattern="[A-Za-z0-9_-]+" value={draft.id} onChange={event => { setDraft({ ...draft, id: event.target.value }); setSaved(false); }} {...control} /></label>
-      <label><span>{t.configProviderType}</span><NativeSelect.Root><NativeSelect.Field value={draft.provider} onChange={event => { const provider = event.target.value; setDraft({ ...draft, provider, api: provider === "anthropic" ? "anthropic-messages" : "chat-completions", api_base: provider === "anthropic" ? "https://api.anthropic.com" : draft.api_base }); setSaved(false); }} {...control}>
+      <label><span>{t.configProviderType}</span><NativeSelect.Root><NativeSelect.Field value={draft.provider} onChange={event => { setDraft({ ...draft, ...defaults(event.target.value) }); setSaved(false); }} {...control}>
         <option value="openai-compatible">{t.configApiCompatible}</option><option value="anthropic">{t.configAnthropic}</option><option value="some-im">{t.configSomeIm}</option>
       </NativeSelect.Field><NativeSelect.Indicator /></NativeSelect.Root></label>
       <label><span>{t.configProtocol}</span><NativeSelect.Root><NativeSelect.Field value={draft.api} onChange={event => { setDraft({ ...draft, api: event.target.value }); setSaved(false); }} {...control}>
-        <option value="chat-completions">{t.configChatCompletions}</option><option value="anthropic-messages">{t.configAnthropicMessages}</option><option value="responses">{t.configResponses}</option>
+        {draft.provider === "anthropic" ? <option value="anthropic-messages">{t.configAnthropicMessages}</option> : <>
+          <option value="chat-completions">{t.configChatCompletions}</option><option value="responses">{t.configResponses}</option>
+        </>}
       </NativeSelect.Field><NativeSelect.Indicator /></NativeSelect.Root></label>
       <label><span>{t.configApiBase}</span><Input required type="url" value={draft.api_base} onChange={event => { setDraft({ ...draft, api_base: event.target.value }); setSaved(false); }} {...control} /></label>
       <label><span>{t.configApiKey}{snapshot?.providers.find(provider => provider.id === draft.id)?.api_key_configured ? ` · ${t.configKeySaved}` : ""}</span>
@@ -126,14 +138,14 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
       </label>
       <label><span>{t.configModel}</span><Input required value={draft.model} onChange={event => { setDraft({ ...draft, model: event.target.value }); setSaved(false); }} {...control} /></label>
       </>}
-      {(!compact || reasoningOnly) && <section className="configuration-reasoning">
+      <section className="configuration-reasoning">
         <Heading size="sm">{reasoning.configTitle}</Heading>
         <Text fontSize="sm" color="var(--text-dim)">{reasoning.configHint}</Text>
         <ReasoningFields draft={draft.reasoning} labels={reasoning} disabled={saving} onChange={next => {
           setDraft({ ...draft, reasoning: next });
           setSaved(false);
         }} />
-      </section>}
+      </section>
       {!reasoningOnly && <label className="configuration-default"><input type="checkbox" checked={draft.set_default} onChange={event => { setDraft({ ...draft, set_default: event.target.checked }); setSaved(false); }} />{t.configSetDefault}</label>}
       <Flex gap="3" align="center" mt="3"><Button type="submit" disabled={saving || loading || !snapshot || (reasoningOnly && !snapshot.providers.length)}>{saving ? t.configSaving : compact ? t.setupDone : t.configSave}</Button>{saved && <Text role="status" color="var(--success)">{t.configSaved}</Text>}</Flex>
     </form>

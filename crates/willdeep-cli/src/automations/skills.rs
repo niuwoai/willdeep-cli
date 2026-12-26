@@ -192,14 +192,18 @@ pub(crate) fn render_prompt_section(home: &Path, workspace: &Path, selected: &[S
     let mut total_bytes = 0usize;
 
     for id in selected.iter().take(MAX_SELECTED_SKILLS) {
-        let raw_body = if let Some(skill) = catalog
+        // A same-named skill in a checkout or another HOME must not replace
+        // the user's installed automation policy.
+        let raw_body = if id == DEFAULT_MAGPIE_SKILL_ID {
+            std::fs::read_to_string(home.join("skills").join(id).join("SKILL.md"))
+                .ok()
+                .or_else(|| Some(BUILTIN_MAGPIE_SKILL_MD.to_owned()))
+        } else if let Some(skill) = catalog
             .list()
             .iter()
             .find(|item| item.identifier == *id || item.name == *id)
         {
             std::fs::read_to_string(&skill.path).ok()
-        } else if id == DEFAULT_MAGPIE_SKILL_ID {
-            Some(BUILTIN_MAGPIE_SKILL_MD.to_owned())
         } else {
             None
         };

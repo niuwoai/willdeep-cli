@@ -2,6 +2,53 @@ use super::*;
 use admission::{Action, Request};
 use store::Ledger;
 
+#[test]
+fn legacy_settings_never_grant_remote_or_automatic_actions() {
+    let mut settings: Config = serde_json::from_value(config()).unwrap();
+    assert!(!settings.auto_comment && !settings.auto_deliver);
+    assert_eq!(settings.delivery_target, policy::DeliveryTarget::Local);
+    settings.auto_comment = true;
+    assert!(settings.validate(false).is_err());
+    settings.auto_deliver = true;
+    assert!(settings.validate(true).is_err());
+}
+
+#[test]
+fn auto_delivery_uses_saved_target_and_timeout_and_respects_cancellation() {
+    let id = Uuid::new_v4();
+    let (mut db, mut args) = approved_project(id, Uuid::new_v4());
+    let p = db.projects.get_mut(&id).unwrap();
+    p.runs.clear();
+    p.config.allow_external = true;
+    p.config.token_budget = 0;
+    p.config.roles.implementation.executor = "agy".into();
+    p.config.auto_deliver = true;
+    args["approval"] = json!(Approval::autonomous_for(policy::DeliveryTarget::Pr));
+    assert!(
+        request(id, "automation.approve", Uuid::new_v4(), args)
+            .admit(&mut db, None, true)
+            .is_err()
+    );
+    let start = |db: &mut Ledger, writable| {
+        admission::admit_auto_delivery(
+            db,
+            id,
+            Path::new("project"),
+            7,
+            "brief",
+            &binding().base_sha,
+            writable,
+        )
+        .unwrap()
+    };
+    assert!(start(&mut db, false).is_none());
+    let run_id = start(&mut db, true).unwrap();
+    let run = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+    assert!(run.approval.autonomous && !run.approval.allow_push && !run.approval.allow_pr);
+    assert!(run.expires <= now() + 300);
+    run.status = "cancelled".into();
+    assert!(start(&mut db, true).is_none());
+}
 fn config() -> Value {
     json!({"revision":0,"enabled":false,"interval_minutes":120,"remote":"upstream","branch":"develop",
         "approval":"smart","max_repairs":3,"timeout_secs":300,"token_budget":4000,

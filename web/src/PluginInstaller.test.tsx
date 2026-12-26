@@ -59,6 +59,7 @@ it("installs a ZIP directly, prevents duplicate actions, and requires review for
   }));
   finish(Response.json(receipt));
   expect(await screen.findByText(copy.override)).toBeTruthy();
+  expect(screen.getByText(copy.sources.shared)).toBeTruthy();
   expect((await screen.findByRole("status")).textContent).toContain(copy.actions.replaced);
   expect(screen.getByText(copy.review)).toBeTruthy();
   expect(screen.getByRole("button", { name: t.pluginApprove })).toBeTruthy();

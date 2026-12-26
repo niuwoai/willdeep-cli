@@ -39,6 +39,11 @@
 .desktop-changes-summary > strong { margin-inline-end: auto; }
 .desktop-changes-summary p { flex-basis: 100%; line-height: 1.6; }
 .desktop-changes-summary p strong { color: var(--accent); }
+.changes-workspace { display: grid; gap: 6px; width: 100%; min-width: 0; }
+.changes-workspace select {
+  width: 100%; min-width: 0; padding: 6px; color: var(--text);
+  background: var(--bg-page); border: 1px solid var(--border-strong); border-radius: 6px;
+}
 .desktop-changes-summary input {
   width: 100%; margin-top: 3px; padding: 7px 9px; font: inherit; font-size: 12px;
   color: var(--text); background: var(--bg-page); border: 1px solid var(--border-subtle); border-radius: 7px;

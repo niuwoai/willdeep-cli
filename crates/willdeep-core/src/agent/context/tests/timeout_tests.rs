@@ -90,7 +90,9 @@ fn short_budget(total_ms: u64, candidate_ms: u64) -> CompressionBudget {
     )
 }
 
-#[tokio::test]
+// The mock and the compression budget share Tokio's clock. Scheduling delays
+// on a busy host must not consume the simulated provider's time budget.
+#[tokio::test(start_paused = true)]
 async fn timed_out_candidate_is_skipped_across_chunks_and_reduction() {
     let (agent, main) = agent(WINDOW);
     let stalled = TimedProvider::new(0, 0, "unreachable");
@@ -153,7 +155,7 @@ async fn timed_out_candidate_is_skipped_across_chunks_and_reduction() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fallback_candidates_share_the_total_deadline() {
     let (agent, _) = agent(WINDOW);
     let first = TimedProvider::new(0, 0, "unreachable");
@@ -193,7 +195,7 @@ async fn fallback_candidates_share_the_total_deadline() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn chunk_bills_survive_when_the_shared_deadline_expires_during_reduction() {
     let (agent, _) = agent(WINDOW);
     let provider = TimedProvider::new(25, 2, "summary");
@@ -237,7 +239,7 @@ async fn chunk_bills_survive_when_the_shared_deadline_expires_during_reduction()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_incremental_refresh_keeps_the_previous_cache_and_reports_no_success() {
     let (agent, _) = agent(WINDOW);
     let mut messages = history();
@@ -287,7 +289,7 @@ async fn failed_incremental_refresh_keeps_the_previous_cache_and_reports_no_succ
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn automatic_and_manual_second_pass_share_the_deadline_and_preserve_history() {
     let mut messages = vec![
         Message::system("system"),

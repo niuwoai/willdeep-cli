@@ -122,10 +122,13 @@ it("unmounts an open plugin on upgrade and restores its entry after approval in 
   fireEvent.click(screen.getByRole("button", { name: messagesEn.pluginSectionTitle }));
   fireEvent.click(screen.getByRole("button", { name: messagesEn.pluginCenter }));
   expect(screen.getByText(messagesEn.pluginGapVersionChanged)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: messagesEn.pluginRailShown })).toBeNull();
+  expect(screen.queryByRole("button", { name: messagesEn.pluginRailHidden })).toBeNull();
   const approve = screen.getByRole<HTMLButtonElement>("button", { name: messagesEn.pluginApprove });
   await waitFor(() => expect(approve.disabled).toBe(false));
   fireEvent.click(approve);
   expect(await screen.findByRole("button", { name: messagesEn.pluginDisable })).toBeTruthy();
+  expect(screen.getByRole("button", { name: messagesEn.pluginRailShown })).toBeTruthy();
   expect(fetchMock).toHaveBeenCalledWith(approvePath, {
     method: "POST",
     headers: { "content-type": "application/json" },

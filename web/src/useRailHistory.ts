@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
+import { isDesktop } from "./desktopHost";
 import type { RailSelection } from "./PluginRail";
 
 export function railFromHash(): RailSelection {
   const hash = window.location.hash.slice(1);
   switch (hash) {
+    case "cli": case "mcp-servers": return { kind: isDesktop ? hash : "configuration" };
     case "agents": case "agent-experiments": case "schedules": case "automations":
-    case "federation": case "intake": case "mcp": case "mcp-servers": case "cli": case "configuration":
+    case "federation": case "intake": case "mcp": case "configuration":
       return { kind: hash };
     case "plugins": return { kind: "center" };
   }

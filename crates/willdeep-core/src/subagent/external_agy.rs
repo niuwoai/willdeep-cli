@@ -130,7 +130,9 @@ fn executable_permissions(_path: &Path) -> bool {
 impl AgySubagentConfig {
     fn mode_for(&self, access: ExternalAccess) -> &str {
         match access {
-            ExternalAccess::Workspace => self.mode.as_deref().unwrap_or("auto"),
+            ExternalAccess::Workspace | ExternalAccess::Automation => {
+                self.mode.as_deref().unwrap_or("auto")
+            }
             ExternalAccess::StagedFiles | ExternalAccess::TextOnly => "plan",
         }
     }
@@ -302,6 +304,8 @@ pub(super) enum ExternalAccess {
     /// Full access to the prepared worker workspace. The external CLI owns its
     /// destructive-operation decision through its own permission mode.
     Workspace,
+    /// Host sandbox required for unattended writers without a native sandbox.
+    Automation,
     TextOnly,
 }
 
@@ -359,12 +363,17 @@ fn external_command(
     remaining: Duration,
 ) -> Result<(Command, Option<super::external_stage::ExternalStage>), AgentError> {
     validate_option(config.model())?;
-    let allow_writes = matches!(access, ExternalAccess::Workspace);
+    let allow_writes = matches!(
+        access,
+        ExternalAccess::Workspace | ExternalAccess::Automation
+    );
     // Nesting Seatbelt prevents Codex from starting its own sandbox for shell
     // commands. Keep that sandbox, not a second wrapper around the CLI itself.
     let direct = allow_writes
         && match config {
-            ExternalSubagentExecutor::Agy(cfg) => cfg.mode_for(access) == "auto",
+            ExternalSubagentExecutor::Agy(cfg) => {
+                matches!(access, ExternalAccess::Workspace) && cfg.mode_for(access) == "auto"
+            }
             ExternalSubagentExecutor::Codex(_) => true,
             ExternalSubagentExecutor::Claude(_) => false,
         };
@@ -1018,6 +1027,95 @@ pub async fn automation_text(
         &binding,
         None,
         ExternalAccess::TextOnly,
+        system,
+        data,
+        Some(timeout_secs),
+        None,
+        uuid::Uuid::new_v4(),
+        meter.clone(),
+    )
+    .await?;
+    Ok((
+        report,
+        binding.model().unwrap_or("default").to_owned(),
+        meter.0.get().cloned(),
+    ))
+}
+
+/// Run an approved external executor directly against a prepared workspace
+/// directory (read-only project inspection for triage/review, or isolated
+/// worktree write access for autonomous issue delivery).
+#[allow(clippy::too_many_arguments)]
+pub async fn automation_workspace(
+    policy: &super::ExternalAgents,
+    kind: super::ExternalKind,
+    model: Option<&str>,
+    workdir: &Path,
+    project: &Path,
+    sandbox: &crate::sandbox::SandboxSpec,
+    ledger: &crate::usage_ledger::UsageLedgerScope,
+    allow_writes: bool,
+    system: &str,
+    data: &str,
+    timeout_secs: u64,
+) -> Result<(String, String, Option<Usage>), AgentError> {
+    use super::DelegationMode;
+    use std::sync::OnceLock;
+
+    #[derive(Default)]
+    struct Meter(OnceLock<Usage>);
+    #[async_trait::async_trait]
+    impl EventSink for Meter {
+        async fn emit(&self, event: AgentEvent) {
+            if let AgentEvent::Usage { usage, .. } = event {
+                let _ = self.0.set(usage);
+            }
+        }
+    }
+
+    let blocked = |why: &str| AgentError::SubagentBlocked(why.into());
+    if policy.mode(kind.name()) != DelegationMode::Auto {
+        return Err(blocked(
+            "automatic external delegation is not enabled for this executor",
+        ));
+    }
+    if !sandbox.policy.is_enforcing() || !sandbox.allows_network() {
+        return Err(blocked(
+            "external automation requires an isolated, network-enabled worker",
+        ));
+    }
+    let mut binding = policy.binding(kind);
+    if let Some(name) = model {
+        super::ExternalAgents::validate_model(name).map_err(AgentError::SubagentBlocked)?;
+        let slot = match &mut binding {
+            ExternalSubagentExecutor::Agy(cli) => &mut cli.model,
+            ExternalSubagentExecutor::Codex(cli) => &mut cli.model,
+            ExternalSubagentExecutor::Claude(cli) => &mut cli.model,
+        };
+        *slot = Some(name.to_owned());
+    }
+    let binary = binding
+        .resolve_binary()
+        .filter(|path| !path.starts_with(project))
+        .ok_or_else(|| blocked("approved external executor unavailable outside the project"))?;
+    let meter = Arc::new(Meter::default());
+    if !workdir.is_absolute() || workdir.starts_with(project) || project.starts_with(workdir) {
+        return Err(blocked("automation requires a separate workspace"));
+    }
+    let access = if allow_writes {
+        ExternalAccess::Automation
+    } else {
+        ExternalAccess::StagedFiles
+    };
+    let (report, _) = run_external_subagent(
+        &binary,
+        workdir,
+        project,
+        sandbox,
+        Some(ledger),
+        &binding,
+        None,
+        access,
         system,
         data,
         Some(timeout_secs),
