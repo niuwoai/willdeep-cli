@@ -163,20 +163,38 @@ fn changing_fallback_only_releases_unpublished_automatic_provider_failures() {
             run.pushed = "b".repeat(40);
         }
         let mut cfg = project.config.clone();
-        cfg.test_command = vec!["ruby".into(), "test.rb".into()];
         cfg.builtin_fallback = true;
         cfg.fallback_route.model = "group/never-stuck".into();
-        let save = admission::Request::new(
-            id,
-            root,
-            "automation.save",
-            Uuid::new_v4(),
-            json!({"config":cfg}),
-        )
-        .unwrap();
-        save.admit(&mut db, Some(binding()), true).unwrap();
+        // This transition does not run a command. It must work even on
+        // CI hosts without a system Ruby or an OS process sandbox.
+        admission::supersede_provider_failures(project, &cfg, &binding());
         assert_eq!(db.projects[&id].runs[0].status, expected);
     }
+}
+
+#[test]
+fn fallback_save_checks_host_capability_before_mutating_the_project() {
+    let root = Path::new("project");
+    let (id, mut db) = continuous_queue(2);
+    let mut cfg = db.projects[&id].config.clone();
+    let revision = cfg.revision;
+    cfg.builtin_fallback = true;
+    cfg.test_command = vec!["ruby".into(), "test.rb".into()];
+    let supported = checkout::verification_programs().contains(&"ruby");
+    let save = Request::new(
+        id,
+        root,
+        "automation.save",
+        Uuid::new_v4(),
+        json!({"config":cfg}),
+    )
+    .unwrap();
+    let result = save.admit(&mut db, Some(binding()), true);
+    assert_eq!(result.is_ok(), supported);
+    assert_eq!(
+        db.projects[&id].config.revision,
+        revision + u64::from(supported)
+    );
 }
 
 #[test]
