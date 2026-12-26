@@ -153,6 +153,8 @@ fn persisted_summary_spares_the_next_run_from_recompressing() {
 
     let run = |prompt: &str| {
         let output = willdeep(&home)
+            // The user's skill catalog contributes to the prompt and context budget.
+            .env("HOME", &home)
             .args([
                 "run",
                 "--local",

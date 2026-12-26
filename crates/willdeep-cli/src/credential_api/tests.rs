@@ -65,6 +65,24 @@ fn local_writes_require_exact_loopback_origin_and_credential_header() {
 }
 
 #[test]
+fn http_gateway_scope_is_narrow() {
+    for base in ["http://127.0.0.1:3425/v1", "http://[::1]:11434/v1"] {
+        assert!(origin(base).is_err());
+        assert!(provider_origin("cloud", base).is_err());
+        assert!(provider_origin("ollama-gateway", base).is_ok());
+    }
+    for base in [
+        "http://127.0.0.1.example.test",
+        "http://192.168.1.1",
+        "http://localhost",
+        "http://user@127.0.0.1",
+        "http://127.0.0.1?x=1",
+    ] {
+        assert!(provider_origin("magpie-gateway", base).is_err());
+    }
+}
+
+#[test]
 fn provider_origin_is_canonical_https_and_carries_no_credentials() {
     assert_eq!(origin("https://SOME.im:443/v1/").unwrap(), ORIGIN);
     assert_eq!(

@@ -73,7 +73,7 @@ describe("PluginPageHeader", () => {
     expect(zh).toContain(`aria-label="${messages["zh-CN"].pluginMoreActions}"`);
     expect(zh).toContain('aria-haspopup="menu"');
     const en = render({ messages: messages.en });
-    expect(en).toContain('aria-label="Refresh"');
+    expect(en).toContain('aria-label="Reload plugin page"');
     expect(en).toContain('aria-label="More actions"');
   });
 

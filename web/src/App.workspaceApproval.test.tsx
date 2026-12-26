@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ConversationItem } from "./ConversationCard";
 import type { ChildProposal } from "./childSessionsApi";
 import { childProposalsKey } from "./childProposalQueries";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import * as runCards from "./RunCard";
 import * as streamingMarkdown from "./StreamingMarkdown";
@@ -21,6 +21,18 @@ import { appendSelectionQuote } from "./useChatSelection";
 import type { Reference } from "./useComposerReferences";
 import type { PluginView } from "./plugins";
 
+// Restoring a session spans workspace authorization, history and conversation requests.
+const previousTimeout = getConfig().asyncUtilTimeout;
+beforeAll(() => configure({ asyncUtilTimeout: 5000 }));
+afterAll(() => configure({ asyncUtilTimeout: previousTimeout }));
+
+it("can postpone and resume first setup without loading the composer", async () => {
+  const { requests } = mount({ setupResponse: Promise.resolve(Response.json({ ready: false })) });
+  fireEvent.click(await screen.findByRole("button", { name: t.setupLater }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续设置模型" }));
+  expect(await screen.findByRole("button", { name: t.setupDone })).toBeTruthy();
+  expect(requests.some(url => url.startsWith("/api/composer?"))).toBe(false);
+});
 // 保留 App 的导航、目录引导、请求与会话状态，只省略无关的侧栏与设置面板。
 const desktop = vi.hoisted(() => ({ enabled: false }));
 vi.mock("./desktopHost", async (importOriginal) => ({
@@ -60,6 +72,7 @@ function mount(options: { setupResponse?: Promise<Response>; composerError?: str
   let proposals = options.proposals ?? [];
   let queueFailures = options.queueFailures ?? 0;
   let forkFailures = options.forkFailures ?? 0;
+  let providerSaved = false;
   let fork: typeof restored | undefined;
   const posts: { url: string; body: Record<string, unknown> }[] = [];
   const deletes: { url: string; body: Record<string, unknown> }[] = [];
@@ -181,6 +194,7 @@ function mount(options: { setupResponse?: Promise<Response>; composerError?: str
     if (detail) return Response.json({ ...detail, messages: [], workspace_access: "smart" });
     if (url === "/api/settings/providers") {
       const saved = init?.method === "PUT";
+      if (saved) providerSaved = true;
       return Response.json({ revision: "test", default_provider: saved ? "default" : null,
         providers: saved ? [{ id: "default", model: "test-model" }] : [] });
     }
@@ -194,7 +208,7 @@ function mount(options: { setupResponse?: Promise<Response>; composerError?: str
     if (url.startsWith("/api/runtime/activity?")) return Response.json(options.activity ?? { tools: [], artifacts: [], agents: [], tasks: [], gates: [], attention_count: 0 });
     if (url.startsWith("/api/runtime/events?")) return Response.json([]);
     if (url.startsWith("/api/plugins")) return Response.json({ plugins: options.plugins ?? [], failures: [] });
-    if (url === "/api/setup") return options.setupResponse ?? Response.json({ ready: true });
+    if (url === "/api/setup") return providerSaved ? Response.json({ ready: true }) : options.setupResponse ?? Response.json({ ready: true });
     if (url === "/health") return Response.json({ version: "test" });
     return Response.json({}, { status: 404 });
   }));
@@ -503,7 +517,7 @@ it.each(["/", "/?setup=1"])("waits for provider setup before loading the compose
   const setupResponse = new Promise<Response>((resolve) => { resolveSetup = resolve; });
   const { requests, client } = mount({ setupResponse });
   const composerRequests = () => requests.filter((url) => url.startsWith("/api/composer?"));
-  await ready();
+  if (path === "/") await ready();
   expect(composerRequests()).toEqual([]);
   resolveSetup(Response.json({ ready: false }));
   const submit = await screen.findByRole<HTMLButtonElement>("button", { name: t.setupDone });
@@ -511,10 +525,10 @@ it.each(["/", "/?setup=1"])("waits for provider setup before loading the compose
   expect(composerRequests()).toEqual([]);
   client.setQueryData(["models", "default"], { model: null });
   fireEvent.change(screen.getByRole("textbox", { name: t.configModel }), { target: { value: "test-model" } });
-  fireEvent.change(screen.getByPlaceholderText(t.configApiKeyPlaceholder), { target: { value: "test-only" } });
+  fireEvent.change(screen.getByPlaceholderText(t.configApiKey), { target: { value: "test-only" } });
   fireEvent.click(submit);
   await waitFor(() => expect(composerRequests()).toEqual(["/api/composer?workspace=%2Ffirst"]));
-  expect(screen.queryByText(t.setupTitle)).toBeNull();
+  expect(screen.queryByRole("button", { name: t.setupDone })).toBeNull();
   expect(location.search).toBe("");
   expect(client.getQueryState(["models", "default"])?.isInvalidated).toBe(true);
 });
@@ -1098,7 +1112,7 @@ it("uses icon-only grouping controls, hides leading date/row icons, and moves re
   const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   const { container } = mount({ workspaces: [{ ...other, active: true, approval_mode_configured: true }], sessions: [recent] });
-  await waitFor(() => expect(screen.getByRole("button", { name: recent.title, hidden: true })).toBeTruthy());
+  await screen.findByRole("button", { name: recent.title, hidden: true });
 
   // 1. Icon-only grouping buttons with accessible names and no visible label text.
   const dateBtn = screen.getByRole("button", { name: t.groupByDate, hidden: true });

@@ -116,7 +116,7 @@ it.each<Language>(["zh-CN", "en", "ja"])("keeps configuration destinations under
   expect(screen.getByRole("button", { name: text.federationEntry })).toBeTruthy();
   expect(screen.getByRole("button", { name: text.intakeEntry })).toBeTruthy();
   expect(screen.getByRole("button", { name: text.mcpAccess })).toBeTruthy();
-  expect(screen.getByRole("button", { name: text.mcpServersEntry })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: text.mcpServersEntry })).toBeNull();
   expect(screen.queryByRole("button", { name: text.cliEntry })).toBeNull();
   expect(screen.getByRole("button", { name: agentText("title", language) })).toBeTruthy();
   const experiment = screen.getByRole("button", { name: agentText("experimentTitle", language) });

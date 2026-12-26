@@ -143,6 +143,10 @@ impl Delivery {
                 <= MAX_BASE_SHIFTS,
             Block("The base keeps changing. Wait for a stable target and renew approval.")
         );
+        ensure!(
+            !self.run.approval.autonomous,
+            Block("Target changed during autonomous repair. Scan and review the new base.")
+        );
         let old = self.run.base_sha.clone();
         let new = current.clone();
         let scope = self.run.approval.files.clone();
@@ -285,14 +289,24 @@ impl Delivery {
         let title = format!("Regression fix for issue #{}", r.number);
         // Do not copy issue markdown, check output, command arguments or model
         // text into a public write. The adapter supplies the sole issue link.
-        let body = format!(
-            "Restores the behavior requested in issue #{}.\n\n\
+        let body = if r.approval.autonomous {
+            format!(
+                "Candidate change for issue #{} against `{}`.\n\n\
+                - The implementation executor reported passing checks for `{}`.\n\
+                - Independent review accepted the diff. The host did not replay a baseline regression.\n\n\
+                Verify CI before merging.",
+                r.number, r.base_sha, r.head_sha
+            )
+        } else {
+            format!(
+                "Restores the behavior requested in issue #{}.\n\n\
             - Replayed the approved regression against `{}` and observed the expected failure.\n\
             - The same test command passed on `{}`.\n\
             - Independent review accepted the diff.\n\n\
             CI and merge status are tracked separately. No release was requested.",
-            r.number, r.base_sha, r.head_sha
-        );
+                r.number, r.base_sha, r.head_sha
+            )
+        };
         let pr = self
             .remote(github::publish(
                 &self.root,

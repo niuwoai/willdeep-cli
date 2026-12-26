@@ -76,9 +76,39 @@ function areaStats(file: ChangedFile, area: DiffArea) {
   };
 }
 
-export function DesktopChangesPanel({ language, workspace, session, query, onClose }: {
+type PanelProps = {
   language: Language; workspace: string; session: string;
   query: ReturnType<typeof useDesktopChanges>; onClose: () => void;
+  folders?: string[]; onAddProject?: () => void;
+};
+
+// A preview never rebinds the chat, and its diffs have no session attribution.
+export function DesktopChangesPanel(props: PanelProps) {
+  const [preview, setPreview] = useState("");
+  const paths = [...new Set([props.workspace, ...(props.folders ?? [])])];
+  const selected = paths.includes(preview) && preview !== props.workspace ? preview : "";
+  const other = useDesktopChanges(selected, "", 0, Boolean(selected));
+  const workspace = selected || props.workspace;
+  const t = desktopText(props.language);
+  const controls = (selected || props.query.data?.git === false) && (paths.length > 1 || props.onAddProject) && (
+    <div className="desktop-changes-summary">
+      {paths.length > 1 && <>
+        <label className="changes-workspace">{t.previewWorkspace}
+          <select value={workspace} onChange={event => setPreview(event.target.value)}>
+            {paths.map(path => <option value={path} key={path}>{path}</option>)}
+          </select>
+        </label>
+        <p>{t.previewHint}</p>
+      </>}
+      {props.onAddProject && <button type="button" className="desktop-toolbar-button" onClick={props.onAddProject}>{t.addProject}</button>}
+    </div>
+  );
+  return <ChangesContent {...props} key={workspace} workspace={workspace} controls={controls}
+    session={selected ? "" : props.session} query={selected ? other : props.query} />;
+}
+
+function ChangesContent({ language, workspace, session, query, onClose, controls }: PanelProps & {
+  controls: React.ReactNode;
 }) {
   const t = desktopText(language);
   const panel = useRef<HTMLElement>(null);
@@ -126,6 +156,7 @@ export function DesktopChangesPanel({ language, workspace, session, query, onClo
           title={t.refresh} aria-label={t.refresh} onClick={() => void query.refetch()}><RefreshCw size={15} /></button>
         <button type="button" className="desktop-toolbar-button" title={t.close} aria-label={t.close} onClick={onClose}><X size={17} /></button>
       </header>
+      {controls}
       {summary && <div className="desktop-changes-summary">
         <strong>{fileCount(t, summary)}</strong>
         <span>{t.trackedLines}</span><Lines {...summary} />

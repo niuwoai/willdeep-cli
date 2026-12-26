@@ -55,6 +55,14 @@ pub(crate) fn valid_automation_params(operation: &str, fields: &Map<String, Valu
                 && fields.get("restart").is_some_and(Value::is_boolean)
         }
         "automation.cancel_scan" => fields.len() == 1 && id("scan_id"),
+        "automation.comment" => {
+            fields.len() == 5
+                && number("revision")
+                && number("number")
+                && text("fingerprint")
+                && text("base_sha")
+                && text("body")
+        }
         "automation.reject" | "automation.approve" => {
             let approval = operation == "automation.approve";
             fields.len() == 4 + usize::from(approval)
@@ -356,7 +364,10 @@ pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiRe
     if !writable
         && matches!(
             request.operation.as_str(),
-            "automation.approve" | "automation.resume" | "automation.check_ci"
+            "automation.comment"
+                | "automation.approve"
+                | "automation.resume"
+                | "automation.check_ci"
         )
     {
         return Err(ApiFailure::forbidden("This workspace is read-only"));
@@ -443,7 +454,11 @@ mod tests {
             ("automation.save", json!({"config":{"revision":0}})),
             ("automation.scan", json!({"revision":4,"restart":true})),
             ("automation.cancel_scan", json!({"scan_id":Uuid::new_v4()})),
-            ("automation.reject", issue),
+            ("automation.reject", issue.clone()),
+            (
+                "automation.comment",
+                json!({"revision": 4, "number":12, "fingerprint":"fingerprint", "base_sha":"sha", "body":"please clarify"}),
+            ),
             ("automation.approve", approval),
             ("automation.cancel", run.clone()),
             ("automation.resume", run.clone()),

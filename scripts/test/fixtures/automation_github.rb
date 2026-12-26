@@ -5,14 +5,6 @@
 # the real gh or use HTTP. Git itself can only talk to the local fixture repository.
 require 'json'
 
-if File.basename($PROGRAM_NAME) == 'git'
-  if ARGV.take(2) == %w[remote get-url] && ARGV.last == 'upstream'
-    puts 'https://github.com/fixture/replay.git'
-    exit
-  end
-  exec({ 'GIT_ALLOW_PROTOCOL' => 'file' }, ENV.fetch('AUTOMATION_FIXTURE_GIT'), *ARGV)
-end
-
 abort 'unexpected fixture command' unless File.basename($PROGRAM_NAME) == 'gh'
 abort 'unexpected host' unless ARGV.take(4) == %w[api --hostname github.com --method]
 method, endpoint = ARGV[4, 2]

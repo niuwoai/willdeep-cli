@@ -206,6 +206,39 @@ fn pr_body(b: &Binding, number: u64, body: &str) -> Result<String> {
     Ok(format!("{clean}\n\n{action} #{number}"))
 }
 
+pub(crate) async fn comment_issue(
+    root: &Path,
+    b: &Binding,
+    number: u64,
+    expected_hash: &str,
+    body: &str,
+    authorized: impl FnOnce() -> Result<bool>,
+) -> Result<String> {
+    ensure!(number > 0, "Invalid issue number");
+    let trimmed = body.trim();
+    ensure!(
+        !trimmed.is_empty() && trimmed.len() <= 32_000,
+        "Invalid issue comment body"
+    );
+    let sanitized = willdeep_core::judge::redact_credentials_preserving_layout(trimmed);
+    current(root, b).await?;
+    let latest = issue(root, b, number).await?;
+    ensure!(
+        !latest.blocked && latest.fingerprint == expected_hash,
+        "Issue changed before posting. Refresh the inbox."
+    );
+    ensure!(authorized()?, "Comment permission expired");
+    let response = api(
+        root,
+        &b.host,
+        &format!("repos/{}/issues/{number}/comments", b.repo),
+        Some(json!({ "body": sanitized })),
+    )
+    .await
+    .context("Failed to post clarification comment on GitHub issue")?;
+    Ok(field(&response, "html_url")?.to_owned())
+}
+
 pub(crate) async fn publish(
     root: &Path,
     b: &Binding,

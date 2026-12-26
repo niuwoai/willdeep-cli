@@ -937,6 +937,7 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "automation.scan",
     "automation.cancel_scan",
     "automation.reject",
+    "automation.comment",
     "automation.approve",
     "automation.cancel",
     "automation.resume",
@@ -1024,6 +1025,7 @@ fn is_work_producing_operation(operation: &str) -> bool {
             | "agent.retry"
             | "schedule.run"
             | "automation.scan"
+            | "automation.comment"
             | "automation.approve"
             | "automation.resume"
             | "automation.check_ci"

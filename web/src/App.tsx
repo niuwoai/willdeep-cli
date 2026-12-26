@@ -5,6 +5,7 @@ import { createRequestId } from "./requestId";
 import { useComposerReferences, type Reference } from "./useComposerReferences";
 import { Box, Button, Container, Dialog, Flex, Heading, Input, Portal, Text, Textarea, VStack } from "@chakra-ui/react";
 import { detectLanguage, messages, type Language, type Messages } from "./i18n";
+import { setupText } from "./setupMessages";
 import { loadIdentity, renameIdentity, type IdentityView } from "./identityApi";
 import { GateSync, notifyGates, observeGates } from "./gateSync";
 import type { RuntimeActivity } from "./RuntimeSidebar";
@@ -47,7 +48,8 @@ import { childSessionsText } from "./childSessionsMessages";
 import { PermissionsPanel } from "./PermissionsPanel";
 import { DesktopUpdateBanner } from "./DesktopUpdateBanner";
 import { SmartApprovalTip } from "./SmartApprovalTip";
-import { AppToast, UsageTipStrip, useAppToast, useUsageTipsPreference } from "./UsageTipStrip";
+import { AppToast, UsageTipStrip } from "./UsageTipStrip";
+import { useAppToast, useUsageTipsPreference } from "./useAppFeedback";
 import { WorkspaceApprovalGuide } from "./WorkspaceApprovalGuide";
 import { WorkspaceVerificationBanner } from "./WorkspaceVerificationBanner";
 import { isDegradedVerificationStatus, type VerificationIssue, type WorkspaceVerificationStatus } from "./workspaceVerificationApi";
@@ -489,6 +491,7 @@ export function App() {
     staleTime: Infinity,
   });
   const showSetup = setupRequested || setup.data?.ready === false;
+  const [setupLater, setSetupLater] = useState(false);
   // 首次保存前配置文件可能还不存在。只延后依赖配置的候选请求，不重复进入目录或恢复会话。
   const composerWorkspace = !setup.isPending && !showSetup ? workspace : "";
   const composerQuery = useQuery({
@@ -1836,8 +1839,7 @@ export function App() {
     if (busy && !isDesktop) return;
     setRail({ kind: "conversation" });
     setMobileSessionsOpen(false);
-    // 项目选择在空白页内完成；已登记的当前项目仍是新会话的默认项目。
-    const visible = projects.flatMap((project) => project.folders);
+      const visible = projects.flatMap((project) => project.folders);
     const current = visible.find((item) => item.path === workspaceRef.current)
       ?? visible.find((item) => item.active)
       ?? visible[0];
@@ -2186,6 +2188,7 @@ export function App() {
   // 立刻起一个回合，而 setPrompt 是异步的——读 state 会读到上一轮的值。
   // 走的是与用户敲回车完全相同的这条路：审批档位与沙箱一个都不绕。
   async function send(override?: string, source: "composer" | "plugin" = "composer") {
+    if (showSetup) { setSetupLater(false); return; }
     const fromComposer = source === "composer";
     if ((fromComposer && fileBatchRef.current) || workspaceApproval.pending || !workspaceRef.current) return;
     const messageText = override === undefined ? serializeComposerDraft(composerDraft) : override.trim();
@@ -2398,14 +2401,16 @@ export function App() {
   // （它的配套侧栏 + 页面），要么是插件中心。入口、侧栏与中央页永远来自
   // 同一个 descriptor，不会出现入口属于 A、侧栏属于 B 的半切换状态。
   const railNav = <PluginRail entries={pluginEntries} selection={rail} messages={t} brandLabel={agentText("brand", language)} language={language} agentsLabel={agentText("title", language)} experimentsLabel={agentText("experimentTitle", language)} agentsGroupLabel={agentText("navigationGroup", language)} showCli={isDesktop} onSelect={navigateRail} />;
+  if (showSetup && !setupLater) return <ConfigurationSettings compact messages={t} language={language} onDone={finishSetup} onLater={() => setSetupLater(true)} />;
   const setupGuide = <>
     <CredentialRequests language={language} />
-    {workspaceApproval.pending && <WorkspaceApprovalGuide key={workspaceApproval.pending.revision} path={workspaceApproval.pending.workspace.path} language={language} messages={t} onSave={workspaceApproval.apply} onCancel={cancelWorkspaceEntry} />}
-    {showSetup ? <ConfigurationSettings compact messages={t} language={language} onDone={finishSetup} /> : setup.isError ? <Box role="alert" className="provider-setup">{t.setupCheckFailed}</Box> : null}
+    {(!setup.isPending || setupLater) && workspaceApproval.pending && <WorkspaceApprovalGuide key={workspaceApproval.pending.revision} path={workspaceApproval.pending.workspace.path} language={language} messages={t} onSave={workspaceApproval.apply} onCancel={cancelWorkspaceEntry} />}
+    {showSetup ? <div className="setup-resume">{setupText(language).reminder}<button onClick={() => setSetupLater(false)}>{setupText(language).resume}</button></div> : setup.isError ? <Box role="alert" className="provider-setup">{t.setupCheckFailed}<Button onClick={() => void setup.refetch()}>{t.retry}</Button></Box> : null}
   </>;
 
   if (rail.kind === "configuration") {
-    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<Box as="main" flex="1" minW="0" overflow="hidden"><BuiltinConfigurationWorkspace messages={t} locale={language} colorScheme={colorScheme} onIdentityChange={setIdentity} /></Box>{pluginOverlays}</Flex></Box>;
+    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<Box as="main" flex="1" minW="0" overflow="hidden"><BuiltinConfigurationWorkspace messages={t} locale={language} colorScheme={colorScheme} onIdentityChange={setIdentity}
+      currentProvider={sessionId ? sessionModelProviderId : draftModel?.providerId} currentModel={sessionId ? sessionModel : draftModel?.model} onBack={() => navigateRail({ kind: "conversation" })} /></Box>{pluginOverlays}</Flex></Box>;
   }
 
   if (rail.kind === "agents" || rail.kind === "agent-experiments") {
@@ -2421,7 +2426,7 @@ export function App() {
   }
 
   if (rail.kind === "federation") {
-    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<FederationPanel language={language} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} />{pluginOverlays}</Flex></Box>;
+    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<main className="intake-manager"><header><h1>{t.federationEntry}</h1></header><FederationPanel language={language} onOpenIntake={() => navigateRail({ kind: "intake" })} onOpenSession={(id) => { setRail({ kind: "conversation" }); void loadSessionRef.current(id); }} /></main>{pluginOverlays}</Flex></Box>;
   }
 
   if (rail.kind === "intake") {
@@ -2845,8 +2850,8 @@ export function App() {
         {loadingSessionId && <Text role="status" color="var(--text-dim)" py="12" textAlign="center">{t.sessionLoading}</Text>}
         {!chat.length && !loadingSessionId && <Box className="chat-welcome" py={{ base: "4", md: "16" }}>
           <span className="welcome-icon"><MessageSquare size={25} /></span>
-          <Heading size="2xl" mb="4">{selectedSession ? t.emptySession : t.welcomeTitle}</Heading>
-          {!selectedSession && <Text color="var(--text-dim)">{t.welcomeBody}</Text>}
+          <Heading size="2xl" mb="4">{selectedSession ? t.emptySession : showSetup ? setupText(language).title : t.welcomeTitle}</Heading>
+          {!selectedSession && <Text color="var(--text-dim)">{showSetup ? setupText(language).intro : t.welcomeBody}</Text>}
           {!sessionId && !busy && <WelcomeProjects projects={orderedProjects} currentProjectId={projectGroup(workspace)} messages={t}
             onSelect={startProjectSession} onAdd={projectsWritable ? beginAddProject : undefined} />}
         </Box>}
@@ -2982,7 +2987,8 @@ export function App() {
     </Container>
     </Flex>
     {workspace && changesOpen && <DesktopChangesPanel key={desktopDraftId(workspace, sessionId)}
-      workspace={workspace} session={sessionId} language={language} query={desktopChanges} onClose={() => setSidePanel(null)} />}
+      workspace={workspace} session={sessionId} language={language} query={desktopChanges}
+      folders={workspaces.filter(item => item.approval_mode_configured !== false || item.access === "read_only").map(item => item.path)} onAddProject={projectsWritable && !busy && !hasComposerDraft && !readingFiles ? beginAddProject : undefined} onClose={() => setSidePanel(null)} />}
     {sessionId && workspace && !childReadOnly && sidePanel === "team" &&
       <SessionAgentTeam key={sessionId} session={sessionId} workspace={workspace} activity={runtimeActivity}
         language={language} messages={t} onRefresh={refreshRuntimeActivity} onClose={() => setSidePanel(null)} />}

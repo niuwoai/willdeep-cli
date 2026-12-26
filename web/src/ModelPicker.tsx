@@ -3,7 +3,7 @@
 //
 // 外壳与授权模式面板同一套 disclosure：工具栏里一个按钮，点开是一个浮层。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, Cpu, Search, X } from "lucide-react";
 import type { Language } from "./i18n";
@@ -39,7 +39,7 @@ export function ModelPicker({ sessionId, language, current, currentProviderId, o
   const providerSettings = useQuery({ queryKey: ["models", "providers"], queryFn: ({ signal }) => loadModelProviders(signal), enabled: open, staleTime: 60_000 });
   // 没选过模型时也要说清楚这一轮到底会用谁，而不是留一个空按钮让人猜。
   const defaults = useQuery({ queryKey: ["models", "default"], queryFn: ({ signal }) => loadDefaultModel(signal), enabled: open || !current });
-  const providers = providerSettings.data?.providers ?? [];
+  const providers = useMemo(() => providerSettings.data?.providers ?? [], [providerSettings.data]);
   const fallback = defaults.data?.model?.model ?? null;
   // 远程页面改不了模型：把选择器置灰并写明原因，别让用户选完才知道。
   const locked = defaults.data?.writable === false;

@@ -1465,6 +1465,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "automation.scan",
     "automation.cancel_scan",
     "automation.reject",
+    "automation.comment",
     "automation.approve",
     "automation.cancel",
     "automation.resume",

@@ -43,6 +43,12 @@ impl Ledger {
             || self.projects.get(&id).is_some_and(|p| p.root == root)
     }
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct CommentReceipt {
+    pub issue_hash: String,
+    pub url: String,
+    pub at: u64,
+}
 #[derive(Serialize, Deserialize)]
 pub(super) struct Project {
     pub root: PathBuf,
@@ -53,6 +59,8 @@ pub(super) struct Project {
     pub items: Vec<Item>,
     pub runs: Vec<Run>,
     pub rejected: BTreeMap<u64, String>,
+    #[serde(default)]
+    pub commented: BTreeMap<u64, CommentReceipt>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Scan {
@@ -62,6 +70,29 @@ pub(super) struct Scan {
     pub updated_at: u64,
     pub next_page: Option<u32>,
     pub seen: Vec<u64>,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub current_issue: Option<u64>,
+    #[serde(default)]
+    pub steps: Vec<Event>,
+}
+impl Scan {
+    pub(super) fn note(&mut self, stage: &str, issue: Option<u64>, message: &str) {
+        self.stage = stage.into();
+        self.current_issue = issue;
+        self.message = clean(message);
+        self.updated_at = now();
+        self.steps.push(Event {
+            stage: self.stage.clone(),
+            message: self.message.clone(),
+            at: self.updated_at,
+        });
+        if self.steps.len() > 64 {
+            let overflow = self.steps.len() - 64;
+            self.steps.drain(..overflow);
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Source {
@@ -148,13 +179,30 @@ impl Project {
             .items
             .iter()
             .filter(|item| !delivered.contains(item.fingerprint.as_str()))
+            .map(|item| {
+                let mut value = serde_json::to_value(item).unwrap_or(Value::Null);
+                if let Some(receipt) = self.commented.get(&item.issue.number)
+                    && let Some(obj) = value.as_object_mut()
+                {
+                    obj.insert(
+                        "comment".into(),
+                        json!({
+                            "url": receipt.url,
+                            "at": receipt.at,
+                            "current": receipt.issue_hash == item.issue_hash,
+                        }),
+                    );
+                }
+                value
+            })
             .collect();
         // Do not ship the unbounded scan cursor or a second copy of every
         // historical brief on each progress refresh. Keep audit data on disk.
         let scan = self.scan.as_ref().map(|s| {
             json!({
                 "id":s.id,"status":s.status,"message":s.message,"updated_at":s.updated_at,
-                "next_page":s.next_page
+                "next_page":s.next_page,"stage":s.stage,"current_issue":s.current_issue,
+                "steps":s.steps
             })
         });
         let runs = self

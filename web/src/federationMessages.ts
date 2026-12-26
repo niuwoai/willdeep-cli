@@ -3,6 +3,9 @@ import type { Language } from "./i18n";
 // 联邦面板的文案。和公网入口那一页共用同一个页面容器，所以风格与用词对齐。
 const zh = {
   tab: "联邦",
+  setup: "配对前先完成设置", openIntake: "设置公网入口", recheck: "重新检查",
+  intake: "先启用公网入口，填写对方能访问的公开地址并保存。确认访问范围后再开放监听。",
+  workspace: "在 config.toml 的 [federation] 中填写 workspace 的绝对路径，指定接收对端消息的工作目录。",
   loading: "正在读取联邦联系人…",
   loadFailed: "读取联邦联系人失败",
   hint: "配对后，两边的消息会作为普通轮次进入各自的会话。联系人表在 ~/.willdeep/federation.json，密钥不经过浏览器。",
@@ -37,6 +40,9 @@ const zh = {
 
 const en: typeof zh = {
   tab: "Federation",
+  setup: "Before pairing", openIntake: "Configure public intake", recheck: "Check again",
+  intake: "Enable public intake, set a URL your peer can reach and save. Check who can access the listener first.",
+  workspace: "Set workspace to an absolute path under [federation] in config.toml to receive peer messages.",
   loading: "Loading federation peers…",
   loadFailed: "Could not load federation peers",
   hint: "Once paired, messages between the two machines arrive as ordinary turns in each side's session. Peers live in ~/.willdeep/federation.json; the shared keys never reach the browser.",
@@ -71,6 +77,9 @@ const en: typeof zh = {
 
 const ja: typeof zh = {
   tab: "連携",
+  setup: "ペアリングの準備", openIntake: "公開受付を設定", recheck: "再確認",
+  intake: "アクセス範囲を確認し、公開受付を有効にして相手が接続できる URL を保存します。",
+  workspace: "config.toml の [federation] で、メッセージを受け取る workspace を絶対パスで指定してください。",
   loading: "連携相手を読み込み中…",
   loadFailed: "連携相手を読み込めません",
   hint: "ペアリング後、双方のメッセージは通常のターンとして各自のセッションに入ります。相手一覧は ~/.willdeep/federation.json にあり、鍵はブラウザに渡りません。",

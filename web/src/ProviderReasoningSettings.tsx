@@ -1,20 +1,11 @@
 import { useId, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ProviderSettingsSnapshot } from "./ConfigurationSettings";
+import { endpoint, loadProviderSettings, providerResponse } from "./providerSettingsApi";
 import type { Language, Messages } from "./i18n";
 import { identityText } from "./identityMessages";
 import { ReasoningFields } from "./ReasoningFields";
 import { providerSettingsKey, reasoningDraft, reasoningProfile, type ReasoningDraft } from "./reasoningDraft";
 import { reasoningText } from "./reasoningMessages";
-const endpoint = "/api/settings/providers";
-
-async function providerResponse(response: Response, staleMessage?: string): Promise<ProviderSettingsSnapshot> {
-  if (response.status === 409 && staleMessage) throw new Error(staleMessage);
-  const value = await response.json() as ProviderSettingsSnapshot & { error?: string };
-  if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
-  return value;
-}
-
 export function ProviderReasoningSettings({ providerId, language, messages, document, configPending }: {
   providerId: string; language: Language; messages: Messages; document: Document; configPending: boolean;
 }) {
@@ -26,7 +17,7 @@ export function ProviderReasoningSettings({ providerId, language, messages, docu
   const [saved, setSaved] = useState(false);
   const snapshot = useQuery({
     queryKey: providerSettingsKey,
-    queryFn: async ({ signal }) => providerResponse(await fetch(endpoint, { signal })),
+    queryFn: loadProviderSettings,
     enabled: expanded, retry: false, refetchOnWindowFocus: false,
   });
   const provider = snapshot.data?.providers.find(item => item.id === providerId);

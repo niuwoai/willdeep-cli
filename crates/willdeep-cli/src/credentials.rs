@@ -64,7 +64,18 @@ pub(crate) struct Pending {
     pub can_remember: bool,
 }
 
-/// The origin must come from the trusted adapter's resolved HTTPS endpoint,
+/// Only explicit local gateway profiles may use HTTP on a numeric loopback.
+pub(crate) fn gateway_origin_allowed(service: &str, url: &reqwest::Url) -> bool {
+    matches!(service, "magpie-gateway" | "ollama-gateway")
+        && url.scheme() == "http"
+        && url.host_str().is_some_and(|host| {
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+/// The origin must come from the trusted adapter's resolved endpoint,
 /// never from a tool argument. Do not silently discard a URL's path or userinfo.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Scope {
@@ -86,7 +97,8 @@ impl Scope {
         ensure!(
             origin.len() <= 512
                 && reqwest::Url::parse(origin).is_ok_and(|url| {
-                    url.scheme() == "https" && url.origin().ascii_serialization() == origin
+                    (url.scheme() == "https" || gateway_origin_allowed(service, &url))
+                        && url.origin().ascii_serialization() == origin
                 }),
             "invalid credential origin"
         );

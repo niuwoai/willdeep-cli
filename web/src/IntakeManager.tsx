@@ -5,7 +5,7 @@
 //
 // 密钥不经过这里：webhook 只填「从哪个环境变量读」，密钥本身留在环境里。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Dialog, Flex, Portal, Text } from "@chakra-ui/react";
 import type { Language } from "./i18n";
@@ -138,6 +138,8 @@ function payload(draft: Draft): IntakePayload {
 export function IntakeManager({ language, onOpenSession }: { language: Language; onOpenSession: (sessionId: string) => void }) {
   const t = intakeText(language);
   const client = useQueryClient();
+  const enableField = useRef<HTMLInputElement>(null);
+  const urlField = useRef<HTMLInputElement>(null);
   const view = useQuery({
     queryKey: ["intake"],
     queryFn: ({ signal }) => loadIntake(signal),
@@ -176,6 +178,7 @@ export function IntakeManager({ language, onOpenSession }: { language: Language;
       await client.cancelQueries({ queryKey: ["intake"] });
       const normalized = fromView(next);
       client.setQueryData(["intake"], next);
+      void client.invalidateQueries({ queryKey: ["federation"] });
       setDraft(normalized);
       setTunnelToken(undefined);
       setBaseline(JSON.stringify(payload(normalized)));
@@ -240,7 +243,7 @@ export function IntakeManager({ language, onOpenSession }: { language: Language;
 
     <section className="intake-listener">
       <label className="intake-checkbox">
-        <input type="checkbox" checked={draft.enabled} disabled={!writable} onChange={(event) => update((current) => ({ ...current, enabled: event.target.checked }))} />
+        <input ref={enableField} type="checkbox" checked={draft.enabled} disabled={!writable} onChange={(event) => update((current) => ({ ...current, enabled: event.target.checked }))} />
         {t.enabled}
       </label>
       <label>{t.listen}
@@ -248,7 +251,7 @@ export function IntakeManager({ language, onOpenSession }: { language: Language;
       </label>
       <p className="intake-hint">{t.listenHint}</p>
       <label className="intake-wide">{t.publicUrl}
-        <input value={draft.publicUrl} disabled={!writable} placeholder="https://intake.example.com" onChange={(event) => update((current) => ({ ...current, publicUrl: event.target.value }))} />
+        <input ref={urlField} value={draft.publicUrl} disabled={!writable} placeholder="https://intake.example.com" onChange={(event) => update((current) => ({ ...current, publicUrl: event.target.value }))} />
         <span className="intake-hint">{t.publicUrlHint}</span>
       </label>
       {draft.cloudflareTunnel !== undefined && <div className="intake-wide">
@@ -297,7 +300,8 @@ export function IntakeManager({ language, onOpenSession }: { language: Language;
     {tab === "forms" && <FormsTab draft={draft} writable={writable} update={update} t={t} view={data} onBrowse={openPicker} />}
     {tab === "webhooks" && <WebhooksTab draft={draft} writable={writable} update={update} t={t} view={data} onBrowse={openPicker} />}
     {tab === "records" && <RecordsTab view={data} language={language} t={t} onOpenSession={onOpenSession} onRefresh={() => void view.refetch()} />}
-    {tab === "federation" && <FederationPanel language={language} onOpenSession={onOpenSession} />}
+    {tab === "federation" && <FederationPanel language={language} onOpenSession={onOpenSession}
+      onOpenIntake={() => (draft.enabled ? urlField : enableField).current?.focus()} />}
 
     <Dialog.Root open={picker !== null} onOpenChange={(details) => { if (!details.open) setPicker(null); }}>
       <Portal>

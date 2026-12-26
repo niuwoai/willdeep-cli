@@ -102,7 +102,7 @@ it("rejects a duplicate logical level without sending a partial mapping", async 
 it("keeps the quick setup key out of controlled state and clears it on origin change and submission", async () => {
   const updates = mount({ default_level: "deep", parameter: null, levels: { deep: "high" } }, true);
   await waitFor(() => expect(screen.getByRole<HTMLInputElement>("textbox", { name: t.configModel }).value).toBe("test-model"));
-  const input = () => screen.getByPlaceholderText<HTMLInputElement>(t.configApiKeyPlaceholder);
+  const input = () => screen.getByLabelText<HTMLInputElement>(t.configApiKey, { selector: "input" });
   expect(input().type).toBe("password");
   expect(input().autocomplete).toBe("off");
   fireEvent.change(input(), { target: { value: "canary-provider-key" } });

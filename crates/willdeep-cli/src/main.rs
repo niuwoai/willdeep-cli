@@ -915,6 +915,8 @@ async fn run() -> Result<()> {
         cli.list_projects || cli.list_sessions || cli.list_approvals || cli.clear_approvals;
     let mut startup_trace = willdeep_core::preparation::PreparationTrace::new("cli_startup");
     if !administrative
+        // Web users choose a gateway and a model before writing a default.
+        && !cli.web
         && !cli.onboarding
         && !magpie_integration::claims_configuration(&cli)
         && let Err(error) = local_provider_discovery::discover_for_cli(&cli).await

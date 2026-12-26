@@ -115,6 +115,6 @@ function ScheduledTasks({ workspaces, workspace, language, messages, onOpenSessi
         <nav className="schedule-tabs"><button aria-pressed={tab === "config"} onClick={() => setTab("config")}>{s("config")}</button><button aria-pressed={tab === "history"} onClick={() => setTab("history")}>{s("history")}</button></nav></>}
       <div hidden={tab !== "config"}><ScheduleForm key={formKey} initial={draft} id={selection?.task.id ?? null} revision={selection?.task.revision ?? 0} workspaces={workspaces} writable={writable && !current?.deleted} language={language} messages={messages} onDirty={changeDirty} onSaved={(view) => { setSelection(view); void refresh(); }} /></div>
       {current && tab === "history" && <><ScheduleHistory key={current.task.id} taskId={current.task.id} language={language} writable={writable && !pending && !current.deleted} onOperation={operation} onOpenSession={onOpenSession} /><details><summary>{s("maintenance")}</summary><button disabled={!writable || pending} onClick={() => void cleanup(true)}>{s("cleanup")}</button>{cleanupCount !== null && <p>{cleanupCount ? s("cleanupCount").replace("{count}", String(cleanupCount)) : s("cleanupEmpty")}</p>}{!!cleanupCount && <button disabled={!writable || pending} onClick={() => void cleanup(false)}>{s("cleanupApply")}</button>}</details></>}
-    </> : <p>{s("select")}</p>}</section></div>
+    </> : countsAvailable && (views.length === 0 ? writable && <p>{s("firstTask")}</p> : filteredViews.length > 0 && <p>{s("select")}</p>)}</section></div>
   </>;
 }

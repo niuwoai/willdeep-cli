@@ -1,0 +1,63 @@
+{
+  "version": "0.199.0",
+  "date": "2026-12-26",
+  "scope": "local-workspace",
+  "failed": 0,
+  "suites": {
+    "web": {
+      "files": 83,
+      "passed": 800,
+      "command": "yarn --cwd web test --maxWorkers=1 --testTimeout=30000 --hookTimeout=30000"
+    },
+    "rust": {
+      "passed": 4413,
+      "ignored": 34,
+      "command": "RUST_TEST_THREADS=4 cargo test --workspace --locked --no-fail-fast -j 1"
+    },
+    "system_sandbox": {
+      "passed": 2,
+      "command": "cargo test --locked -p willdeep --bin willdeep -- automations::checkout::process::sandbox::tests:: --ignored"
+    },
+    "desktop": {
+      "passed": 7,
+      "command": "cargo test --manifest-path desktop/Cargo.toml --locked"
+    },
+    "desktop_pairing": {
+      "passed": 1,
+      "command": "cargo test --locked -p willdeep --test desktop_mobile_pairing -- --ignored"
+    },
+    "hooks_sdk": {
+      "passed": 5
+    },
+    "local_gateways": {
+      "passed": 4,
+      "assertions": 86,
+      "command": "ruby scripts/test/web_gateway_setup_test.rb"
+    },
+    "automation_fixture": {
+      "passed": 1,
+      "checks": 9,
+      "command": "ruby scripts/verify_automations.rb 19858 --assert-only"
+    },
+    "contracts": {
+      "passed": 17,
+      "command": "ruby scripts/local_verify.rb --groups web-plugins,eval-scripts,release-packaging --version 0.199.0"
+    }
+  },
+  "checks": {
+    "web_build": true,
+    "cli_build": true,
+    "version_script": true,
+    "api_header": "0.199.0",
+    "gateway": "Magpie with local mock upstream",
+    "reply": "gateway-ok",
+    "github_remote_tested": false,
+    "cloud_auth_tested": false,
+    "desktop_installer_tested": false,
+    "web_lint": true,
+    "cargo_clippy": true,
+    "cargo_fmt": true,
+    "hooks_typecheck": true,
+    "gateway_auth": "Magpie and Ollama loopback fixtures, public and protected, including restart"
+  }
+}

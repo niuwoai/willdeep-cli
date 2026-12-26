@@ -64,8 +64,8 @@ class AutomationProbe
     @repo = File.join(root, 'demo')
     bin = File.join(root, 'bin')
     FileUtils.mkdir_p([@home, @repo, bin], mode: 0o700)
-    %w[git gh].each do |name|
-      FileUtils.install(File.join(__dir__, 'test/fixtures/automation_github.rb'), File.join(bin, name), mode: 0o700)
+    { 'git' => 'automation_git.sh', 'gh' => 'automation_github.rb' }.each do |name, fixture|
+      FileUtils.install(File.join(__dir__, 'test/fixtures', fixture), File.join(bin, name), mode: 0o700)
     end
     git = ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'git') }.find { |exe| File.executable?(exe) }
     @env = { 'HOME' => @home, 'PATH' => [bin, ENV.fetch('PATH')].join(File::PATH_SEPARATOR),
@@ -170,9 +170,15 @@ class AutomationProbe
     @checks << '在建树及推理前拒绝越权开 PR 和不支持的测试命令'
     id = SecureRandom.uuid
     2.times { post('approve', args, id: id) }
-    run = wait_for('local delivery') do
+    last_stage = nil
+    run = wait_for('local delivery', timeout: CONFIG.fetch(:timeout_secs)) do
       runs = state.fetch('runs')
       raise 'approval replay created duplicate runs' unless runs.size == 1 && runs.first['id'] == id
+      stage = runs.first.fetch('stage')
+      if stage != last_stage
+        warn "Local delivery stage: #{stage}"
+        last_stage = stage
+      end
       runs.first unless %w[running queued].include?(runs.first['status'])
     end
     raise "delivery failed at #{run['stage']}: #{run['message']}" unless run['status'] == 'completed'
@@ -193,7 +199,7 @@ class AutomationProbe
   end
 
   def settled(id)
-    wait_for('remote reconciliation') do
+    wait_for('remote reconciliation', timeout: CONFIG.fetch(:timeout_secs)) do
       run = state.fetch('runs').find { |r| r['id'] == id }
       run unless run.nil? || %w[queued running].include?(run['status'])
     end

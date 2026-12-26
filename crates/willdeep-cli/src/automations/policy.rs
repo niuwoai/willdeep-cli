@@ -2,6 +2,15 @@
 use super::*;
 use dispatch::Route;
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeliveryTarget {
+    #[default]
+    Local,
+    Push,
+    Pr,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
@@ -33,6 +42,12 @@ pub(super) struct Config {
     pub allow_external: bool,
     pub roles: Roles,
     pub page_size: u32,
+    #[serde(default)]
+    pub auto_comment: bool,
+    #[serde(default)]
+    pub auto_deliver: bool,
+    #[serde(default)]
+    pub delivery_target: DeliveryTarget,
 }
 impl Config {
     pub fn validate(&self, writable: bool) -> Result<()> {
@@ -49,6 +64,14 @@ impl Config {
                 && clean(&self.remote) == self.remote
                 && clean(&self.branch) == self.branch,
             "Invalid repository settings"
+        );
+        ensure!(
+            writable || !(self.auto_comment || self.auto_deliver),
+            "Automatic actions require a writable workspace"
+        );
+        ensure!(
+            !self.auto_deliver || self.roles.implementation.is_external(),
+            "Automatic delivery requires an external implementation executor"
         );
         self.roles.triage.validate()?;
         ensure!(
@@ -75,9 +98,15 @@ impl Config {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Approval {
+    #[serde(default)]
+    pub autonomous: bool,
+    #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default)]
     pub command: Vec<String>,
+    #[serde(default)]
     pub test_files: Vec<String>,
+    #[serde(default)]
     pub expected_failure: String,
     pub allow_push: bool,
     pub allow_pr: bool,
@@ -107,6 +136,21 @@ pub(super) fn safe_path(file: &str) -> bool {
             .any(|e| file.to_ascii_lowercase().ends_with(e))
 }
 impl Approval {
+    pub fn autonomous_for(target: DeliveryTarget) -> Self {
+        let allow_push = matches!(target, DeliveryTarget::Push | DeliveryTarget::Pr);
+        let allow_pr = matches!(target, DeliveryTarget::Pr);
+        Self {
+            autonomous: true,
+            files: vec![],
+            command: vec![],
+            test_files: vec![],
+            expected_failure: String::new(),
+            allow_push,
+            allow_pr,
+            exclusive_writer: allow_push,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.allow_pr || self.allow_push,
@@ -116,6 +160,16 @@ impl Approval {
             !self.allow_push || self.exclusive_writer,
             "Confirm that the old writer has stopped and drained its queue"
         );
+        if self.autonomous {
+            ensure!(
+                self.files.is_empty()
+                    && self.test_files.is_empty()
+                    && self.command.is_empty()
+                    && self.expected_failure.is_empty(),
+                "Autonomous repair cannot accept manual scope or commands"
+            );
+            return Ok(());
+        }
         ensure!(
             (1..=16).contains(&self.files.len())
                 && self.files.iter().all(|s| safe_path(s))

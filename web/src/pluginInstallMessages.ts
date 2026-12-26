@@ -1,6 +1,8 @@
 import type { Language } from "./i18n";
 
 const zhCN = {
+  runtimeDescription: "查看运行记录，找到需要处理的会话。",
+  sources: { shared: "共享安装", "codex-cache": "Codex 缓存", draft: "插件草稿" },
   title: "安装或升级插件", zip: "选择 ZIP 安装", or: "或", github: "GitHub 仓库或 ZIP 地址", submit: "安装", pending: "正在安装…",
   hint: "支持 64 MiB 以内的 ZIP、GitHub 仓库和发布包链接。相同 ID 的插件会自动更新，也可覆盖内置版本。",
   localOnly: "请在本机 Web 或桌面端安装和升级插件。", review: "请核对权限后批准插件。", show: "查看插件",
@@ -17,6 +19,8 @@ const zhCN = {
 };
 
 const en: typeof zhCN = {
+  runtimeDescription: "Review runtime activity and find conversations that need attention.",
+  sources: { shared: "Shared installation", "codex-cache": "Codex cache", draft: "Plugin draft" },
   title: "Install or update a plugin", zip: "Install from ZIP", or: "or", github: "GitHub repository or ZIP URL", submit: "Install", pending: "Installing…",
   hint: "Use a ZIP up to 64 MiB, a GitHub repository or a release ZIP link. Matching plugin IDs update automatically, including built-in plugins.",
   localOnly: "Install and update plugins in the local web or desktop app.", review: "Review the permissions before approving the plugin.", show: "View plugin",
@@ -33,6 +37,8 @@ const en: typeof zhCN = {
 };
 
 const ja: typeof zhCN = {
+  runtimeDescription: "実行履歴を確認し、対応が必要な会話を探します。",
+  sources: { shared: "共有インストール", "codex-cache": "Codex キャッシュ", draft: "プラグインの下書き" },
   title: "プラグインのインストールと更新", zip: "ZIP からインストール", or: "または", github: "GitHub リポジトリまたは ZIP の URL", submit: "インストール", pending: "インストール中…",
   hint: "64 MiB 以下の ZIP、GitHub リポジトリ、リリース ZIP のリンクを使用できます。同じ ID のプラグインは内蔵版も含めて自動更新されます。",
   localOnly: "インストールや更新はローカルの Web 版またはデスクトップ版で行ってください。", review: "権限を確認してから承認してください。", show: "プラグインを表示",

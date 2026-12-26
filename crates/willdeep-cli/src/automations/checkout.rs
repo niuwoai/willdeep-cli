@@ -10,6 +10,19 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) struct Inspection(snapshot::Snapshot);
+
+impl Inspection {
+    pub(super) fn source(&self) -> &Path {
+        &self.0.source
+    }
+
+    pub(super) fn new(root: &Path, base: &str) -> Result<Self> {
+        sha(base)?;
+        snapshot::Snapshot::create_in(root, base, None, &std::env::temp_dir()).map(Self)
+    }
+}
+
 #[path = "checkout/process.rs"]
 mod process;
 pub(crate) use process::{Check, Runner};
@@ -421,11 +434,64 @@ fn update_candidate(
 /// Only the host commits. Inspect both rename endpoints and all untracked
 /// files, then validate the actual index again before creating the commit.
 pub(crate) fn commit(dir: &Path, base: &str, scope: &[String], message: &str) -> Result<String> {
-    validate_scope(scope)?;
+    commit_tree(dir, base, Some(scope), message)
+}
+
+fn safe_changed_path(path: &str) -> bool {
+    super::policy::safe_path(path)
+        && !path.contains(['*', '?', '[', ']', '"', '<', '>', '|'])
+        && path.to_ascii_lowercase().split('/').all(|part| {
+            let stem = part.split('.').next().unwrap_or_default();
+            !matches!(
+                stem,
+                "credentials"
+                    | "secrets"
+                    | "id_rsa"
+                    | "id_dsa"
+                    | "id_ecdsa"
+                    | "id_ed25519"
+                    | "netrc"
+                    | "kubeconfig"
+            ) && !part.ends_with(".env")
+                && !part.ends_with(".keystore")
+                && !part.ends_with(".jks")
+                && !part.ends_with(".p8")
+        })
+}
+
+pub(super) fn commit_autonomous(
+    dir: &Path,
+    base: &str,
+    expected: &str,
+    branch: &str,
+    message: &str,
+) -> Result<String> {
+    let (_, current, head) = candidate(dir)?;
+    ensure!(
+        current == format!("refs/heads/{branch}") && head == expected,
+        "candidate checkout changed"
+    );
+    commit_tree(dir, base, None, message)
+}
+
+fn commit_tree(dir: &Path, base: &str, scope: Option<&[String]>, message: &str) -> Result<String> {
+    if let Some(scope) = scope {
+        validate_scope(scope)?;
+    }
+    let check = |names: &str| -> Result<()> {
+        if let Some(scope) = scope {
+            return allowed(names, scope);
+        }
+        ensure!(
+            paths(names).all(safe_changed_path),
+            "unsafe autonomous change"
+        );
+        Ok(())
+    };
     sha(base)?;
     let (_, _, parent) = candidate(dir)?;
     git(dir, &["merge-base", "--is-ancestor", base, &parent])?;
-    allowed(&changed(dir, base, &parent)?, scope)?;
+    check(&changed(dir, base, &parent)?)?;
     for args in [
         &["diff", "--name-only", "--no-renames", "-z", base, "--"][..],
         &[
@@ -439,18 +505,25 @@ pub(crate) fn commit(dir: &Path, base: &str, scope: &[String], message: &str) ->
         ],
         &["ls-files", "--others", "-z"],
     ] {
-        allowed(&git(dir, args)?, scope)?;
+        check(&git(dir, args)?)?;
     }
     git(dir, &["add", "--all", "--", "."])?;
     let tree = git(dir, &["write-tree"])?;
     let tree = tree.trim();
     let indexed = changed(dir, base, tree)?;
-    allowed(&indexed, scope)?;
+    check(&indexed)?;
     ensure!(
         !indexed.is_empty() && !changed(dir, &parent, tree)?.is_empty(),
         "no candidate changes"
     );
     raw_delta(dir, base, tree)?;
+    if scope.is_none() {
+        let delta = tree_diff(dir, base, tree)?;
+        ensure!(
+            willdeep_core::judge::redact_credentials_preserving_layout(&delta) == delta,
+            "candidate contains credentials"
+        );
+    }
     publish_local(dir, &parent, tree, None, message)
 }
 
@@ -531,6 +604,13 @@ pub(crate) fn advance(
 pub(crate) fn diff(dir: &Path, base: &str, head: &str) -> Result<String> {
     sha(base)?;
     verify(dir, head)?;
+    let content = tree_diff(dir, base, head)?;
+    Ok(willdeep_core::judge::redact_credentials_preserving_layout(
+        &content,
+    ))
+}
+
+fn tree_diff(dir: &Path, base: &str, head: &str) -> Result<String> {
     let content = git(
         dir,
         &[
@@ -552,9 +632,7 @@ pub(crate) fn diff(dir: &Path, base: &str, head: &str) -> Result<String> {
                 .any(|line| line.starts_with("Binary files ")),
         "empty, binary, or oversized diff needs manual review"
     );
-    Ok(willdeep_core::judge::redact_credentials_preserving_layout(
-        &content,
-    ))
+    Ok(content)
 }
 
 pub(crate) fn check(

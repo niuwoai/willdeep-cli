@@ -209,6 +209,19 @@ describe("工作区与设置", () => {
     click(/picked-repo/);
     await waitFor(() => expect(globalPosts[3]).toMatchObject({ action: "add_project", path: "/work/picked-repo" }));
   });
+  it("自动修复可定位缺少的授权和执行器，跳转本身不授权也不保存", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
+    fireEvent.click(await screen.findByLabelText(/可修复时自动/));
+    click("查看外部 Agent 授权");
+    const permission = screen.getByLabelText("允许使用外部 Agent");
+    expect(document.activeElement).toBe(permission);
+    expect(permission.matches(":checked")).toBe(false);
+    fireEvent.click(permission);
+    click("选择代码实现执行器");
+    expect(document.activeElement).toBe(screen.getByLabelText("代码实现 执行器"));
+    expect(button("保存配置").matches(":disabled")).toBe(true);
+    expect(posts).toHaveLength(0);
+  });
   it("初次保存沿用智能审批，巡检分类开放外部执行器，外部执行器与硬预算互斥", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
     await screen.findByDisplayValue("智能审批");
@@ -347,6 +360,83 @@ describe("巡检与授权", () => {
     postResponse = () => json(view); click("重试上一次请求");
     await waitFor(() => expect(posts).toHaveLength(2)); expect(posts[1]).toEqual(posts[0]);
   });
+  it("展示实时执行步骤、支持待澄清发表评论与外部执行器一键开始修复", async () => {
+    const extConfig = {
+      ...config,
+      allow_external: true,
+      auto_comment: true,
+      auto_deliver: true,
+      delivery_target: "pr" as const,
+      roles: {
+        ...config.roles,
+        triage: { executor: "agy" as const, profile: "", model: "" },
+        implementation: { executor: "agy" as const, profile: "", model: "" },
+      },
+    };
+    const clarifyItem: Item = {
+      ...item,
+      issue: { ...item.issue, number: 18, title: "Clarify me", url: "https://github.com/example/repo/issues/18" },
+      classification: "needs-human",
+      comment_draft: "请补充复现步骤与报错截图。",
+      comment: { url: "https://github.com/example/repo/issues/18#issuecomment-1", at: 100, current: true },
+    };
+    setWorkspaceView({
+      ...view,
+      config: extConfig,
+      items: [clarifyItem, item],
+      scan: {
+        id: run.id,
+        status: "running",
+        stage: "triage",
+        current_issue: 18,
+        message: "Inspecting repository & classifying issue #18 with agy…",
+        updated_at: 200,
+        next_page: 1,
+        steps: [
+          { stage: "fetch", message: "Fetching open issues (page 1)…", at: 190 },
+          { stage: "triage", message: "Inspecting repository & classifying issue #18 with agy…", at: 200 },
+        ],
+      },
+    });
+    setup();
+    expect(await screen.findByText(/当前执行进度/)).toBeTruthy();
+    expect(screen.getAllByText(/Inspecting repository & classifying issue #18/).length).toBeGreaterThan(0);
+
+    // 巡检结束后验证待澄清发表评论与一键开始修复
+    setWorkspaceView({
+      ...view,
+      config: extConfig,
+      items: [clarifyItem, item],
+      scan: {
+        id: run.id,
+        status: "completed",
+        stage: "completed",
+        current_issue: null,
+        message: "Scan finished",
+        updated_at: 210,
+        next_page: null,
+        steps: [{ stage: "completed", message: "Scan finished", at: 210 }],
+      },
+    });
+    await refresh();
+    fireEvent.click(await screen.findByText("Clarify me"));
+    expect(screen.getAllByText("已评论等待回复").length).toBeGreaterThan(0);
+    click("重新发表评论");
+    await waitFor(() => expect(posts[0]).toMatchObject({
+      action: "comment",
+      number: 18,
+      body: "请补充复现步骤与报错截图。",
+    }));
+
+    fireEvent.click(screen.getByText("Sample issue"));
+    click("一键开始修复");
+    clickDialog("一键开始修复");
+    await waitFor(() => expect(posts[1]).toMatchObject({
+      action: "approve",
+      number: 17,
+      approval: { autonomous: true, allow_push: true, allow_pr: true, exclusive_writer: true },
+    }));
+  });
 });
 
 describe("交付历史与校验", () => {
@@ -367,7 +457,7 @@ describe("交付历史与校验", () => {
     ["interrupted", "恢复交付", "确认恢复", "resume", false],
   ] as const)("%s 只能提交明确确认的运行代次", async (status, action, final, expected, inDialog) => {
     setWorkspaceView({ ...view, runs: [{ ...run, status }] }); setup(); await screen.findByText("Sample issue"); click(/运行历史/);
-    fireEvent.click(screen.getByText("#17")); expect(screen.getByText(/prepared/)).toBeTruthy(); click(action);
+    fireEvent.click(screen.getByText("#17")); expect(screen.getAllByText(/prepared/).length).toBeGreaterThan(0); click(action);
     expect(posts).toHaveLength(0);
     if (inDialog) clickDialog(final);
     else click(final);

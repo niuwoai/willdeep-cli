@@ -66,6 +66,66 @@ fn fixture(name: &'static str, valid: bool) -> (String, std::thread::JoinHandle<
 }
 
 #[tokio::test]
+async fn protected_gateway_reports_auth_and_filters_echoes() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        for (status, body) in [
+            ("401 Unauthorized", ""),
+            ("403 Forbidden", ""),
+            ("200 OK", r#"{"models":[{"name":"fixture-private"}]}"#),
+            ("200 OK", r#"{"models":[{"name":"demo/model"}]}"#),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let mut reader = std::io::BufReader::new(&socket);
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap() == 0
+                    || line == "\r\n"
+                {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            let header = request.to_ascii_lowercase();
+            assert_eq!(
+                header.contains("authorization: bearer fixture-private"),
+                status.starts_with("200")
+            );
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let client = probe_client().unwrap();
+    let workspace = WorkspaceFixture::new();
+    let context = workspace.context();
+    for (index, value) in [
+        None,
+        Some("wrong"),
+        Some("fixture-private"),
+        Some("fixture-private"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = value.map(|value| crate::credentials::Secret::new(value.into()).unwrap());
+        let mut auth = ProbeAuth {
+            key: key.as_ref(),
+            rejected: false,
+        };
+        let result = inspect_gateway(&client, "ollama", &base, &context, &mut auth).await;
+        assert_eq!(auth.rejected, index < 2);
+        assert_eq!(result.is_some(), index == 3);
+    }
+    worker.join().unwrap();
+}
+
+#[tokio::test]
 async fn probes_both_services_without_cloud_credentials() {
     let client = reqwest::Client::builder()
         .no_proxy()

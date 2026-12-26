@@ -14,6 +14,7 @@ import {
   installPlugin,
   pluginRevision,
   PluginRequestError,
+  RUNTIME_ACTIVITY_PLUGIN_ID,
   setPluginEnabled,
   setPluginRail,
   shownInRail,
@@ -70,6 +71,9 @@ function gapLabel(messages: Messages, reason: string): string {
 
 export function PluginCenter({ plugins, failures, messages, language, installAvailable, reviewAvailable, reviewFetching, onChanged }: Props) {
   const copy = pluginInstallMessages[language];
+  const description = (plugin: PluginView) =>
+    plugin.builtin && !plugin.overrides_builtin && plugin.id === RUNTIME_ACTIVITY_PLUGIN_ID
+      ? copy.runtimeDescription : plugin.description;
   const [busy, setBusy] = useState<"install" | "action" | null>(null);
   const [result, setResult] = useState<PluginInstallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -140,8 +144,8 @@ export function PluginCenter({ plugins, failures, messages, language, installAva
           </Heading>
           <Text className="plugin-card-version">{activeSettingsPlugin.version}</Text>
         </Flex>
-        {activeSettingsPlugin.description && (
-          <Text className="plugin-center-hint">{activeSettingsPlugin.description}</Text>
+        {description(activeSettingsPlugin) && (
+          <Text className="plugin-center-hint">{description(activeSettingsPlugin)}</Text>
         )}
         <Box className="plugin-card plugin-settings-detail-card">
           <PluginSettings
@@ -204,12 +208,13 @@ export function PluginCenter({ plugins, failures, messages, language, installAva
                 <Flex align="baseline" gap="2" wrap="wrap">
                   <Text className="plugin-card-name">{plugin.name}</Text>
                   <Text className="plugin-card-version">{plugin.version}</Text>
-                  <Text className="plugin-card-source">{plugin.source}</Text>
+                  <Text className="plugin-card-source">{Object.hasOwn(copy.sources, plugin.source)
+                    ? copy.sources[plugin.source as keyof typeof copy.sources] : plugin.source}</Text>
                   {(restoring || plugin.builtin) && (
                     <span className="plugin-chip">{restoring ? copy.override : copy.builtin}</span>
                   )}
                 </Flex>
-                {plugin.description && <Text className="plugin-card-about">{plugin.description}</Text>}
+                {description(plugin) && <Text className="plugin-card-about">{description(plugin)}</Text>}
                 <Flex className="plugin-chip-row" wrap="wrap">
                   {permissions.length === 0 && <span className="plugin-chip quiet">{messages.pluginPermNone}</span>}
                   {permissions.map((permission) => (
@@ -275,7 +280,7 @@ export function PluginCenter({ plugins, failures, messages, language, installAva
                     {plugin.enabled ? messages.pluginDisable : messages.pluginEnable}
                   </Button>
                 )}
-                {plugin.destinations.length > 0 && (
+                {plugin.enabled && !plugin.approval_gap && plugin.destinations.length > 0 && (
                   <Button
                     size="sm"
                     variant="outline"

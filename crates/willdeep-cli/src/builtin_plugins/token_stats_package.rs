@@ -13,7 +13,7 @@ pub(super) const PACKAGE: BuiltinPackage = BuiltinPackage {
     id: "willdeep-token-stats",
     short: "token-stats",
     server: Some("token_stats"),
-    version: "0.8.0-rc1",
+    version: "0.8.0-rc2",
     display_name: "用量统计",
     description: "查看本机 Token 活动、上下文压缩、子代理执行和单日明细。",
     permissions: &["process.execute"],
@@ -135,7 +135,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("stats-upgrade-{}", uuid::Uuid::new_v4()));
         let source = root.join("old-package");
         let old = BuiltinPackage {
-            version: "0.1.0-rc3",
+            version: "0.8.0-rc1",
             ..PACKAGE
         };
         super::super::write_package(&old, &source).unwrap();

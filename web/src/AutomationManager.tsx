@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, ExternalLink, FolderGit2, FolderOpen, GitBranch, Plus, RefreshCw,
+  Activity, Check, ExternalLink, FolderGit2, FolderOpen, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw,
   ScanSearch, ShieldCheck, Sparkles, Trash2,
 } from "lucide-react";
 import { AutomationApproval } from "./AutomationApproval";
@@ -51,6 +51,40 @@ function Brief({ item, binding, t }: { item: Item; binding: Binding | null; t: T
   </>;
 }
 
+function deliveryTargetLabel(target: "local" | "push" | "pr", t: Translation) {
+  if (target === "local") return t("targetLocal");
+  if (target === "push") return t("targetPush");
+  return t("targetPr");
+}
+
+function CommentComposer({ item, binding, disabled, stale, onPost, t }: {
+  item: Item; binding: Binding; disabled: boolean; stale: boolean;
+  onPost: (body: string) => void; t: Translation;
+}) {
+  const defaultDraft = item.comment_draft?.trim() ?? "";
+  const [body, setBody] = useState(defaultDraft);
+  const commentLink = item.comment?.url && item.comment.url.startsWith(`https://${binding.host}/${binding.repo}/issues/${item.issue.number}`)
+    ? item.comment.url
+    : undefined;
+  return <div className="auto-comment-box">
+    {item.comment && <div className="auto-comment-status">
+      <span className={`auto-comment-badge${item.comment.current ? " is-current" : ""}`}>
+        {item.comment.current ? t("commentPostedBadge") : t("commentOutdatedBadge")}
+      </span>
+      {commentLink && <a href={commentLink} target="_blank" rel="noopener noreferrer">{t("viewComment")} <ExternalLink size={13} /></a>}
+    </div>}
+    <label className="auto-comment-field">
+      {t("commentDraftLabel")}
+      <textarea rows={3} value={body} disabled={disabled || stale} onChange={(event) => setBody(event.target.value)} />
+    </label>
+    <div className="schedule-actions">
+      <button type="button" className="auto-primary" disabled={disabled || stale || !body.trim()} onClick={() => onPost(body.trim())}>
+        <MessageSquarePlus size={14} />{item.comment ? t("repostComment") : t("postComment")}
+      </button>
+    </div>
+  </div>;
+}
+
 function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
   view: View; t: Translation; disabled: boolean; readOnly: boolean; operate: Operate;
   select: (selection: { decision: Decision; binding: Binding }) => void;
@@ -59,17 +93,70 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
   const { items, config, binding } = view;
   if (!config || !binding) return <p className="auto-note">{t("bindFirst")}</p>;
   if (!items.length) return <p className="auto-note">{t("emptyInbox")}</p>;
+  const target = config.delivery_target ?? "local";
+  const hasExternalImpl = config.roles.implementation.executor !== "builtin";
   return items.map((item) => {
     const decision = decisionFor(item, config.revision);
     const taken = item.issue.blocked || claimed(view.runs, item.issue.number);
     const stale = item.base_sha !== binding.base_sha;
     return <details className="auto-entry" key={`${item.issue.number}-${item.fingerprint}-${config.revision}`}>
-      <summary><strong>#{item.issue.number}</strong> <bdi>{safeText(item.issue.title)}</bdi> <span className="auto-state" data-state={item.classification}>{t(taken ? "taken" : item.classification)}</span></summary>
+      <summary>
+        <strong>#{item.issue.number}</strong> <bdi>{safeText(item.issue.title)}</bdi>{" "}
+        <span className="auto-state" data-state={item.classification}>{t(taken ? "taken" : item.classification)}</span>
+        {item.comment?.current && <span className="auto-comment-badge is-current">{t("commentPostedBadge")}</span>}
+      </summary>
       <div className="auto-detail">
         <Brief item={item} binding={binding} t={t} />
         {stale && <p className="auto-caution">{t("changedBase")}</p>}
+        {item.classification === "needs-human" && !taken && (
+          <CommentComposer
+            item={item}
+            binding={binding}
+            disabled={disabled || readOnly || isActive(view.scan?.status ?? "")}
+            stale={stale}
+            t={t}
+            onPost={(body) => operate({ action: "comment", ...decision, body })}
+          />
+        )}
+        {!taken && !stale && item.classification === "ready" && !hasExternalImpl && (
+          <p className="auto-note">{t("needExternalImpl")}</p>
+        )}
         <div className="schedule-actions">
-          {!taken && !stale && item.classification === "ready" && <button className="auto-primary" disabled={disabled || readOnly} onClick={() => select({ decision, binding })}>{t("reviewTask")}</button>}
+          {!taken && !stale && item.classification === "ready" && hasExternalImpl && (
+            <button
+              type="button"
+              className="auto-primary"
+              disabled={disabled || readOnly}
+              onClick={() => askConfirm({
+                title: t("quickRepairTitle"),
+                message: t("quickRepairConfirm").replace("{target}", deliveryTargetLabel(target, t)),
+                confirmLabel: t("quickRepair"),
+                cancelLabel: t("cancelAction"),
+                tone: "primary",
+                onConfirm: () => operate({
+                  action: "approve",
+                  ...decision,
+                  approval: {
+                    autonomous: true,
+                    files: [],
+                    test_files: [],
+                    command: [],
+                    expected_failure: "",
+                    allow_push: target !== "local",
+                    allow_pr: target === "pr",
+                    exclusive_writer: target !== "local",
+                  },
+                }),
+              })}
+            >
+              <Play size={14} />{t("quickRepair")}
+            </button>
+          )}
+          {!taken && !stale && item.classification === "ready" && (
+            <button className={hasExternalImpl ? undefined : "auto-primary"} disabled={disabled || readOnly} onClick={() => select({ decision, binding })}>
+              {t("reviewTask")}
+            </button>
+          )}
           <button className="auto-stop" disabled={disabled || stale} onClick={() => askConfirm({
             title: t("confirmRejectTitle"),
             message: `#${item.issue.number} ${t("rejectConfirm")}`,
@@ -84,6 +171,87 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
   });
 }
 
+function pipelineIndex(stage: string): number {
+  switch (stage) {
+    case "fetch": return 0;
+    case "triage": return 1;
+    case "comment": return 2;
+    case "deliver":
+    case "approved":
+    case "checkout":
+    case "implement":
+    case "repair":
+    case "regression":
+    case "test":
+    case "verification": return 3;
+    case "review":
+    case "verified": return 4;
+    case "push":
+    case "create_pr":
+    case "pr":
+    case "ci":
+    case "check_ci":
+    case "awaiting_ci":
+    case "completed": return 5;
+    default: return 0;
+  }
+}
+
+function LivePipeline({ view, language, t }: { view: View; language: Language; t: Translation }) {
+  const activeRun = view.runs.find((run) => isActive(run.status) || run.status === "awaiting_ci");
+  const latestRun = activeRun ?? [...view.runs].sort((a, b) => b.updated_at - a.updated_at)[0];
+  const scan = view.scan;
+  const scanActive = scan ? isActive(scan.status) : false;
+  if (!scanActive && !activeRun && !(scan?.steps?.length)) return null;
+
+  const focusRun = activeRun ?? (!scanActive && latestRun && (!scan || latestRun.updated_at >= scan.updated_at) ? latestRun : undefined);
+  const currentStage = focusRun ? (focusRun.stage || focusRun.status) : (scan?.stage || scan?.status || "fetch");
+  const running = focusRun ? isActive(focusRun.status) : scanActive;
+  const hasComment = scan?.steps?.some(step => step.stage === "comment");
+  const end = focusRun?.approval.allow_pr ? t("stageShip") : focusRun?.approval.allow_push ? t("targetPush") : t("targetLocal");
+  const steps = focusRun ? [t("stageImplement"), t("stageReview"), end]
+    : [t("stageFetch"), t("stageTriage"), ...(hasComment ? [t("stageComment")] : [])];
+  const completed = (focusRun?.status ?? scan?.status) === "completed";
+  const activeIdx = completed ? steps.length : focusRun
+    ? Math.max(0, pipelineIndex(currentStage) - 3)
+    : Math.min(steps.length - 1, pipelineIndex(currentStage));
+  const headline = focusRun
+    ? `#${focusRun.number} · ${automationStatus(language, focusRun.stage || focusRun.status)}${focusRun.message ? ` · ${safeText(focusRun.message)}` : ""}`
+    : `${scan?.current_issue ? `#${scan.current_issue} · ` : ""}${automationStatus(language, scan?.stage || scan?.status || "running")}${scan?.message ? ` · ${safeText(scan.message)}` : ""}`;
+  const timeline = focusRun ? focusRun.events : (scan?.steps ?? []);
+
+  return <section className={`auto-pipeline${running ? " is-running" : ""}`} aria-label={t("livePipeline")}>
+    <div className="auto-pipeline-head">
+      <div className="auto-pipeline-title">
+        <span className={`auto-pipeline-dot${running ? " is-pulsing" : ""}`} aria-hidden="true" />
+        <strong>{t("livePipeline")}</strong>
+        <span className="auto-pipeline-headline">{headline}</span>
+      </div>
+    </div>
+    <ol className="auto-pipeline-steps">
+      {steps.map((label, idx) => {
+        const done = idx < activeIdx;
+        const current = idx === activeIdx && (running || focusRun?.status === "awaiting_ci");
+        return <li key={label} className={`auto-pipeline-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}>
+          <span className="auto-pipeline-num">{done ? <Check size={11} /> : idx + 1}</span>
+          <span>{label}</span>
+        </li>;
+      })}
+    </ol>
+    {timeline.length > 0 && <details className="auto-pipeline-log" open={running}>
+      <summary>{t("recentSteps")} ({timeline.length})</summary>
+      <ol className="auto-events">
+        {timeline.slice(-8).reverse().map((event, i) => (
+          <li key={`${event.at}-${event.stage}-${i}`}>
+            <time>{new Date(event.at * 1000).toLocaleTimeString(language)}</time>
+            <div><strong>{automationStatus(language, event.stage)}</strong> {safeText(event.message)}</div>
+          </li>
+        ))}
+      </ol>
+    </details>}
+  </section>;
+}
+
 function Scan({ view, language, disabled, operate, askConfirm }: {
   view: View; language: Language; disabled: boolean; operate: Operate;
   askConfirm: (request: ConfirmDialogRequest) => void;
@@ -92,6 +260,7 @@ function Scan({ view, language, disabled, operate, askConfirm }: {
   const t = automationText(language);
   if (!config) return null;
   return <div className="auto-scan">
+    {(config.auto_comment || config.auto_deliver) && <p className="auto-caution">{[config.auto_comment && t("autoComment"), config.auto_deliver && deliveryTargetLabel(config.delivery_target ?? "local", t)].filter(Boolean).join(" · ")}</p>}
     <div><span>{t(config.enabled ? "scheduled" : "manual")}</span>{scan && <><span className="auto-state" data-state={scan.status}>{automationStatus(language, scan.status)}</span><time>{new Date(scan.updated_at * 1000).toLocaleString(language)}</time>{scan.message && <p className="auto-note">{safeText(scan.message)}</p>}</>}</div>
     <div className="schedule-actions">
       {scan && isActive(scan.status) ? <button className="auto-stop" disabled={disabled || scan.status === "cancelling"} onClick={() => askConfirm({
@@ -197,9 +366,10 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
         {(["inbox", "history", "config"] as const).map((key) => <button key={key} className="schedule-filter-tab" aria-pressed={tab === key} disabled={mutation.isPending} onClick={() => { if (tab !== key) runAfterDiscard(() => setSection(key)); }}>{t(key)}{key !== "config" && <span className="schedule-filter-count">{key === "inbox" ? view.items.length : view.runs.length}</span>}</button>)}
       </nav>
       {mutation.isPending && <p role="status">{t("working")}</p>}
-      {mutation.isSuccess && <p role="status">{t(mutation.variables.action === "save" ? "saved" : mutation.variables.action === "reject" ? "rejected" : "accepted")}</p>}
+      {mutation.isSuccess && <p role="status">{t(mutation.variables.action === "save" ? "saved" : mutation.variables.action === "reject" ? "rejected" : mutation.variables.action === "comment" ? "commentPosted" : "accepted")}</p>}
       {error && error !== "stale" && <p role="alert">{t(error)} {retry && !stale && <button onClick={retry}>{t("retrySame")}</button>}</p>}
       {stale && <p role="alert">{t("stale")} <button disabled={query.isFetching} onClick={() => void refresh()}>{t("recheck")}</button></p>}
+      <LivePipeline view={view} language={language} t={t} />
       {tab === "config" && <AutomationSettings workspace={workspace} config={config} t={t} readOnly={readOnly} pending={busy} onChange={setDraft} onSave={() => operate({ action: "save", config })} />}
       {tab === "inbox" && !selection && <><Scan view={view} language={language} disabled={busy} operate={operate} askConfirm={setConfirmRequest} /><Inbox view={view} t={t} readOnly={readOnly} disabled={busy} operate={operate} select={setSelection} askConfirm={setConfirmRequest} /></>}
       {selection && !stale && item && binding && <><h2>#{item.issue.number} <bdi>{safeText(item.issue.title)}</bdi></h2><details><summary>{t("scope")}</summary><Brief item={item} binding={binding} t={t} /></details><p>{t("base")} <code>{item.base_sha}</code></p><AutomationApproval config={config} binding={selection.binding} programs={view.verification_programs} decision={selection.decision} t={t} disabled={busy || readOnly} operate={operate} onBack={() => runAfterDiscard(() => {})} /></>}

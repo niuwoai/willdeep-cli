@@ -236,6 +236,36 @@ fn omitted_reasoning_preserves_the_existing_mapping() {
 }
 
 #[tokio::test]
+async fn provider_source_distinguishes_local_markers_without_exposing_keys() {
+    let source = r#"version = 1
+[providers.local]
+api_base = "http://127.0.0.1:19849/v1"
+api_key = "magpie-willdeep"
+[providers.cloud]
+api_base = "https://example.invalid/v1"
+api_key = "magpie-willdeep"
+[providers.env]
+api_key_env = "TEST_PROVIDER_KEY"
+"#;
+    let fixture = Fixture::new(source);
+    let snapshot = read_settings(&fixture.path, None).await.unwrap();
+    for (id, expected) in [
+        ("local", "gateway"),
+        ("cloud", "inline"),
+        ("env", "environment"),
+    ] {
+        let item = snapshot
+            .providers
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap();
+        assert_eq!(item.credential_source, expected);
+    }
+    let json = serde_json::to_string(&snapshot).unwrap();
+    assert!(!json.contains("magpie-willdeep") && !json.contains("TEST_PROVIDER_KEY"));
+}
+
+#[tokio::test]
 async fn managed_provider_reports_presence_and_keeps_secrets_out_of_the_legacy_form() {
     let source = "version = 1\n[providers.preview]\nprovider = 'openai-compatible'\napi_base = 'https://example.invalid/v1'\nmodel = 'existing-model'\n";
     let fixture = Fixture::new(source);
@@ -251,6 +281,7 @@ async fn managed_provider_reports_presence_and_keeps_secrets_out_of_the_legacy_f
         .await
         .unwrap();
     assert!(snapshot.providers[0].api_key_configured);
+    assert_eq!(snapshot.providers[0].credential_source, "vault");
     assert!(
         !serde_json::to_string(&snapshot)
             .unwrap()
@@ -303,7 +334,7 @@ async fn quick_setup_stores_new_provider_key_only_in_keychain() {
     let source = "# keep\nversion = 1\n";
     let fixture = Fixture::new(source);
     let mut request = update(source, serde_json::Value::Null);
-    request.api_base = "https://example.invalid/v1".into();
+    request.api_base = "https://example.invalid/v3/".into();
     request.api_key = "new-test-provider-secret".into();
     request.reasoning_only = false;
     request.reasoning = None;
@@ -312,6 +343,7 @@ async fn quick_setup_stores_new_provider_key_only_in_keychain() {
         .unwrap();
     let saved = std::fs::read_to_string(&fixture.path).unwrap();
     assert!(saved.contains("# keep"));
+    assert!(saved.contains("https://example.invalid/v3/"));
     assert!(!saved.contains("api_key"));
     assert!(!saved.contains("new-test-provider-secret"));
     assert_eq!(

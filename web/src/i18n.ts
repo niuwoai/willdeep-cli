@@ -89,7 +89,7 @@ const zhCN = {
   settings: "设置",
   addWorkspace: "添加", newProject: "新项目", chooseProjectFolder: "选择项目目录", sessionLoading: "正在加载会话…", emptySession: "这段会话还没有可显示的对话", addWorkspacePlaceholder: "工作区目录绝对路径，如 ~/Sites/my-project", addWorkspaceHint: "只影响这个浏览器视图；对外暴露的实例需在启动命令用 --web-workspace。",
   pluginPalette: "插件命令", pluginPalettePlaceholder: "搜索插件命令…（⌘K / Ctrl+K 开关）", pluginPaletteEmpty: "没有匹配的插件命令", pluginComposerMore: "插件动作",
-  pluginSectionTitle: "插件", pluginRefresh: "刷新", pluginMoreActions: "更多操作", pluginSettings: "设置",
+  pluginSectionTitle: "插件", pluginRefresh: "重新加载插件页面", pluginMoreActions: "更多操作", pluginSettings: "设置",
   messageModel: "模型 {model}",
   askUserCardLabel: "问题与回答", askUserPending: "等待你的回答…", askUserSkipped: "已跳过", askUserFailed: "未能完成提问", askUserEmptyAnswer: "已提交（空）",
 };
@@ -184,7 +184,7 @@ const en: Messages = {
   settings: "Settings",
   addWorkspace: "Add", newProject: "New project", chooseProjectFolder: "Choose project folder", sessionLoading: "Loading conversation…", emptySession: "No conversation messages to display yet", addWorkspacePlaceholder: "Absolute workspace path, e.g. ~/Sites/my-project", addWorkspaceHint: "Affects this browser view only; on a non-loopback instance use --web-workspace at startup.",
   pluginPalette: "Plugin commands", pluginPalettePlaceholder: "Search plugin commands… (⌘K / Ctrl+K)", pluginPaletteEmpty: "No matching plugin command", pluginComposerMore: "Plugin actions",
-  pluginSectionTitle: "Plugins", pluginRefresh: "Refresh", pluginMoreActions: "More actions", pluginSettings: "Settings",
+  pluginSectionTitle: "Plugins", pluginRefresh: "Reload plugin page", pluginMoreActions: "More actions", pluginSettings: "Settings",
   messageModel: "model {model}",
   askUserCardLabel: "Questions and answers", askUserPending: "Waiting for your answer…", askUserSkipped: "Skipped", askUserFailed: "Question failed", askUserEmptyAnswer: "Submitted (empty)",
 };
@@ -277,7 +277,7 @@ const ja: Messages = {
   settings: "設定",
   addWorkspace: "追加", newProject: "新しいプロジェクト", chooseProjectFolder: "プロジェクトのフォルダーを選択", sessionLoading: "会話を読み込み中…", emptySession: "表示できる会話はまだありません", addWorkspacePlaceholder: "ワークスペースの絶対パス（例：~/Sites/my-project）", addWorkspaceHint: "このブラウザ表示にのみ影響します。ループバック以外では起動時に --web-workspace を使ってください。",
   pluginPalette: "プラグインコマンド", pluginPalettePlaceholder: "プラグインコマンドを検索…（⌘K / Ctrl+K）", pluginPaletteEmpty: "一致するプラグインコマンドがありません", pluginComposerMore: "プラグイン操作",
-  pluginSectionTitle: "プラグイン", pluginRefresh: "再読み込み", pluginMoreActions: "その他の操作", pluginSettings: "設定",
+  pluginSectionTitle: "プラグイン", pluginRefresh: "プラグインページを再読み込み", pluginMoreActions: "その他の操作", pluginSettings: "設定",
   messageModel: "モデル {model}",
   askUserCardLabel: "質問と回答", askUserPending: "回答待ち…", askUserSkipped: "スキップしました", askUserFailed: "質問に失敗しました", askUserEmptyAnswer: "送信済み（空）",
 };

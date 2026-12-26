@@ -113,8 +113,9 @@ function McpBody({ messages: t, active = true }: { messages: Messages; active?: 
   return <>
     <Text fontSize="sm" color="var(--text-dim)" mb="3">{t.mcpDirection}</Text>
     {error && <Text role="alert" color="var(--danger-text)" mb="3">{error}</Text>}
+    <label htmlFor="mcp-token-name">{t.mcpServersName}</label>
     <Flex gap="2" mb="4">
-      <Input value={label} placeholder={t.mcpLabelPlaceholder} onChange={(event) => setLabel(event.target.value)} {...control} />
+      <Input id="mcp-token-name" value={label} placeholder={t.mcpLabelPlaceholder} onChange={(event) => setLabel(event.target.value)} {...control} />
       <Button onClick={() => void createToken()}>{t.mcpCreate}</Button>
     </Flex>
     {snippets && (

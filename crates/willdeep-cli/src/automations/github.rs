@@ -12,7 +12,7 @@ use tokio::{
 };
 
 mod delivery;
-pub(crate) use delivery::{checks, find_pr, get_remote_head, publish, push};
+pub(crate) use delivery::{checks, comment_issue, find_pr, get_remote_head, publish, push};
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +33,8 @@ pub(crate) struct Issue {
     pub number: u64,
     pub title: String,
     pub body: String,
+    #[serde(default)]
+    pub last_comment_url: Option<String>,
     pub updated_at: String,
     pub url: String,
     pub fingerprint: String,
@@ -320,7 +322,7 @@ async fn graphql(root: &Path, b: &Binding, selection: &str) -> Result<Value> {
 const FIELDS:&str = "id number title body state updatedAt url milestone{id}
     labels(first:100){pageInfo{hasNextPage} nodes{name}}
     closedByPullRequestsReferences(first:100){pageInfo{hasNextPage} nodes{number repository{databaseId}}}
-    comments(last:3){totalCount nodes{id body}}";
+    comments(last:3){totalCount nodes{id body url}}";
 
 fn bounded(value: &str, count: usize) -> String {
     value.chars().take(count).collect()
@@ -367,6 +369,20 @@ fn parse_issue(b: &Binding, number: u64, i: &Value) -> Result<Issue> {
             2_000,
         ));
     }
+    // URLs identify our own receipt but must not invalidate existing issue hashes.
+    let mut comments = i["comments"].clone();
+    let nodes = comments["nodes"]
+        .as_array_mut()
+        .context("Missing comment list")?;
+    let last_comment_url = nodes
+        .last()
+        .and_then(|c| c["url"].as_str())
+        .map(str::to_owned);
+    for comment in nodes {
+        if let Some(obj) = comment.as_object_mut() {
+            obj.remove("url");
+        }
+    }
     let material = json!([
         i["id"],
         i["title"],
@@ -374,12 +390,13 @@ fn parse_issue(b: &Binding, number: u64, i: &Value) -> Result<Issue> {
         i["state"],
         labels,
         i["milestone"],
-        i["comments"]
+        comments
     ]);
     let mut result = Issue {
         number,
         title: field(i, "title")?.to_owned(),
         body,
+        last_comment_url,
         updated_at: field(i, "updatedAt")?.to_owned(),
         url: field(i, "url")?.to_owned(),
         fingerprint: format!("{:x}", Sha256::digest(serde_json::to_vec(&material)?)),

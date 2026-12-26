@@ -49,9 +49,13 @@ fn style_at(column: f64, span: f64, phase: Duration) -> Style {
 /// The phase label rendered with a moving highlight. The rest of the status
 /// line is returned untouched; without animation support this is one plain span.
 pub(super) fn line(app: &App, text: &str, base: Style) -> Text<'static> {
+    render_line(app, text, base, enabled())
+}
+
+fn render_line(app: &App, text: &str, base: Style, animate: bool) -> Text<'static> {
     let Some(activity) = app
         .working_activity()
-        .filter(|_| enabled() && app.status_shimmer_epoch.is_some())
+        .filter(|_| animate && app.status_shimmer_epoch.is_some())
     else {
         return Text::from(Line::styled(text.to_owned(), base));
     };
@@ -109,9 +113,13 @@ mod tests {
     fn animation_preserves_the_exact_status_text() {
         let mut app = working_app();
         let plain = app.status_line();
-        let rendered = line(&app, &plain, Style::new().fg(Color::Gray));
+        let base = Style::new().fg(Color::Gray);
+        let rendered = render_line(&app, &plain, base, true);
         assert_eq!(joined(&rendered), plain);
         assert!(rendered.lines[0].spans.len() > 3);
+        let static_line = render_line(&app, &plain, base, false);
+        assert_eq!(joined(&static_line), plain);
+        assert_eq!(static_line.lines[0].spans.len(), 1);
     }
 
     #[test]

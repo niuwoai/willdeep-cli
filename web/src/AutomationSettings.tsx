@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState, type Ref } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { GitBranch, Route as Routing, ShieldCheck } from "lucide-react";
 import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
@@ -6,7 +6,8 @@ import { scheduleJson, type ScheduleModels } from "./scheduleTypes";
 import { stages, type AutomationConfig, type Route, type Stage } from "./automationTypes";
 import type { Translation } from "./automationMessages";
 
-function StageRoute({ stage, workspace, route, allowExternal, profiles, change, t }: {
+function StageRoute({ stage, workspace, route, allowExternal, profiles, change, t, executorRef }: {
+  executorRef?: Ref<HTMLSelectElement>;
   stage: Stage; workspace: string; route: Route; allowExternal: boolean;
   profiles: string[]; change: (value: Route) => void; t: Translation;
 }) {
@@ -21,10 +22,11 @@ function StageRoute({ stage, workspace, route, allowExternal, profiles, change, 
   return <div className="auto-route">
     <strong>{t(stage)}</strong>
     <label>{t("executor")}
-      <select value={route.executor} aria-label={t(stage) + " " + t("executor")}
+      <select ref={executorRef} value={route.executor} aria-label={t(stage) + " " + t("executor")}
         onChange={(event) => change({ executor: event.target.value as Route["executor"], profile: "", model: "" })}>
         <option value="builtin">{t("builtin")}</option>
-        {allowExternal && <><option value="codex">Codex</option><option value="agy">agy</option><option value="claude">Claude Code</option></>}
+        {allowExternal && (["codex", "agy", "claude"] as const).map(name =>
+          <option key={name} value={name}>{t(name)}</option>)}
         {!builtin && !allowExternal && <option value={route.executor} disabled>{t("invalidRoute")}</option>}
       </select>
     </label>
@@ -49,6 +51,8 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
   onChange: (value: AutomationConfig) => void; onSave: () => void; t: Translation;
 }) {
   const [confirmExternalOpen, setConfirmExternalOpen] = useState(false);
+  const externalPermission = useRef<HTMLInputElement>(null);
+  const implementation = useRef<HTMLSelectElement>(null);
   const models = useQuery({
     queryKey: ["schedule-model-options"],
     queryFn: ({ signal }) => scheduleJson<ScheduleModels>("/api/settings/model-routing", { signal }),
@@ -58,15 +62,16 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
   const external = stages.some((stage) => config.roles[stage].executor !== "builtin");
   const externalDelivery = (["implementation", "review", "diagnosis"] as const).some((stage) => config.roles[stage].executor !== "builtin");
   const externalBudget = config.token_budget > 0 && external;
-  const invalidRoute = (external && !config.allow_external) || (readOnly && externalDelivery);
+  const needsExecutor = config.auto_deliver && config.roles.implementation.executor === "builtin";
+  const invalidRoute = (readOnly && Boolean(config.auto_comment || config.auto_deliver)) || (external && !config.allow_external) || (readOnly && externalDelivery);
   const numberField = (key: "page_size" | "max_repairs" | "interval_minutes" | "timeout_secs" | "token_budget", label: string, min: number, max?: number) =>
     <label>{label}<input required type="number" value={Number.isNaN(config[key]) ? "" : config[key]} min={min} max={max}
       onChange={(e) => change({ [key]: e.target.valueAsNumber })} /></label>;
   return <>
     <form className="auto-settings" onSubmit={(event) => {
       event.preventDefault();
-      if (externalBudget || invalidRoute || pending) return;
-      if (external) {
+      if (externalBudget || invalidRoute || needsExecutor || pending) return;
+      if (external || config.auto_comment || config.auto_deliver) {
         setConfirmExternalOpen(true);
         return;
       }
@@ -84,6 +89,40 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
         </div>
       </section>
       <section>
+        <h3><ShieldCheck size={16} />{t("autoActions")}</h3>
+        <div className="schedule-fields">
+          <label className="auto-check schedule-wide">
+            <input type="checkbox" checked={Boolean(config.auto_comment)} disabled={readOnly && !config.auto_comment} onChange={(e) => change({ auto_comment: e.target.checked })} />
+            {t("autoComment")}
+          </label>
+          <small className="schedule-wide">{t("autoCommentNote")}</small>
+          <label className="auto-check schedule-wide">
+            <input type="checkbox" checked={Boolean(config.auto_deliver)} disabled={readOnly && !config.auto_deliver} onChange={(e) => change({ auto_deliver: e.target.checked })} />
+            {t("autoDeliver")}
+          </label>
+          <small className="schedule-wide">{t("autoDeliverNote")}</small>
+          {needsExecutor && <div className="schedule-wide">
+            <p role="alert">{t("needExternalImpl")}</p>
+            {!readOnly && <button type="button" onClick={() =>
+              (config.allow_external ? implementation : externalPermission).current?.focus()}>
+              {t(config.allow_external ? "goToImplementation" : "goToPermission")}
+            </button>}
+          </div>}
+          <label className="schedule-wide">
+            {t("deliveryTarget")}
+            <select
+              value={config.delivery_target ?? "local"}
+              disabled={readOnly}
+              onChange={(e) => change({ delivery_target: e.target.value as "local" | "push" | "pr" })}
+            >
+              <option value="local">{t("targetLocal")}</option>
+              <option value="push">{t("targetPush")}</option>
+              <option value="pr">{t("targetPr")}</option>
+            </select>
+          </label>
+        </div>
+      </section>
+      <section>
         <h3><ShieldCheck size={16} />{t("policy")}</h3>
         <div className="schedule-fields">
           <label>{t("baseline")}<select value={config.approval} onChange={(e) => change({ approval: e.target.value as AutomationConfig["approval"] })}>
@@ -98,7 +137,7 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
       </section>
       <section>
         <h3><Routing size={16} />{t("routes")}</h3>
-        <label className="auto-check"><input type="checkbox" checked={config.allow_external} onChange={(e) => {
+        <label className="auto-check"><input ref={externalPermission} type="checkbox" checked={config.allow_external} onChange={(e) => {
           const roles = { ...config.roles };
           if (!e.target.checked) for (const stage of stages) {
             if (roles[stage].executor !== "builtin") roles[stage] = { executor: "builtin", model: "", profile: "" };
@@ -109,17 +148,19 @@ export function AutomationSettings({ config, workspace, pending, readOnly, onCha
         {models.error && <p role="alert">{t("modelWarning")}</p>}
         {invalidRoute && <p role="alert">{t("invalidRoute")}</p>}
         {stages.map((stage) => <StageRoute key={stage} stage={stage} route={config.roles[stage]} workspace={workspace}
+          executorRef={stage === "implementation" ? implementation : undefined}
           profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={config.allow_external && (stage === "triage" || !readOnly)}
           change={(route) => change({ roles: { ...config.roles, [stage]: route } })} />)}
         {externalBudget && <p role="alert" className="schedule-error">{t("externalBudget")}</p>}
       </section>
-      <button className="auto-primary" type="submit" disabled={externalBudget || invalidRoute}>{t("save")}</button>
+      <button className="auto-primary" type="submit" disabled={externalBudget || invalidRoute || needsExecutor}>{t("save")}</button>
     </fieldset>
   </form>
     <AutomationConfirmDialog
       request={confirmExternalOpen ? {
-        title: t("confirmExternalTitle"),
-        message: t("confirmExternal"),
+        title: t(config.auto_comment || config.auto_deliver ? "autoActions" : "confirmExternalTitle"),
+        message: [external && t("confirmExternal"), config.auto_comment && t("autoComment"),
+          config.auto_deliver && t("autoDeliver"), config.auto_deliver && t(config.delivery_target === "pr" ? "targetPr" : config.delivery_target === "push" ? "targetPush" : "targetLocal")].filter(Boolean).join(" · "),
         confirmLabel: t("confirmSaveAction"),
         cancelLabel: t("cancelAction"),
         tone: "primary",

@@ -17,6 +17,8 @@ export type FederationContact = {
 export type FederationView = {
   me: { id: string; name: string };
   enabled: boolean;
+  intake_enabled?: boolean;
+  workspace_absolute?: boolean;
   workspace: string;
   reply: "always" | "mention" | "never";
   max_auto_turns: number;
