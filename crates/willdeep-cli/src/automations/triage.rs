@@ -196,6 +196,7 @@ struct Job<'a> {
     global_skills: Vec<String>,
     skill_section: String,
     page: u32,
+    issue_numbers: Vec<u64>,
     access: Access,
     cancel: Arc<AtomicBool>,
 }
@@ -219,7 +220,8 @@ impl Job<'_> {
                 && !self.cancel.load(Ordering::Acquire)
                 && project.scan.as_ref().is_some_and(|s| s.id == self.scan_id
                     && s.status == "running"
-                    && s.next_page == Some(self.page)),
+                    && s.issue_numbers == self.issue_numbers
+                    && s.next_page.unwrap_or(1) == self.page),
             "Scan cancelled or superseded"
         );
         Ok(project)
@@ -236,20 +238,37 @@ impl Job<'_> {
         });
     }
 
-    async fn inspect(&self, progress: &mut Progress) -> Result<Option<u32>> {
-        self.check()?;
+    async fn fetch(&self) -> Result<github::Page> {
+        if !self.issue_numbers.is_empty() {
+            self.note_step(
+                "fetch",
+                None,
+                &format!("Fetching issues {:?}", self.issue_numbers),
+            );
+            return Ok(github::Page {
+                issues: github::details(&self.root, &self.binding, &self.issue_numbers).await?,
+                next_page: None,
+            });
+        }
         self.note_step(
             "fetch",
             None,
             &format!("Fetching open issues (page {})…", self.page),
         );
-        let page =
-            github::issues(&self.root, &self.binding, self.page, self.config.page_size).await?;
+        github::issues(&self.root, &self.binding, self.page, self.config.page_size).await
+    }
+
+    async fn inspect(&self, progress: &mut Progress) -> Result<Option<u32>> {
+        self.check()?;
+        let page = self.fetch().await?;
         self.check()?;
         // Repeated rows and pages can arise as the remote list shifts. Reuse
         // only the assessment, always refreshing the title, link and blockers.
-        let rows: BTreeMap<_, _> = page.issues.into_iter().map(|i| (i.number, i)).collect();
+        let mut rows: BTreeMap<_, _> = page.issues.into_iter().map(|i| (i.number, i)).collect();
         let (mut cache, rejected, commented) = store::transaction(self.home, false, |db| {
+            // A merge into develop uses Refs and leaves the issue open. A new base
+            // invalidates the brief fingerprint, but does not make this new work.
+            progress.skip_merged(db, &self.binding, &mut rows);
             let project = self.project(db)?;
             let cache = project
                 .items
@@ -361,7 +380,11 @@ impl Job<'_> {
                 };
                 match result {
                     Ok(assessment) => assessment,
-                    Err(_) if self.config.continuous && budget.is_none() => {
+                    Err(_)
+                        if self.config.continuous
+                            && budget.is_none()
+                            && self.issue_numbers.is_empty() =>
+                    {
                         self.check()?;
                         self.note_step("triage",Some(number),"Classification failed; continuing with other issues. Will retry on next scan.");
                         continue;
@@ -596,6 +619,31 @@ struct Progress {
 }
 
 impl Progress {
+    fn skip_merged(
+        &mut self,
+        db: &store::Ledger,
+        binding: &Binding,
+        rows: &mut BTreeMap<u64, github::Issue>,
+    ) {
+        for run in db
+            .projects
+            .values()
+            .flat_map(|p| &p.runs)
+            .filter(|r| r.merged_into(binding))
+        {
+            for item in run.items() {
+                let n = item.issue.number;
+                if rows
+                    .get(&n)
+                    .is_some_and(|issue| issue.fingerprint == item.issue_hash)
+                {
+                    rows.remove(&n);
+                    self.covered.insert(n);
+                }
+            }
+        }
+    }
+
     fn save(self, project: &mut store::Project, result: &Result<Option<u32>>) -> Result<()> {
         let scan = project.scan.as_mut().context("Missing scan")?;
         let mut seen: BTreeSet<_> = scan.seen.iter().copied().collect();
@@ -627,7 +675,10 @@ impl Progress {
         // cursor and coverage survive so the controller can record the failure.
         if let Ok(next) = result {
             if next.is_none() {
-                items.retain(|n, _| seen.contains(n));
+                items.retain(|n, _| {
+                    seen.contains(n)
+                        || (!scan.issue_numbers.is_empty() && !self.covered.contains(n))
+                });
                 scan.status = "completed".into();
                 scan.note(
                     "completed",
@@ -645,7 +696,9 @@ impl Progress {
                 );
             }
             scan.seen = seen.into_iter().collect();
-            scan.next_page = *next;
+            if scan.issue_numbers.is_empty() {
+                scan.next_page = *next;
+            }
         }
         project.items = items.into_values().rev().collect();
         scan.updated_at = now();
@@ -662,11 +715,11 @@ pub(super) async fn scan(
 ) -> Result<Vec<AutoDeliverTarget>> {
     let job = store::transaction(home, false, |db| {
         let project = db.projects.get(&id).context("Unknown automation")?;
-        let page = project
+        let scan = project
             .scan
             .as_ref()
             .filter(|s| s.id == scan_id && s.status == "running")
-            .and_then(|s| s.next_page)
+            .filter(|s| s.next_page.is_some() || !s.issue_numbers.is_empty())
             .context("Scan is no longer active")?;
         let global_skills = db.global.skills.clone();
         let skill_section = skills::render_prompt_section(home, &project.root, &global_skills);
@@ -679,7 +732,8 @@ pub(super) async fn scan(
             config: project.config.clone(),
             global_skills,
             skill_section,
-            page,
+            page: scan.next_page.unwrap_or(1),
+            issue_numbers: scan.issue_numbers.clone(),
             access,
             cancel,
         })

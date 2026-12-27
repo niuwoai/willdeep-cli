@@ -15,6 +15,8 @@ enum Operation {
         restart: bool,
         #[serde(default)]
         scheduled: bool,
+        #[serde(default)]
+        issue_numbers: Vec<u64>,
     },
     CancelScan {
         scan_id: Uuid,
@@ -290,6 +292,14 @@ impl<'a> Request<'a> {
         let name = operation
             .strip_prefix("automation.")
             .context("Invalid automation operation")?;
+        if let Some(ids) = params.get("issue_numbers") {
+            ensure!(
+                valid_issue_selection(ids)
+                    && params["restart"] != true
+                    && params["scheduled"] != true,
+                "Invalid targeted scan"
+            );
+        }
         let fields = params
             .as_object_mut()
             .context("Expected automation parameters")?;
@@ -478,9 +488,19 @@ impl<'a> Request<'a> {
                 revision,
                 restart,
                 scheduled,
+                issue_numbers,
             } => {
                 let p = self.project(db)?;
                 can_scan(p, *revision, *scheduled)?;
+                let targeted = !issue_numbers.is_empty();
+                ensure!(
+                    !targeted || (p.pending.is_empty() && !p.runs.iter().any(Run::live)),
+                    "Finish active deliveries before a targeted scan"
+                );
+                ensure!(
+                    !targeted || !p.config.auto_merge || issue_numbers.len() <= p.config.batch_size,
+                    "Targeted auto-merge must fit in one batch"
+                );
                 let Probe::Binding(binding) = probe else {
                     bail!("Missing scan snapshot");
                 };
@@ -499,13 +519,23 @@ impl<'a> Request<'a> {
                     status: "running".into(),
                     message: String::new(),
                     updated_at: p.last_tick,
-                    next_page: Some(page),
+                    next_page: if targeted {
+                        previous.as_ref().and_then(|s| s.next_page)
+                    } else {
+                        Some(page)
+                    },
+                    issue_numbers: issue_numbers.clone(),
                     seen: previous.map(|s| s.seen).unwrap_or_default(),
                     stage: "fetch".into(),
                     current_issue: None,
                     steps: vec![],
                 };
-                scan.note("fetch", None, &format!("Starting scan on page {page}"));
+                let message = if targeted {
+                    format!("Starting targeted scan for issues {issue_numbers:?}")
+                } else {
+                    format!("Starting scan on page {page}")
+                };
+                scan.note("fetch", None, &message);
                 p.scan = Some(scan);
                 Action::Start(Job::Scan(self.request_id))
             }
@@ -629,7 +659,12 @@ impl<'a> Request<'a> {
                     item,
                     companions: vec![],
                     automatic: false,
+                    targeted: p
+                        .scan
+                        .as_ref()
+                        .is_some_and(|s| s.issue_numbers.contains(number)),
                     merged: false,
+                    merged_into: None,
                     builtin: false,
                     builtin_paths: vec![],
                     status: "running".into(),

@@ -391,6 +391,7 @@ impl Delivery {
             "Merge confirmed for the verified candidate",
             |r| {
                 r.merged = true;
+                r.merged_into = Some(binding);
                 r.intent = None;
                 r.status = "completed".into();
             },

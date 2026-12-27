@@ -49,7 +49,7 @@ fn auto_delivery_uses_saved_target_and_timeout_and_respects_cancellation() {
     run.status = "cancelled".into();
     assert!(start(&mut db, true).is_none());
 }
-fn continuous_queue(count: u64) -> (Uuid, Ledger) {
+pub(super) fn continuous_queue(count: u64) -> (Uuid, Ledger) {
     let id = Uuid::new_v4();
     let (mut db, _) = approved_project(id, Uuid::new_v4());
     let p = db.projects.get_mut(&id).unwrap();
@@ -73,6 +73,30 @@ fn continuous_queue(count: u64) -> (Uuid, Ledger) {
         });
     }
     (id, db)
+}
+
+#[test]
+fn targeted_merge_keeps_the_normal_schedule_and_limits_deduplication_to_its_target() {
+    let (id, mut db) = continuous_queue(2);
+    let Some(Job::Delivery(run_id)) =
+        continuous::next(&mut db, id, Path::new("project"), true).unwrap()
+    else {
+        panic!("missing batch");
+    };
+    let p = db.projects.get_mut(&id).unwrap();
+    p.last_tick = 42;
+    p.after_merge(true);
+    assert_eq!(p.last_tick, 42);
+    let r = p.run_mut(run_id).unwrap();
+    r.merged = true;
+    r.merged_into = Some(binding());
+    let mut target = binding();
+    target.base_sha = "c".repeat(40);
+    assert!(r.merged_into(&target));
+    target.branch.push_str("-other");
+    assert!(!r.merged_into(&target));
+    p.after_merge(false);
+    assert_ne!(p.last_tick, 42);
 }
 
 #[test]
@@ -261,6 +285,35 @@ fn seeded(id: Uuid) -> Ledger {
     .admit(&mut db, Some(binding()), true)
     .unwrap();
     db
+}
+
+#[test]
+fn targeted_scan_is_one_shot_and_does_not_inherit_or_widen_selection() {
+    let id = Uuid::new_v4();
+    let mut db = seeded(id);
+    let req = Uuid::new_v4();
+    let targeted = |ids: Value| {
+        request(
+            id,
+            "automation.scan",
+            req,
+            json!({"revision":1,"issue_numbers":ids}),
+        )
+    };
+    targeted(json!([127, 126]))
+        .admit(&mut db, Some(binding()), true)
+        .unwrap();
+    assert!(targeted(json!([130])).replayed(&db).is_err());
+    let scan = db.projects.get_mut(&id).unwrap().scan.as_mut().unwrap();
+    assert_eq!(scan.issue_numbers, [127, 126]);
+    assert!(scan.next_page.is_none());
+    scan.status = "completed".into();
+    request(id, "automation.scan", Uuid::new_v4(), json!({"revision":1}))
+        .admit(&mut db, Some(binding()), true)
+        .unwrap();
+    let scan = db.projects[&id].scan.as_ref().unwrap();
+    assert!(scan.issue_numbers.is_empty());
+    assert_eq!(scan.next_page, Some(1));
 }
 
 #[test]

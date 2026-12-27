@@ -36,6 +36,20 @@ pub(crate) use store::{recover, schedules};
 /// Recheck the original directory grant, not the currently selected workspace.
 pub(crate) type Access = Arc<dyn Fn() -> Result<bool> + Send + Sync>;
 
+pub(crate) const MAX_SCAN_ISSUES: usize = 3;
+
+pub(crate) fn valid_issue_selection(value: &Value) -> bool {
+    let Some(ids) = value.as_array() else {
+        return false;
+    };
+    (1..=MAX_SCAN_ISSUES).contains(&ids.len())
+        && ids.iter().enumerate().all(|(pos, id)| {
+            id.as_u64()
+                .is_some_and(|n| (1..=i32::MAX as u64).contains(&n))
+                && !ids[..pos].contains(id)
+        })
+}
+
 /// Distinguish invalid inputs and unavailable bindings from stale revisions.
 #[derive(Debug, thiserror::Error)]
 #[error("Check the repository, provider settings and approved test command")]

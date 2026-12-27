@@ -71,6 +71,8 @@ pub(super) struct Scan {
     pub message: String,
     pub updated_at: u64,
     pub next_page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issue_numbers: Vec<u64>,
     pub seen: Vec<u64>,
     #[serde(default)]
     pub stage: String,
@@ -130,7 +132,11 @@ pub(super) struct Run {
     #[serde(default)]
     pub automatic: bool,
     #[serde(default)]
+    pub targeted: bool,
+    #[serde(default)]
     pub merged: bool,
+    #[serde(default)]
+    pub merged_into: Option<Binding>,
     #[serde(default)]
     pub builtin: bool,
     #[serde(default)]
@@ -158,6 +164,13 @@ pub(super) struct Run {
     pub checkout_generation: u32,
 }
 impl Run {
+    pub(super) fn merged_into(&self, binding: &Binding) -> bool {
+        self.merged
+            && self.merged_into.as_ref().is_some_and(|b| {
+                b.host == binding.host && b.repo_id == binding.repo_id && b.branch == binding.branch
+            })
+    }
+
     pub fn items(&self) -> impl Iterator<Item = &Item> {
         std::iter::once(&self.item).chain(self.companions.iter())
     }
@@ -201,6 +214,16 @@ impl Run {
     }
 }
 impl Project {
+    pub(super) fn after_merge(&mut self, targeted: bool) {
+        if targeted {
+            // One-shot, single-batch scans must never trigger a full project sweep.
+            return;
+        }
+        self.pending.clear();
+        self.last_tick = now().saturating_sub(u64::from(self.config.interval_minutes) * 60);
+        self.scan = None;
+    }
+
     fn view(&self, delivered: &std::collections::BTreeSet<&str>) -> Value {
         // Retain the assessment in the page cache, but do not offer a brief
         // whose exact fingerprint admission will refuse, even in another root.
@@ -231,6 +254,7 @@ impl Project {
             json!({
                 "id":s.id,"status":s.status,"message":s.message,"updated_at":s.updated_at,
                 "next_page":s.next_page,"stage":s.stage,"current_issue":s.current_issue,
+                "issue_numbers":s.issue_numbers,
                 "steps":s.steps
             })
         });

@@ -164,6 +164,8 @@ willdeep mcp serve --read-only      # 只读巡检模式：仅暴露只读 Tools
   - 项目与总览：`automation_overview`（含未跟踪的本地 Git 候选 `available_workspaces`）、`automation_add_project`、`automation_remove_project`
   - 全局与仓库配置：`automation_save_global`、`automation_save`
   - 巡检与待办：`automation_list`、`automation_scan`、`automation_cancel_scan`、`automation_reject`
+    - 定向巡检可传 `{"workspace":"/path/to/repo","revision":2,"issue_numbers":[126,127]}`。请使用 `automation_list` 返回的实际配置修订号，省略 `restart` 或设为 `false`。一次只接受 1 至 3 个不重复的正整数。已有排队批次时请待其执行完毕。
+    - 指定编号只影响本次巡检，项目的评论、认领、推送与合并设置仍生效。自动合并时所选条目须能放进同一批次。切换基线后全量巡检从第一页重新开始。
   - 交付审批与运行控制：`automation_approve`、`automation_cancel`、`automation_resume`、`automation_check_ci`
 - **只读 Resources**：
   - `willdeep://automations/overview` — 全部已跟踪项目、可用工作区与全局 Skill 状态
