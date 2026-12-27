@@ -5,14 +5,54 @@ use super::*;
 fn enabled(p: &store::Project) -> bool {
     p.config.enabled && p.config.auto_deliver && p.config.continuous && !p.scanning()
 }
+const READ_BACKOFF_SECS: [u64; 9] = [30, 60, 120, 180, 240, 300, 420, 600, 900];
+// Earlier builds did not distinguish transport errors from other gh failures.
+// Only consider these receipts before the first outbound write, after review.
+const LEGACY_GH_FAILURE: &str = "gh failed; check credentials, rate limits and remote state";
+
+fn verified_read(r: &Run) -> bool {
+    if r.intent.is_some() || r.merged || r.head_sha.is_empty() || r.verified != r.head_sha {
+        return false;
+    }
+    if r.message == github::READ_INTERRUPTED {
+        return true;
+    }
+    r.message == LEGACY_GH_FAILURE
+        && r.pushed.is_empty()
+        && r.pr.is_none()
+        && r.events
+            .iter()
+            .rev()
+            .find(|e| !matches!(e.stage.as_str(), "resume" | "interrupted"))
+            .is_some_and(|e| e.stage == "verified")
+}
+
+fn interrupted_due(p: &store::Project, r: &Run, clock: u64) -> bool {
+    let interruptions = r.events.iter().filter(|e| e.stage == "interrupted");
+    if !verified_read(r) {
+        return interruptions.count() <= p.config.max_repairs as usize;
+    }
+    let attempts = interruptions
+        .filter(|e| {
+            matches!(
+                e.message.as_str(),
+                github::READ_INTERRUPTED | LEGACY_GH_FAILURE
+            )
+        })
+        .count();
+    p.config.max_repairs > 0
+        && clock < r.expires
+        && READ_BACKOFF_SECS
+            .get(attempts.saturating_sub(1))
+            .is_some_and(|delay| clock.saturating_sub(r.updated_at) >= *delay)
+}
+
 fn resumable(p: &store::Project, r: &Run) -> bool {
     r.automatic
         && r.revision == p.config.revision
         && r.approval.autonomous
         && (r.status == "awaiting_ci"
-            || (r.status == "interrupted"
-                && r.events.iter().filter(|e| e.stage == "interrupted").count()
-                    <= p.config.max_repairs as usize))
+            || (r.status == "interrupted" && interrupted_due(p, r, now())))
 }
 
 pub(crate) fn waiting(home: &Path) -> Result<Vec<PathBuf>> {
@@ -71,6 +111,7 @@ pub(super) fn next(
     if let Some(r) = p.runs.iter().find(|r| resumable(p, r)) {
         let (run_id, generation, revision) = (r.id, r.generation, r.revision);
         let check = r.status == "awaiting_ci";
+        let read_deadline = (!check && verified_read(r)).then_some(r.expires);
         if check && now().saturating_sub(r.updated_at) < 50 {
             return Ok(None);
         }
@@ -86,7 +127,9 @@ pub(super) fn next(
         // Only the saved recurring policy can renew its own automatic grant.
         // Never renew a manually approved run or alter its operation set.
         let timeout = p.config.timeout_secs;
-        p.run_mut(run_id)?.expires = now() + timeout;
+        if check {
+            p.run_mut(run_id)?.expires = now() + timeout;
+        }
         let op = if check {
             "automation.check_ci"
         } else {
@@ -100,7 +143,18 @@ pub(super) fn next(
             json!({"revision":revision,"generation":generation,"run_id":run_id}),
         )?;
         return match req.admit(db, None, writable)? {
-            admission::Action::Start(job) => Ok(Some(job)),
+            admission::Action::Start(job) => {
+                if let Some(deadline) = read_deadline {
+                    let run = db
+                        .projects
+                        .get_mut(&id)
+                        .context("Missing project")?
+                        .run_mut(run_id)?;
+                    run.expires = deadline;
+                    run.note("resume", "Retrying GitHub reads for the verified candidate within the original deadline");
+                }
+                Ok(Some(job))
+            }
             _ => Ok(None),
         };
     }
@@ -140,4 +194,63 @@ pub(super) fn next(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn verified_reads_back_off_without_renewing_or_repairing() {
+        let (id, mut db) = super::super::tests::continuous_queue(1);
+        let root = Path::new("project");
+        let Some(Job::Delivery(run_id)) = next(&mut db, id, root, true).unwrap() else {
+            panic!("expected automatic run");
+        };
+        let p = db.projects.get_mut(&id).unwrap();
+        p.config.max_repairs = 1;
+        let r = p.run_mut(run_id).unwrap();
+        r.head_sha = "c".repeat(40);
+        r.verified.clone_from(&r.head_sha);
+        r.note("verified", "proof");
+        r.status = "interrupted".into();
+        r.note("interrupted", LEGACY_GH_FAILURE);
+        r.note("resume", "first retry");
+        r.note("interrupted", LEGACY_GH_FAILURE);
+        let deadline = now() + 200;
+        r.expires = deadline;
+        let mut run = r.clone();
+        assert!(!interrupted_due(p, &run, run.updated_at + 59));
+        assert!(interrupted_due(p, &run, run.updated_at + 60));
+        assert!(!interrupted_due(p, &run, deadline));
+        run.updated_at -= 120;
+        for unsafe_case in [
+            "intent",
+            "manual",
+            "changed",
+            "revoked",
+            "published",
+            "cancelled",
+        ] {
+            let mut other = run.clone();
+            match unsafe_case {
+                "intent" => other.intent = Some("push".into()),
+                "manual" => other.automatic = false,
+                "changed" => other.head_sha.clear(),
+                "revoked" => other.revision += 1,
+                "published" => other.pushed.clone_from(&other.head_sha),
+                _ => other.status = "cancelled".into(),
+            }
+            assert!(!resumable(p, &other), "{unsafe_case}");
+        }
+        p.run_mut(run_id).unwrap().updated_at = run.updated_at;
+        assert!(next(&mut db, id, root, false).unwrap().is_none());
+        assert!(
+            matches!(next(&mut db, id, root, true).unwrap(), Some(Job::Delivery(job)) if job == run_id)
+        );
+        let active = &db.projects[&id].runs[0];
+        assert_eq!(active.expires, deadline);
+        assert_eq!(active.repairs, 0);
+        assert_eq!(active.verified, run.head_sha);
+    }
 }
