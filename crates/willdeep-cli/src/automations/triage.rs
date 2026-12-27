@@ -179,6 +179,10 @@ fn fingerprint(
     Ok(format!("{:x}", Sha256::digest(key)))
 }
 
+fn refresh_assessment(targeted: bool, classification: &str) -> bool {
+    targeted && classification == "needs-human"
+}
+
 fn waiting_for_reply(issue: &github::Issue, receipt: Option<&store::CommentReceipt>) -> bool {
     receipt.is_some_and(|r| {
         r.issue_hash == issue.fingerprint
@@ -308,6 +312,10 @@ impl Job<'_> {
                 i.fingerprint == key
                     && i.base_sha == self.binding.base_sha
                     && i.issue_hash == issue.fingerprint
+                    && !refresh_assessment(
+                        !self.issue_numbers.is_empty(),
+                        &i.assessment.classification,
+                    )
             }) {
                 self.note_step(
                     "triage",
@@ -328,17 +336,20 @@ impl Job<'_> {
                     Some(tree) => tree,
                     None => repo_tree.insert(github::tree(&self.root, &self.binding).await?),
                 };
-                // Never let an issue inspect the user's working copy. Missing local
-                // objects or unsafe tracked paths fall back to pinned excerpts.
+                // Never let an issue inspect the user's working copy.
                 if route.is_external() && inspection.is_none() {
                     let root = self.root.clone();
-                    let base = self.binding.base_sha.clone();
+                    let binding = self.binding.clone();
+                    let access = self.access.clone();
                     inspection = Some(
                         tokio::task::spawn_blocking(move || {
-                            checkout::Inspection::new(&root, &base)
+                            let remote = access()?
+                                .then_some((binding.remote.as_str(), binding.branch.as_str()));
+                            checkout::Inspection::new(&root, &binding.base_sha, remote)
                         })
                         .await?,
                     );
+                    self.check()?;
                     if matches!(inspection, Some(Err(_))) {
                         self.note_step(
                             "triage",
