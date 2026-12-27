@@ -95,6 +95,7 @@ impl Delivery {
                     && live.builtin_paths == self.run.builtin_paths
                     && live.builtin == self.run.builtin
                     && live.automatic == self.run.automatic
+                    && live.targeted == self.run.targeted
                     && serde_json::to_vec(&live.companions)?
                         == serde_json::to_vec(&self.run.companions)?
                     && live.item.fingerprint == self.run.item.fingerprint
@@ -117,9 +118,8 @@ impl Delivery {
             let value = f(live);
             if live.merged {
                 // Re-plan the rest against the merge commit, never stale briefs.
-                p.pending.clear();
-                p.last_tick = now().saturating_sub(u64::from(p.config.interval_minutes) * 60);
-                p.scan = None;
+                let targeted = live.targeted;
+                p.after_merge(targeted);
             }
             Ok(value)
         })

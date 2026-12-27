@@ -50,9 +50,16 @@ pub(crate) fn valid_automation_params(operation: &str, fields: &Map<String, Valu
                     .is_some_and(|config| config["revision"].is_u64())
         }
         "automation.scan" => {
-            fields.len() == 2
-                && number("revision")
+            number("revision")
                 && fields.get("restart").is_some_and(Value::is_boolean)
+                && match fields.get("issue_numbers") {
+                    None => fields.len() == 2,
+                    Some(ids) => {
+                        fields.len() == 3
+                            && fields["restart"] == false
+                            && crate::automations::valid_issue_selection(ids)
+                    }
+                }
         }
         "automation.cancel_scan" => fields.len() == 1 && id("scan_id"),
         "automation.comment" => {
@@ -499,6 +506,27 @@ mod tests {
             }
         }
         assert!(!valid_automation_params("automation.merge", &Map::new()));
+    }
+
+    #[test]
+    fn targeted_scan_requires_distinct_github_numbers_and_no_restart() {
+        let accepts = |ids: Value, restart: bool| {
+            let params = json!({"revision":4,"restart":restart,"issue_numbers":ids});
+            valid_automation_params("automation.scan", params.as_object().unwrap())
+        };
+        assert!(accepts(json!([127, 126]), false));
+        assert!(!accepts(json!([130]), true));
+        for ids in [
+            json!([]),
+            json!(null),
+            json!([0]),
+            json!([1, 1]),
+            json!(["2"]),
+            json!([1, 2, 3, 4]),
+            json!([2147483648_u64]),
+        ] {
+            assert!(!accepts(ids, false));
+        }
     }
 
     #[test]

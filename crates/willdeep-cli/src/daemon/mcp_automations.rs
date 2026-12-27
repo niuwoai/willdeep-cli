@@ -512,13 +512,18 @@ fn tools(read_only: bool) -> Vec<Value> {
         ),
         tool_def(
             "automation_scan",
-            "Trigger a GitHub issue scan for a configured repository (continuing from the next page when restart=false, or starting fresh from page 1 when restart=true).",
+            "Scan one page or only the specified issues. Existing project permissions still apply, including automatic comments, delivery and merge when enabled.",
             json!({
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "minLength": 1 },
                     "revision": { "type": "integer", "minimum": 0 },
                     "restart": { "type": "boolean", "default": false },
+                    "issue_numbers": {
+                        "type": "array", "minItems": 1, "maxItems": crate::automations::MAX_SCAN_ISSUES,
+                        "uniqueItems": true, "items": {"type":"integer","minimum":1,"maximum":i32::MAX},
+                        "description": "Only inspect these issue numbers. Omit restart or set it to false. Preserves the scheduled scan cursor."
+                    },
                     "request_id": request_id_schema()
                 },
                 "required": ["workspace", "revision"],
@@ -911,8 +916,12 @@ async fn execute_tool(
             let workspace = take_non_empty_string(&mut args, "workspace")?;
             let revision = take_u64(&mut args, "revision")?;
             let restart = take_optional_bool(&mut args, "restart")?.unwrap_or(false);
+            let selection = args.remove("issue_numbers");
             ensure_no_extra_keys(&args)?;
             let mut params = Map::new();
+            if let Some(ids) = selection {
+                params.insert("issue_numbers".into(), ids);
+            }
             params.insert("revision".into(), json!(revision));
             params.insert("restart".into(), json!(restart));
             forward_workspace(

@@ -253,6 +253,7 @@ fn project() -> store::Project {
             message: String::new(),
             updated_at: 0,
             next_page: Some(2),
+            issue_numbers: vec![],
             seen: vec![3],
             stage: String::new(),
             current_issue: None,
@@ -263,6 +264,59 @@ fn project() -> store::Project {
         rejected: BTreeMap::new(),
         commented: BTreeMap::new(),
     }
+}
+
+#[test]
+fn unchanged_merged_companion_is_skipped_but_new_feedback_is_reconsidered() {
+    let (id, mut db) = super::super::tests::continuous_queue(2);
+    let root = Path::new("project");
+    let Some(super::super::Job::Delivery(run_id)) =
+        continuous::next(&mut db, id, root, true).unwrap()
+    else {
+        panic!("missing batch");
+    };
+    let p = db.projects.get_mut(&id).unwrap();
+    let run = p.run_mut(run_id).unwrap();
+    run.merged = true;
+    run.merged_into = Some(binding());
+    let mut unchanged = issue();
+    unchanged.number = 8;
+    unchanged
+        .fingerprint
+        .clone_from(&run.companions[0].issue_hash);
+    let mut updated = issue();
+    updated.number = 7;
+    updated.fingerprint = "new feedback".into();
+    let mut rows = BTreeMap::from([(7, updated), (8, unchanged)]);
+    let mut progress = Progress::default();
+    progress.skip_merged(&db, &binding(), &mut rows);
+    assert_eq!(progress.covered, [8].into());
+    assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [7]);
+}
+
+#[test]
+fn targeted_scan_keeps_unrelated_inbox_rows_and_page_cursor() {
+    let mut project = project();
+    project.scan.as_mut().unwrap().issue_numbers = vec![3, 2];
+    Progress {
+        covered: [2, 3].into(),
+        items: vec![item(2)],
+        ..Default::default()
+    }
+    .save(&mut project, &Ok(None))
+    .unwrap();
+    let scan = project.scan.unwrap();
+    assert_eq!(scan.status, "completed");
+    assert_eq!(scan.next_page, Some(2));
+    assert_eq!(scan.seen, [2]);
+    assert_eq!(
+        project
+            .items
+            .iter()
+            .map(|i| i.issue.number)
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
 }
 
 #[test]
@@ -332,6 +386,7 @@ fn read_only_is_enough_but_revocation_cancel_and_supersession_stop_writes() {
         global_skills: Vec::new(),
         skill_section: String::new(),
         page: 2,
+        issue_numbers: vec![],
         access: Arc::new(|| Ok(false)),
         cancel: Arc::new(AtomicBool::new(false)),
     };

@@ -418,7 +418,7 @@ fn parse_issue(b: &Binding, number: u64, i: &Value) -> Result<Issue> {
     Ok(result)
 }
 
-async fn details(root: &Path, b: &Binding, numbers: &[u64]) -> Result<Vec<Issue>> {
+pub(super) async fn details(root: &Path, b: &Binding, numbers: &[u64]) -> Result<Vec<Issue>> {
     let mut items = Vec::with_capacity(numbers.len());
     for batch in numbers.chunks(8) {
         let fields = batch

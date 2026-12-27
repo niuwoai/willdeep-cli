@@ -66,7 +66,11 @@ reply = case [method, endpoint]
             puts JSON.generate(data: { viewer: { login: 'fixture' }, repository: { databaseId: 47, pullRequest: pull } })
             exit
           end
-          abort 'unexpected operation' unless query.start_with?('query(') && (query.include?('i7:issue(number:7)') || (batch && query.include?('i9:issue(number:9)')))
+          targeted = File.exist?(File.join(fixture, 'targeted'))
+          if targeted
+            abort 'unexpected selection' unless query.scan(/issue\(number:(\d+)\)/).flatten == ['9']
+          end
+          abort 'unexpected operation' unless query.start_with?('query(') && (query.include?('i7:issue(number:7)') || ((targeted || batch) && query.include?('i9:issue(number:9)')))
           empty = { pageInfo: { hasNextPage: false }, nodes: [] }
           issue = { id: 'issue-7', number: 7, state: 'OPEN', updatedAt: '2026-12-01T00:00:00Z',
                     url: 'https://github.com/fixture/replay/issues/7', title: '空列表计数多出一项',
@@ -76,9 +80,11 @@ reply = case [method, endpoint]
           issue[:closedByPullRequestsReferences] = empty.merge(nodes: [{ number: 12, repository: { databaseId: 47 } }]) if visible
           issue[:authorAssociation] = 'MEMBER'
           other = issue.merge(number: 9, id: 'issue-9', title: '非空列表计数也不正确', url: 'https://github.com/fixture/replay/issues/9')
+          other[:state] = 'CLOSED' if targeted
           { data: { viewer: { login: 'fixture' }, repository: { databaseId: 47, i7: issue, i9: other } } }
         else
           if method == 'GET' && endpoint.start_with?("#{project}/issues?state=open&") && endpoint.end_with?('&page=1')
+            abort 'targeted scan must not fetch a page' if File.exist?(File.join(fixture, 'targeted'))
             batch ? [{ number: 9 }, { number: 7 }] : [{ number: 8, pull_request: {} }, { number: 7 }]
           else
             File.write(File.join(fixture, 'unexpected'), 'unexpected GitHub request')

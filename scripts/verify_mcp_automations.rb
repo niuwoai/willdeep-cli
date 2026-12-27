@@ -185,6 +185,25 @@ Dir.mktmpdir('wd-mcp-automations-') do |root|
     raise "list failed: #{listed}" if err
     raise "list revision mismatch" unless listed.dig('config', 'revision') == 1
 
+    # A closed issue exercises direct lookup without consulting a model or creating a delivery.
+    File.write(File.join(root, 'targeted'), '1')
+    selection = { workspace: repo, revision: 1, issue_numbers: [9] }
+    [[], [0], [9, 9], [1, 2, 3, 4]].each do |invalid|
+      rejected, err = client.call_tool('automation_scan', selection.merge(issue_numbers: invalid))
+      raise 'invalid selection accepted' unless err && rejected.dig('error', 'code') == 'invalid_request'
+    end
+    accepted, err = client.call_tool('automation_scan', selection)
+    raise "targeted scan failed: #{accepted}" if err
+    100.times do
+      listed, err = client.call_tool('automation_list', { workspace: repo })
+      raise 'targeted scan unavailable' if err
+      break unless listed.dig('scan', 'status') == 'running'
+      sleep 0.1
+    end
+    scan = listed.fetch('scan')
+    raise "unexpected targeted scan: #{scan}" unless scan['status'] == 'completed' &&
+      scan['issue_numbers'] == [9] && listed['items'].empty? && listed['runs'].empty?
+
     res_list = client.request('resources/list').dig('result', 'resources')
     res_uris = res_list.map { |r| r.fetch('uri') }
     project_uri = "willdeep://automations/projects/#{workspace_id}"
@@ -221,6 +240,8 @@ Dir.mktmpdir('wd-mcp-automations-') do |root|
 
     denied, is_err = ro_client.call_tool('automation_save_global', { skills: [] })
     raise "expected read_only denial: #{denied}" unless is_err && denied.dig('error', 'code') == 'read_only'
+    denied, is_err = ro_client.call_tool('automation_scan', selection)
+    raise 'read-only targeted scan accepted' unless is_err && denied.dig('error', 'code') == 'read_only'
 
     ro_ov, is_err = ro_client.call_tool('automation_overview')
     raise "read-only overview failed: #{ro_ov}" if is_err

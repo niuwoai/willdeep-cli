@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-27 | 当前版本：v0.200.0-rc1
+> 最后更新：2026-12-27 | 当前版本：v0.201.0
+
+使用 `automation_scan` 的 `issue_numbers` 可单独重查 1 至 3 条 Issue。只有满足项目授权条件的待办才会进入自动交付。
 
 通过 `willdeep mcp serve --read-only` 可从外部客户端查看 GitHub 自动化项目和运行状态。需要写入时，使用 `willdeep mcp serve` 复用 Runtime 权限、请求 ID 和冲突检查。参见 [MCP 接入](docs/SKILLS_AND_MCP.md)。
 
