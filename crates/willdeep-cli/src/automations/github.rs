@@ -78,6 +78,44 @@ pub(crate) enum Checks {
     Missing,
 }
 
+pub(super) const READ_INTERRUPTED: &str = "GitHub read interrupted by a transport error";
+pub(super) const GH_FAILED: &str =
+    "GitHub request failed; check credentials, rate limits and remote state";
+
+// Match only GETs and our fixed read-only GraphQL query. No remote write is
+// safe to replay based on an error string, even if its response was lost.
+fn transport_failure(args: &[&str], input: Option<&[u8]>, stderr: &[u8]) -> bool {
+    let read = match args {
+        ["api", "--hostname", _, "--method", "GET", _] => true,
+        [
+            "api",
+            "--hostname",
+            _,
+            "--method",
+            "POST",
+            "graphql",
+            "--input",
+            "-",
+        ] => input
+            .and_then(|data| serde_json::from_slice::<Value>(data).ok())
+            .is_some_and(|v| v["query"].as_str().is_some_and(|q| q.starts_with("query("))),
+        _ => false,
+    };
+    let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    read && !message.contains("http 4")
+        && [
+            ": eof",
+            "unexpected eof",
+            "tls handshake timeout",
+            "i/o timeout",
+            "connection reset by peer",
+            "network is unreachable",
+            "temporary failure in name resolution",
+        ]
+        .iter()
+        .any(|marker| message.contains(marker))
+}
+
 // Never persist stderr, API error bodies, credential-bearing URLs, or raw argv.
 async fn command(
     root: &Path,
@@ -107,7 +145,11 @@ async fn command(
             } else {
                 Stdio::null()
             })
-            .stderr(Stdio::null())
+            .stderr(if bin == "gh" {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd
@@ -122,21 +164,39 @@ async fn command(
                 .await?;
         }
         let mut bytes = Vec::new();
-        child
+        let mut errors = Vec::new();
+        let mut stdout = child
             .stdout
             .take()
             .context("Missing output stream")?
-            .take(limit + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        ensure!(
-            bytes.len() as u64 <= limit,
-            "{bin} response exceeded size budget"
-        );
-        ensure!(
-            child.wait().await?.success(),
-            "{bin} failed; check credentials, rate limits and remote state"
-        );
+            .take(limit + 1);
+        let stderr = child.stderr.take();
+        tokio::try_join!(
+            async {
+                stdout.read_to_end(&mut bytes).await?;
+                ensure!(
+                    bytes.len() as u64 <= limit,
+                    "{bin} response exceeded size budget"
+                );
+                Ok::<_, anyhow::Error>(())
+            },
+            async {
+                if let Some(mut stream) = stderr {
+                    (&mut stream).take(4096).read_to_end(&mut errors).await?;
+                    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            }
+        )?;
+        if !child.wait().await?.success() {
+            if bin == "gh" && transport_failure(args, input, &errors) {
+                bail!(READ_INTERRUPTED);
+            }
+            if bin == "gh" {
+                bail!(GH_FAILED);
+            }
+            bail!("{bin} failed; check credentials, rate limits and remote state");
+        }
         Ok(bytes)
     })
     .await

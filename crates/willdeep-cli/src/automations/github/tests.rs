@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn transport_retry_is_limited_to_read_operations() {
+    let read = ["api", "--hostname", "github.com", "--method", "GET", "user"];
+    let post = [
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "POST",
+        "graphql",
+        "--input",
+        "-",
+    ];
+    assert!(transport_failure(&read, None, b"Get: EOF"));
+    assert!(transport_failure(
+        &read,
+        None,
+        b"net/http: TLS handshake timeout"
+    ));
+    assert!(!transport_failure(
+        &read,
+        None,
+        b"Bad credentials (HTTP 401)"
+    ));
+    assert!(!transport_failure(&read, None, b"HTTP 403: EOF"));
+    assert!(transport_failure(
+        &post,
+        Some(br#"{"query":"query($x:Int){viewer{login}}"}"#),
+        b"Post: EOF"
+    ));
+    assert!(!transport_failure(
+        &post,
+        Some(br#"{"query":"mutation($x:Int){}"}"#),
+        b"Post: EOF"
+    ));
+    let mut write = post;
+    write[5] = "repos/test/app/pulls";
+    assert!(!transport_failure(&write, None, b"Post: EOF"));
+}
+
 pub(super) fn binding() -> Binding {
     Binding {
         host: "github.com".into(),
