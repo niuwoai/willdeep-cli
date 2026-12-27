@@ -113,6 +113,7 @@ fn local_candidate_replay_and_forward_only_integration() -> Result<()> {
     let auto = fixture.0.join("auto");
     prepare(root, &auto, "local", "trunk", base, "repair")?;
     fs::write(auto.join("secrets.yml"), "private")?;
+    assert!(check_continuation(&auto, base, "repair").is_err());
     assert!(commit_autonomous(&auto, base, base, "repair", "unsafe").is_err());
     fs::remove_file(auto.join("secrets.yml"))?;
     fs::create_dir_all(auto.join("target/debug"))?;
@@ -124,7 +125,11 @@ fn local_candidate_replay_and_forward_only_integration() -> Result<()> {
     assert!(auto.join("target/debug/.cargo-lock").is_file());
     fs::remove_file(auto.join("ignored.txt"))?;
     fs::write(auto.join("test example.rb"), "test\n")?;
+    assert!(check_continuation(&auto, base, "wrong").is_err());
+    check_continuation(&auto, base, "repair")?;
+    assert!(git(&auto, &["diff", "--cached", "--name-only"])?.is_empty());
     let candidate = commit_autonomous(&auto, base, base, "repair", "automatic")?;
+    assert!(check_continuation(&auto, base, "repair").is_err());
     verify(&auto, &candidate)?;
     assert!(!auto.join("target").exists());
     let outputs = fs::read_dir(&fixture.0)?
