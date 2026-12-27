@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn targeted_retry_can_recover_from_an_incomplete_inspection() {
+    assert!(refresh_assessment(true, "needs-human"));
+    assert!(!refresh_assessment(false, "needs-human"));
+    assert!(!refresh_assessment(true, "ready"));
+    assert!(!refresh_assessment(true, "duplicate"));
+}
+
 fn binding() -> Binding {
     Binding {
         host: "example.test".into(),

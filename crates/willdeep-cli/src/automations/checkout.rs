@@ -17,8 +17,16 @@ impl Inspection {
         &self.0.source
     }
 
-    pub(super) fn new(root: &Path, base: &str) -> Result<Self> {
+    pub(super) fn new(root: &Path, base: &str, fetch_from: Option<(&str, &str)>) -> Result<Self> {
         sha(base)?;
+        // A GitHub scan can observe a newer commit than the local tracking ref.
+        // Only a writable grant may import missing objects. Never replace the
+        // pinned SHA with the remote's current tip or use local working files.
+        if let Some((remote, target)) = fetch_from
+            && git(root, &["cat-file", "-e", &format!("{base}^{{commit}}")]).is_err()
+        {
+            fetch(root, remote, target, base)?;
+        }
         snapshot::Snapshot::create_in(root, base, None, &std::env::temp_dir()).map(Self)
     }
 }

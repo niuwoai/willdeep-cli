@@ -88,6 +88,54 @@ fn checkout_parent_must_not_follow_links() -> Result<()> {
 }
 
 #[test]
+fn inspection_fetches_only_the_pinned_commit_without_moving_user_refs() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let remote = fixture.0.join("upstream");
+    let local = fixture.0.join("local");
+    private_directory(&remote)?;
+    git(&remote, &["init", "-q", "-b", "develop"])?;
+    git(&remote, &["config", "user.name", "Fixture"])?;
+    git(
+        &remote,
+        &["config", "user.email", "fixture@example.invalid"],
+    )?;
+    let commit = |body: &str| -> Result<String> {
+        fs::write(remote.join("file.txt"), body)?;
+        git(&remote, &["add", "file.txt"])?;
+        git(&remote, &["commit", "-qm", body])?;
+        Ok(git(&remote, &["rev-parse", "HEAD"])?.trim().to_owned())
+    };
+    let old = commit("initial")?;
+    git(
+        &fixture.0,
+        &["clone", "-q", "--no-local", "upstream", "local"],
+    )?;
+    fs::write(local.join("file.txt"), "unsaved")?;
+    fs::write(local.join(".git/FETCH_HEAD"), "preserved")?;
+    let expected = commit("updated")?;
+    assert!(Inspection::new(&local, &expected, None).is_err());
+    assert!(git(&local, &["cat-file", "-e", &expected]).is_err());
+    let source = Inspection::new(&local, &expected, Some(("origin", "develop")))?;
+    assert_eq!(
+        fs::read_to_string(source.source().join("file.txt"))?,
+        "updated"
+    );
+    assert_eq!(fs::read_to_string(local.join("file.txt"))?, "unsaved");
+    assert_eq!(
+        fs::read_to_string(local.join(".git/FETCH_HEAD"))?,
+        "preserved"
+    );
+    for rev in ["HEAD", "refs/remotes/origin/develop"] {
+        assert_eq!(git(&local, &["rev-parse", rev])?.trim(), old);
+    }
+    let stale = commit("stale")?;
+    commit("advanced")?;
+    assert!(Inspection::new(&local, &stale, Some(("origin", "develop"))).is_err());
+    assert!(git(&local, &["for-each-ref", "refs/willdeep/automation"])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn local_candidate_replay_and_forward_only_integration() -> Result<()> {
     // All Git objects, refs and worktree metadata live under this fixture.
     let fixture = Fixture::new()?;
