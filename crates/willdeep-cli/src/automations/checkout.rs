@@ -466,6 +466,40 @@ fn safe_changed_path(path: &str) -> bool {
         })
 }
 
+fn check_autonomous_head(dir: &Path, expected: &str, branch: &str) -> Result<()> {
+    let (_, current, head) = candidate(dir)?;
+    ensure!(
+        current == format!("refs/heads/{branch}") && head == expected,
+        "candidate checkout changed"
+    );
+    Ok(())
+}
+
+/// A partial implementation may be dirty. Check its identity and paths
+/// without staging files or treating the partial tree as a tested commit.
+pub(super) fn check_continuation(dir: &Path, expected: &str, branch: &str) -> Result<()> {
+    check_autonomous_head(dir, expected, branch)?;
+    for args in [
+        &["diff", "--name-only", "--no-renames", "-z", expected, "--"][..],
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            expected,
+            "--",
+        ],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    ] {
+        ensure!(
+            paths(&git(dir, args)?).all(safe_changed_path),
+            "unsafe partial implementation"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn commit_autonomous(
     dir: &Path,
     base: &str,
@@ -473,11 +507,7 @@ pub(super) fn commit_autonomous(
     branch: &str,
     message: &str,
 ) -> Result<String> {
-    let (_, current, head) = candidate(dir)?;
-    ensure!(
-        current == format!("refs/heads/{branch}") && head == expected,
-        "candidate checkout changed"
-    );
+    check_autonomous_head(dir, expected, branch)?;
     retain_build_outputs(dir, base)?;
     commit_tree(dir, base, None, message)
 }
