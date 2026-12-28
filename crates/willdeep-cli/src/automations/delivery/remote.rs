@@ -295,10 +295,18 @@ impl Delivery {
         // Do not copy issue markdown, check output, command arguments or model
         // text into a public write. The adapter supplies only the approved issue links.
         let body = if r.approval.autonomous {
+            let checks = match self.config.verification() {
+                VerificationMode::CiOnly => "Local tests deferred to GitHub CI.",
+                VerificationMode::Skip => "Tests skipped by policy. Manual merge required.",
+                VerificationMode::Smart if !r.builtin => {
+                    "The implementation executor reported passing tests."
+                }
+                _ => "The host sandbox reported passing tests.",
+            };
             format!(
                 "Candidate change for issue #{} against `{}`.\n\n\
-                - The implementation executor reported passing checks for `{}`.\n\
-                - Independent review accepted the diff. The host did not replay a baseline regression.\n\n\
+                - {checks}\n\
+                - Independent review accepted `{}`. The host did not replay a baseline regression.\n\n\
                 Verify CI before merging.",
                 r.number, r.base_sha, r.head_sha
             )
@@ -323,6 +331,7 @@ impl Delivery {
         self.check_proof()?;
         ensure!(
             self.config.auto_merge
+                && self.config.verification() != VerificationMode::Skip
                 && self.config.continuous
                 && self.config.enabled
                 && r.automatic

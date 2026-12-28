@@ -10,7 +10,7 @@ import { AutomationHistory } from "./AutomationHistory";
 import { AutomationSettings } from "./AutomationSettings";
 import { automationDetail, automationStatus, automationText, type Translation } from "./automationMessages";
 import {
-  briefFields, claimed, currentDecision, decisionFor, isActive, newAutomation, repositoryLink, safeText,
+  briefFields, claimed, currentDecision, decisionFor, isActive, newAutomation, repositoryLink, safeText, verificationMode,
   type AutomationConfig, type AutomationOverview, type AvailableSkill, type AvailableWorkspace,
   type Binding, type Decision, type Item, type Operate, type TrackedProject, type View,
 } from "./automationTypes";
@@ -94,7 +94,6 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
   if (!config || !binding) return <p className="auto-note">{t("bindFirst")}</p>;
   if (!items.length) return <p className="auto-note">{t("emptyInbox")}</p>;
   const target = config.delivery_target ?? "local";
-  const hasImplementation = config.roles.implementation.executor !== "builtin" || Boolean(config.test_command?.length);
   return items.map((item) => {
     const decision = decisionFor(item, config.revision);
     const taken = item.issue.blocked || claimed(view.runs, item.issue.number);
@@ -118,18 +117,15 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
             onPost={(body) => operate({ action: "comment", ...decision, body })}
           />
         )}
-        {!taken && !stale && item.classification === "ready" && !hasImplementation && (
-          <p className="auto-note">{t("needExternalImpl")}</p>
-        )}
         <div className="schedule-actions">
-          {!taken && !stale && item.classification === "ready" && hasImplementation && (
+          {!taken && !stale && item.classification === "ready" && (
             <button
               type="button"
               className="auto-primary"
               disabled={disabled || readOnly}
               onClick={() => askConfirm({
                 title: t("quickRepairTitle"),
-                message: t("quickRepairConfirm").replace("{target}", deliveryTargetLabel(target, t)),
+                message: t("quickRepairConfirm").replace("{target}", deliveryTargetLabel(target, t)).replace("{mode}", t(`verify_${verificationMode(config)}`)),
                 confirmLabel: t("quickRepair"),
                 cancelLabel: t("cancelAction"),
                 tone: "primary",
@@ -153,7 +149,7 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
             </button>
           )}
           {!taken && !stale && item.classification === "ready" && (
-            <button className={hasImplementation ? undefined : "auto-primary"} disabled={disabled || readOnly} onClick={() => select({ decision, binding })}>
+            <button disabled={disabled || readOnly} onClick={() => select({ decision, binding })}>
               {t("reviewTask")}
             </button>
           )}

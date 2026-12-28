@@ -246,6 +246,8 @@ diff.revert
 
 ### 本机自动化
 
+`automation.save` 的 `config.verification_mode` 支持 `smart`（默认）、`custom`（必须提供 `test_command` 参数数组）、`ci_only`（要求交付目标为 `pr` 并授权创建 PR）和 `skip`（要求 `auto_merge=false`）。其他模式请省略命令或传空数组。旧配置没有该字段且命令非空时按 `custom` 处理。自主交付记录中的 `verification_mode` 表示该次任务的策略，`verified` 表示通过该策略下的独立审查，不代表 GitHub CI 通过。
+
 通过 `operations` 判断 Runtime 是否支持 `automation.*`。直接调用需要已认证的本机 Unix socket 或 Windows 命名管道，并在 `params` 同时提供登记的绝对路径 `workspace` 和项目 UUID `workspace_id`。视图中的 `writable` 表示工作区写权限，只读仍可巡检或停止任务。`verification_programs` 列出本机隔离环境可用的测试程序，空列表表示无法批准由宿主执行测试命令的交付。Web 适配层按路径补全项目 UUID，使用 `GET /api/automations?workspace=…`，写请求使用 `POST /api/automations`，JSON 中的 `action` 为下表操作名去掉 `automation.` 后的部分，`request_id` 为请求 UUID。管理入口限制在本机，未加入手机中继白名单。
 
 | 操作 | 除工作区外的参数 | 行为 |

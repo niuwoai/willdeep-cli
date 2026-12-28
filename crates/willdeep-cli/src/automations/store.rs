@@ -141,6 +141,10 @@ pub(super) struct Run {
     pub builtin: bool,
     #[serde(default)]
     pub builtin_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub smart_command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_mode: Option<policy::VerificationMode>,
     pub status: String,
     pub stage: String,
     pub message: String,
@@ -265,6 +269,7 @@ impl Project {
                 json!({
                     "id":r.id,"number":r.number,"numbers":r.numbers(),"automatic":r.automatic,"merged":r.merged,"builtin":r.builtin,"revision":r.revision,"approval":r.approval,
                     "status":r.status,"stage":r.stage,"message":r.message,"repairs":r.repairs,
+                    "verification_mode":r.verification_mode,
                     "events":r.events,"branch":r.branch,"base_sha":r.base_sha,"head_sha":r.head_sha,
                     "pushed":r.pushed,"pr":r.pr,"pr_url":r.pr_url,"updated_at":r.updated_at,
                     "expires":r.expires,"tokens":r.tokens,"intent":r.intent,"verified":r.verified,

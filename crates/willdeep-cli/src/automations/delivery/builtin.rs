@@ -1,5 +1,5 @@
 //! Built-in workers propose bounded edits. Only the host applies them and
-//! chooses the saved sandbox test command. No executor shares a dirty checkout.
+//! executes validated sandbox commands. No executor shares a dirty checkout.
 use super::*;
 use autonomous::{ExecutorUnavailable, ImplementReport};
 
@@ -113,7 +113,7 @@ impl Delivery {
         if route.is_external() && !self.run.builtin {
             match self.autonomous_implement(feedback.clone()).await {
                 Ok(report) => {
-                    return if self.config.test_command.is_empty() {
+                    return if self.config.verification() == VerificationMode::Smart {
                         Ok(report)
                     } else {
                         self.verify_batch(report.summary).await
@@ -133,10 +133,6 @@ impl Delivery {
                 Err(e) => return Err(e),
             }
         }
-        ensure!(
-            !self.config.test_command.is_empty(),
-            Block("A sandboxed verification command is required")
-        );
         self.verify_checkout().await?;
         let worker = if route.is_external() {
             self.config.fallback_route.clone()
@@ -146,7 +142,7 @@ impl Delivery {
         self.narrow_scope(&worker).await?;
         let files = self.sources().await?;
         let input = json!({"issues":self.run.items().collect::<Vec<_>>(),"files":candidate::preview(&files),"feedback":feedback,
-            "verification":self.config.test_command});
+            "verification_mode":self.config.verification(),"verification":self.sandbox_command()});
         let edits = self
             .model("implementation", worker, IMPLEMENT_BATCH, input)
             .await?;
@@ -160,6 +156,24 @@ impl Delivery {
     }
 
     pub(super) async fn verify_batch(&mut self, summary: String) -> Result<ImplementReport> {
+        let mode = self.config.verification();
+        if !mode.local() {
+            let note = if mode == VerificationMode::CiOnly {
+                "Local tests deferred to GitHub CI after PR creation"
+            } else {
+                "Tests skipped by policy. Independent review required. Automatic merge disabled."
+            };
+            self.record("verification", note, |_| {})?;
+            return Ok(ImplementReport {
+                summary,
+                tests_run: note.to_owned(),
+                tests_passed: false,
+                blocked_reason: String::new(),
+            });
+        }
+        if mode == VerificationMode::Smart {
+            self.select_test().await?;
+        }
         let result = self
             .test(false)
             .await
@@ -169,7 +183,7 @@ impl Delivery {
             summary,
             tests_run: format!(
                 "{}\n{}",
-                self.config.test_command.join(" "),
+                self.sandbox_command().join(" "),
                 clean(&result.output)
             ),
             tests_passed: passed,

@@ -6,8 +6,6 @@ const words = {
   codex: ["Codex", "Codex", "Codex"],
   agy: ["agy", "agy", "agy"],
   claude: ["Claude Code", "Claude Code", "Claude Code"],
-  goToPermission: ["查看外部 Agent 授权", "Review external agent permission", "外部エージェントの権限を確認"],
-  goToImplementation: ["选择代码实现执行器", "Choose implementation executor", "実装の実行環境を選択"],
   automations: ["GitHub 自动化", "GitHub Automations", "GitHub 自動化"],
   titleDelivery: ["GitHub 自动化", "GitHub Automations", "GitHub 自動化"],
   introDelivery: ["巡检只生成本地待办。选中一条 Issue 并确认范围后，才会在独立工作树中修复。", "Scans only create local tasks. Choose an issue and approve its scope to start work in a separate worktree.", "スキャン結果はローカルに保存されます。Issue と範囲を承認すると専用の作業ツリーで修正します。"],
@@ -226,16 +224,29 @@ const words = {
   merged: ["已确认合并","Merge confirmed","マージ確認済み"],
   fallback: ["外部执行器异常时切换到内置模型","Fall back to the built-in model on executor errors","外部実行エラー時は内蔵モデルに切り替え"],
   fallbackRole: ["内置接手","Built-in fallback","内蔵の代替モデル"],
-  fallbackNote: ["可在下方指定接手模型，留空时跟随默认设置。保留异常工作树，重新实施并在沙箱运行固定测试。有效的审查拒绝仍须修复。","Select a fallback model below or inherit the default. The original is retained. Fixed tests run in isolation. Review findings still require repairs.","下で代替モデルを指定できます。未指定時は既定モデルを使用。指定テストは隔離して実行し、レビュー指摘は修正します。"],
+  fallbackNote: ["可指定接手模型，留空跟随默认设置。保留原工作树，重新实施并沿用所选验证方式。","Choose a fallback model or inherit the default. Keep the original checkout and retry with the selected verification mode.","引き継ぎモデルを指定できます。空欄では既定値を使用します。元の作業ツリーを残し、選択した検証方法で再実装します。"],
   executorTimeout: ["外部执行超时（秒）","External timeout (seconds)","外部実行タイムアウト（秒）"],
   testCommand: ["沙箱验证命令","Sandbox test command","隔離テストコマンド"],
-  testNote: ["内置实现或自动切换时必填。只允许直接执行测试，不能串联命令。本机可用程序如下。","Required for built-in repairs or fallback. Enter a direct test command using an available runner.","内蔵実装・切り替え時は必須。利用可能なテストコマンドを直接指定してください。"],
+  verificationMode: ["代码验证方式", "Code verification", "コード検証方法"],
+  verify_smart: ["智能选择（默认）", "Smart selection (default)", "自動選択（既定）"],
+  verify_custom: ["自定义验证命令", "Custom test command", "テストコマンドを指定"],
+  verify_ci_only: ["仅使用 GitHub CI", "GitHub CI only", "GitHub CI のみ"],
+  verify_skip: ["跳过自动测试", "Skip automated tests", "自動テストをスキップ"],
+  verifyNote_smart: ["内置模型根据项目和改动选择沙箱测试，找不到合适的命令时暂停。外部执行器自行选择并报告测试结果。", "The built-in model selects a sandbox test for the project and changes, pausing if none fits. External executors choose and report their own tests.", "内蔵モデルが変更に合う隔離テストを選び、候補がなければ一時停止します。外部実行環境は自らテストを選んで報告します。"],
+  verifyNote_custom: ["在沙箱中运行指定的测试命令。只支持一条命令，不能串联。", "Run one fixed test command in the sandbox. Shell chaining is disabled.", "隔離環境で指定したテストを実行します。コマンドの連結はできません。"],
+  verifyNote_ci_only: ["跳过本地测试，独立审查后创建 PR，等待 GitHub CI 结果。", "Skip local tests, open a PR after review and wait for GitHub CI.", "ローカルテストを省き、独立レビュー後に PR を作成して GitHub CI を待ちます。"],
+  verifyNote_skip: ["仅做独立代码审查，不运行本地测试、不等待 CI，禁止自动合并。", "Independent review only. No local tests, CI monitoring or automatic merge.", "独立レビューのみ行います。ローカルテスト、CI 監視、自動マージは行いません。"],
+  ciNeedsPr: ["请将交付终点设为「自动推送并创建 PR」。", "Choose the delivery target that pushes and opens a PR.", "配信先にプッシュと PR 作成を選んでください。"],
+  continuousSkip: ["持续处理队列", "Process the queue continuously", "キューを継続処理"],
+  continuousSkipNote: ["同时开启定时巡检，按队列逐批处理。", "Also schedule scans and process batches in order.", "定期スキャンを有効にして順番に処理します。"],
+  reviewed: ["已审查提交", "Reviewed commit", "レビュー済みコミット"],
+  reviewOnly: ["已通过独立审查，已跳过自动测试，未自动合并。", "Independent review passed. Tests skipped. No automatic merge.", "独立レビュー承認済み。自動テストと自動マージは行っていません。"],
+  noMatchingTest: ["未找到合适的沙箱测试。请改用自定义验证命令或 GitHub CI。", "No suitable sandbox test. Choose a custom command or GitHub CI.", "適切な隔離テストがありません。コマンド指定または GitHub CI を選んでください。"],
   invalidCommand: ["请输入本机支持的测试命令，例如 python3 -m unittest discover。","Enter a supported test command such as python3 -m unittest discover.","対応するテストコマンドを入力してください。例 python3 -m unittest discover"],
   runnerUnavailable: ["没有取得完整的测试结果。检查本机测试程序、依赖和离线镜像。","No conclusive test result. Check the runner, dependencies and offline image.","テスト結果が不完全です。実行環境、依存関係、オフラインイメージを確認してください。"],
   dockerNote: ["docker-cargo 需要本机 Docker 和离线镜像。首次使用及依赖变化后运行 ruby scripts/prepare_automation_rust.rb。","docker-cargo requires local Docker. Run ruby scripts/prepare_automation_rust.rb before use and after dependency changes.","docker-cargo にはローカル Docker が必要です。初回と依存関係の変更時に ruby scripts/prepare_automation_rust.rb を実行してください。"],
   invalidReport: ["执行器已返回，但实现报告格式无效。可启用内置模型接手，重新测试后再审查。","The executor returned an invalid report. Enable built-in fallback to retry and verify.","実装結果の形式が不正です。内蔵モデルでの再試行と検証を有効にできます。"],
-  autoDeliverNote: ["同一批次在独立工作树中修复、测试并接受独立审查。","Each batch is implemented, tested and independently reviewed in an isolated checkout.","バッチごとに隔離環境で実装、テスト、独立レビューを実施します。"],
-  needExternalImpl: ["请配置内置模型的沙箱验证命令，或选择外部实现执行器。","Set a sandbox test command for built-in repair or choose an external executor.","内蔵モデルの検証コマンドまたは外部実装環境を設定してください。"],
+  autoDeliverNote: ["每批在独立工作树中修复，按所选方式验证，并接受独立审查。","Each batch uses an isolated checkout, the selected verification mode and independent review.","バッチごとに独立した作業ツリーで修正し、選択した方法で検証して独立レビューを行います。"],
   deliveryTarget: ["自动修复交付终点", "Autonomous delivery target", "自動修正の完了ターゲット"],
   targetLocal: ["仅本地分支提交", "Local branch commit only", "ローカルブランチへのコミットのみ"],
   targetPush: ["自动推送独立分支", "Push delivery branch", "専用ブランチを自動プッシュ"],
@@ -257,7 +268,7 @@ const words = {
   commentPosted: ["已在 GitHub Issue 下发表澄清评论。", "Clarification comment posted to GitHub.", "GitHub Issue にコメントを投稿しました。"],
   quickRepair: ["一键开始修复", "Start autonomous repair", "ワンクリックで修正開始"],
   quickRepairTitle: ["确认开始自动修复", "Start autonomous repair", "自動修正の開始を確認"],
-  quickRepairConfirm: ["将在独立 Git Worktree 中按项目设置编码、测试并独立审查，交付终点为「{target}」。确认启动？", "Start autonomous coding, testing and independent review in an isolated Git worktree (target: {target})?", "独立 Git Worktree で自動実装・テスト・独立レビューを開始します（完了先: {target}）。よろしいですか？"],
+  quickRepairConfirm: ["按「{mode}」处理并独立审查，交付终点为「{target}」。确认启动？", "Start repair with {mode} and independent review? Target is {target}.", "「{mode}」と独立レビューを使用し、「{target}」まで進めますか？"],
 
   fetch: ["拉取 Issue", "Fetch issues", "Issue 取得"],
   comment: ["发表评论", "Comment", "コメント投稿"],
@@ -274,6 +285,8 @@ export function automationText(language: Language): Translation {
 
 export function automationDetail(t: Translation, value: string) {
   if (value === "Invalid implementation report" || value.startsWith("Implementation report") || value.startsWith("Implementation returned no JSON")) return t("invalidReport");
+  if (value === "No suitable sandbox test. Choose custom verification or GitHub CI.") return t("noMatchingTest");
+  if (value === "PR created after independent review. Tests skipped. Merge manually.") return t("reviewOnly");
   if (value === "Sandbox test unavailable or evidence incomplete") return t("runnerUnavailable");
   if (value === "Merge confirmed for the verified candidate") return t("merged");
   return safeText(value);

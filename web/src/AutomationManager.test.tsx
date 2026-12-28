@@ -209,18 +209,38 @@ describe("工作区与设置", () => {
     click(/picked-repo/);
     await waitFor(() => expect(globalPosts[3]).toMatchObject({ action: "add_project", path: "/work/picked-repo" }));
   });
-  it("自动修复可定位缺少的授权和执行器，跳转本身不授权也不保存", async () => {
+  it("旧项目继续显示已保存的固定命令", async () => {
+    setWorkspaceView({ ...view, config: { ...config, verification_mode: undefined, test_command: ["ruby", "test.rb"] } });
+    setup();
+    await screen.findByText("Sample issue");
+    click("配置");
+    expect(screen.getByLabelText(/代码验证方式/)).toHaveProperty("value", "custom");
+    expect(screen.getByLabelText("沙箱验证命令")).toHaveProperty("value", "ruby test.rb");
+  });
+  it("内置修复默认使用智能验证，无需输入测试命令即可保存", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
     fireEvent.click(await screen.findByLabelText(/可修复时自动/));
-    click("查看外部 Agent 授权");
-    const permission = screen.getByLabelText("允许使用外部 Agent");
-    expect(document.activeElement).toBe(permission);
-    expect(permission.matches(":checked")).toBe(false);
-    fireEvent.click(permission);
-    click("选择代码实现执行器");
-    expect(document.activeElement).toBe(screen.getByLabelText("代码实现 执行器"));
+    expect(screen.getByLabelText(/代码验证方式/)).toHaveProperty("value", "smart");
+    expect(screen.queryByLabelText("沙箱验证命令")).toBeNull();
+    click("保存配置");
+    clickDialog("确认保存");
+    await waitFor(() => expect(posts[0]).toMatchObject({ config: { auto_deliver: true, verification_mode: "smart", test_command: [] } }));
+  });
+  it("仅 CI 需要显式选择 PR，跳过测试会撤销自动合并", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
+    fireEvent.click(await screen.findByLabelText(/可修复时自动/));
+    fireEvent.click(screen.getByLabelText(/持续处理队列/));
+    const mode = screen.getByLabelText(/代码验证方式/);
+    fireEvent.change(mode, { target: { value: "ci_only" } });
     expect(button("保存配置").matches(":disabled")).toBe(true);
-    expect(posts).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText(/自动修复交付终点/), { target: { value: "pr" } });
+    expect(button("保存配置").matches(":disabled")).toBe(false);
+    fireEvent.click(screen.getByLabelText(/自动合并到目标分支/));
+    fireEvent.change(mode, { target: { value: "skip" } });
+    expect(screen.queryByLabelText(/自动合并到目标分支/)).toBeNull();
+    click("保存配置");
+    clickDialog("确认保存");
+    await waitFor(() => expect(posts[0]).toMatchObject({ config: { auto_merge: false, verification_mode: "skip", test_command: [] } }));
   });
   it("持续模式显式选择批次、测试和合并，切回本地会撤销合并授权", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [], verification_programs: ["python3"] }); setup();
@@ -230,6 +250,9 @@ describe("工作区与设置", () => {
     fireEvent.click(screen.getByLabelText(/外部执行器异常时切换/));
     fireEvent.change(screen.getByLabelText(/内置接手 .*模型/), { target: { value: "group/never-stuck" } });
     fireEvent.change(screen.getByLabelText(/每批最多/), { target: { value: "3" } });
+    expect(button("保存配置").matches(":disabled")).toBe(false);
+    fireEvent.change(screen.getByLabelText(/代码验证方式/), { target: { value: "custom" } });
+    expect(button("保存配置").matches(":disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText("沙箱验证命令"), { target: { value: "sh evil.sh" } });
     expect(button("保存配置").matches(":disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText("沙箱验证命令"), { target: { value: "python3 -m unittest discover" } });
@@ -468,6 +491,8 @@ describe("交付历史与校验", () => {
     fireEvent.click(screen.getByText("#17")); expect(screen.getByText(/保留本地提交，未推送/)).toBeTruthy();
     setWorkspaceView({ ...view, runs: [pushed] }); await refresh(); await screen.findByText(/未创建 PR/);
     setWorkspaceView({ ...view, runs: [checked] }); await refresh(); await screen.findByText(/CI 检查全部通过/);
+    setWorkspaceView({ ...view, runs: [{ ...checked, verification_mode: "skip" }] }); await refresh();
+    await screen.findByText(/已跳过自动测试/); expect(screen.queryByText(/CI 检查全部通过/)).toBeNull();
     setWorkspaceView({ ...view, runs: [{ ...checked, pushed: run.base_sha }] }); await refresh();
     await screen.findByText(/runtime note/); expect(screen.queryByText(/CI 检查全部通过/)).toBeNull();
   });

@@ -2,6 +2,11 @@ export const stages = ["triage", "implementation", "review", "diagnosis"] as con
 export type Stage = typeof stages[number];
 export type Route = { executor: "builtin" | "codex" | "agy" | "claude"; profile: string; model: string };
 export type DeliveryTarget = "local" | "push" | "pr";
+export const verificationModes = ["smart", "custom", "ci_only", "skip"] as const;
+export type VerificationMode = typeof verificationModes[number];
+export function verificationMode(config: AutomationConfig): VerificationMode {
+  return config.verification_mode ?? (config.test_command?.length ? "custom" : "smart");
+}
 export type AutomationConfig = {
   revision: number;
   enabled: boolean;
@@ -23,6 +28,7 @@ export type AutomationConfig = {
   builtin_fallback?: boolean;
   fallback_route?: Route;
   test_command?: string[];
+  verification_mode?: VerificationMode;
   executor_timeout_secs?: number;
   issue_scope?: "all" | "members" | "label";
   auto_merge?: boolean;
@@ -34,7 +40,7 @@ export function newAutomation(): AutomationConfig {
     approval: "smart", max_repairs: 3, timeout_secs: 1800, token_budget: 0,
     page_size: 10, allow_external: false,
     batch_size: 1, issue_scope: "members", continuous: false, builtin_fallback: false,
-    test_command: [], executor_timeout_secs: 600, auto_merge: false,
+    verification_mode: "smart", test_command: [], executor_timeout_secs: 600, auto_merge: false,
     auto_comment: false, auto_deliver: false, delivery_target: "local",
     roles: { triage: builtin(), implementation: builtin(), review: builtin(), diagnosis: builtin() },
   };
@@ -63,6 +69,7 @@ export type Approval = {
   exclusive_writer: boolean;
 };
 export type Run = {
+  verification_mode?: VerificationMode | null;
   numbers?: number[];
   automatic?: boolean;
   builtin?: boolean;

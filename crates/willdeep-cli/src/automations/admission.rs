@@ -600,10 +600,10 @@ impl<'a> Request<'a> {
                 current(p, *revision)?;
                 p.config.validate(writable).context(InvalidSetup)?;
                 if approval.autonomous {
+                    p.config.validate_delivery(approval)?;
                     let limit = Approval::autonomous_for(p.config.delivery_target);
                     ensure!(
-                        p.config.can_implement()
-                            && (!approval.allow_push || limit.allow_push)
+                        (!approval.allow_push || limit.allow_push)
                             && (!approval.allow_pr || limit.allow_pr),
                         "Autonomous approval exceeds saved executor or publication permissions"
                     );
@@ -667,6 +667,8 @@ impl<'a> Request<'a> {
                     merged_into: None,
                     builtin: false,
                     builtin_paths: vec![],
+                    smart_command: vec![],
+                    verification_mode: approval.autonomous.then(|| p.config.verification()),
                     status: "running".into(),
                     stage: String::new(),
                     message: String::new(),

@@ -145,6 +145,15 @@ impl Delivery {
                 &self.config.test_command,
             ))?);
         }
+        // Keep the proof format for existing approvals without an explicit mode.
+        if r.approval.autonomous
+            && (self.config.verification_mode.is_some() || !r.smart_command.is_empty())
+        {
+            digest.update(serde_json::to_vec(&(
+                self.config.verification(),
+                &r.smart_command,
+            ))?);
+        }
         Ok(format!("{:x}", digest.finalize()))
     }
 
@@ -216,7 +225,7 @@ impl Delivery {
                 && self.run.automatic
                 && self.config.continuous
                 && self.run.approval.autonomous
-                && !self.config.test_command.is_empty()
+                && self.can_recheck()
                 && self.run.verified.is_empty()
                 && !self.run.head_sha.is_empty()
                 && self.run.head_sha != self.run.pushed
@@ -293,7 +302,7 @@ impl Delivery {
         let head = self.run.head_sha.clone();
         let tests = self.run.approval.test_files.clone();
         let command = if self.run.approval.autonomous {
-            self.config.test_command.clone()
+            self.sandbox_command().to_vec()
         } else {
             self.run.approval.command.clone()
         };

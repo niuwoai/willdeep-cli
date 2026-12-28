@@ -29,12 +29,20 @@ class AutomationModelFixture < ModelFixture
 
     text = request.fetch('messages').map { |m| m.fetch('content').to_s }.join("\n")
     payload = case text
+              when /Choose one sandbox test/
+                raise 'missing test options' unless text.include?('unittest') && text.include?('count.py')
+                { choice: 1 }
               when /Implement every listed issue/
                 raise 'incomplete batch' unless text.include?('issue-9') || text.include?('/issues/9')
                 { edits: [{ path: 'count.py', before: 'return len(items) + 1', after: 'return len(items)' },
                           { path: 'test_count.py', before: 'import unittest', after: TESTS.rstrip }] }
               when /independent reviewer inspecting/
-                raise 'missing actual results' unless text.include?('Ran 2 tests') && text.include?('OK') && text.include?('/issues/9')
+                raise 'missing companion' unless text.include?('/issues/9')
+                if text.include?('Perform static review only')
+                  raise 'incorrect evidence' if text.include?('Ran 2 tests')
+                  return super.tap { |r| r[:choices][0][:message][:content] = JSON.generate(approved: true, reason: 'Static review accepted the diff.') }
+                end
+                raise 'missing actual results' unless text.include?('Ran 2 tests') && text.include?('OK')
                 @reviews = @reviews.to_i + 1
                 @reviews == 1 ? { invalid: true } : { approved: true, reason: 'Both cases pass in the host sandbox.' }
               when /Independently review the actual/
@@ -241,13 +249,19 @@ class AutomationProbe
 
   def verify_batch
     File.write(File.join(@root, 'batch'), '1')
-    config = CONFIG.merge(enabled: true, auto_deliver: true, continuous: true, auto_merge: true,
+    mode = ARGV.find { |arg| arg.start_with?('--mode=') }&.split('=')&.last || 'smart'
+    raise 'invalid verification mode' unless %w[smart custom ci_only skip].include?(mode)
+    @report_suffix = "-#{mode}" unless mode == 'smart'
+    config = CONFIG.merge(enabled: true, auto_deliver: true, continuous: true, auto_merge: mode != 'skip',
                           issue_scope: 'members', batch_size: 2, delivery_target: 'pr',
                           allow_external: true, builtin_fallback: true, executor_timeout_secs: 15,
                           fallback_route: { executor: 'builtin', profile: 'fixture', model: 'fixture-model' },
-                          test_command: %w[python3 -m unittest discover],
+                          verification_mode: mode,
+                          test_command: mode == 'custom' ? %w[python3 -m unittest discover] : [],
                           roles: CONFIG[:roles].merge(implementation: { executor: 'agy' }))
-    post('save', { config: config.merge(test_command: %w[sh test.sh]) }, refused: true)
+    post('save', { config: config.merge(verification_mode: 'custom', test_command: %w[sh test.sh]) }, refused: true)
+    post('save', { config: config.merge(verification_mode: 'skip', test_command: [], auto_merge: true) }, refused: true)
+    post('save', { config: config.merge(verification_mode: 'ci_only', test_command: [], delivery_target: 'local', auto_merge: false) }, refused: true)
     post('save', { config: config })
     scan
     run = wait_for('automatic batch') { state['runs'].first }
@@ -262,13 +276,24 @@ class AutomationProbe
     end
     raise 'fallback missing' unless observed['builtin'] && observed['events'].any? { |e| e['stage'] == 'fallback' }
     stages = observed['events'].map { |event| event['stage'] }
-    raise 'review interruption was not recovered' unless stages.include?('interrupted') && stages.count('verification') >= 2
-    @checks << '审查返回无效结构后，自动对原提交重新测试并独立审查'
-    raise 'unverified' unless observed['head_sha'] == observed['verified'] && observed['merged']
-    raise 'unexpected external actions' unless File.readlines(File.join(@root, 'writes'), chomp: true) == %w[pr merge]
+    raise 'missing mode' unless observed['verification_mode'] == mode
+    raise 'missing review' unless stages.include?('review') && observed['head_sha'] == observed['verified']
+    body = JSON.parse(File.read(File.join(@root, 'pr.json'))).fetch('body')
+    if %w[smart custom].include?(mode)
+      raise 'review interruption was not recovered' unless stages.include?('interrupted') && stages.count('verification') >= 2
+      selected = observed['events'].count { |event| event['message'].include?('Selected sandbox test: python3 -m unittest discover') }
+      raise 'incorrect selection count' unless selected == (mode == 'smart' ? 1 : 0)
+      @checks << '审查返回无效结构后，使用相同测试命令重新验证原提交并独立审查'
+    else
+      raise 'unexpected test' if observed['events'].any? { |event| event['message'].start_with?('Checking ', 'Selected sandbox test:') && event['stage'] == 'verification' }
+      raise 'misleading PR evidence' unless body.include?(mode == 'skip' ? 'Tests skipped' : 'deferred to GitHub CI')
+    end
+    raise 'incorrect merge state' unless observed['merged'] == config[:auto_merge]
+    writes = File.readlines(File.join(@root, 'writes'), chomp: true)
+    raise 'unexpected external actions' unless writes == (config[:auto_merge] ? %w[pr merge] : %w[pr])
     raise 'user worktree changed' unless @before == command('git', 'status', '--porcelain')
-    @checks << '外部不可用后内置实现、沙箱测试、独立审查和按 SHA 自动核验模拟 CI'
-    @checks << '模拟 GitHub 只建一次 PR、合并一次，未触碰主工作树'
+    @checks << "#{mode} 模式下，内置接手、独立审查和 PR 验证说明符合预期"
+    @checks << "模拟 GitHub 操作符合预期（#{writes.join(', ')}），未触碰主工作树"
   end
 
   def verify
@@ -299,7 +324,7 @@ class AutomationProbe
   end
 
   def report(error)
-    directory = File.join(ROOT, ARGV.include?('--batch') ? 'target/automation-batch' : 'target/automation-verification')
+    directory = File.join(ROOT, ARGV.include?('--batch') ? "target/automation-batch#{@report_suffix}" : 'target/automation-verification')
     FileUtils.mkdir_p(directory)
     summary = { passed: !error, checks: @checks, model_calls: @model.requests.size, loopback_only: true }
     File.write(File.join(directory, 'report.json'), JSON.pretty_generate(summary) + "\n")
