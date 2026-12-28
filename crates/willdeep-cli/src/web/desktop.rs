@@ -71,6 +71,7 @@ pub(crate) async fn serve_desktop(config_path: Option<&FilePath>) -> Result<()> 
     // The window only learns about a finished turn through this. It dies with
     // the process, so there is nothing to cancel.
     super::desktop_notify::spawn(config.home.clone(), config.language);
+    crate::daemon::desktop_upgrade::schedule(&config.home, &capabilities.server_version);
 
     let mut input = tokio::io::stdin();
     let mut close_signal = [0];

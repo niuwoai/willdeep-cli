@@ -19,9 +19,13 @@ Windows 使用 WebView2 与本地命名管道，Linux 使用 WebKitGTK 与 Unix 
 
 ## 使用与验证
 
+桌面更新重启后会检查当前连接的 Runtime。协议兼容且后台版本较低时，独立进程等待任务完成，再请求安全交接。等待审批、回答或 GitHub 自动化结束期间仍使用原服务。可通过侧栏查看桌面与 Runtime 的版本，或用 `willdeep daemon status` 查看运行中的服务。已运行的更高版本不会被降级。
+
 从「文件」菜单或项目栏打开目录，新会话沿用工作区的模型和权限配置。顶部文件图标打开右侧改动面板，选择文件查看 Diff。关窗后可从桌面或 CLI 进入同一个 Runtime 会话。桌面侧栏显示应用与当前连接的 Runtime 版本。
 
 运行 `ruby desktop/verify.rb <应用内的 willdeep 可执行文件>` 可用隔离 Runtime 和本地模拟模型复测鉴权、重连、审批和 Diff。报告写入 `.build/desktop/verification/`。
+
+运行 `ruby desktop/scripts/verify_runtime_handoff.rb <旧版 willdeep 路径> <新版 willdeep 路径>` 验证跨版本交接。两个二进制都需内嵌 Web 资源。脚本使用隔离目录和本地模拟模型，验证空闲升级、执行中延迟、审批续接以及历史回读，在同一报告目录生成 `handoff.json` 与 `handoff.md`。
 
 ## 自动更新（Tauri Updater + `some.im`）
 
