@@ -7,6 +7,7 @@ require "open3"
 require "optparse"
 require "rbconfig"
 require "tmpdir"
+require_relative "scripts/mac_update_archive"
 
 DESKTOP = File.expand_path(__dir__)
 ROOT = File.expand_path("..", DESKTOP)
@@ -142,8 +143,8 @@ end
 def create_mac_updater_archive(app, target, version)
   arch = target == UNIVERSAL_MAC ? "universal" : target.split("-").first
   archive = File.join(BUILD, "WillDeep-Desktop-#{version}-macOS-#{arch}.app.tar.gz")
-  run!("tar", "-C", File.dirname(app), "-czf", archive, File.basename(app))
-  run!("node", TAURI_CLI, "signer", "sign", archive, directory: DESKTOP)
+  MacUpdateArchive.create!(app, archive)
+  run!("node", TAURI_CLI, "signer", "sign", "--app-version", version, archive, directory: DESKTOP)
   sig = "#{archive}.sig"
   abort "Expected updater signature not found: #{sig}" unless File.exist?(sig)
   puts "#{archive}\nSHA-256 #{Digest::SHA256.file(archive).hexdigest}\nSIG #{sig}"

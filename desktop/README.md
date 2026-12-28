@@ -42,6 +42,7 @@ https://some.im/api/v1/public/app-updates/tauri.json?app_id=willdeep-desktop&pla
    yarn --cwd desktop bundle --sign --updater
    ```
    macOS 会在 Developer ID 签名与公证装订后生成 `.app.tar.gz` 与 `.app.tar.gz.sig`；Windows / Linux 也会产出对应的签名更新包。
+   macOS 打包时会排除 AppleDouble 文件并检查原始 tar 目录，再将版本号绑定到签名。不要使用默认的 macOS tar 命令重新压缩已签名的更新包。可运行 `ruby desktop/scripts/test_mac_update_archive.rb` 检查打包流程。
 3. **生成更新清单**：
    ```sh
    ruby desktop/scripts/build_update_manifest.rb \

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.201.0-rc4] - 2026-12-28
+### Fixed
+- macOS 桌面更新包不再包含 AppleDouble 元数据。签名前检查应用目录和 Info.plist，签名绑定应用版本，避免旧客户端在安装时解包失败。
+
 ## [0.201.0] - 2026-12-28
 ### Added
 - 通过 `willdeep mcp serve` 管理 GitHub 自动化。可用 `automation_scan` 的 `issue_numbers` 指定 1 至 3 条 Issue，保留其他待办和当前巡检进度。
