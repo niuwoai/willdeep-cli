@@ -209,6 +209,103 @@ describe("工作区与设置", () => {
     click(/picked-repo/);
     await waitFor(() => expect(globalPosts[3]).toMatchObject({ action: "add_project", path: "/work/picked-repo" }));
   });
+  it("添加项目面板支持按名称和路径搜索已登记工作区、空态提示、关闭重置及手动添加兼容", async () => {
+    overviewState = {
+      ...overviewState,
+      available_workspaces: [
+        { id: "three", path: "/work/team-core/gamma", name: "Gamma" },
+        { id: "four", path: "/work/team-infra/delta-service", name: "Delta Service" },
+        { id: "five", path: "/work/labs/epsilon", name: "epsilon-ui" },
+      ],
+    };
+    const picker = vi.fn(async () => "/work/picked-via-dialog");
+    setup("zh-CN", { onPickFolder: picker });
+    await screen.findByText("Sample issue");
+
+    click("添加项目");
+    const search = screen.getByLabelText("搜索工作区名称或路径…") as HTMLInputElement;
+    expect(search.placeholder).toBe("搜索工作区名称或路径…");
+    expect(screen.getByRole("button", { name: /Gamma/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Delta Service/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /epsilon-ui/ })).toBeTruthy();
+
+    // 按工作区名称忽略大小写和首尾空白过滤
+    fireEvent.change(search, { target: { value: "  dElTa  " } });
+    expect(screen.getByRole("button", { name: /Delta Service/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Gamma/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /epsilon-ui/ })).toBeNull();
+
+    // 按目录路径片段忽略大小写和首尾空白过滤
+    fireEvent.change(search, { target: { value: "  /Work/Team-Core  " } });
+    expect(screen.getByRole("button", { name: /Gamma/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Delta Service/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /epsilon-ui/ })).toBeNull();
+
+    // 无匹配时展示空态提示且不渲染候选按钮
+    fireEvent.change(search, { target: { value: "no-such-workspace" } });
+    expect(screen.getByText("没有匹配的已登记工作区。")).toBeTruthy();
+    expect(document.querySelectorAll(".auto-candidate-item")).toHaveLength(0);
+
+    // 清空搜索词恢复全部候选项
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.queryByText("没有匹配的已登记工作区。")).toBeNull();
+    expect(document.querySelectorAll(".auto-candidate-item")).toHaveLength(3);
+
+    // 关闭并重新打开添加面板后搜索词重置
+    fireEvent.change(search, { target: { value: "epsilon" } });
+    expect(document.querySelectorAll(".auto-candidate-item")).toHaveLength(1);
+    click("取消");
+    click("添加项目");
+    const reopenedSearch = screen.getByLabelText("搜索工作区名称或路径…") as HTMLInputElement;
+    expect(reopenedSearch.value).toBe("");
+    expect(document.querySelectorAll(".auto-candidate-item")).toHaveLength(3);
+
+    // 过滤状态下点击目标候选项正常提交 add_project
+    fireEvent.change(reopenedSearch, { target: { value: "team-infra" } });
+    click(/Delta Service/);
+    await waitFor(() => expect(globalPosts[0]).toMatchObject({ action: "add_project", path: "/work/team-infra/delta-service" }));
+    await waitFor(() => expect(screen.queryByLabelText("搜索工作区名称或路径…")).toBeNull());
+    await screen.findByText("/work/team-infra/delta-service");
+
+    // 手动输入路径与目录选择入口不受候选搜索影响
+    click("添加项目");
+    fireEvent.change(screen.getByLabelText("搜索工作区名称或路径…"), { target: { value: "unmatched" } });
+    expect(screen.getByText("没有匹配的已登记工作区。")).toBeTruthy();
+    change("本地 Git 目录路径", "  /work/manual-repo  ");
+    click("添加");
+    await waitFor(() => expect(globalPosts[1]).toMatchObject({ action: "add_project", path: "/work/manual-repo" }));
+    await waitFor(() => expect(screen.queryByLabelText("搜索工作区名称或路径…")).toBeNull());
+    await screen.findByText("/work/manual-repo");
+
+    click("添加项目");
+    fireEvent.change(screen.getByLabelText("搜索工作区名称或路径…"), { target: { value: "unmatched" } });
+    click("选择本地目录…");
+    await waitFor(() => expect(globalPosts[2]).toMatchObject({ action: "add_project", path: "/work/picked-via-dialog" }));
+    await waitFor(() => expect(screen.queryByLabelText("搜索工作区名称或路径…")).toBeNull());
+    await screen.findByText("/work/picked-via-dialog");
+  });
+  it.each([
+    ["zh-CN", "添加项目", "搜索工作区名称或路径…", "没有匹配的已登记工作区。"],
+    ["en", "Add project", "Search workspaces by name or path…", "No matching registered workspaces."],
+    ["ja", "プロジェクトを追加", "ワークスペース名やパスで検索…", "一致する登録済みワークスペースがありません。"],
+  ] as const)("候选工作区搜索在 %s 下展示对应文案且无候选时不渲染搜索框", async (lang, addLabel, searchLabel, emptyText) => {
+    setup(lang);
+    await screen.findByText("Sample issue");
+    click(addLabel);
+    const search = screen.getByLabelText(searchLabel) as HTMLInputElement;
+    expect(search.placeholder).toBe(searchLabel);
+    fireEvent.change(search, { target: { value: "missing-repo" } });
+    expect(screen.getByText(emptyText)).toBeTruthy();
+
+    cleanup();
+    client.clear();
+    overviewState = { ...overviewState, available_workspaces: [] };
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    setup(lang);
+    await screen.findByText("Sample issue");
+    click(addLabel);
+    expect(screen.queryByLabelText(searchLabel)).toBeNull();
+  });
   it("旧项目继续显示已保存的固定命令", async () => {
     setWorkspaceView({ ...view, config: { ...config, verification_mode: undefined, test_command: ["ruby", "test.rb"] } });
     setup();
