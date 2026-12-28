@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AutomationManager } from "./AutomationManager";
-import automationsCss from "./automations.css?raw";
 import type { Language } from "./i18n";
 import {
   canResume, newAutomation, parseArgv, repositoryLink, safePath, safeText,
@@ -307,7 +306,20 @@ describe("工作区与设置", () => {
     click(addLabel);
     expect(screen.queryByLabelText(searchLabel)).toBeNull();
   });
-  it("窄屏响应样式在候选头部切换为纵向布局时重置搜索框 flex 基准，避免纵向撑高", () => {
+  it("窄屏响应样式在候选头部切换为纵向布局时重置搜索框 flex 基准，避免纵向撑高", async () => {
+    function loadNodeModule<T>(specifier: string): Promise<T> {
+      return import(/* @vite-ignore */ specifier) as Promise<T>;
+    }
+    const { readFile } = await loadNodeModule<{
+      readFile: (path: string, encoding: "utf8") => Promise<string>;
+    }>("node:fs/promises");
+    const { fileURLToPath } = await loadNodeModule<{
+      fileURLToPath: (url: string) => string;
+    }>("node:url");
+    const automationsCss = await readFile(
+      fileURLToPath(new URL("./automations.css", import.meta.url).href),
+      "utf8",
+    );
     const blocks: { header: string; body: string }[] = [];
     for (let i = 0; i < automationsCss.length; i += 1) {
       if (automationsCss[i] !== "@") continue;
