@@ -89,6 +89,7 @@ pub(crate) use schedule_client::{
     read_session_attachments, schedule_operation, schedule_policy, schedule_response,
 };
 mod deferred_gates;
+pub(crate) mod desktop_upgrade;
 pub(crate) mod project_api;
 #[cfg(test)]
 pub(crate) mod reasoning_test_support;
@@ -1335,27 +1336,8 @@ pub(crate) async fn runtime_stop(home: &Path) -> Result<String> {
 /// Runtime 里还没终结的任务数（含等人审批、等人回答的）。自动升级只在它为 0 时
 /// 进行：交接会把等人的任务一起丢掉，而它们可能在别的工作区、用户此刻看不到。
 pub(crate) async fn runtime_unfinished_task_count(home: &Path) -> Result<usize> {
-    use willdeep_runtime_protocol::TaskStatus;
     let state = load_state(&DaemonPaths::new(home).state)?;
-    let tasks = runtime_client(&state)?
-        .tasks()
-        .await
-        .context("list Runtime tasks")?
-        .into_result()
-        .map_err(|error| anyhow::anyhow!("list Runtime tasks: {error:?}"))?;
-    Ok(tasks
-        .iter()
-        .filter(|task| {
-            !matches!(
-                task.status,
-                TaskStatus::Completed
-                    | TaskStatus::Partial
-                    | TaskStatus::Failed
-                    | TaskStatus::Cancelled
-                    | TaskStatus::Interrupted
-            )
-        })
-        .count())
+    desktop_upgrade::unfinished_tasks(&state).await
 }
 
 pub(crate) async fn runtime_upgrade(
@@ -1588,6 +1570,19 @@ async fn upgrade(
             return status(home).await;
         }
     };
+    upgrade_from(home, state, timeout_seconds, mode, language, report).await
+}
+
+// Bind the request to the exact daemon whose version and tasks were inspected.
+async fn upgrade_from(
+    home: &Path,
+    state: DaemonState,
+    timeout_seconds: u64,
+    mode: HandoffMode,
+    language: crate::i18n::Language,
+    report: DaemonProgress<'_>,
+) -> Result<String> {
+    let paths = DaemonPaths::new(home);
     let health = probe(&state).await.context("contact Runtime Daemon")?;
     match mode {
         HandoffMode::Upgrade { force: false } if health.version == willdeep_core::VERSION => {

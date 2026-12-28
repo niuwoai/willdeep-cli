@@ -224,6 +224,8 @@ struct Cli {
 enum CliCommand {
     #[command(hide = true)]
     DesktopServe,
+    #[command(hide = true)]
+    DesktopRuntimeUpgrade,
     /// Organize an autonomous three-episode screenplay through the Runtime.
     Screenplay {
         #[command(subcommand)]
@@ -872,6 +874,9 @@ async fn run() -> Result<()> {
                 .await
             }
             CliCommand::DesktopServe => web::serve_desktop(cli.config.as_deref()).await,
+            CliCommand::DesktopRuntimeUpgrade => {
+                daemon::desktop_upgrade::run(&willdeep_home()?).await
+            }
             CliCommand::Identity { action } => {
                 identity_cmd::identity_command(action, &willdeep_home()?)
             }

@@ -260,17 +260,17 @@ def allow_once(service, gate, workspace, session)
                 body: { workspace: workspace, session: session, decision: "allow_once" })
 end
 
-def verify_approved_file(service, provider, activity, previous_gate, workspace, session)
-  provider.tool(2, "run_command", { command: "ruby test" })
+def verify_approved_file(service, provider, activity, previous_gate, workspace, session, request_index: 2)
+  provider.tool(request_index, "run_command", { command: "ruby test" })
   verification = until_found("the verification command or its approval") do
-    next :continued if provider.requests[3]
+    next :continued if provider.requests[request_index + 1]
 
     json_response(service, :get, activity).fetch("gates").find do |gate|
       gate["kind"] == "approval" && gate["id"] != previous_gate["id"]
     end
   end
   allow_once(service, verification, workspace, session) unless verification == :continued
-  until_found("the Provider request after verification") { provider.requests[3] }
+  until_found("the Provider request after verification") { provider.requests[request_index + 1] }
 end
 
 def verify(binary, root, checks, tracked:)

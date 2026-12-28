@@ -2864,24 +2864,7 @@ impl App {
     }
 }
 
-/// `a` 是否严格早于 `b`。认 `MAJOR.MINOR.PATCH` 与可选的 `-rcN`，正式版晚于同号 rc。
-/// 解析不了就返回 false——拿不准就不自动升级。
-pub(super) fn version_is_older(a: &str, b: &str) -> bool {
-    fn parse(value: &str) -> Option<(u64, u64, u64, Option<u64>)> {
-        let (core, pre) = match value.trim().split_once('-') {
-            Some((core, pre)) => (core, Some(pre.strip_prefix("rc")?.parse().ok()?)),
-            None => (value.trim(), None),
-        };
-        let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
-        let parsed = (parts.next()??, parts.next()??, parts.next()??, pre);
-        parts.next().is_none().then_some(parsed)
-    }
-    let (Some(a), Some(b)) = (parse(a), parse(b)) else {
-        return false;
-    };
-    let rank = |pre: Option<u64>| pre.map_or((1, 0), |rc| (0, rc));
-    (a.0, a.1, a.2, rank(a.3)) < (b.0, b.1, b.2, rank(b.3))
-}
+pub(super) use crate::daemon::desktop_upgrade::version_is_older;
 
 /// `/fed join` 的后台部分。放进独立函数是为了让事件循环里那段 spawn 短一点，
 /// 也便于单独测。
