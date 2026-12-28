@@ -85,6 +85,15 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     process::git_output(cmd, args[0])
 }
 
+pub(super) fn test_paths(dir: &Path, base: &str, head: &str) -> Result<(Vec<String>, Vec<String>)> {
+    sha(base)?;
+    sha(head)?;
+    let names = git(dir, &["ls-tree", "-r", "--name-only", "-z", base])?;
+    let changed = git(dir, &["diff", "--name-only", "-z", base, head])?;
+    let paths = |s: &str| s.split_terminator('\0').map(str::to_owned).collect();
+    Ok((paths(&names), paths(&changed)))
+}
+
 fn sha(value: &str) -> Result<()> {
     ensure!(
         matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit()),

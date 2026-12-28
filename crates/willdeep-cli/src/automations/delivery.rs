@@ -1,6 +1,7 @@
 //! A delivery is a sequence of durable checkpoints. Network requests, model
 //! calls and checkout operations always run outside the ledger transaction.
 use super::*;
+use policy::VerificationMode;
 use std::future::Future;
 
 mod autonomous;
@@ -8,6 +9,7 @@ mod builtin;
 mod candidate;
 mod evidence;
 mod remote;
+mod verification;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -93,6 +95,7 @@ impl Delivery {
                     && live.number == self.run.number
                     && !live.merged
                     && live.builtin_paths == self.run.builtin_paths
+                    && live.smart_command == self.run.smart_command
                     && live.builtin == self.run.builtin
                     && live.automatic == self.run.automatic
                     && live.targeted == self.run.targeted

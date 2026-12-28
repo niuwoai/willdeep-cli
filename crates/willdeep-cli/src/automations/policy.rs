@@ -13,6 +13,21 @@ pub(super) enum DeliveryTarget {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub(super) enum VerificationMode {
+    Smart,
+    Custom,
+    CiOnly,
+    Skip,
+}
+
+impl VerificationMode {
+    pub fn local(self) -> bool {
+        matches!(self, Self::Smart | Self::Custom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
     Strict,
     Smart,
@@ -58,6 +73,8 @@ pub(super) struct Config {
     pub builtin_fallback: bool,
     #[serde(default)]
     pub fallback_route: Route,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_mode: Option<VerificationMode>,
     #[serde(default)]
     pub test_command: Vec<String>,
     #[serde(default = "external_timeout")]
@@ -93,8 +110,22 @@ impl Config {
         }
     }
 
-    pub fn can_implement(&self) -> bool {
-        self.roles.implementation.is_external() || !self.test_command.is_empty()
+    // Old projects with a saved command must keep running that exact command.
+    pub fn verification(&self) -> VerificationMode {
+        self.verification_mode
+            .unwrap_or(if self.test_command.is_empty() {
+                VerificationMode::Smart
+            } else {
+                VerificationMode::Custom
+            })
+    }
+
+    pub fn validate_delivery(&self, approval: &Approval) -> Result<()> {
+        ensure!(
+            self.verification() != VerificationMode::CiOnly || approval.allow_pr,
+            "CI-only verification requires PR authorization"
+        );
+        Ok(())
     }
 
     pub fn external_timeout(&self, remaining: u64) -> u64 {
@@ -125,10 +156,6 @@ impl Config {
             "Automatic actions require a writable workspace"
         );
         ensure!(
-            !self.auto_deliver || self.can_implement(),
-            "Automatic delivery requires a verification command or external executor"
-        );
-        ensure!(
             (1..=3).contains(&self.batch_size)
                 && (10..=86400).contains(&self.executor_timeout_secs),
             "Invalid batch size or executor timeout"
@@ -137,15 +164,25 @@ impl Config {
             !self.continuous || (self.enabled && self.auto_deliver),
             "Continuous delivery requires scheduled scans and auto delivery"
         );
+        let verification = self.verification();
         ensure!(
-            !self.builtin_fallback || !self.test_command.is_empty(),
-            "A fixed test command is required for fallback"
+            verification != VerificationMode::CiOnly || self.delivery_target == DeliveryTarget::Pr,
+            "CI-only verification requires PR delivery"
         );
-        if !self.test_command.is_empty() {
+        ensure!(
+            verification != VerificationMode::Skip || !self.auto_merge,
+            "Skipped tests cannot authorize automatic merge"
+        );
+        if verification == VerificationMode::Custom {
             checkout::Runner::parse(&self.test_command)?;
             ensure!(
                 checkout::verification_programs().contains(&self.test_command[0].as_str()),
                 "Unsupported verification runner"
+            );
+        } else {
+            ensure!(
+                self.test_command.is_empty(),
+                "Only custom verification accepts a test command"
             );
         }
         ensure!(

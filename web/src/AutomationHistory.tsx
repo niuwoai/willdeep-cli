@@ -27,6 +27,7 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
   const outcome = () => {
     if (run.status === "completed" && run.head_sha && run.verified === run.head_sha) {
       if (run.merged) return t("merged");
+      if (run.verification_mode === "skip") return t("reviewOnly");
       if (!run.pushed && !run.approval.allow_push) return t("keptLocal");
       if (run.pushed === run.head_sha && !run.approval.allow_pr) return t("pushOnly");
       if (run.pushed === run.head_sha && run.pr_url) return t("ciPassed");
@@ -50,7 +51,8 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
         {run.branch && <><dt>{t("branch")}</dt><dd><code>{run.local_branch ?? run.branch}</code></dd></>}
         {run.local_branch && run.local_branch !== run.branch && run.approval.allow_push && <><dt>{t("remoteBranch")}</dt><dd><code>{run.branch}</code></dd></>}
         {run.head_sha && <><dt>{t("candidate")}</dt><dd><code>{run.head_sha}</code></dd></>}
-        {run.verified && <><dt>{t("checked")}</dt><dd><code>{safeText(run.verified)}</code></dd></>}
+        {run.verification_mode && <><dt>{t("verificationMode")}</dt><dd>{t(`verify_${run.verification_mode}`)}</dd></>}
+        {run.verified && <><dt>{t(run.verification_mode === "skip" || run.verification_mode === "ci_only" ? "reviewed" : "checked")}</dt><dd><code>{safeText(run.verified)}</code></dd></>}
         {run.pushed && <><dt>{t("pushed")}</dt><dd><code>{safeText(run.pushed)}</code></dd></>}
         <dt>{t("repairCount")}</dt><dd>{run.repairs}</dd>
         <dt>{t("usedTokens")}</dt><dd>{run.tokens?.toLocaleString(language) ?? t("unknownUsage")}</dd>

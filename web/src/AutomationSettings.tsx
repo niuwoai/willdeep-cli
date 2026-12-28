@@ -1,13 +1,12 @@
-import { useId, useRef, useState, type Ref } from "react";
+import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { GitBranch, Route as Routing, ShieldCheck } from "lucide-react";
 import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
 import { scheduleJson, type ScheduleModels } from "./scheduleTypes";
-import { stages, testEntry, type AutomationConfig, type Route, type Stage } from "./automationTypes";
+import { stages, parseArgv, verificationMode, verificationModes, type AutomationConfig, type Route, type Stage } from "./automationTypes";
 import type { Translation } from "./automationMessages";
 
-function StageRoute({ stage, workspace, route, allowExternal, profiles, change, t, executorRef }: {
-  executorRef?: Ref<HTMLSelectElement>;
+function StageRoute({ stage, workspace, route, allowExternal, profiles, change, t }: {
   stage: Stage | "fallbackRole"; workspace: string; route: Route; allowExternal: boolean;
   profiles: string[]; change: (value: Route) => void; t: Translation;
 }) {
@@ -22,7 +21,7 @@ function StageRoute({ stage, workspace, route, allowExternal, profiles, change, 
   return <div className="auto-route">
     <strong>{t(stage)}</strong>
     <label>{t("executor")}
-      <select ref={executorRef} value={route.executor} aria-label={t(stage) + " " + t("executor")}
+      <select value={route.executor} aria-label={t(stage) + " " + t("executor")}
         onChange={(event) => change({ executor: event.target.value as Route["executor"], profile: "", model: "" })}>
         <option value="builtin">{t("builtin")}</option>
         {allowExternal && (["codex", "agy", "claude"] as const).map(name =>
@@ -51,8 +50,6 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
   onChange: (value: AutomationConfig) => void; onSave: () => void; t: Translation;
 }) {
   const [confirmExternalOpen, setConfirmExternalOpen] = useState(false);
-  const externalPermission = useRef<HTMLInputElement>(null);
-  const implementation = useRef<HTMLSelectElement>(null);
   const models = useQuery({
     queryKey: ["schedule-model-options"],
     queryFn: ({ signal }) => scheduleJson<ScheduleModels>("/api/settings/model-routing", { signal }),
@@ -63,8 +60,9 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
   const externalDelivery = (["implementation", "review", "diagnosis"] as const).some((stage) => config.roles[stage].executor !== "builtin");
   const externalBudget = config.token_budget > 0 && external;
   const command = config.test_command ?? [];
-  const needsExecutor = config.auto_deliver && config.roles.implementation.executor === "builtin" && !command.length;
-  const invalidCommand = command.length ? (!testEntry(command) || programs && !programs.includes(command[0]) || command.some(arg => /[;&|$`<>\\=]|^[/@]|(?:^|\/)\.\.(?:\/|$)/.test(arg))) : config.builtin_fallback;
+  const mode = verificationMode(config);
+  const needsPr = mode === "ci_only" && config.delivery_target !== "pr";
+  const invalidCommand = mode === "custom" && !parseArgv(JSON.stringify(command), programs);
   const invalidRoute = (readOnly && Boolean(config.auto_comment || config.auto_deliver)) || (external && !config.allow_external) || (readOnly && externalDelivery);
   const numberField = (key: "page_size" | "max_repairs" | "interval_minutes" | "timeout_secs" | "token_budget", label: string, min: number, max?: number) =>
     <label>{label}<input required type="number" value={Number.isNaN(config[key]) ? "" : config[key]} min={min} max={max}
@@ -72,7 +70,7 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
   return <>
     <form className="auto-settings" onSubmit={(event) => {
       event.preventDefault();
-      if (externalBudget || invalidRoute || needsExecutor || invalidCommand || pending) return;
+      if (externalBudget || invalidRoute || needsPr || invalidCommand || pending) return;
       if (external || config.auto_comment || config.auto_deliver) {
         setConfirmExternalOpen(true);
         return;
@@ -117,8 +115,8 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
               </select>
             </label>
             <label className="auto-check schedule-wide"><input type="checkbox" checked={!!config.continuous}
-              onChange={e => change({ continuous: e.target.checked, ...(e.target.checked ? { enabled: true } : { auto_merge: false }) })} />{t("continuous")}</label>
-            <small className="schedule-wide">{t("continuousNote")}</small>
+              onChange={e => change({ continuous: e.target.checked, ...(e.target.checked ? { enabled: true } : { auto_merge: false }) })} />{t(mode === "skip" ? "continuousSkip" : "continuous")}</label>
+            <small className="schedule-wide">{t(mode === "skip" ? "continuousSkipNote" : "continuousNote")}</small>
           </>}
           {config.allow_external && <label className="auto-check schedule-wide">
             <input type="checkbox" disabled={readOnly} checked={!!config.builtin_fallback} onChange={e => change({ builtin_fallback: e.target.checked })} />
@@ -129,21 +127,25 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
             <label>{t("executorTimeout")}<input required type="number" min={10} max={86400} value={config.executor_timeout_secs ?? 600}
               onChange={e => change({ executor_timeout_secs: e.target.valueAsNumber })} /></label>
           </>}
-          <label className="schedule-wide">{t("testCommand")}
-            <input key={config.revision} disabled={readOnly} defaultValue={command.join(" ")} onChange={e => change({ test_command: e.target.value.trim().split(/\s+/).filter(Boolean) })} />
+          <label className="schedule-wide">{t("verificationMode")}
+            <select value={mode} disabled={readOnly} onChange={event => {
+              const next = verificationModes.find(value => value === event.target.value);
+              if (next) change({ verification_mode: next, test_command: [], auto_merge: next === "skip" ? false : config.auto_merge });
+            }}>
+              {verificationModes.map(value => <option key={value} value={value}>{t(`verify_${value}`)}</option>)}
+            </select>
           </label>
-          <small className="schedule-wide">{t("testNote")} {programs?.join(", ")}</small>
-          {command[0] === "docker-cargo" && <small className="schedule-wide">{t("dockerNote")}</small>}
-          {invalidCommand && <p role="alert" className="schedule-wide">{t("invalidCommand")}</p>}
-          {needsExecutor && <div className="schedule-wide">
-            <p role="alert">{t("needExternalImpl")}</p>
-            {!readOnly && <button type="button" onClick={() =>
-              (config.allow_external ? implementation : externalPermission).current?.focus()}>
-              {t(config.allow_external ? "goToImplementation" : "goToPermission")}
-            </button>}
-          </div>}
-          <label className="schedule-wide">
-            {t("deliveryTarget")}
+          <small className="schedule-wide">{t(`verifyNote_${mode}`)}</small>
+          {mode === "custom" && <>
+            <label className="schedule-wide">{t("testCommand")}
+              <input required key={config.revision} disabled={readOnly} defaultValue={command.join(" ")} onChange={e => change({ test_command: e.target.value.trim().split(/\s+/).filter(Boolean) })} />
+            </label>
+            <small className="schedule-wide">{t("runners")} {programs?.join(", ") || t("noRunner")}</small>
+            {command[0] === "docker-cargo" && <small className="schedule-wide">{t("dockerNote")}</small>}
+            {invalidCommand && <p role="alert" className="schedule-wide">{t("invalidCommand")}</p>}
+          </>}
+          {needsPr && <p role="alert" className="schedule-wide">{t("ciNeedsPr")}</p>}
+          <label className="schedule-wide">{t("deliveryTarget")}
             <select
               value={config.delivery_target ?? "local"}
               disabled={readOnly}
@@ -154,7 +156,7 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
               <option value="pr">{t("targetPr")}</option>
             </select>
           </label>
-          {config.continuous && config.delivery_target === "pr" && <label className="auto-check schedule-wide">
+          {mode !== "skip" && config.continuous && config.delivery_target === "pr" && <label className="auto-check schedule-wide">
             <input type="checkbox" disabled={readOnly} checked={!!config.auto_merge} onChange={e => change({ auto_merge: e.target.checked })} />
             {t("autoMerge")}
           </label>}
@@ -175,7 +177,7 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
       </section>
       <section>
         <h3><Routing size={16} />{t("routes")}</h3>
-        <label className="auto-check"><input ref={externalPermission} type="checkbox" checked={config.allow_external} onChange={(e) => {
+        <label className="auto-check"><input type="checkbox" checked={config.allow_external} onChange={(e) => {
           const roles = { ...config.roles };
           if (!e.target.checked) for (const stage of stages) {
             if (roles[stage].executor !== "builtin") roles[stage] = { executor: "builtin", model: "", profile: "" };
@@ -190,19 +192,18 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
           t={t} profiles={models.data?.providers.map(provider => provider.id) ?? []}
           allowExternal={false} change={fallback_route => change({ fallback_route })} />}
         {stages.map((stage) => <StageRoute key={stage} stage={stage} route={config.roles[stage]} workspace={workspace}
-          executorRef={stage === "implementation" ? implementation : undefined}
           profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={config.allow_external && (stage === "triage" || !readOnly)}
           change={(route) => change({ roles: { ...config.roles, [stage]: route } })} />)}
         {externalBudget && <p role="alert" className="schedule-error">{t("externalBudget")}</p>}
       </section>
-      <button className="auto-primary" type="submit" disabled={externalBudget || invalidRoute || needsExecutor || invalidCommand}>{t("save")}</button>
+      <button className="auto-primary" type="submit" disabled={externalBudget || invalidRoute || needsPr || invalidCommand}>{t("save")}</button>
     </fieldset>
   </form>
     <AutomationConfirmDialog
       request={confirmExternalOpen ? {
         title: t(config.auto_comment || config.auto_deliver ? "autoActions" : "confirmExternalTitle"),
-        message: [external && t("confirmExternal"), config.builtin_fallback && t("fallback"), config.continuous && t("continuous"), config.auto_merge && t("autoMerge"), config.auto_comment && t("autoComment"),
-          config.auto_deliver && t("autoDeliver"), config.auto_deliver && t(config.delivery_target === "pr" ? "targetPr" : config.delivery_target === "push" ? "targetPush" : "targetLocal")].filter(Boolean).join(" · "),
+        message: [external && t("confirmExternal"), config.builtin_fallback && t("fallback"), config.continuous && t(mode === "skip" ? "continuousSkip" : "continuous"), config.auto_merge && t("autoMerge"), config.auto_comment && t("autoComment"),
+          config.auto_deliver && t("autoDeliver"), t(`verify_${mode}`), config.auto_deliver && t(config.delivery_target === "pr" ? "targetPr" : config.delivery_target === "push" ? "targetPush" : "targetLocal")].filter(Boolean).join(" · "),
         confirmLabel: t("confirmSaveAction"),
         cancelLabel: t("cancelAction"),
         tone: "primary",

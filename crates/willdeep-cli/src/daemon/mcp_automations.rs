@@ -473,7 +473,7 @@ fn tools(read_only: bool) -> Vec<Value> {
                             },
                             "page_size": { "type": "integer", "minimum": 1, "maximum": 30 },
                             "auto_comment": { "type": "boolean", "default": false, "description": "HIGH RISK: allow automated clarification comments on GitHub issues." },
-                            "auto_deliver": { "type": "boolean", "default": false, "description": "HIGH RISK: allow automatic delivery of ready issues (requires writable workspace and a sandbox test command or external implementation executor)." },
+                            "auto_deliver": { "type": "boolean", "default": false, "description": "HIGH RISK: allow automatic delivery of ready issues in a writable workspace." },
                             "delivery_target": { "type": "string", "enum": ["local", "push", "pr"], "default": "local" },
                             "continuous": { "type": "boolean", "default": false, "description": "HIGH RISK: enable recurring unattended delivery for eligible issues." },
                             "auto_merge": { "type": "boolean", "default": false, "description": "HIGH RISK: merge a verified automatic PR after successful checks on its exact head." },
@@ -482,7 +482,8 @@ fn tools(read_only: bool) -> Vec<Value> {
                             "builtin_fallback": { "type": "boolean" },
                             "fallback_route": route_schema(),
                             "executor_timeout_secs": { "type": "integer", "minimum": 10, "maximum": 86400 },
-                            "test_command": { "type": "array", "items": { "type": "string" }, "description": "Fixed sandbox runner and arguments. Shell commands are not supported." }
+                            "verification_mode": { "type": "string", "enum": ["smart", "custom", "ci_only", "skip"], "description": "Defaults to smart unless a legacy test_command is present. ci_only requires PR delivery. skip requires auto_merge=false. All modes require independent review." },
+                            "test_command": { "type": "array", "items": { "type": "string" }, "description": "Only for custom verification. Required sandbox runner and arguments, no shell." }
                         },
                         "required": [
                             "revision",
@@ -587,7 +588,7 @@ fn tools(read_only: bool) -> Vec<Value> {
                     "approval": {
                         "type": "object",
                         "properties": {
-                            "autonomous": { "type": "boolean", "default": false, "description": "When true, uses autonomous external executor mode; files, test_files, command, and expected_failure must be empty." },
+                            "autonomous": { "type": "boolean", "default": false, "description": "When true, uses the project's implementation executor and verification mode. files, test_files, command and expected_failure must be empty. ci_only requires allow_pr." },
                             "files": { "type": "array", "items": { "type": "string" }, "default": [], "description": "1-16 unique relative file paths without hidden paths or credential files." },
                             "test_files": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Subset of files containing regression tests." },
                             "command": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Argv array for an allowed local verification program (no credentials)." },

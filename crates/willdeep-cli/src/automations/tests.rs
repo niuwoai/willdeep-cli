@@ -10,7 +10,37 @@ fn legacy_settings_never_grant_remote_or_automatic_actions() {
     settings.auto_comment = true;
     assert!(settings.validate(false).is_err());
     settings.auto_deliver = true;
-    assert!(settings.validate(true).is_err());
+    assert_eq!(settings.verification(), policy::VerificationMode::Smart);
+    assert!(settings.validate(true).is_ok());
+}
+
+#[test]
+fn verification_policy_preserves_commands_and_limits_publication() {
+    use policy::{DeliveryTarget, VerificationMode};
+    let mut cfg: Config = serde_json::from_value(config()).unwrap();
+    cfg.test_command = vec!["ruby".into(), "test.rb".into()];
+    assert_eq!(cfg.verification(), VerificationMode::Custom);
+    cfg.verification_mode = Some(VerificationMode::Smart);
+    assert!(cfg.validate(true).is_err());
+    cfg.test_command.clear();
+    cfg.verification_mode = Some(VerificationMode::Custom);
+    assert!(cfg.validate(true).is_err());
+    cfg.verification_mode = Some(VerificationMode::CiOnly);
+    assert!(cfg.validate(true).is_err());
+    cfg.delivery_target = DeliveryTarget::Pr;
+    assert!(
+        cfg.validate_delivery(&Approval::autonomous_for(DeliveryTarget::Push))
+            .is_err()
+    );
+    cfg.enabled = true;
+    cfg.continuous = true;
+    cfg.auto_deliver = true;
+    cfg.auto_merge = true;
+    assert!(cfg.validate(true).is_ok());
+    cfg.verification_mode = Some(VerificationMode::Skip);
+    assert!(cfg.validate(true).is_err());
+    cfg.auto_merge = false;
+    assert!(cfg.validate(true).is_ok());
 }
 
 #[test]
@@ -236,7 +266,7 @@ fn merge_and_fallback_require_explicit_valid_policy() {
     assert!(cfg.validate(true).is_err());
     cfg.auto_merge = false;
     cfg.builtin_fallback = true;
-    assert!(cfg.validate(true).is_err());
+    assert!(cfg.validate(true).is_ok());
     cfg.test_command = vec!["sh".into(), "unsafe".into()];
     assert!(cfg.validate(true).is_err());
     assert_eq!(cfg.external_timeout(120), 60);
