@@ -98,7 +98,7 @@
   .auto-stat-strip { grid-template-columns: repeat(2, 1fr); }
   .auto-project-grid, .auto-candidates-list, .auto-skills-grid { grid-template-columns: 1fr; }
   .auto-candidates-header { align-items: stretch; flex-direction: column; }
-  .auto-candidates-search { max-width: none; }
+  .auto-candidates-search { flex: none; max-width: none; }
 }
 .schedule-manager .auto-switch button { border: 1px solid transparent; padding: 6px 12px; font-size: 13px; background: transparent; color: var(--text-muted); }
 .schedule-manager .auto-switch button[aria-pressed=true] { border-color: var(--border); background: var(--bg-surface); color: var(--text-strong); }
@@ -206,5 +206,5 @@
   .auto-facts dd { margin-bottom: 10px; }
   .auto-detail { padding: 12px 4px; }
   .auto-candidates-header { align-items: stretch; flex-direction: column; }
-  .auto-candidates-search { max-width: none; }
+  .auto-candidates-search { flex: none; max-width: none; }
 }

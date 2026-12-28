@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AutomationManager } from "./AutomationManager";
+import automationsCss from "./automations.css?raw";
 import type { Language } from "./i18n";
 import {
   canResume, newAutomation, parseArgv, repositoryLink, safePath, safeText,
@@ -305,6 +306,37 @@ describe("工作区与设置", () => {
     await screen.findByText("Sample issue");
     click(addLabel);
     expect(screen.queryByLabelText(searchLabel)).toBeNull();
+  });
+  it("窄屏响应样式在候选头部切换为纵向布局时重置搜索框 flex 基准，避免纵向撑高", () => {
+    const blocks: { header: string; body: string }[] = [];
+    for (let i = 0; i < automationsCss.length; i += 1) {
+      if (automationsCss[i] !== "@") continue;
+      const open = automationsCss.indexOf("{", i);
+      if (open === -1) break;
+      const header = automationsCss.slice(i, open).trim();
+      let depth = 1;
+      let cursor = open + 1;
+      while (cursor < automationsCss.length && depth > 0) {
+        if (automationsCss[cursor] === "{") depth += 1;
+        else if (automationsCss[cursor] === "}") depth -= 1;
+        cursor += 1;
+      }
+      blocks.push({ header, body: automationsCss.slice(open + 1, cursor - 1) });
+      i = cursor - 1;
+    }
+
+    const columnOverrides = blocks.filter(({ body }) =>
+      /\.auto-candidates-header\s*\{[^}]*flex-direction\s*:\s*column\b/s.test(body),
+    );
+    expect(columnOverrides.map((block) => block.header)).toEqual([
+      "@media (max-width: 800px)",
+      "@container (max-width: 680px)",
+    ]);
+    for (const { body } of columnOverrides) {
+      const searchRule = body.match(/\.auto-candidates-search\s*\{([^}]*)\}/s)?.[1] ?? "";
+      expect(searchRule).toMatch(/\bflex\s*:\s*(?:none|0\s+0\s+auto)\b/);
+      expect(searchRule).toMatch(/\bmax-width\s*:\s*none\b/);
+    }
   });
   it("旧项目继续显示已保存的固定命令", async () => {
     setWorkspaceView({ ...view, config: { ...config, verification_mode: undefined, test_command: ["ruby", "test.rb"] } });
