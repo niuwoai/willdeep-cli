@@ -69,7 +69,9 @@ fn candidates(paths: &[String], programs: &[&str]) -> Vec<Vec<String>> {
 
 impl Delivery {
     pub(super) fn can_recheck(&self) -> bool {
-        self.run.builtin || self.config.verification() != VerificationMode::Smart
+        self.run.builtin
+            || self.config.builtin_fallback
+            || self.config.verification() != VerificationMode::Smart
     }
 
     pub(super) fn sandbox_command(&self) -> &[String] {

@@ -3,13 +3,15 @@ import { ExternalLink } from "lucide-react";
 import { Permissions } from "./AutomationApproval";
 import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
 import { automationDetail, automationStatus, automationText } from "./automationMessages";
-import { canResume, isActive, repositoryLink, safeText, type Operate, type Run, type View } from "./automationTypes";
+import { canRestartBuiltin, canResume, isActive, repositoryLink, safeText, type Operate, type Run, type View } from "./automationTypes";
 import type { Language } from "./i18n";
 
-type HistoryProps = { view: View; language: Language; readOnly: boolean; disabled: boolean; operate: Operate };
+type HistoryProps = { onSettings: () => void; view: View; language: Language; readOnly: boolean; disabled: boolean; operate: Operate };
 
-function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryProps & { run: Run }) {
+function Delivery({ onSettings, run, view, language, readOnly, disabled, operate }: HistoryProps & { run: Run }) {
   const [confirm, setConfirm] = useState<"resume" | "check_ci" | null>(null);
+  const [recovery, setRecovery] = useState<"restart_builtin" | "rescanBatch" | null>(null);
+  const [selection, setSelection] = useState<number[]>([]);
   const [cancelDialog, setCancelDialog] = useState(false);
   const t = automationText(language);
   const label = (value: string) => automationStatus(language, value);
@@ -36,6 +38,27 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
   };
   const pending = run.status === "awaiting_ci";
   const stale = !view.config || view.config.revision !== run.revision;
+  const numbers = run.numbers ?? [run.number];
+  const restart = canRestartBuiltin(view, run);
+  const rescan = !!view.config && !isActive(view.scan?.status ?? "")
+    && !view.runs.some(other => isActive(other.status) || other.status === "awaiting_ci")
+    && !run.intent && !run.pushed && !run.pr && !run.pr_url && !run.merged;
+  const split = view.config?.auto_merge && numbers.length > (view.config.batch_size ?? 1);
+  const scans = split ? numbers.map(n => [n]) : [numbers];
+  const selectIssues = (issues: number[]) => {
+    setSelection(issues);
+    setRecovery("rescanBatch");
+  };
+  const selected = recovery === "rescanBatch" ? selection : numbers;
+  const recover = () => {
+    if (!view.config || readOnly || disabled) return;
+    if (recovery === "restart_builtin" && restart) {
+      operate({ action: "resume", restart_builtin: true, revision: run.revision, run_id: run.id, generation: run.generation });
+    } else if (recovery === "rescanBatch" && rescan) {
+      operate({ action: "scan", revision: view.config.revision, restart: false, issue_numbers: selection });
+    }
+    setRecovery(null);
+  };
   const next = canResume(run) ? "resume" : pending ? "check_ci" : null;
   const request = (action: "cancel" | "resume" | "check_ci") => {
     if (!view.config || disabled || (action !== "cancel" && (action !== next || stale))) return;
@@ -46,6 +69,23 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
     <summary><strong>{(run.numbers ?? [run.number]).map(n => "#" + n).join(", ")}</strong> <span className="auto-state" data-state={run.status}>{label(run.status)}</span> <time>{timestamp(run.updated_at)}</time></summary>
     <div className="auto-detail">
       <p><strong>{label(run.stage)}</strong> {outcome()}</p>
+      {(run.status === "blocked" || run.status === "interrupted") && <>
+        {stale && <p className="auto-caution">{t("stale")}</p>}
+        <div className="schedule-actions">
+          {restart && <button className="auto-primary" disabled={disabled || readOnly} onClick={() => setRecovery("restart_builtin")}>{t("restart_builtin")}</button>}
+          {rescan && scans.map(issues => <button key={issues.join(",")} disabled={disabled || readOnly} onClick={() => selectIssues(issues)}>
+            {split ? t("rescanOne").replace("{number}", String(issues[0])) : t("rescanBatch")}
+          </button>)}
+          <button disabled={disabled} onClick={onSettings}>{t("adjustSettings")}</button>
+        </div>
+        <AutomationConfirmDialog request={recovery && !readOnly && (recovery === "restart_builtin" ? restart : rescan) ? {
+          title: t(recovery),
+          message: [view.binding?.repo, view.binding?.branch, selected.map(n => "#" + n).join(", "), t(recovery === "restart_builtin" ? "restartNote" : "rescanNote"),
+            recovery === "restart_builtin" && (run.approval.allow_pr ? t("targetPr") : run.approval.allow_push ? t("targetPush") : t("targetLocal")),
+            view.config?.auto_merge && (recovery === "rescanBatch" || run.automatic) && t("autoMerge")].filter(Boolean).join(" · "),
+          confirmLabel: t(recovery), cancelLabel: t("cancelAction"), tone: "primary", onConfirm: recover,
+        } : null} onCancel={() => setRecovery(null)} />
+      </>}
       <dl className="auto-facts">
         <dt>{t("base")}</dt><dd><code>{run.base_sha}</code></dd>
         {run.branch && <><dt>{t("branch")}</dt><dd><code>{run.local_branch ?? run.branch}</code></dd></>}
@@ -59,13 +99,8 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
         {!!run.expires && <><dt>{t("expires")}</dt><dd>{timestamp(run.expires)}</dd></>}
       </dl>
       {link && <a href={link} target="_blank" rel="noopener noreferrer">{t("viewPR")} <ExternalLink size={14} /></a>}
-      {!!run.events.length && <><h3>{t("events")}</h3><ol className="auto-events">
-        {run.events.map((event) => <li key={eventKey(event)}>
-          <time>{timestamp(event.at)}</time><div><strong>{label(event.stage)}</strong> {automationDetail(t, event.message)}</div>
-        </li>)}
-      </ol></>}
       {run.status === "interrupted" && !next && <p className="auto-caution">{t("reconcile")}</p>}
-      {next && stale && <p className="auto-caution">{t("stale")}</p>}
+      {pending && stale && <p className="auto-caution">{t("stale")}</p>}
       {confirm && next === confirm && !stale && !readOnly ? <>
         <Permissions approval={run.approval} binding={view.binding} config={view.config ?? undefined} t={t} />
         <p className="auto-caution">{t(confirm === "resume" ? "resumeNote" : "ciNote")}</p>
@@ -91,6 +126,11 @@ function Delivery({ run, view, language, readOnly, disabled, operate }: HistoryP
         } : null}
         onCancel={() => setCancelDialog(false)}
       />
+      {!!run.events.length && <><h3>{t("events")}</h3><ol className="auto-events">
+        {run.events.map((event) => <li key={eventKey(event)}>
+          <time>{timestamp(event.at)}</time><div><strong>{label(event.stage)}</strong> {automationDetail(t, event.message)}</div>
+        </li>)}
+      </ol></>}
     </div>
   </details>;
 }

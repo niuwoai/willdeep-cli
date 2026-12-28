@@ -278,6 +278,15 @@ impl Job<'_> {
                 .items
                 .iter()
                 .filter(|i| rows.contains_key(&i.issue.number))
+                .filter(|i| {
+                    self.issue_numbers.is_empty()
+                        || !project
+                            .runs
+                            .iter()
+                            .rev()
+                            .find(|r| r.owns(i.issue.number))
+                            .is_some_and(|r| matches!(r.status.as_str(), "blocked" | "interrupted"))
+                })
                 .map(|i| (i.issue.number, i.clone()))
                 .collect::<BTreeMap<_, _>>();
             let rejected = rows
@@ -580,17 +589,56 @@ impl Job<'_> {
             format!("{SYSTEM}{}", self.skill_section)
         };
         let max_output = output_limit(*budget, input.len(), system.len())?;
-        let reply = dispatch::run(
+        let timeout = self.config.timeout_secs;
+        let backup = self
+            .config
+            .recovery_route
+            .as_ref()
+            .filter(|other| !route.is_external() && *other != route && budget.is_none());
+        let started = tokio::time::Instant::now();
+        let primary_timeout = if backup.is_some() {
+            timeout / 2
+        } else {
+            timeout
+        };
+        let primary = dispatch::run(
             self.home,
             &self.root,
             route,
             &system,
             &input,
             max_output,
-            self.config.timeout_secs,
+            primary_timeout,
             &self.cancel,
         )
-        .await?;
+        .await;
+        let reply = match (primary, backup) {
+            (Err(error), Some(other))
+                if error
+                    .downcast_ref::<dispatch::ProviderFailure>()
+                    .is_some_and(|e| *e != dispatch::ProviderFailure::Policy) =>
+            {
+                self.check()?;
+                ensure!((self.access)()?, "Workspace is now read-only");
+                self.note_step(
+                    "fallback",
+                    Some(issue.number),
+                    "Trying configured backup model",
+                );
+                dispatch::run(
+                    self.home,
+                    &self.root,
+                    other,
+                    &system,
+                    &input,
+                    max_output,
+                    timeout.saturating_sub(started.elapsed().as_secs()),
+                    &self.cancel,
+                )
+                .await?
+            }
+            (result, _) => result?,
+        };
         if let Some(left) = budget {
             let used = reply.tokens.context("Cannot verify triage token usage")?;
             *left = left

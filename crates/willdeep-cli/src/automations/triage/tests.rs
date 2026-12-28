@@ -38,6 +38,33 @@ fn issue() -> github::Issue {
     }
 }
 
+#[tokio::test]
+async fn unsafe_excerpts_are_excluded_from_both_input_and_allowed_paths() {
+    let b = binding();
+    let paths = [
+        "src/editor.rs",
+        "src/invalid.rs",
+        "src/binary.rs",
+        "src/key.rs",
+    ];
+    let mut snapshot = context::Snapshot::new(&b, paths.map(String::from).into());
+    let mut issue = issue();
+    issue.body = paths.join(" ");
+    let (input, allowed) = snapshot
+        .packet(&issue, |_, path| async move {
+            Ok(match path.as_str() {
+                "src/editor.rs" => "fn save() {}".into(),
+                "src/invalid.rs" => String::from_utf8(vec![255])?,
+                "src/binary.rs" => "unsafe_marker\0".into(),
+                _ => "unsafe_marker PRIVATE KEY-----".into(),
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(allowed, ["src/editor.rs"]);
+    assert!(!input.contains("unsafe_marker"));
+}
+
 #[test]
 fn own_clarification_is_not_a_reply() {
     let mut row = issue();

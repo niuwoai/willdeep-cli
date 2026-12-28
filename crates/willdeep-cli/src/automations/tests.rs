@@ -196,6 +196,45 @@ fn scheduling_never_extends_manual_or_revoked_grants() {
 }
 
 #[test]
+fn blocked_restart_revalidates_grant_and_retains_accounting() {
+    let (id, mut db) = continuous_queue(2);
+    let Some(Job::Delivery(run_id)) =
+        continuous::next(&mut db, id, Path::new("project"), true).unwrap()
+    else {
+        panic!()
+    };
+    let p = db.projects.get_mut(&id).unwrap();
+    p.config.builtin_fallback = true;
+    let run = p.run_mut(run_id).unwrap();
+    run.status = "blocked".into();
+    run.repairs = 2;
+    run.tokens = Some(123);
+    run.head_sha = "c".repeat(40);
+    run.verified.clone_from(&run.head_sha);
+    run.smart_command.push("ruby".into());
+    run.builtin_paths.push("lib.rb".into());
+    let params = json!({"revision":run.revision,"generation":run.generation,"run_id":run_id,"restart_builtin":true});
+    let restart = || request(id, "automation.resume", Uuid::new_v4(), params.clone());
+    assert!(restart().admit(&mut db, None, false).is_err());
+    db.projects.get_mut(&id).unwrap().runs[0].intent = Some("push".into());
+    assert!(restart().admit(&mut db, None, true).is_err());
+    db.projects.get_mut(&id).unwrap().runs[0].intent = None;
+    db.projects.get_mut(&id).unwrap().runs[0].pushed = "a".repeat(40);
+    assert!(restart().admit(&mut db, None, true).is_err());
+    db.projects.get_mut(&id).unwrap().runs[0].pushed.clear();
+    restart().admit(&mut db, None, true).unwrap();
+    assert!(restart().admit(&mut db, None, true).is_err());
+    let r = &db.projects[&id].runs[0];
+    assert!(r.builtin && r.head_sha.is_empty() && r.verified.is_empty());
+    assert!(r.smart_command.is_empty() && r.builtin_paths.is_empty());
+    assert_eq!(
+        (r.checkout_generation, r.repairs, r.tokens),
+        (1, 2, Some(123))
+    );
+    assert_eq!(r.numbers().len(), 2);
+}
+
+#[test]
 fn changing_fallback_only_releases_unpublished_automatic_provider_failures() {
     let root = Path::new("project");
     for (automatic, published, expected) in [
@@ -249,6 +288,19 @@ fn fallback_save_checks_host_capability_before_mutating_the_project() {
         db.projects[&id].config.revision,
         revision + u64::from(supported)
     );
+}
+
+#[test]
+fn backup_requires_a_writable_project_and_unmetered_builtin_route() {
+    let mut cfg: Config = serde_json::from_value(config()).unwrap();
+    assert!(cfg.recovery_route.is_none());
+    cfg.recovery_route = Some(dispatch::Route::default());
+    assert!(cfg.validate(true).is_err());
+    cfg.token_budget = 0;
+    assert!(cfg.validate(false).is_err());
+    assert!(cfg.validate(true).is_ok());
+    cfg.recovery_route.as_mut().unwrap().executor = "agy".into();
+    assert!(cfg.validate(true).is_err());
 }
 
 #[test]

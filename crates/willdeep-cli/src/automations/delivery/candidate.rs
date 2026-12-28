@@ -150,6 +150,21 @@ pub(super) fn regular(root: &Path, name: &str) -> Result<bool> {
     Ok(true)
 }
 
+// An autonomous brief may suggest auxiliary files that cannot be edited.
+// Only sizes escape this probe. Explicit approvals and the final index snapshot stay strict.
+pub(super) fn eligible_size(dir: &Path, name: &str) -> Option<usize> {
+    if !regular(dir, name).ok()? {
+        return None;
+    }
+    let bytes = read_workspace_artifact(dir, Path::new(name), MAX_FILES_BYTES).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    if text.contains('\0') || text.contains("PRIVATE KEY-----") {
+        return None;
+    }
+    (text.is_empty() || source_lines(text).any(|(line, hidden)| !hidden && !line.trim().is_empty()))
+        .then_some(bytes.len())
+}
+
 fn snapshot(dir: &Path, names: &[String], indexed: &str) -> Result<Sources> {
     let mut remaining = MAX_FILES_BYTES;
     let mut files = Sources::new();
@@ -369,6 +384,8 @@ impl Delivery {
                 .run
                 .events
                 .iter()
+                .rev()
+                .take_while(|e| e.stage != "restart_builtin")
                 .any(|e| e.stage == "candidate" && e.message.contains(&fingerprint)),
             Block("Repair repeated a previous candidate without progress")
         );

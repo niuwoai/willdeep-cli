@@ -247,7 +247,9 @@ describe("工作区与设置", () => {
     fireEvent.click(await screen.findByLabelText(/可修复时自动/));
     fireEvent.click(screen.getByLabelText(/持续处理队列/));
     fireEvent.click(screen.getByLabelText("允许使用外部 Agent"));
-    fireEvent.click(screen.getByLabelText(/外部执行器异常时切换/));
+    expect((screen.getByLabelText(/外部执行器异常时切换/) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByLabelText(/内置模型请求失败时/));
+    fireEvent.change(screen.getByLabelText(/备用路由 .*模型/), { target: { value: "spare" } });
     fireEvent.change(screen.getByLabelText(/内置接手 .*模型/), { target: { value: "group/never-stuck" } });
     fireEvent.change(screen.getByLabelText(/每批最多/), { target: { value: "3" } });
     expect(button("保存配置").matches(":disabled")).toBe(false);
@@ -263,7 +265,7 @@ describe("工作区与设置", () => {
     expect(screen.queryByLabelText(/自动合并到目标分支/)).toBeNull();
     click("保存配置");
     clickDialog("确认保存");
-    await waitFor(()=>expect(posts[0]).toMatchObject({config:{enabled:true,continuous:true,batch_size:3,auto_merge:false,fallback_route:{executor:'builtin',model:'group/never-stuck'},test_command:["python3","-m","unittest","discover"]}}));
+    await waitFor(()=>expect(posts[0]).toMatchObject({config:{enabled:true,continuous:true,batch_size:3,auto_merge:false,recovery_route:{executor:"builtin",model:"spare"},fallback_route:{executor:'builtin',model:'group/never-stuck'},test_command:["python3","-m","unittest","discover"]}}));
   });
   it("初次保存沿用智能审批，巡检分类开放外部执行器，外部执行器与硬预算互斥", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
@@ -483,6 +485,45 @@ describe("巡检与授权", () => {
 });
 
 describe("交付历史与校验", () => {
+  const blocked: Run = { ...run, approval: { ...approval, autonomous: true }, status: "blocked", stage: "blocked", message: "An approved file contains binary or sensitive data" };
+  it("阻塞后可确认使用内置模型从基线重开", async () => {
+    setWorkspaceView({ ...view, runs: [blocked] }); setup(); await screen.findByText("Sample issue"); click(/运行历史/);
+    fireEvent.click(screen.getByText("#17"));
+    expect(screen.getByText(/可安全处理的文件不足/)).toBeTruthy();
+    click("用内置模型重新开始");
+    expect(posts).toHaveLength(0);
+    clickDialog("用内置模型重新开始");
+    await waitFor(() => expect(posts[0]).toMatchObject({action:"resume", run_id:run.id, generation:6, revision:5, restart_builtin:true}));
+  });
+  it("过期批次可按当前配置定向巡检", async () => {
+    setWorkspaceView({ ...view, runs: [{...blocked, numbers:[17,18],revision:4}] }); setup(); await screen.findByText("Sample issue"); click(/运行历史/);
+    fireEvent.click(screen.getByText("#17, #18"));
+    expect(screen.queryByText("用内置模型重新开始")).toBeNull();
+    click("重新巡检这批 Issue"); clickDialog("重新巡检这批 Issue");
+    await waitFor(() => expect(posts[0]).toMatchObject({action:"scan",revision:5,restart:false,issue_numbers:[17,18]}));
+  });
+  it("缩小自动合并批次后，可单独重查原批次中的 Issue", async () => {
+    setWorkspaceView({ ...view, config:{...config,auto_merge:true,batch_size:1}, runs: [{...blocked, numbers:[17,18],revision:4}] });
+    setup(); await screen.findByText("Sample issue"); click(/运行历史/);
+    fireEvent.click(screen.getByText("#17, #18"));
+    click("重新巡检 #18"); clickDialog("重新巡检这批 Issue");
+    await waitFor(() => expect(posts[0]).toMatchObject({action:"scan",revision:5,restart:false,issue_numbers:[18]}));
+  });
+  it("只读工作区禁止重开", async () => {
+    setWorkspaceView({ ...view, writable:false, runs:[blocked] });
+    setup(); await screen.findByText("Sample issue"); click(/运行历史/);
+    fireEvent.click(screen.getByText("#17"));
+    expect(button("用内置模型重新开始").matches(":disabled")).toBe(true);
+    expect(button("重新巡检这批 Issue").matches(":disabled")).toBe(true);
+    expect(posts).toHaveLength(0);
+  });
+  it("已推送的记录不允许重新实现", async () => {
+    setWorkspaceView({ ...view, runs: [{...blocked,pushed:run.head_sha}] }); setup(); await screen.findByText("Sample issue"); click(/运行历史/);
+    fireEvent.click(screen.getByText("#17"));
+    expect(screen.queryByText("用内置模型重新开始")).toBeNull();
+    expect(screen.queryByText("重新巡检这批 Issue")).toBeNull();
+    click("调整自动化配置"); expect(button("保存配置")).toBeTruthy();
+  });
   it("区分仅本地交付、仅推送和通过 CI，不把不同提交显示成已通过", async () => {
     const done = { ...run, status: "completed" as const, stage: "completed", verified: run.head_sha, message: "runtime note" };
     const pushed = { ...done, pushed: run.head_sha, approval: { ...approval, allow_push: true, exclusive_writer: true } };

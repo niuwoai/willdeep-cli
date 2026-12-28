@@ -223,6 +223,29 @@ const words = {
   autoMerge: ["独立审查和 CI 通过后自动合并到目标分支","Automatically merge into target after independent review and passing CI","独立レビューと CI の合格後に対象ブランチへ自動マージ"],
   merged: ["已确认合并","Merge confirmed","マージ確認済み"],
   fallback: ["外部执行器异常时切换到内置模型","Fall back to the built-in model on executor errors","外部実行エラー時は内蔵モデルに切り替え"],
+  restart_builtin: ["用内置模型重新开始", "Restart with built-in model", "内蔵モデルでやり直す"],
+  restartNote: ["保留原工作树，从已授权基线新建工作树，重新验证和审查。续期原授权，保留已用预算和修复次数。", "Keep the previous checkout and start from the approved base. Renew the same permissions and repeat verification and review. Usage and repair counts carry over.", "元の作業ツリーを残し、承認済みのベースから再検証・再レビューします。権限を更新し、使用量と修正回数を引き継ぎます。"],
+  rescanOne: ["重新巡检 #{number}", "Rescan #{number}", "#{number} を再確認"],
+  rescanBatch: ["重新巡检这批 Issue", "Rescan these issues", "このバッチを再確認"],
+  rescanNote: ["按当前配置重新评估仍开放的 Issue。已启用的自动评论、修复和交付可能随即执行。", "Reassess open issues with current settings. Enabled comments, fixes and delivery may run immediately.", "現在の設定で未解決の Issue を再評価します。有効なコメント、修正、配信がすぐに実行される場合があります。"],
+  adjustSettings: ["调整自动化配置", "Edit automation settings", "自動化設定を変更"],
+  useBackup: ["内置模型请求失败时尝试备用模型", "Try a backup if the built-in model fails", "内蔵モデルの失敗時に予備モデルを試す"],
+  recoveryRole: ["备用路由", "Backup route", "予備ルート"],
+  backupNote: ["请选用不同的内置模型或服务商。巡检和自动交付请求失败时，会将同一份上下文发给备用模型一次。设置 Token 硬上限时不可用。", "Choose a different built-in model or provider. Failed triage and automatic delivery requests may send the same context to the backup once. Unavailable with a hard token cap.", "別の内蔵モデルまたはプロバイダーを選択してください。確認や自動配信のリクエスト失敗時に同じ内容を予備モデルに一度送ります。トークン上限設定時は使えません。"],
+  backupLimit: ["备用模型需要可写工作区，且不能设置 Token 硬上限。", "Backup requires write access and no hard token cap.", "予備モデルには書き込み権限とトークン上限なしの設定が必要です。"],
+  excludedFiles: ["已跳过 {count} 个不安全或无法读取的文件。", "Skipped {count} unsafe or unreadable files.", "安全でないか読み取れないファイルを {count} 件除外しました。"],
+  deniedFallback: ["内置模型鉴权失败或无访问权限，正在尝试备用模型。", "Model access denied. Trying the configured backup.", "内蔵モデルへのアクセスが拒否されたため、予備モデルを試しています。"],
+  switchingModel: ["主模型请求失败，正在使用已配置的备用模型。", "Primary request failed. Trying the configured backup.", "リクエスト失敗のため設定済みの予備モデルを試しています。"],
+  retryModel: ["正在原授权时限内重试模型请求。", "Retrying within the original deadline.", "元の期限内に再試行しています。"],
+  restartEvent: ["已保留原工作树，内置模型从已授权基线重新开始。", "Kept the previous checkout. Restarted with the built-in model at the approved base.", "元の作業ツリーを保持し、承認済みのベースから内蔵モデルで再開しました。"],
+  externalFailed: ["外部执行器不可用、拒绝执行或超时。", "External executor unavailable, denied or timed out.", "外部実行が利用不可、拒否またはタイムアウトになりました。"],
+  fallbackEvent: ["已保留外部工作树，内置模型从上次确认的提交接手。", "Kept the external checkout. The built-in model continues from the last trusted commit.", "外部作業ツリーを保持し、直近の確認済みコミットから内蔵モデルが引き継ぎます。"],
+  providerAccess: ["内置模型鉴权失败或无访问权限。检查凭据和模型权限，或配置可用的备用模型。", "Check provider credentials and model access, or configure an authorized backup.", "認証情報とモデル権限を確認するか、利用できる予備モデルを設定してください。"],
+  providerSetup: ["内置模型不可用或请求配置有误。检查服务商、模型名称和接口配置。", "Check the built-in provider, model name and endpoint settings.", "プロバイダー、モデル名、接続先を確認してください。"],
+  providerPolicy: ["项目策略或预算拒绝了请求。请检查授权与用量。", "Project policy or budget denied the request. Check access and usage.", "ポリシーまたは予算により拒否されました。権限と使用量を確認してください。"],
+  providerRetry: ["模型请求失败。请检查服务状态，稍后重试或配置备用模型。", "Model request failed. Check service status, retry later or configure a backup.", "モデルのリクエストに失敗しました。稼働状況を確認し、再試行するか予備モデルを設定してください。"],
+  providerReplaced: ["配置已更新，原工作树已保留。请查看最新任务或重新巡检。", "Settings changed. The old checkout is retained. Check the latest run or rescan.", "設定変更により元の作業ツリーを保持しました。最新の実行を確認するか再確認してください。"],
+  scopeBlocked: ["可安全处理的文件不足以覆盖整批 Issue。请检查文件范围，重新巡检或缩小批次。", "Safe files cannot cover this batch. Check the scope, rescan or reduce the batch size.", "安全なファイルが不足しています。対象を確認し、再確認するかバッチを小さくしてください。"],
   fallbackRole: ["内置接手","Built-in fallback","内蔵の代替モデル"],
   fallbackNote: ["可指定接手模型，留空跟随默认设置。保留原工作树，重新实施并沿用所选验证方式。","Choose a fallback model or inherit the default. Keep the original checkout and retry with the selected verification mode.","引き継ぎモデルを指定できます。空欄では既定値を使用します。元の作業ツリーを残し、選択した検証方法で再実装します。"],
   executorTimeout: ["外部执行超时（秒）","External timeout (seconds)","外部実行タイムアウト（秒）"],
@@ -284,6 +307,20 @@ export function automationText(language: Language): Translation {
 }
 
 export function automationDetail(t: Translation, value: string) {
+  const excluded = /^Excluded unsafe or unavailable files: (\d+)$/.exec(value);
+  if (excluded) return t("excludedFiles").replace("{count}", excluded[1]);
+  if (value === "Built-in provider credentials or model access denied. Trying configured backup model.") return t("deniedFallback");
+  if (value.endsWith("Trying configured backup model.") || value === "Trying configured backup model") return t("switchingModel");
+  if (value === "Retrying model request within the original deadline") return t("retryModel");
+  if (value === "Previous checkout retained. Restarting from approved base with built-in model.") return t("restartEvent");
+  if (value === "External executor unavailable, denied or timed out") return t("externalFailed");
+  if (value === "External worktree retained. Restarting from last trusted commit with built-in model.") return t("fallbackEvent");
+  if (value === "Built-in provider credentials or model access denied") return t("providerAccess");
+  if (value === "Built-in model unavailable or misconfigured") return t("providerSetup");
+  if (value === "Built-in request denied by project policy or budget") return t("providerPolicy");
+  if (["automation provider request failed", "Built-in provider temporarily unavailable", "Built-in provider returned an incomplete response"].includes(value)) return t("providerRetry");
+  if (value.startsWith("Provider unavailable. Superseded")) return t("providerReplaced");
+  if (["An approved file contains binary or sensitive data", "No bounded set of safe sources covers the full batch"].includes(value)) return t("scopeBlocked");
   if (value === "Invalid implementation report" || value.startsWith("Implementation report") || value.startsWith("Implementation returned no JSON")) return t("invalidReport");
   if (value === "No suitable sandbox test. Choose custom verification or GitHub CI.") return t("noMatchingTest");
   if (value === "PR created after independent review. Tests skipped. Merge manually.") return t("reviewOnly");

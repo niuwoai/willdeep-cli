@@ -28,6 +28,13 @@ class AutomationModelFixture < ModelFixture
     raise 'live checkout leaked into model context' if request.to_json.include?('DIRTY_FIXTURE_SENTINEL')
 
     text = request.fetch('messages').map { |m| m.fetch('content').to_s }.join("\n")
+    if request['model'] == 'fixture-incomplete'
+      return super.tap { |response| response[:choices][0][:finish_reason] = 'length' }
+    end
+    if ARGV.include?('--restart') && text.include?('Implement every listed issue') && !@blocked_once
+      @blocked_once = true
+      return super.tap { |response| response[:choices][0][:message][:content] = JSON.generate(edits: []) }
+    end
     payload = case text
               when /Choose one sandbox test/
                 raise 'missing test options' unless text.include?('unittest') && text.include?('count.py')
@@ -65,6 +72,22 @@ class AutomationModelFixture < ModelFixture
     response = super
     response[:choices][0][:message][:content] = JSON.generate(payload)
     response
+  end
+end
+
+class DeniedModelFixture < ModelFixture
+  def respond(socket)
+    return unless socket.gets
+
+    size = 0
+    while (line = socket.gets) && line != "\r\n"
+      size = line.split(':', 2).last.to_i if line.downcase.start_with?('content-length:')
+    end
+    socket.read(size)
+    body = JSON.generate(error: { message: 'UPSTREAM_BODY_SENTINEL' })
+    socket.write("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+  ensure
+    socket.close
   end
 end
 
@@ -118,6 +141,14 @@ class AutomationProbe
       api_key = "#{SecureRandom.hex(16)}"
       model = "fixture-model"
     TOML
+    if ARGV.include?('--recovery')
+      @denied = DeniedModelFixture.new
+      provider = File.read(@config).split('[providers.fixture]').last
+      File.open(@config, 'a') do |file|
+        file.puts '[providers.denied]'
+        file.puts provider.sub(":#{@model.port}/v1", ":#{@denied.port}/v1")
+      end
+    end
     @env['WILLDEEP_CONFIG'] = @config
     command('git', 'init', '-q', '-b', 'develop')
     File.write(File.join(@repo, 'count.py'), "def count(items):\n    return len(items) + 1\n")
@@ -247,6 +278,19 @@ class AutomationProbe
     @checks << '仅向本地裸仓库推送；模拟建 PR 回执丢失，连续两次恢复只创建一次 PR，按原 SHA 核验模拟 CI，预算不重置'
   end
 
+  def restart_blocked_batch
+    run = wait_for('blocked before publication', timeout: 100) do
+      record = state.fetch('runs').first
+      record if record['status'] == 'blocked'
+    end
+    raise 'unexpected publication' if run['pr'] || run['intent'] || !run['pushed'].empty?
+    params = { revision: run['revision'], run_id: run['id'], generation: run['generation'], restart_builtin: true }
+    post('resume', params.merge(generation: run['generation'] + 1), refused: true)
+    post('resume', params)
+    post('resume', params, refused: true)
+    @checks << '阻塞后手动重开，拒绝过期操作和重复请求'
+  end
+
   def verify_batch
     File.write(File.join(@root, 'batch'), '1')
     mode = ARGV.find { |arg| arg.start_with?('--mode=') }&.split('=')&.last || 'smart'
@@ -259,6 +303,13 @@ class AutomationProbe
                           verification_mode: mode,
                           test_command: mode == 'custom' ? %w[python3 -m unittest discover] : [],
                           roles: CONFIG[:roles].merge(implementation: { executor: 'agy' }))
+    if ARGV.include?('--recovery')
+      config[:recovery_route] = config[:fallback_route]
+      config[:roles] = config[:roles].merge(triage: config[:fallback_route].merge(model: 'fixture-incomplete'))
+      config[:fallback_route] = config[:fallback_route].merge(profile: 'denied')
+      @report_suffix = "#{@report_suffix}-recovery"
+    end
+    @report_suffix = "#{@report_suffix}-restart" if ARGV.include?('--restart')
     post('save', { config: config.merge(verification_mode: 'custom', test_command: %w[sh test.sh]) }, refused: true)
     post('save', { config: config.merge(verification_mode: 'skip', test_command: [], auto_merge: true) }, refused: true)
     post('save', { config: config.merge(verification_mode: 'ci_only', test_command: [], delivery_target: 'local', auto_merge: false) }, refused: true)
@@ -267,6 +318,7 @@ class AutomationProbe
     run = wait_for('automatic batch') { state['runs'].first }
     raise 'not grouped' unless run['numbers'] == [7, 9] && run['automatic']
     @checks << '两条 Issue 共用一次授权、隔离工作树和 PR'
+    restart_blocked_batch if ARGV.include?('--restart')
     observed = wait_for('scheduled CI and merge', timeout: 300) do
       data = state
       raise 'duplicate' unless data['runs'].length == 1
@@ -276,6 +328,14 @@ class AutomationProbe
     end
     raise 'fallback missing' unless observed['builtin'] && observed['events'].any? { |e| e['stage'] == 'fallback' }
     stages = observed['events'].map { |event| event['stage'] }
+    if ARGV.include?('--recovery')
+      raise 'backup route not used' unless observed['events'].any? { |e| e['message'].include?('access denied. Trying configured backup model') }
+      raise 'provider details leaked' if state.to_json.include?('UPSTREAM_BODY_SENTINEL')
+      @checks << '巡检响应截断、外部执行器失败、内置实现返回 HTTP 403 后，已自动通过备用模型继续，执行记录不含上游错误正文'
+    end
+    if ARGV.include?('--restart')
+      raise 'reused checkout' unless stages.include?('restart_builtin') && observed['local_branch'].end_with?('-g2')
+    end
     raise 'missing mode' unless observed['verification_mode'] == mode
     raise 'missing review' unless stages.include?('review') && observed['head_sha'] == observed['verified']
     body = JSON.parse(File.read(File.join(@root, 'pr.json'))).fetch('body')
@@ -334,6 +394,7 @@ class AutomationProbe
   end
 
   def stop
+    @denied&.close
     if @web
       begin
         Process.kill('TERM', @web)

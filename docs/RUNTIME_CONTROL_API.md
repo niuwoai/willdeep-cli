@@ -254,14 +254,16 @@ diff.revert
 | --- | --- | --- |
 | `automation.list` | 无 | 查询当前权限、配置、仓库绑定、巡检进度、简报和运行记录 |
 | `automation.save` | `config`，首次保存时 `revision` 为 0 | 绑定仓库，校验模型及限制，成功后配置修订递增 |
-| `automation.scan` | `revision`、`restart` | 从第一页或未完成页巡检一页，仅在项目明确授权时执行自动动作。调度标记由守护进程设置 |
+| `automation.scan` | `revision`、`restart`，可选 `issue_numbers` | 定向巡检要求 restart 为 false。阻塞和中断批次重新评估，自动动作沿用当前配置 |
 | `automation.cancel_scan` | `scan_id` | 仅取消匹配的在途巡检 |
 | `automation.reject` | `revision`、`number`、`fingerprint`、`base_sha` | 忽略当前版本的本地简报 |
 | `automation.comment` | 同上，另带 `body` | 对待澄清的未认领 Issue 复查当前内容和写权限，发布评论并记录 URL |
 | `automation.approve` | 与 reject 相同，另带 `approval` | 核验文件、测试和授权。选择 `autonomous` 时使用外部实现和独立审查，发布权限不得超过项目设置 |
 | `automation.cancel` | `revision`、`run_id`、`generation` | 停止后续派工，保留已产生的变更和待对账意图 |
-| `automation.resume` | 同上 | 明确续期，沿用原授权和剩余预算，先核验现场 |
-| `automation.check_ci` | 同上 | 针对已批准的 PR 候选检查 CI，确认失败后才可在授权内修复 |
+| `automation.resume` | 同上，可选 `restart_builtin: true` | 明确续期，沿用原授权和剩余预算。重开仅限未发布且授权范围有效的阻塞或中断自动修复，会保留旧工作树并重新验证 |
+| `automation.check_ci` | `revision`、`run_id`、`generation` | 针对已批准的 PR 候选检查 CI，确认失败后才可在授权内修复 |
+
+`config.recovery_route` 是可选的备用内置路由，包含 `executor`、`profile`、`model`。仅允许可写工作区、内置执行器及未设置 Token 硬上限的配置。策略拒绝不切换。
 
 项目字段 `auto_comment`、`auto_deliver` 缺省关闭，`delivery_target` 缺省 `local`，另可选择 `push`、`pr`。手动与定时巡检共用这些选项。
 

@@ -29,6 +29,14 @@ fn verified_read(r: &Run) -> bool {
 
 fn interrupted_due(p: &store::Project, r: &Run, clock: u64) -> bool {
     let interruptions = r.events.iter().filter(|e| e.stage == "interrupted");
+    if provider_interrupted(r) {
+        let attempts = interruptions.count();
+        return attempts <= p.config.max_repairs as usize
+            && clock < r.expires
+            && READ_BACKOFF_SECS
+                .get(attempts.saturating_sub(1))
+                .is_some_and(|delay| clock.saturating_sub(r.updated_at) >= *delay);
+    }
     if !verified_read(r) {
         return interruptions.count() <= p.config.max_repairs as usize;
     }
@@ -45,6 +53,13 @@ fn interrupted_due(p: &store::Project, r: &Run, clock: u64) -> bool {
         && READ_BACKOFF_SECS
             .get(attempts.saturating_sub(1))
             .is_some_and(|delay| clock.saturating_sub(r.updated_at) >= *delay)
+}
+
+pub(super) fn provider_interrupted(r: &Run) -> bool {
+    r.intent.is_none()
+        && (r.message == "automation provider request failed"
+            || r.message == dispatch::ProviderFailure::Temporary.to_string()
+            || r.message == dispatch::ProviderFailure::Incomplete.to_string())
 }
 
 fn resumable(p: &store::Project, r: &Run) -> bool {
@@ -111,7 +126,8 @@ pub(super) fn next(
     if let Some(r) = p.runs.iter().find(|r| resumable(p, r)) {
         let (run_id, generation, revision) = (r.id, r.generation, r.revision);
         let check = r.status == "awaiting_ci";
-        let read_deadline = (!check && verified_read(r)).then_some(r.expires);
+        let retry_provider = provider_interrupted(r);
+        let read_deadline = (!check && (verified_read(r) || retry_provider)).then_some(r.expires);
         if check && now().saturating_sub(r.updated_at) < 50 {
             return Ok(None);
         }
@@ -151,7 +167,12 @@ pub(super) fn next(
                         .context("Missing project")?
                         .run_mut(run_id)?;
                     run.expires = deadline;
-                    run.note("resume", "Retrying GitHub reads for the verified candidate within the original deadline");
+                    let message = if !retry_provider {
+                        "Retrying GitHub reads for the verified candidate within the original deadline"
+                    } else {
+                        "Retrying model request within the original deadline"
+                    };
+                    run.note("resume", message);
                 }
                 Ok(Some(job))
             }
@@ -199,6 +220,31 @@ pub(super) fn next(
 #[cfg(test)]
 mod read_tests {
     use super::*;
+
+    #[test]
+    fn model_retries_wait_and_keep_the_deadline() {
+        let (id, mut db) = super::super::tests::continuous_queue(1);
+        let root = Path::new("project");
+        let Some(Job::Delivery(run_id)) = next(&mut db, id, root, true).unwrap() else {
+            panic!()
+        };
+        let p = db.projects.get_mut(&id).unwrap();
+        let r = p.run_mut(run_id).unwrap();
+        r.status = "interrupted".into();
+        r.note(
+            "interrupted",
+            &dispatch::ProviderFailure::Temporary.to_string(),
+        );
+        let deadline = now() + 99;
+        r.expires = deadline;
+        let run = r.clone();
+        assert!(!interrupted_due(p, &run, run.updated_at + 29));
+        assert!(interrupted_due(p, &run, run.updated_at + 30));
+        assert!(!interrupted_due(p, &run, deadline));
+        p.run_mut(run_id).unwrap().updated_at -= 31;
+        assert!(next(&mut db, id, root, true).unwrap().is_some());
+        assert_eq!(db.projects[&id].runs[0].expires, deadline);
+    }
 
     #[test]
     fn verified_reads_back_off_without_renewing_or_repairing() {

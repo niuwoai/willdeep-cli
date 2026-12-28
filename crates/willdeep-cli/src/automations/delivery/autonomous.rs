@@ -372,7 +372,8 @@ impl Delivery {
                 .await
                 .context(Block(
                     "Partial implementation changed checkout identity or contains unsafe paths",
-                ))?;
+                ))
+                .context(ExecutorUnavailable)?;
             let remaining = seconds
                 .saturating_sub(started.elapsed().as_secs())
                 .min(self.guard()?);
@@ -421,7 +422,7 @@ impl Delivery {
                     "no candidate changes" => Block("Executor returned a passing report without any changes."),
                     "empty, binary, or oversized diff needs manual review" => Block("Candidate diff is binary, empty or exceeds the 192 KiB review limit."),
                     _ => Block("Candidate checkout or file scope changed. Inspect the retained worktree."),
-                })?;
+                }).context(ExecutorUnavailable)?;
         let summary_note = format!(
             "Committed candidate {}: {}",
             &head[..8],

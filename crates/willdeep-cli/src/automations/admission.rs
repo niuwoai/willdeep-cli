@@ -47,6 +47,8 @@ enum Operation {
         generation: u32,
     },
     Resume {
+        #[serde(default)]
+        restart_builtin: bool,
         revision: u64,
         run_id: Uuid,
         generation: u32,
@@ -237,18 +239,21 @@ pub(super) fn supersede_provider_failures(p: &mut Project, config: &Config, bind
     // A new fallback route can replace an exhausted automatic attempt
     // only before publication. Keep its original grant and files intact.
     if config.continuous
-        && config.builtin_fallback
         && store::same_repo(&p.binding, binding)
-        && config.fallback_route != p.config.fallback_route
+        && ((config.builtin_fallback && config.fallback_route != p.config.fallback_route)
+            || config.recovery_route != p.config.recovery_route
+            || config.roles.implementation != p.config.roles.implementation
+            || config.roles.review != p.config.roles.review
+            || config.builtin_fallback != p.config.builtin_fallback)
     {
         for r in p.runs.iter_mut().filter(|r| {
             r.automatic
-                && r.builtin
+                && r.approval.autonomous
                 && r.status == "interrupted"
                 && r.pushed.is_empty()
                 && r.pr.is_none()
                 && r.intent.is_none()
-                && r.message == "automation provider request failed"
+                && continuous::provider_interrupted(r)
         }) {
             r.status = "blocked".into();
             r.note("blocked", "Provider unavailable. Superseded by a new fallback route; retained local worktrees.");
@@ -719,6 +724,7 @@ impl<'a> Request<'a> {
                 revision,
                 run_id,
                 generation,
+                ..
             }
             | Operation::CheckCi {
                 revision,
@@ -726,12 +732,22 @@ impl<'a> Request<'a> {
                 generation,
             } => {
                 ensure!(writable, "This workspace is read-only");
+                let restart = matches!(
+                    self.operation,
+                    Operation::Resume {
+                        restart_builtin: true,
+                        ..
+                    }
+                );
                 let check_ci = matches!(self.operation, Operation::CheckCi { .. });
                 let p = self.project(db)?;
                 current(p, *revision)?;
                 p.config.validate(writable).context(InvalidSetup)?;
                 let timeout = p.config.timeout_secs;
                 let binding = p.binding.clone();
+                if restart {
+                    check_restart(p, *run_id)?;
+                }
                 let r = p.run_mut(*run_id)?;
                 ensure!(
                     r.revision == *revision && r.generation == *generation,
@@ -749,7 +765,8 @@ impl<'a> Request<'a> {
                     );
                 } else {
                     ensure!(
-                        r.status == "interrupted"
+                        restart
+                            || r.status == "interrupted"
                             || (r.status == "awaiting_ci" && r.expires <= now()),
                         "Delivery cannot be resumed"
                     );
@@ -760,7 +777,17 @@ impl<'a> Request<'a> {
                         && p.binding.repo_id == binding.repo_id
                         && p.runs.iter().any(|other| other.id != *run_id
                             && numbers.iter().any(|&n| other.owns(n))
-                            && (other.live() || other.intent.is_some()))),
+                            && (other.live()
+                                || other.intent.is_some()
+                                || (restart
+                                    && (other.merged
+                                        || other.pr.is_some()
+                                        || !other.pushed.is_empty()
+                                        || other.status == "completed")
+                                    && other
+                                        .items()
+                                        .any(|item| numbers.contains(&item.issue.number)
+                                            && item.base_sha == binding.base_sha))))),
                     "Issue is owned by another delivery"
                 );
                 let r = self.project(db)?.run_mut(*run_id)?;
@@ -772,7 +799,9 @@ impl<'a> Request<'a> {
                     r.expires = now() + timeout;
                 }
                 r.status = "running".into();
-                if check_ci {
+                if restart {
+                    restart_builtin(r)?;
+                } else if check_ci {
                     r.note("check_ci", "Checking the approved candidate");
                 } else {
                     r.note(
@@ -786,6 +815,57 @@ impl<'a> Request<'a> {
         db.requests.insert(self.request_id, self.fingerprint);
         Ok(action)
     }
+}
+
+fn check_restart(project: &Project, id: Uuid) -> Result<()> {
+    let index = project
+        .runs
+        .iter()
+        .position(|r| r.id == id)
+        .context("Unknown delivery")?;
+    let run = &project.runs[index];
+    let newer = &project.runs[index + 1..];
+    ensure!(
+        !project.scanning()
+            && run.approval.autonomous
+            && matches!(run.status.as_str(), "blocked" | "interrupted")
+            && run.intent.is_none()
+            && run.pushed.is_empty()
+            && run.pr.is_none()
+            && run.pr_url.is_empty()
+            && !run.merged
+            && run.base_sha == project.binding.base_sha
+            && (!project.config.roles.implementation.is_external()
+                || project.config.builtin_fallback)
+            && run
+                .items()
+                .all(|i| !newer.iter().any(|r| r.owns(i.issue.number))
+                    && !project.rejected.contains_key(&i.issue.number)),
+        "Delivery cannot restart. Check current settings, publication and Issue status."
+    );
+    ensure!(
+        project.config.token_budget == 0
+            || run.tokens.is_some_and(|n| n < project.config.token_budget),
+        "Delivery token budget exhausted or usage unknown"
+    );
+    Ok(())
+}
+
+fn restart_builtin(run: &mut store::Run) -> Result<()> {
+    run.checkout_generation = run
+        .checkout_generation
+        .checked_add(1)
+        .context("Too many worktrees")?;
+    run.builtin = true;
+    run.builtin_paths.clear();
+    run.smart_command.clear();
+    run.head_sha.clear();
+    run.verified.clear();
+    run.note(
+        "restart_builtin",
+        "Previous checkout retained. Restarting from approved base with built-in model.",
+    );
+    Ok(())
 }
 
 fn can_scan(p: &Project, revision: u64, scheduled: bool) -> Result<()> {
