@@ -306,7 +306,7 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
   const { query, mutation, error, disabled, readOnly, operate, retry, uncertain } = useAutomation(workspace, workspaceReadOnly, (action) => {
     clear();
     if (action === "approve") setSection("history");
-    if (action === "save") setSection("inbox");
+    if (action === "save" || action === "scan") setSection("inbox");
   });
   const loadError = query.error && failureKey(query.error, false);
   useEffect(() => {
@@ -372,7 +372,7 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
       {tab === "config" && <AutomationSettings programs={view.verification_programs} workspace={workspace} config={config} t={t} readOnly={readOnly} pending={busy} onChange={setDraft} onSave={() => operate({ action: "save", config })} />}
       {tab === "inbox" && !selection && <><Scan view={view} language={language} disabled={busy} operate={operate} askConfirm={setConfirmRequest} /><Inbox view={view} t={t} readOnly={readOnly} disabled={busy} operate={operate} select={setSelection} askConfirm={setConfirmRequest} /></>}
       {selection && !stale && item && binding && <><h2>#{item.issue.number} <bdi>{safeText(item.issue.title)}</bdi></h2><details><summary>{t("scope")}</summary><Brief item={item} binding={binding} t={t} /></details><p>{t("base")} <code>{item.base_sha}</code></p><AutomationApproval config={config} binding={selection.binding} programs={view.verification_programs} decision={selection.decision} t={t} disabled={busy || readOnly} operate={operate} onBack={() => runAfterDiscard(() => {})} /></>}
-      {tab === "history" && <AutomationHistory view={view} language={language} readOnly={readOnly} disabled={busy} operate={operate} />}
+      {tab === "history" && <AutomationHistory onSettings={() => setSection("config")} view={view} language={language} readOnly={readOnly} disabled={busy} operate={operate} />}
     </>}
     <AutomationConfirmDialog request={confirmRequest} onCancel={() => setConfirmRequest(null)} />
   </>;

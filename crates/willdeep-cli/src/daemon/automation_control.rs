@@ -80,7 +80,12 @@ pub(crate) fn valid_automation_params(operation: &str, fields: &Map<String, Valu
                 && (!approval || fields.get("approval").is_some_and(Value::is_object))
         }
         "automation.cancel" | "automation.resume" | "automation.check_ci" => {
-            fields.len() == 3 && number("revision") && id("run_id") && number("generation")
+            let restart = operation == "automation.resume"
+                && fields.get("restart_builtin") == Some(&Value::Bool(true));
+            fields.len() == 3 + usize::from(restart)
+                && number("revision")
+                && id("run_id")
+                && number("generation")
         }
         _ => false,
     }
@@ -506,6 +511,27 @@ mod tests {
             }
         }
         assert!(!valid_automation_params("automation.merge", &Map::new()));
+    }
+
+    #[test]
+    fn restart_is_only_valid_for_an_explicit_resume() {
+        let mut params =
+            json!({"revision":4,"run_id":Uuid::new_v4(),"generation":1,"restart_builtin":true});
+        for action in [
+            "automation.resume",
+            "automation.cancel",
+            "automation.check_ci",
+        ] {
+            assert_eq!(
+                valid_automation_params(action, params.as_object().unwrap()),
+                action == "automation.resume"
+            );
+        }
+        params["restart_builtin"] = json!(false);
+        assert!(!valid_automation_params(
+            "automation.resume",
+            params.as_object().unwrap()
+        ));
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod builtin;
 mod candidate;
 mod evidence;
 mod remote;
+mod scope;
 mod verification;
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +64,21 @@ pub(super) async fn run(
         cancel,
     };
     match task.execute().boxed().await {
+        Err(e)
+            if task.run.intent.is_none()
+                && e.is::<dispatch::ProviderFailure>()
+                && (task.config.token_budget > 0
+                    || matches!(
+                        e.downcast_ref::<dispatch::ProviderFailure>(),
+                        Some(
+                            dispatch::ProviderFailure::Access
+                                | dispatch::ProviderFailure::Setup
+                                | dispatch::ProviderFailure::Policy
+                        )
+                    )) =>
+        {
+            task.finish("blocked", &e.to_string())
+        }
         // An outstanding write must remain resumable for read-back. The outer
         // job finalizer records it as interrupted without clearing its intent.
         Err(e) if e.is::<Block>() && task.run.intent.is_none() => {

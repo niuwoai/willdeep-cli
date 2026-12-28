@@ -7,7 +7,7 @@ import { stages, parseArgv, verificationMode, verificationModes, type Automation
 import type { Translation } from "./automationMessages";
 
 function StageRoute({ stage, workspace, route, allowExternal, profiles, change, t }: {
-  stage: Stage | "fallbackRole"; workspace: string; route: Route; allowExternal: boolean;
+  stage: Stage | "fallbackRole" | "recoveryRole"; workspace: string; route: Route; allowExternal: boolean;
   profiles: string[]; change: (value: Route) => void; t: Translation;
 }) {
   const id = useId();
@@ -59,6 +59,7 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
   const external = stages.some((stage) => config.roles[stage].executor !== "builtin");
   const externalDelivery = (["implementation", "review", "diagnosis"] as const).some((stage) => config.roles[stage].executor !== "builtin");
   const externalBudget = config.token_budget > 0 && external;
+  const incompatibleBackup = !!config.recovery_route && (readOnly || config.token_budget > 0);
   const command = config.test_command ?? [];
   const mode = verificationMode(config);
   const needsPr = mode === "ci_only" && config.delivery_target !== "pr";
@@ -70,8 +71,8 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
   return <>
     <form className="auto-settings" onSubmit={(event) => {
       event.preventDefault();
-      if (externalBudget || invalidRoute || needsPr || invalidCommand || pending) return;
-      if (external || config.auto_comment || config.auto_deliver) {
+      if (externalBudget || incompatibleBackup || invalidRoute || needsPr || invalidCommand || pending) return;
+      if (external || config.recovery_route || config.auto_comment || config.auto_deliver) {
         setConfirmExternalOpen(true);
         return;
       }
@@ -182,7 +183,7 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
           if (!e.target.checked) for (const stage of stages) {
             if (roles[stage].executor !== "builtin") roles[stage] = { executor: "builtin", model: "", profile: "" };
           }
-          change({ allow_external: e.target.checked, roles, builtin_fallback: false });
+          change({ allow_external: e.target.checked, roles, builtin_fallback: e.target.checked && !readOnly && config.token_budget === 0 });
         }} />{t("allowExternal")}</label>
         {config.allow_external && <p className="auto-note">{t("externalNote")}</p>}
         {models.error && <p role="alert">{t("modelWarning")}</p>}
@@ -191,18 +192,28 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
           route={config.fallback_route ?? { executor: "builtin", profile: "", model: "" }}
           t={t} profiles={models.data?.providers.map(provider => provider.id) ?? []}
           allowExternal={false} change={fallback_route => change({ fallback_route })} />}
+        <label className="auto-check">
+          <input type="checkbox" checked={!!config.recovery_route} disabled={!config.recovery_route && (readOnly || config.token_budget > 0)}
+            onChange={e => change({ recovery_route: e.target.checked ? { executor: "builtin", model: "", profile: "" } : undefined })} />
+          {t("useBackup")}
+        </label>
+        <p className="auto-note">{t("backupNote")}</p>
+        {incompatibleBackup && <p role="alert">{t("backupLimit")}</p>}
+        {config.recovery_route && <StageRoute stage="recoveryRole" workspace={workspace} route={config.recovery_route}
+          t={t} profiles={models.data?.providers.map(provider => provider.id) ?? []}
+          allowExternal={false} change={recovery_route => change({ recovery_route })} />}
         {stages.map((stage) => <StageRoute key={stage} stage={stage} route={config.roles[stage]} workspace={workspace}
           profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={config.allow_external && (stage === "triage" || !readOnly)}
           change={(route) => change({ roles: { ...config.roles, [stage]: route } })} />)}
         {externalBudget && <p role="alert" className="schedule-error">{t("externalBudget")}</p>}
       </section>
-      <button className="auto-primary" type="submit" disabled={externalBudget || invalidRoute || needsPr || invalidCommand}>{t("save")}</button>
+      <button className="auto-primary" type="submit" disabled={externalBudget || incompatibleBackup || invalidRoute || needsPr || invalidCommand}>{t("save")}</button>
     </fieldset>
   </form>
     <AutomationConfirmDialog
       request={confirmExternalOpen ? {
         title: t(config.auto_comment || config.auto_deliver ? "autoActions" : "confirmExternalTitle"),
-        message: [external && t("confirmExternal"), config.builtin_fallback && t("fallback"), config.continuous && t(mode === "skip" ? "continuousSkip" : "continuous"), config.auto_merge && t("autoMerge"), config.auto_comment && t("autoComment"),
+        message: [external && t("confirmExternal"), config.recovery_route && t("backupNote"), config.builtin_fallback && t("fallback"), config.continuous && t(mode === "skip" ? "continuousSkip" : "continuous"), config.auto_merge && t("autoMerge"), config.auto_comment && t("autoComment"),
           config.auto_deliver && t("autoDeliver"), t(`verify_${mode}`), config.auto_deliver && t(config.delivery_target === "pr" ? "targetPr" : config.delivery_target === "push" ? "targetPush" : "targetLocal")].filter(Boolean).join(" · "),
         confirmLabel: t("confirmSaveAction"),
         cancelLabel: t("cancelAction"),

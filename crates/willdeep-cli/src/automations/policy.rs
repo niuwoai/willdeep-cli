@@ -74,6 +74,8 @@ pub(super) struct Config {
     #[serde(default)]
     pub fallback_route: Route,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_route: Option<Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_mode: Option<VerificationMode>,
     #[serde(default)]
     pub test_command: Vec<String>,
@@ -194,6 +196,13 @@ impl Config {
             "Automatic merge requires continuous PR delivery"
         );
         self.fallback_route.validate()?;
+        if let Some(route) = &self.recovery_route {
+            route.validate()?;
+            ensure!(
+                writable && !route.is_external() && self.token_budget == 0,
+                "Backup requires a writable workspace, built-in route and no hard token budget"
+            );
+        }
         ensure!(
             !self.fallback_route.is_external(),
             "Fallback must use a built-in provider"

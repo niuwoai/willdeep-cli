@@ -481,6 +481,7 @@ fn tools(read_only: bool) -> Vec<Value> {
                             "issue_scope": { "type": "string", "enum": ["members","label","all"], "description": "Use members for owners, collaborators and members only. All allows untrusted authors." },
                             "builtin_fallback": { "type": "boolean" },
                             "fallback_route": route_schema(),
+                            "recovery_route": route_schema(),
                             "executor_timeout_secs": { "type": "integer", "minimum": 10, "maximum": 86400 },
                             "verification_mode": { "type": "string", "enum": ["smart", "custom", "ci_only", "skip"], "description": "Defaults to smart unless a legacy test_command is present. ci_only requires PR delivery. skip requires auto_merge=false. All modes require independent review." },
                             "test_command": { "type": "array", "items": { "type": "string" }, "description": "Only for custom verification. Required sandbox runner and arguments, no shell." }
@@ -632,7 +633,7 @@ fn tools(read_only: bool) -> Vec<Value> {
         ),
         tool_def(
             "automation_resume",
-            "Resume an interrupted (or expired awaiting_ci) delivery run with its original scope and remaining repair budget using its exact revision, run_id, and generation.",
+            "Resume an interrupted (or expired awaiting_ci) delivery using its original scope and remaining budget. Set restart_builtin only for explicitly requested restarts of unpublished blocked or interrupted autonomous repairs. Keeps the old checkout and renews the original publication permissions.",
             json!({
                 "type": "object",
                 "properties": {
@@ -640,6 +641,7 @@ fn tools(read_only: bool) -> Vec<Value> {
                     "revision": { "type": "integer", "minimum": 0 },
                     "run_id": { "type": "string", "format": "uuid" },
                     "generation": { "type": "integer", "minimum": 0 },
+                    "restart_builtin": { "type": "boolean", "const": true },
                     "request_id": request_id_schema()
                 },
                 "required": ["workspace", "revision", "run_id", "generation"],
@@ -1008,8 +1010,14 @@ async fn execute_tool(
             let revision = take_u64(&mut args, "revision")?;
             let run_id = take_uuid(&mut args, "run_id")?;
             let generation = take_u64(&mut args, "generation")?;
-            ensure_no_extra_keys(&args)?;
             let mut params = Map::new();
+            if operation == "automation.resume"
+                && args.get("restart_builtin") == Some(&Value::Bool(true))
+            {
+                args.remove("restart_builtin");
+                params.insert("restart_builtin".into(), json!(true));
+            }
+            ensure_no_extra_keys(&args)?;
             params.insert("revision".into(), json!(revision));
             params.insert("run_id".into(), json!(run_id.to_string()));
             params.insert("generation".into(), json!(generation));

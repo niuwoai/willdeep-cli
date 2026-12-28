@@ -27,6 +27,7 @@ export type AutomationConfig = {
   batch_size?: number;
   builtin_fallback?: boolean;
   fallback_route?: Route;
+  recovery_route?: Route;
   test_command?: string[];
   verification_mode?: VerificationMode;
   executor_timeout_secs?: number;
@@ -92,6 +93,7 @@ export type Run = {
   local_branch?: string;
   head_sha: string;
   base_sha: string;
+  pr?: number | null;
   pr_url: string;
   updated_at: number;
   tokens: number | null;
@@ -130,10 +132,11 @@ export type View = {
 export type Decision = { revision: number; number: number; fingerprint: string; base_sha: string };
 export type Operation =
   | { action: "save"; config: AutomationConfig }
-  | { action: "scan"; revision: number; restart: boolean }
+  | { action: "scan"; revision: number; restart: boolean; issue_numbers?: number[] }
   | { action: "cancel_scan"; scan_id: string }
   | (Decision & ({ action: "reject" } | { action: "comment"; body: string } | { action: "approve"; approval: Approval }))
-  | { action: "cancel" | "resume" | "check_ci"; revision: number; run_id: string; generation: number };
+  | { action: "resume"; restart_builtin?: true; revision: number; run_id: string; generation: number }
+  | { action: "cancel" | "check_ci"; revision: number; run_id: string; generation: number };
 export type Operate = (payload: Operation) => void;
 
 export function testEntry([program, subcommand, ...rest]: string[]) {
@@ -195,6 +198,19 @@ export function paths(input: string) {
 
 export function isActive(status: string) {
   return status === "queued" || status === "running" || status === "cancelling";
+}
+
+export function canRestartBuiltin(view: View, run: Run) {
+  const config = view.config;
+  if (!config || isActive(view.scan?.status ?? "") || config.revision !== run.revision || view.binding?.base_sha !== run.base_sha
+    || !run.approval.autonomous || !["blocked", "interrupted"].includes(run.status)
+    || run.intent || run.pushed || run.pr || run.pr_url || run.merged
+    || (config.roles.implementation.executor !== "builtin" && !config.builtin_fallback)
+    || (config.token_budget > 0 && (run.tokens == null || run.tokens >= config.token_budget))) return false;
+  const numbers = run.numbers ?? [run.number];
+  const index = view.runs.findIndex(r => r.id === run.id);
+  return index >= 0 && !numbers.some(n => claimed(view.runs, n)
+    || view.runs.slice(index + 1).some(other => (other.numbers ?? [other.number]).includes(n)));
 }
 
 export function canResume(run: Run, now = Date.now() / 1000) {

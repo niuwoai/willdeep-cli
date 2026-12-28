@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use willdeep_core::{
     Message,
-    provider::Provider,
+    provider::{Provider, ProviderError},
     subagent::{ExternalAgents, ExternalKind, external_agy},
     types::Usage,
 };
@@ -87,6 +87,72 @@ fn billable(usage: Option<&Usage>) -> Option<u64> {
     .then(|| usage.billable_tokens())
 }
 
+// Never put upstream response bodies, request URLs or provider credentials in the ledger.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(super) enum ProviderFailure {
+    #[error("Built-in provider credentials or model access denied")]
+    Access,
+    #[error("Built-in model unavailable or misconfigured")]
+    Setup,
+    #[error("Built-in provider temporarily unavailable")]
+    Temporary,
+    #[error("Built-in request denied by project policy or budget")]
+    Policy,
+    #[error("Built-in provider returned an incomplete response")]
+    Incomplete,
+}
+
+#[test]
+fn classifies_failures_without_upstream_details() {
+    use ProviderFailure::*;
+    let http = |status| ProviderError::Http {
+        status,
+        body: "private detail".into(),
+        retry_after: None,
+    };
+    for (error, expected) in [
+        (ProviderError::MissingApiKey, Access),
+        (http(reqwest::StatusCode::UNAUTHORIZED), Access),
+        (http(reqwest::StatusCode::FORBIDDEN), Access),
+        (http(reqwest::StatusCode::TOO_MANY_REQUESTS), Temporary),
+        (http(reqwest::StatusCode::BAD_GATEWAY), Temporary),
+        (ProviderError::PolicyDenied("private detail".into()), Policy),
+        (ProviderError::DeadlineExceeded, Temporary),
+        (
+            ProviderError::InvalidResponse("private detail".into()),
+            Incomplete,
+        ),
+    ] {
+        let failure = ProviderFailure::classify(&error);
+        assert_eq!(failure, expected);
+        assert!(!failure.to_string().contains("private detail"));
+    }
+}
+
+impl ProviderFailure {
+    fn classify(error: &ProviderError) -> Self {
+        use ProviderError::*;
+        match error {
+            PolicyDenied(_) | SharedBudgetExceeded => Self::Policy,
+            MissingApiKey => Self::Access,
+            Http { status, .. } => match status.as_u16() {
+                401 | 403 => Self::Access,
+                408 | 429 | 500..=599 => Self::Temporary,
+                _ => Self::Setup,
+            },
+            Request(_)
+            | DeadlineExceeded
+            | StreamInterrupted { .. }
+            | StreamEvent {
+                retryable: true, ..
+            } => Self::Temporary,
+            RetryDeferred { source, .. } => Self::classify(source),
+            EmptyResponse | EmptyResponseWithUsage(_) | InvalidResponse(_) => Self::Incomplete,
+            _ => Self::Setup,
+        }
+    }
+}
+
 async fn complete(
     provider: &dyn Provider,
     system: &str,
@@ -97,13 +163,13 @@ async fn complete(
     let result = provider
         .complete(&messages, &[])
         .await
-        .map_err(|_| anyhow::anyhow!("automation provider request failed"))?;
+        .map_err(|error| ProviderFailure::classify(&error))?;
     ensure!(
         result.tool_calls.is_empty()
             && !result.is_incomplete()
             && !result.content.trim().is_empty()
             && result.content.len() <= MAX_REPLY_BYTES,
-        "automation expected a complete, bounded, tool-free response"
+        ProviderFailure::Incomplete
     );
     Ok(Reply {
         text: result.content.trim().to_owned(),
@@ -120,7 +186,7 @@ async fn cancelled(signal: &AtomicBool) {
 
 /// Explicitly bind model policy to the registered workspace. Callers check
 /// the operation grant, workspace access and remaining task budget before
-/// dispatch. No fallback to another model or executor after an uncertain call.
+/// dispatch. Callers own any explicitly configured recovery route.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     home: &Path,
@@ -187,14 +253,17 @@ pub(crate) async fn run(
         let mut config =
             crate::magpie_integration::resolve_for_turn(&cli, &loaded, None, home, false)
                 .await
-                .map_err(|_| anyhow::anyhow!("automation model or credential unavailable"))?
+                .map_err(|_| ProviderFailure::Setup)?
                 .config;
         config.bind_workspace(workspace)?;
         config.max_output_tokens = config.max_output_tokens.min(max_output_tokens);
         config.request_timeout_secs = timeout_secs.min(config.request_timeout_secs);
         config.allow_request_replay = false;
         let model = config.model.clone();
-        let provider = ledger.auxiliary(willdeep_core::build_provider(config)?);
+        let provider = ledger.auxiliary(
+            willdeep_core::build_provider(config)
+                .map_err(|error| ProviderFailure::classify(&error))?,
+        );
         complete(provider.as_ref(), &system, &context, model).await
     };
     // Dropping the external runner tears down its process group and private
@@ -203,7 +272,7 @@ pub(crate) async fn run(
         biased;
         () = cancelled(cancel) => anyhow::bail!("automation dispatch cancelled"),
         result = tokio::time::timeout(Duration::from_secs(timeout_secs), call) => {
-            result.context("automation dispatch timed out")?
+            result.context(ProviderFailure::Temporary)?
         }
     }
 }

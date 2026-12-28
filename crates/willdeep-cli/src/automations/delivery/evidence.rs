@@ -117,6 +117,72 @@ pub(super) fn check_result(check: &checkout::Check, expected: Option<&str>) -> R
 }
 
 impl Delivery {
+    async fn request_model(
+        &mut self,
+        route: &dispatch::Route,
+        instructions: &str,
+        input: &str,
+        limit: u32,
+        seconds: u64,
+    ) -> Result<dispatch::Reply> {
+        let request = dispatch::run(
+            &self.home,
+            &self.root,
+            route,
+            instructions,
+            input,
+            limit,
+            seconds,
+            &self.cancel,
+        );
+        self.watch(request, None).await
+    }
+
+    async fn request_with_recovery(
+        &mut self,
+        stage: &'static str,
+        route: dispatch::Route,
+        instructions: &str,
+        input: &str,
+        limit: u32,
+    ) -> Result<dispatch::Reply> {
+        use dispatch::ProviderFailure;
+        let seconds = self.guard()?;
+        let backup = self.config.recovery_route.clone().filter(|other| {
+            self.run.approval.autonomous
+                && !route.is_external()
+                && other != &route
+                && self.config.token_budget == 0
+                && seconds >= 2
+        });
+        self.record(stage, "Request started", |r| r.tokens = None)?;
+        let primary_timeout = if backup.is_some() {
+            seconds / 2
+        } else {
+            seconds
+        };
+        let result = self
+            .request_model(&route, instructions, input, limit, primary_timeout)
+            .await;
+        let (Err(error), Some(backup)) = (&result, backup) else {
+            return result;
+        };
+        let Some(failure) = error.downcast_ref::<ProviderFailure>() else {
+            return result;
+        };
+        if *failure == ProviderFailure::Policy {
+            return result;
+        }
+        let remaining = self.guard()?;
+        self.record(
+            "fallback",
+            &format!("{failure}. Trying configured backup model."),
+            |_| {},
+        )?;
+        self.request_model(&backup, instructions, input, limit, remaining)
+            .await
+    }
+
     // A renewal may extend time or change publication permissions. It cannot
     // turn earlier tests into evidence for a different command or file scope.
     pub(super) fn proof(&self) -> Result<String> {
@@ -196,21 +262,9 @@ impl Delivery {
             previous,
             full_instructions.len() + context.len(),
         )?;
-        let seconds = self.guard()?;
-        // An interrupted model request has unknown cost. Never carry an
-        // optimistic zero through a crash with a hard token limit.
-        self.record(stage, "Request started", |r| r.tokens = None)?;
-        let request = dispatch::run(
-            &self.home,
-            &self.root,
-            &route,
-            &full_instructions,
-            &context,
-            limit,
-            seconds,
-            &self.cancel,
-        );
-        let reply = self.watch(request, None).await?;
+        let reply = self
+            .request_with_recovery(stage, route, &full_instructions, &context, limit)
+            .await?;
         let total = previous
             .zip(reply.tokens)
             .and_then(|(a, b)| a.checked_add(b));
@@ -231,6 +285,12 @@ impl Delivery {
                 && self.run.head_sha != self.run.pushed
             {
                 anyhow::anyhow!("Invalid review response. Retry requires sandbox verification.")
+            } else if self.run.approval.autonomous
+                && self.run.automatic
+                && self.config.continuous
+                && matches!(stage, "implementation" | "planning")
+            {
+                dispatch::ProviderFailure::Incomplete.into()
             } else {
                 Block("Malformed structured model response. Delivery paused.").into()
             }

@@ -153,15 +153,23 @@ impl<'a> Snapshot<'a> {
         issue: &github::Issue,
         load: impl Fn(Binding, String) -> F + Send,
     ) -> Result<(String, Vec<&str>)> {
-        let paths = select(&self.tree, issue);
-        let mut excerpts = Vec::with_capacity(paths.len());
-        for &path in &paths {
+        let mut paths = Vec::with_capacity(MAX_PATHS);
+        let mut excerpts = Vec::with_capacity(MAX_PATHS);
+        for path in select(&self.tree, issue) {
             if let Some(entry) = self.excerpts.get(path) {
+                paths.push(path);
                 excerpts.push(entry.clone());
                 continue;
             }
-            let source = load(self.binding.clone(), path.to_owned()).await?;
-            ensure!(!source.contains('\0'), "Triage expected a text source file");
+            let source = match load(self.binding.clone(), path.to_owned()).await {
+                Ok(source) => source,
+                Err(error) if error.is::<std::string::FromUtf8Error>() => continue,
+                Err(error) => return Err(error),
+            };
+            if source.contains('\0') || source.contains("PRIVATE KEY-----") {
+                continue;
+            }
+            paths.push(path);
             let excerpt = redact(prefix(&source, MAX_EXCERPT_BYTES));
             let entry = json!({"path": path, "text": excerpt, "truncated": source.len() > MAX_EXCERPT_BYTES});
             self.excerpts.insert(path.to_owned(), entry.clone());

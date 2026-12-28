@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createRequestId } from "./requestId";
 import { scheduleJson, ScheduleRequestError } from "./scheduleTypes";
-import { canResume, claimed, currentDecision, isActive, type Operation, type View } from "./automationTypes";
+import { canRestartBuiltin, canResume, claimed, currentDecision, isActive, type Operation, type View } from "./automationTypes";
 
 const endpoint = "/api/automations";
 const activeRefresh = 3000;
@@ -69,6 +69,7 @@ function matches(view: View, request: Request, readOnly: boolean) {
       const run = view.runs.find((value) => value.id === request.run_id);
       if (!run || request.revision !== revision || run.generation !== request.generation) return false;
       if (request.action === "cancel") return isActive(run.status) || run.status === "awaiting_ci";
+      if (request.action === "resume" && request.restart_builtin) return !readOnly && canRestartBuiltin(view, run);
       return !readOnly && run.revision === revision && (request.action === "resume" ? canResume(run) : run.status === "awaiting_ci");
     }
   }
