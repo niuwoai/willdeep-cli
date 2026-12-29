@@ -114,6 +114,7 @@ export type ScanStep = { stage: string; message: string; at: number };
 export type View = {
   writable?: boolean;
   verification_programs?: string[];
+  git_remotes?: string[];
   config: AutomationConfig | null;
   binding: Binding | null;
   items: Item[];

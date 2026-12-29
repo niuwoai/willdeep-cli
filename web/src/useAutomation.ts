@@ -17,6 +17,8 @@ type Failure =
   | "invalid"
   | "invalidRepoMoved"
   | "invalidMultipleRemotes"
+  | "invalidNoRemote"
+  | "invalidGitAccess"
   | "invalidForkRemote"
   | "invalidRemoteUrl"
   | "invalidBranch"
@@ -27,6 +29,13 @@ type Failure =
 const knownInvalidMessages: Record<string, Failure> = {
   "Repository moved; review remote binding": "invalidRepoMoved",
   "Select a unique GitHub remote explicitly": "invalidMultipleRemotes",
+  "No Git remote configured": "invalidNoRemote",
+  "Invalid remote name": "invalidGitAccess",
+  "Select the workspace at the Git repository root": "invalidGitAccess",
+  "git failed; check credentials, rate limits and remote state": "invalidGitAccess",
+  "GitHub request failed; check credentials, rate limits and remote state": "invalidGhAccess",
+  "GitHub read interrupted by a transport error": "invalidGhAccess",
+  "Remote operation timed out; reconcile before retrying": "invalidGhAccess",
   "Select an explicit target remote for a fork": "invalidForkRemote",
   "Expected an SSH or HTTPS GitHub remote without credentials": "invalidRemoteUrl",
   "Ambiguous GitHub remote": "invalidRemoteUrl",
@@ -101,8 +110,9 @@ export function useAutomation(workspace: string, workspaceReadOnly: boolean, onS
       onSuccess(request.action);
     },
     onError: (error) => {
-      console.warn("Automation request failed", error);
-      if (failureKey(error, true) !== "uncertainRequest") void client.invalidateQueries({ queryKey: key });
+      const reason = failureKey(error, true);
+      console.warn("Automation request failed", reason);
+      if (reason !== "uncertainRequest") void client.invalidateQueries({ queryKey: key });
     },
     onSettled: () => { lock.current = false; },
   });

@@ -751,8 +751,8 @@ fn awaiting_checks_survive_restart_without_extending_the_grant() {
     std::fs::remove_dir_all(home).unwrap();
 }
 
-#[test]
-fn recovery_preserves_cursor_and_requires_explicit_rescan() {
+#[tokio::test]
+async fn recovery_preserves_cursor_and_requires_explicit_rescan() {
     let home = std::env::temp_dir().join(format!("wd-automation-{}", Uuid::new_v4()));
     let id = Uuid::new_v4();
     store::transaction(&home, true, |db| {
@@ -770,10 +770,10 @@ fn recovery_preserves_cursor_and_requires_explicit_rescan() {
     .unwrap();
     recover(&home).unwrap();
     assert!(schedules(&home).unwrap().is_empty());
-    let result = view(&home, id, Path::new("project"), false).unwrap();
+    let result = view(&home, id, Path::new("project"), false).await.unwrap();
     assert_eq!(result["scan"]["status"], "interrupted");
     assert_eq!(result["scan"]["next_page"], 3);
     assert_eq!(result["writable"], false);
-    assert!(view(&home, id, Path::new("other"), true).is_err());
+    assert!(view(&home, id, Path::new("other"), true).await.is_err());
     std::fs::remove_dir_all(home).unwrap();
 }

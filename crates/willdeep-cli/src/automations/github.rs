@@ -284,6 +284,16 @@ fn remote_slug(url: &str, enterprise: Option<&str>) -> Result<(String, String)> 
     Ok((host.to_ascii_lowercase(), format!("{owner}/{name}")))
 }
 
+pub(super) async fn remote_names(root: &Path) -> Result<Vec<String>> {
+    // Never expose remote URLs, which can contain credentials.
+    Ok(git(root, &["remote"])
+        .await?
+        .lines()
+        .filter(|name| valid_name(name))
+        .map(str::to_owned)
+        .collect())
+}
+
 async fn remote_target(root: &Path, name: &str, push: bool) -> Result<(String, String)> {
     ensure!(valid_name(name), "Invalid remote name");
     let mut args = vec!["remote", "get-url", "--all"];
@@ -307,6 +317,7 @@ pub(crate) async fn bind(root: &Path, remote: &str, branch: &str) -> Result<Bind
     );
     let chosen = if remote.is_empty() {
         let names = git(root, &["remote"]).await?;
+        ensure!(!names.is_empty(), "No Git remote configured");
         ensure!(
             names.lines().count() == 1,
             "Select a unique GitHub remote explicitly"

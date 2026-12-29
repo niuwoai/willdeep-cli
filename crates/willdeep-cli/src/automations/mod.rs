@@ -60,6 +60,9 @@ pub(crate) struct InvalidSetup;
 pub(crate) fn safe_invalid_detail(error: &anyhow::Error) -> &'static str {
     const KNOWN: &[&str] = &[
         "Repository moved; review remote binding",
+        "No Git remote configured",
+        "Invalid remote name",
+        "Remote operation timed out; reconcile before retrying",
         "Select a unique GitHub remote explicitly",
         "Select an explicit target remote for a fork",
         "Expected an SSH or HTTPS GitHub remote without credentials",
@@ -296,7 +299,7 @@ pub(crate) async fn execute(
 ) -> Result<Value> {
     let writable = access()?;
     if operation == "automation.list" {
-        return view(home, workspace_id, root, writable);
+        return view(home, workspace_id, root, writable).await;
     }
     let request = admission::Request::new(workspace_id, root, operation, request_id, params)
         .context(InvalidSetup)?;
@@ -341,7 +344,7 @@ pub(crate) async fn execute(
             admission::Action::None => {}
         }
     }
-    view(home, workspace_id, root, access()?)
+    view(home, workspace_id, root, access()?).await
 }
 
 pub(crate) fn overview(home: &Path, registered: &[(Uuid, PathBuf, String, bool)]) -> Result<Value> {
@@ -410,10 +413,16 @@ pub(crate) fn save_global_skills(home: &Path, selected: Vec<String>) -> Result<V
     Ok(json!({ "global": global }))
 }
 
-fn view(home: &Path, id: Uuid, root: &Path, writable: bool) -> Result<Value> {
+async fn view(home: &Path, id: Uuid, root: &Path, writable: bool) -> Result<Value> {
     let mut view = store::view(home, id, root)?;
     view["writable"] = json!(writable);
     view["verification_programs"] = json!(checkout::verification_programs());
+    // A missing checkout must not hide history or turn an accepted write into a failure.
+    if let Ok(Ok(remotes)) =
+        tokio::time::timeout(Duration::from_secs(2), github::remote_names(root)).await
+    {
+        view["git_remotes"] = json!(remotes);
+    }
     Ok(view)
 }
 

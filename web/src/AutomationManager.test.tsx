@@ -366,6 +366,28 @@ describe("工作区与设置", () => {
     expect(screen.getByLabelText(/代码验证方式/)).toHaveProperty("value", "custom");
     expect(screen.getByLabelText("沙箱验证命令")).toHaveProperty("value", "ruby test.rb");
   });
+  it("多个远端时必须明确选择，内置模型智能验证无需命令", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [], git_remotes: ["origin", "upstream"] });
+    setup();
+    const remote = await screen.findByRole("combobox", { name: "Git 远端" });
+    expect(remote).toHaveProperty("value", "");
+    expect(button("保存配置").matches(":disabled")).toBe(true);
+    fireEvent.change(remote, { target: { value: "upstream" } });
+    fireEvent.click(screen.getByLabelText(/可修复时自动/));
+    click("保存配置");
+    clickDialog("确认保存");
+    await waitFor(() => expect(posts[0]).toMatchObject({ config: {
+      remote: "upstream", verification_mode: "smart", test_command: [], roles: { implementation: { executor: "builtin" } },
+    } }));
+  });
+  it("已选远端在刷新后被删除时不能自动替换为另一个远端", async () => {
+    setWorkspaceView({ ...view, config: { ...config, remote: "upstream" }, git_remotes: ["origin", "upstream"] });
+    setup(); await screen.findByText("Sample issue"); click("配置");
+    expect(screen.getByLabelText("Git 远端")).toHaveProperty("value", "upstream");
+    setWorkspaceView({ ...view, git_remotes: ["origin", "mirror"] }); await refresh();
+    await waitFor(() => expect(screen.getByLabelText("Git 远端")).toHaveProperty("value", ""));
+    expect(button("保存配置").matches(":disabled")).toBe(true);
+  });
   it("内置修复默认使用智能验证，无需输入测试命令即可保存", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
     fireEvent.click(await screen.findByLabelText(/可修复时自动/));
@@ -446,6 +468,19 @@ describe("工作区与设置", () => {
     click("保存配置");
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("操作未获受理"));
     expect(document.body.textContent).not.toContain("secret internal detail");
+  });
+  it.each([
+    ["GitHub request failed; check credentials, rate limits and remote state", "GitHub CLI"],
+    ["GitHub read interrupted by a transport error", "GitHub CLI"],
+    ["No Git remote configured", "没有 Git 远端"],
+    ["git failed; check credentials, rate limits and remote state", "核对仓库根目录"],
+  ])("单远端项目可自动检测，保存错误能区分 %s", async (message, hint) => {
+    setWorkspaceView({ ...view, config: null, binding: null, git_remotes: ["origin"] });
+    postResponse = () => json({ error: message }, 400);
+    setup();
+    expect(await screen.findByRole("textbox", { name: "Git 远端" })).toHaveProperty("value", "");
+    click("保存配置");
+    expect((await screen.findByRole("alert")).textContent).toContain(hint);
   });
   it("外部刷新保留编辑，修订变化阻止旧配置保存", async () => {
     setup(); await screen.findByText("Sample issue"); click("配置"); change("Git 远端", "my-remote");

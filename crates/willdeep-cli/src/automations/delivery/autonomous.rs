@@ -52,7 +52,10 @@ fn review_instructions(mode: VerificationMode) -> String {
         VerificationMode::Skip => {
             "Tests are explicitly skipped. Perform static review only. Do not claim tests passed."
         }
-        _ => {
+        VerificationMode::Custom => {
+            "Only the host runs the configured tests. The implementer must not run them. Evaluate the host's tests_run for relevance and actual passing results. Reject incomplete or inconsistent evidence."
+        }
+        VerificationMode::Smart => {
             "Reject insufficient or inconsistent testing evidence. Verify that relevant tests were actually run without faking coverage."
         }
     };

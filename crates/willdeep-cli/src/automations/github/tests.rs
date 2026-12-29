@@ -1,5 +1,35 @@
 use super::*;
 
+#[tokio::test]
+async fn remote_choices_are_names_only_and_binding_stays_explicit() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("wd-remotes-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    git(&dir, &["init", "-q"]).await?;
+    assert_eq!(
+        bind(&dir, "", "").await.unwrap_err().to_string(),
+        "No Git remote configured"
+    );
+    for name in ["origin", "upstream"] {
+        git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                name,
+                "https://example.invalid/team/repo.git",
+            ],
+        )
+        .await?;
+    }
+    assert_eq!(remote_names(&dir).await?, ["origin", "upstream"]);
+    assert_eq!(
+        bind(&dir, "", "").await.unwrap_err().to_string(),
+        "Select a unique GitHub remote explicitly"
+    );
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[test]
 fn transport_retry_is_limited_to_read_operations() {
     let read = ["api", "--hostname", "github.com", "--method", "GET", "user"];
