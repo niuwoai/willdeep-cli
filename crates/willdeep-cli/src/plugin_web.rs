@@ -46,6 +46,7 @@ const BRIDGE_SCRIPT: &str = include_str!("plugin_bridge.js");
 
 pub(crate) mod desktop_assets;
 mod installer;
+mod magpie_catalog;
 
 pub(crate) struct PluginWebState {
     desktop_assets: Option<desktop_assets::DesktopAssets>,
@@ -1054,6 +1055,8 @@ struct ProviderView {
     is_local: bool,
     models: Vec<String>,
     flash_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    magpie_catalog_loaded: Option<bool>,
 }
 
 async fn ai_providers(
@@ -1062,17 +1065,18 @@ async fn ai_providers(
 ) -> Result<Json<Value>, PluginWebError> {
     // ai.chat 隐含这项能力；只想展示模型选择器的插件单独声明 providers.read。
     let host = state.host().await?;
-    if host
-        .permits(&plugin, PluginPermission::ProvidersRead)
-        .is_err()
-    {
-        host.permits(&plugin, PluginPermission::AiChat)?;
-    }
+    let package = host
+        .permitted_package(&plugin, PluginPermission::ProvidersRead)
+        .or_else(|_| host.permitted_package(&plugin, PluginPermission::AiChat))?;
+    let can_discover = package
+        .manifest
+        .as_ref()
+        .is_some_and(|manifest| manifest.permissions.contains(&PluginPermission::AiMagpie));
     let config = crate::config::LoadedConfig::load(Some(&state.config_path))
         .map_err(|error| PluginWebError::Internal(error.to_string()))?;
     let file = &config.file;
     let directory = crate::magpie_integration::EffectiveProviders::load(file).await;
-    let providers: Vec<ProviderView> = directory
+    let mut providers: Vec<ProviderView> = directory
         .providers
         .iter()
         .map(|(name, profile)| {
@@ -1097,11 +1101,38 @@ async fn ai_providers(
                     && reqwest::Url::parse(&base)
                         .is_ok_and(|url| willdeep_core::provider::is_loopback_base_url(&url)),
                 flash_model: profile.model.clone(),
+                magpie_catalog_loaded: None,
                 models,
                 // baseURL 与 api_key 一个都不给：插件拿得到的只有能标识和展示的字段。
             }
         })
         .collect();
+    if can_discover {
+        let roots = state
+            .workspaces
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        for view in providers
+            .iter_mut()
+            .filter(|p| magpie_catalog::profile(&p.provider_id))
+        {
+            view.magpie_catalog_loaded = Some(false);
+            let Ok(mut config) = magpie_catalog::resolve(&directory, &view.provider_id) else {
+                continue;
+            };
+            let Ok(policy) =
+                willdeep_core::provider::ModelPolicyContext::unambiguous_workspace(None, &roots)
+            else {
+                continue;
+            };
+            config.policy_context = policy;
+            if let Some(models) = magpie_catalog::lookup(&view.provider_id, &config).await {
+                view.magpie_catalog_loaded = Some(true);
+                magpie_catalog::merge(&mut view.models, models);
+            }
+        }
+    }
     Ok(Json(json!({"providers": providers})))
 }
 
@@ -1315,23 +1346,23 @@ pub(crate) async fn complete(
             .or_else(|| directory.providers.keys().next().cloned())
             .ok_or_else(|| PluginWebError::BadRequest("unavailable".to_owned()))?,
     };
-    let mut provider_config = if profile_name == crate::magpie_integration::PROFILE_ID {
-        directory.config(&profile_name)
-    } else {
-        directory.profile(&profile_name).and_then(|profile| {
-            crate::provider_settings::ProviderEnvironment::read().for_host_adapter(profile)
-        })
-    }
-    .map_err(|_| PluginWebError::BadRequest("unavailable".to_owned()))?;
+    let mut provider_config = magpie_catalog::resolve(&directory, &profile_name)
+        .map_err(|_| PluginWebError::BadRequest("unavailable".to_owned()))?;
+    provider_config.policy_context = host.model_policy_context()?;
     if let Some(model) = &request.model {
-        // 模型必须是这个 profile 自己列出来的：否则插件就能借用户的
-        // 凭据去点一个更贵、或者根本不该被这条凭据访问的模型。
+        // 预设以外的 ID 必须经过独立授权，并由相同网关再次确认。
         let profile = directory.providers.get(&profile_name);
         let allowed = profile.is_some_and(|profile| {
             profile.model.as_deref() == Some(model.as_str())
                 || profile.vision_model.as_deref() == Some(model.as_str())
         });
-        if !allowed {
+        if !allowed
+            && !(magpie_catalog::profile(&profile_name)
+                && permits(PluginPermission::AiMagpie).is_ok()
+                && magpie_catalog::lookup(&profile_name, &provider_config)
+                    .await
+                    .is_some_and(|models| models.contains(model)))
+        {
             return Err(PluginWebError::BadRequest("unknownModel".to_owned()));
         }
         provider_config.model = model.clone();
@@ -1340,7 +1371,6 @@ pub(crate) async fn complete(
         .max_output_tokens
         .unwrap_or(1_024)
         .clamp(1, MAX_AI_OUTPUT_TOKENS);
-    provider_config.policy_context = host.model_policy_context()?;
     configure_metered_request(&mut provider_config, host.usage_context.is_some());
     let model_name = provider_config.model.clone();
 
@@ -2465,6 +2495,7 @@ mod tests {
             is_local: false,
             models: vec!["text".into(), "vision".into()],
             flash_model: Some("text".into()),
+            magpie_catalog_loaded: None,
         };
         assert_eq!(
             serde_json::to_value(provider).unwrap(),

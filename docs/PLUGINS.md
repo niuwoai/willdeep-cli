@@ -229,6 +229,14 @@ provider id 与模型名，递上来的 baseURL 一律不认）、能力必须�
 拒绝的理由原样回到页面（`permissionDenied` / `tooManyMessages` / `unknownModel` …），
 好让插件决定是换模型还是回落到自己的本地规则。
 
+**本机 Magpie 目录（0.206.0 起）**。清单单独申请 `ai.magpie` 并获批后，原有
+`ai.providers()` 将在 `magpie` 和 `magpie-cli` 档案中合并网关返回的模型及路由组。
+读取仍需 `providers.read` 或 `ai.chat`。字段 `magpieCatalogLoaded` 为 true 时目录
+可用，false 时只剩预设，缺失时宿主或权限不支持扩展目录。路由组保持完整 ID。
+调用仍需 `ai.chat`。对预设之外的 ID，宿主在相同策略上下文中向已识别的回环
+网关再次查询。目录不可用或 ID 不匹配时拒绝请求。网关可能将请求转发至付费服务。
+回执表示发给网关的 ID，不能用来推断路由组最终选中了哪一台上游服务。
+
 **附图片（0.74.0-rc1，能力 `ai.images`）**：`messages[]` 里的 user 消息可带
 `imagePaths`，填本插件媒体目录 `~/.willdeep/plugin-media/<id>/` 里的绝对路径。
 宿主钳制路径（非符号链接的普通文件，规范化后父目录恰好是该目录，否则

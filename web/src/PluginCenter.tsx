@@ -51,6 +51,7 @@ function permissionLabel(messages: Messages, permission: string): string {
     "network.access": messages.pluginPermNetworkAccess,
     "credentials.use": messages.pluginPermCredentialsUse,
     "ai.chat": messages.pluginPermAiChat,
+    "ai.magpie": messages.pluginPermAiMagpie,
     "providers.read": messages.pluginPermProvidersRead,
     "clipboard.write": messages.pluginPermClipboardWrite,
     notifications: messages.pluginPermNotifications,
