@@ -1,6 +1,31 @@
 use super::*;
 
 #[tokio::test]
+async fn retries_are_bounded_and_stop_on_definitive_errors() {
+    for (responses, expected, count) in [
+        (vec![Ok(None), Ok(Some(42))], "42", 2),
+        (vec![Ok(None), Ok(None), Ok(None)], READ_INTERRUPTED, 3),
+        (vec![Err(anyhow::anyhow!(GH_FAILED))], GH_FAILED, 1),
+    ] {
+        let mut calls = 0;
+        let mut responses = responses.into_iter();
+        let result = retry_reads(
+            || {
+                calls += 1;
+                std::future::ready(responses.next().unwrap())
+            },
+            &[Duration::ZERO; 2],
+        )
+        .await;
+        assert_eq!(calls, count);
+        assert_eq!(
+            result.map_or_else(|e| e.to_string(), |v| v.to_string()),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn remote_choices_are_names_only_and_binding_stays_explicit() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("wd-remotes-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir)?;

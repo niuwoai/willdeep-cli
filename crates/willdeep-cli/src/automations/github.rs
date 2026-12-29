@@ -116,7 +116,22 @@ fn transport_failure(args: &[&str], input: Option<&[u8]>, stderr: &[u8]) -> bool
         .any(|marker| message.contains(marker))
 }
 
-// Never persist stderr, API error bodies, credential-bearing URLs, or raw argv.
+const READ_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+async fn retry_reads<T, F: Future<Output = Result<Option<T>>>>(
+    mut attempt: impl FnMut() -> F,
+    delays: &[Duration],
+) -> Result<T> {
+    let mut delays = delays.iter();
+    loop {
+        if let Some(value) = attempt().await? {
+            return Ok(value);
+        }
+        let delay = delays.next().context(READ_INTERRUPTED)?;
+        tokio::time::sleep(*delay).await;
+    }
+}
+
 async fn command(
     root: &Path,
     bin: &str,
@@ -124,83 +139,99 @@ async fn command(
     input: Option<&[u8]>,
     limit: u64,
 ) -> Result<Vec<u8>> {
-    tokio::time::timeout(Duration::from_secs(60), async {
-        let mut cmd = Command::new(bin);
-        cmd.args(args)
-            .current_dir(root)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_PAGER", "cat")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env_remove("GIT_OBJECT_DIRECTORY")
-            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stderr(if bin == "gh" {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("Cannot launch {bin}"))?;
-        if let Some(input) = input {
-            child
-                .stdin
-                .take()
-                .context("Missing input stream")?
-                .write_all(input)
-                .await?;
-        }
-        let mut bytes = Vec::new();
-        let mut errors = Vec::new();
-        let mut stdout = child
-            .stdout
-            .take()
-            .context("Missing output stream")?
-            .take(limit + 1);
-        let stderr = child.stderr.take();
-        tokio::try_join!(
-            async {
-                stdout.read_to_end(&mut bytes).await?;
-                ensure!(
-                    bytes.len() as u64 <= limit,
-                    "{bin} response exceeded size budget"
-                );
-                Ok::<_, anyhow::Error>(())
-            },
-            async {
-                if let Some(mut stream) = stderr {
-                    (&mut stream).take(4096).read_to_end(&mut errors).await?;
-                    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
-                }
-                Ok::<_, anyhow::Error>(())
-            }
-        )?;
-        if !child.wait().await?.success() {
-            if bin == "gh" && transport_failure(args, input, &errors) {
-                bail!(READ_INTERRUPTED);
-            }
-            if bin == "gh" {
-                bail!(GH_FAILED);
-            }
-            bail!("{bin} failed; check credentials, rate limits and remote state");
-        }
-        Ok(bytes)
-    })
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        retry_reads(
+            || command_once(root, bin, args, input, limit),
+            &READ_BACKOFF,
+        ),
+    )
     .await
     .context("Remote operation timed out; reconcile before retrying")?
+}
+
+// Only classified read failures return None. Never persist stderr, API error
+// bodies, credential-bearing URLs, or raw argv.
+async fn command_once(
+    root: &Path,
+    bin: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    limit: u64,
+) -> Result<Option<Vec<u8>>> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .current_dir(root)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(if bin == "gh" {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("Cannot launch {bin}"))?;
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .context("Missing input stream")?
+            .write_all(input)
+            .await?;
+    }
+    let mut bytes = Vec::new();
+    let mut errors = Vec::new();
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("Missing output stream")?
+        .take(limit + 1);
+    let stderr = child.stderr.take();
+    tokio::try_join!(
+        async {
+            stdout.read_to_end(&mut bytes).await?;
+            ensure!(
+                bytes.len() as u64 <= limit,
+                "{bin} response exceeded size budget"
+            );
+            Ok::<_, anyhow::Error>(())
+        },
+        async {
+            if let Some(mut stream) = stderr {
+                (&mut stream).take(4096).read_to_end(&mut errors).await?;
+                tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+    )?;
+    if !child.wait().await?.success() {
+        if bin == "gh" && transport_failure(args, input, &errors) {
+            return Ok(None);
+        }
+        if bin == "gh" {
+            bail!(GH_FAILED);
+        }
+        bail!("{bin} failed; check credentials, rate limits and remote state");
+    }
+    Ok(Some(bytes))
 }
 
 async fn git(root: &Path, args: &[&str]) -> Result<String> {

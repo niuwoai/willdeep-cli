@@ -8,6 +8,10 @@ const MAX_PATHS: usize = 4;
 const MAX_TITLE_BYTES: usize = 512;
 const MAX_BODY_BYTES: usize = 16 * 1024;
 const MAX_EXCERPT_BYTES: usize = 6 * 1024;
+const LEADING_CONTEXT_BYTES: usize = 1024;
+static SYMBOL: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?-u:\b[a-zA-Z][a-zA-Z_0-9]{7,}\b)").expect("source identifier")
+});
 const MAX_LABELS: usize = 32;
 const MAX_LABEL_BYTES: usize = 128;
 const MAX_PACKET_BYTES: usize = 96 * 1024;
@@ -132,11 +136,28 @@ pub(super) fn title(text: &str) -> String {
     prefix(&summary(text), MAX_TITLE_BYTES).to_owned()
 }
 
+// Prefer the most specific identifier mentioned in the report. Match whole
+// tokens in already redacted text so a window cannot split off a secret.
+fn excerpt<'a>(source: &'a str, symbols: &HashSet<&str>) -> &'a str {
+    if source.len() <= MAX_EXCERPT_BYTES || symbols.is_empty() {
+        return prefix(source, MAX_EXCERPT_BYTES);
+    }
+    let start = SYMBOL
+        .find_iter(source)
+        .filter(|m| symbols.contains(m.as_str()))
+        .max_by_key(|m| (m.len(), Reverse(m.start())))
+        .map_or(0, |m| m.start().saturating_sub(LEADING_CONTEXT_BYTES));
+    prefix(
+        &source[source.floor_char_boundary(start)..],
+        MAX_EXCERPT_BYTES,
+    )
+}
+
 /// Scoped to a single page and binding. Cache only bounded, redacted excerpts.
 pub(super) struct Snapshot<'a> {
     binding: &'a Binding,
     tree: Vec<String>,
-    excerpts: BTreeMap<String, Value>,
+    excerpts: BTreeMap<String, (u64, Value)>,
 }
 
 impl<'a> Snapshot<'a> {
@@ -155,8 +176,17 @@ impl<'a> Snapshot<'a> {
     ) -> Result<(String, Vec<&str>)> {
         let mut paths = Vec::with_capacity(MAX_PATHS);
         let mut excerpts = Vec::with_capacity(MAX_PATHS);
+        let title = title(&issue.title);
+        let body = redact(&issue.body);
+        let body = prefix(&body, MAX_BODY_BYTES);
+        let symbols: HashSet<_> = [title.as_str(), body]
+            .into_iter()
+            .flat_map(|s| SYMBOL.find_iter(s).map(|m| m.as_str()))
+            .collect();
         for path in select(&self.tree, issue) {
-            if let Some(entry) = self.excerpts.get(path) {
+            if let Some((number, entry)) = self.excerpts.get(path)
+                && (*number == issue.number || entry["truncated"] == false)
+            {
                 paths.push(path);
                 excerpts.push(entry.clone());
                 continue;
@@ -170,9 +200,10 @@ impl<'a> Snapshot<'a> {
                 continue;
             }
             paths.push(path);
-            let excerpt = redact(prefix(&source, MAX_EXCERPT_BYTES));
-            let entry = json!({"path": path, "text": excerpt, "truncated": source.len() > MAX_EXCERPT_BYTES});
-            self.excerpts.insert(path.to_owned(), entry.clone());
+            let source = redact(&source);
+            let entry = json!({"path": path, "text": excerpt(&source, &symbols), "truncated": source.len() > MAX_EXCERPT_BYTES});
+            self.excerpts
+                .insert(path.to_owned(), (issue.number, entry.clone()));
             excerpts.push(entry);
         }
         let labels: Vec<_> = issue
@@ -185,8 +216,8 @@ impl<'a> Snapshot<'a> {
             "base_sha": self.binding.base_sha,
             "issue": {
                 "number": issue.number,
-                "title": title(&issue.title),
-                "body": prefix(&redact(&issue.body), MAX_BODY_BYTES),
+                "title": title,
+                "body": body,
                 "labels": labels,
             },
             "excerpts": excerpts,
