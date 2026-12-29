@@ -148,7 +148,7 @@ pub(super) fn admit_auto_delivery(
 
 // Claims cover every member, including across separate local checkouts.
 // A new policy revision may retry a blocked grant, never a cancellation.
-fn available(
+pub(super) fn available(
     db: &Ledger,
     binding: &Binding,
     number: u64,
@@ -185,12 +185,19 @@ pub(super) fn group(
         .iter()
         .find(|r| r.id == run_id)
         .context("Missing primary")?;
+    // Old persisted queues have no batch keys and keep their original order.
+    let batch = targets
+        .iter()
+        .find(|t| t.number == primary.number && t.fingerprint == primary.item.fingerprint)
+        .context("Missing batch anchor")?
+        .batch;
     let mut companions = Vec::new();
     for target in targets {
         if companions.len() + 1 >= p.config.batch_size {
             break;
         }
-        if target.base_sha != primary.base_sha
+        if target.batch != batch
+            || target.base_sha != primary.base_sha
             || target.number == primary.number
             || companions
                 .iter()

@@ -107,6 +107,39 @@ pub(crate) fn drive(home: &Path, id: Uuid, root: &Path, access: Access) -> Resul
     Ok(())
 }
 
+// A targeted scan may split into multiple PRs. Only a confirmed merge of
+// this selection can advance the base, and only unclaimed siblings may follow.
+fn remaining_selection(db: &store::Ledger, p: &store::Project) -> Option<(Binding, Vec<u64>)> {
+    let selection = &p.scan.as_ref()?.issue_numbers;
+    if !p.config.auto_merge || selection.is_empty() || p.pending.is_empty() {
+        return None;
+    }
+    let merged = p.runs.iter().rev().find(|run| {
+        run.merged
+            && run.targeted
+            && run.automatic
+            && run.revision == p.config.revision
+            && run.base_sha == p.binding.base_sha
+            && selection.iter().any(|n| run.owns(*n))
+    })?;
+    let binding = merged.merged_into.as_ref()?;
+    if !store::same_repo(&p.binding, binding) {
+        return None;
+    }
+    let numbers = p
+        .pending
+        .iter()
+        .filter(|t| {
+            selection.contains(&t.number)
+                && t.base_sha == p.binding.base_sha
+                && p.rejected.get(&t.number) != Some(&t.fingerprint)
+                && admission::available(db, binding, t.number, &t.fingerprint, p.config.revision)
+        })
+        .map(|t| t.number)
+        .collect();
+    Some((binding.clone(), numbers))
+}
+
 pub(super) fn next(
     db: &mut store::Ledger,
     id: Uuid,
@@ -182,7 +215,30 @@ pub(super) fn next(
     if p.runs.iter().any(Run::live) {
         return Ok(None);
     }
-    let targets = std::mem::take(&mut p.pending);
+    let (revision, tick) = (p.config.revision, p.last_tick);
+    let remaining = remaining_selection(db, &db.projects[&id]);
+    let targets = std::mem::take(&mut db.projects.get_mut(&id).context("Missing project")?.pending);
+    if let Some((binding, numbers)) = remaining {
+        if numbers.is_empty() {
+            return Ok(None);
+        }
+        let req = admission::Request::new(
+            id,
+            root,
+            "automation.scan",
+            Uuid::new_v4(),
+            json!({"revision":revision,"issue_numbers":numbers}),
+        )?;
+        let result = req.admit(db, Some(binding), writable)?;
+        db.projects
+            .get_mut(&id)
+            .context("Missing project")?
+            .last_tick = tick;
+        return Ok(match result {
+            admission::Action::Start(job) => Some(job),
+            _ => None,
+        });
+    }
     for t in &targets {
         if let Some(run_id) = admission::admit_auto_delivery(
             db,

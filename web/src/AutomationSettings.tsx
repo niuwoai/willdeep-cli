@@ -117,7 +117,8 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
           {config.auto_deliver && <>
             <label>{t("batchSize")}
               <select value={config.batch_size ?? 1} onChange={e => change({ batch_size: Number(e.target.value) })}>
-                {[1,2,3].map(n => <option key={n} value={n}>{n}</option>)}
+                <option value={1}>{t("batchSingle")}</option>
+                {[2,3].map(n => <option key={n} value={n}>{t("batchSmart").replace("{count}", String(n))}</option>)}
               </select>
             </label>
             <label>{t("issueScope")}
@@ -127,6 +128,7 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
                 <option value="all">{t("allIssues")}</option>
               </select>
             </label>
+            <small className="schedule-wide">{t((config.batch_size ?? 1) === 1 ? "batchSingleHint" : "batchSmartHint")}</small>
             <label className="auto-check schedule-wide"><input type="checkbox" checked={!!config.continuous}
               onChange={e => change({ continuous: e.target.checked, ...(e.target.checked ? { enabled: true } : { auto_merge: false }) })} />{t(mode === "skip" ? "continuousSkip" : "continuous")}</label>
             <small className="schedule-wide">{t(mode === "skip" ? "continuousSkipNote" : "continuousNote")}</small>

@@ -97,6 +97,7 @@ pub(super) fn continuous_queue(count: u64) -> (Uuid, Ledger) {
         sample.fingerprint = format!("issue{n}");
         p.items.push(sample.clone());
         p.pending.push(triage::AutoDeliverTarget {
+            batch: None,
             number: n,
             fingerprint: sample.fingerprint.clone(),
             base_sha: sample.base_sha.clone(),

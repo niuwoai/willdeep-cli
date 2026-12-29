@@ -219,6 +219,19 @@ const words = {
   planning: ["规划修改范围","Plan file scope","変更範囲の計画"],
   merge: ["合并候选提交","Merge verified candidate","検証済み変更をマージ"],
   batchSize: ["每批最多处理的 Issue 数","Issues per batch","1 バッチの最大件数"],
+  batchSingle: ["逐条处理","One at a time","1 件ずつ処理"],
+  batchSmart: ["AI 智能分批，最多 {count} 条","AI grouping, up to {count}","AI で最大 {count} 件に分類"],
+  batchSingleHint: ["每条 Issue 单独处理。选择智能分批可合并相关任务。","Each issue runs separately. Choose AI grouping to combine related work.","各 Issue を個別に処理します。関連する作業は AI でまとめられます。"],
+  batchSmartHint: ["巡检模型按关联性、涉及文件和修改范围分组。每批共用一个工作树，创建 PR 时每批一个。无法取得有效计划时，按共同文件保守分组。","The triage model groups related issues by files and scope. Each batch shares one worktree and, if enabled, one PR. If planning fails, only shared files can link issues.","関連性、対象ファイル、変更範囲を基に巡回モデルが分類します。バッチごとに作業ツリーと、有効な場合は PR を共有します。計画に失敗した場合は共通ファイルで分類します。"],
+  batchPlanning: ["智能分批","Batch planning","バッチ計画"],
+  batchProgress: ["正在分析 Issue 之间的关联","Analyzing related issues","Issue の関連性を分析中"],
+  batchPlan: ["本轮分批计划","Batch plan for this scan","今回のバッチ計画"],
+  batchAI: ["AI 规划","AI plan","AI 計画"],
+  batchLocal: ["本地分组","Local grouping","ローカル分類"],
+  batchFiles: ["涉及相同文件","Shared files","共通ファイル"],
+  batchScope: ["功能或根因相关","Related feature or root cause","関連機能または共通原因"],
+  batchTests: ["可共同验证","Shared verification","共通の検証"],
+  batchSolo: ["单独处理","Separate change","個別処理"],
   issueScope: ["自动修复来源","Eligible issues","自動修正の対象"],
   members: ["成员、所有者和协作者","Members, owners and collaborators","メンバー、所有者、共同作業者"],
   tagged: ["限 willdeep-auto 标签","Only willdeep-auto","willdeep-auto ラベルのみ"],
@@ -312,6 +325,12 @@ export function automationText(language: Language): Translation {
 }
 
 export function automationDetail(t: Translation, value: string) {
+  if (value === "Planning related issues") return t("batchProgress");
+  const batch = /^Batch (ai|local) (files|scope|tests|solo) (#\d+(?:, #\d+){0,2})$/.exec(value);
+  if (batch) {
+    const reason = batch[2] === "files" ? "batchFiles" : batch[2] === "scope" ? "batchScope" : batch[2] === "tests" ? "batchTests" : "batchSolo";
+    return [batch[3], t(reason), t(batch[1] === "ai" ? "batchAI" : "batchLocal")].join(" · ");
+  }
   const excluded = /^Excluded unsafe or unavailable files: (\d+)$/.exec(value);
   if (excluded) return t("excludedFiles").replace("{count}", excluded[1]);
   if (value === "Built-in provider credentials or model access denied. Trying configured backup model.") return t("deniedFallback");

@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = MAX_BATCH_FILES;
 // A workspace executor may list the entire tree. Bound reads and the search
 // independently of the size of its report (at most three issues per batch).
 const MAX_PROBES_PER_ISSUE: usize = MAX_FILES * 4;

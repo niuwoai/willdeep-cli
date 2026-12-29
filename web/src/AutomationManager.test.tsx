@@ -413,6 +413,30 @@ describe("工作区与设置", () => {
     clickDialog("确认保存");
     await waitFor(() => expect(posts[0]).toMatchObject({ config: { auto_merge: false, verification_mode: "skip", test_command: [] } }));
   });
+  it("新项目默认智能分批，允许切回逐条处理", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [] });
+    setup();
+    fireEvent.click(await screen.findByLabelText(/可修复时自动/));
+    const select = screen.getByRole("combobox", { name: /每批最多/ });
+    expect(select).toBe(screen.getByDisplayValue("AI 智能分批，最多 3 条"));
+    expect(screen.getByText(/巡检模型按关联性/)).toBeTruthy();
+    fireEvent.change(select, { target: { value: "1" } });
+    expect(screen.getByText(/每条 Issue 单独处理/)).toBeTruthy();
+    expect(newAutomation().auto_merge).toBe(false);
+  });
+  it("交付期间保留本轮计划及分组原因", async () => {
+    setWorkspaceView({ ...view, runs: [{ ...run, numbers: [17, 19] }], scan: {
+      id: run.id, status: "completed", stage: "completed", message: "", updated_at: 190, next_page: null,
+      steps: [
+        { stage: "batchPlanning", message: "Batch ai scope #17, #19", at: 188 },
+        { stage: "batchPlanning", message: "Batch ai solo #18", at: 189 },
+      ],
+    } });
+    setup();
+    expect(await screen.findByText("本轮分批计划 (2)")).toBeTruthy();
+    expect(screen.getByText("#17, #19 · 功能或根因相关 · AI 规划")).toBeTruthy();
+    expect(screen.getByText("#18 · 单独处理 · AI 规划")).toBeTruthy();
+  });
   it("持续模式显式选择批次、测试和合并，切回本地会撤销合并授权", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [], verification_programs: ["python3"] }); setup();
     fireEvent.click(await screen.findByLabelText(/可修复时自动/));

@@ -171,6 +171,7 @@ function pipelineIndex(stage: string): number {
   switch (stage) {
     case "fetch": return 0;
     case "triage": return 1;
+    case "batchPlanning": return 3;
     case "comment": return 2;
     case "deliver":
     case "approved":
@@ -207,17 +208,18 @@ function LivePipeline({ view, language, t }: { view: View; language: Language; t
   const currentStage = focusRun ? (focusRun.stage || focusRun.status) : (scan?.stage || scan?.status || "fetch");
   const running = focusRun ? isActive(focusRun.status) : scanActive;
   const hasComment = scan?.steps?.some(step => step.stage === "comment");
+  const batches = scan?.steps?.filter(step => step.stage === "batchPlanning" && step.message.startsWith("Batch ")) ?? [];
   const end = focusRun?.approval.allow_pr ? t("stageShip") : focusRun?.approval.allow_push ? t("targetPush") : t("targetLocal");
   const steps = focusRun ? [t("stageImplement"), t("stageReview"), end, ...(focusRun.merged || (focusRun.automatic && view.config?.auto_merge && focusRun.revision === view.config.revision) ? [t("merge")] : [])]
-    : [t("stageFetch"), t("stageTriage"), ...(hasComment ? [t("stageComment")] : [])];
+    : [t("stageFetch"), t("stageTriage"), ...(hasComment ? [t("stageComment")] : []), ...(batches.length || currentStage === "batchPlanning" ? [t("batchPlanning")] : [])];
   const completed = (focusRun?.status ?? scan?.status) === "completed";
   const activeIdx = completed ? steps.length : focusRun
     ? Math.max(0, pipelineIndex(currentStage) - 3)
     : Math.min(steps.length - 1, pipelineIndex(currentStage));
   const headline = focusRun
     ? `${(focusRun.numbers ?? [focusRun.number]).map(n => "#" + n).join(", ")} · ${automationStatus(language, focusRun.stage || focusRun.status)}${focusRun.message ? ` · ${automationDetail(t, focusRun.message)}` : ""}`
-    : `${scan?.current_issue ? `#${scan.current_issue} · ` : ""}${automationStatus(language, scan?.stage || scan?.status || "running")}${scan?.message ? ` · ${safeText(scan.message)}` : ""}`;
-  const timeline = focusRun ? focusRun.events : (scan?.steps ?? []);
+    : `${scan?.current_issue ? `#${scan.current_issue} · ` : ""}${automationStatus(language, scan?.stage || scan?.status || "running")}${scan?.message ? ` · ${automationDetail(t, scan.message)}` : ""}`;
+  const timeline = focusRun ? focusRun.events : (scan?.steps ?? []).filter(step => !batches.includes(step));
 
   return <section className={`auto-pipeline${running ? " is-running" : ""}`} aria-label={t("livePipeline")}>
     <div className="auto-pipeline-head">
@@ -237,6 +239,10 @@ function LivePipeline({ view, language, t }: { view: View; language: Language; t
         </li>;
       })}
     </ol>
+    {batches.length > 0 && <details className="auto-pipeline-log" open={batches.length <= 3}>
+      <summary>{t("batchPlan")} ({batches.length})</summary>
+      <ol>{batches.map(step => <li key={step.message}>{automationDetail(t, step.message)}</li>)}</ol>
+    </details>}
     {timeline.length > 0 && <details className="auto-pipeline-log" open={running}>
       <summary>{t("recentSteps")} ({timeline.length})</summary>
       <ol className="auto-events">
@@ -260,7 +266,7 @@ function Scan({ view, language, disabled, operate, askConfirm }: {
   if (!config) return null;
   return <div className="auto-scan">
     {(config.auto_comment || config.auto_deliver) && <p className="auto-caution">{[config.auto_comment && t("autoComment"), config.auto_deliver && deliveryTargetLabel(config.delivery_target ?? "local", t)].filter(Boolean).join(" · ")}</p>}
-    <div><span>{t(config.enabled ? "scheduled" : "manual")}</span>{scan && <><span className="auto-state" data-state={scan.status}>{automationStatus(language, scan.status)}</span><time>{new Date(scan.updated_at * 1000).toLocaleString(language)}</time>{scan.message && <p className="auto-note">{safeText(scan.message)}</p>}</>}</div>
+    <div><span>{t(config.enabled ? "scheduled" : "manual")}</span>{scan && <><span className="auto-state" data-state={scan.status}>{automationStatus(language, scan.status)}</span><time>{new Date(scan.updated_at * 1000).toLocaleString(language)}</time>{scan.message && <p className="auto-note">{automationDetail(t, scan.message)}</p>}</>}</div>
     <div className="schedule-actions">
       {scan && isActive(scan.status) ? <button className="auto-stop" disabled={disabled || scan.status === "cancelling"} onClick={() => askConfirm({
         title: t("confirmStopScanTitle"),

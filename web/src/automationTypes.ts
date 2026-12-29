@@ -40,7 +40,7 @@ export function newAutomation(): AutomationConfig {
     revision: 0, enabled: false, interval_minutes: 120, remote: "", branch: "",
     approval: "smart", max_repairs: 3, timeout_secs: 1800, token_budget: 0,
     page_size: 10, allow_external: false,
-    batch_size: 1, issue_scope: "members", continuous: false, builtin_fallback: false,
+    batch_size: 3, issue_scope: "members", continuous: false, builtin_fallback: false,
     verification_mode: "smart", test_command: [], executor_timeout_secs: 600, auto_merge: false,
     auto_comment: false, auto_deliver: false, delivery_target: "local",
     roles: { triage: builtin(), implementation: builtin(), review: builtin(), diagnosis: builtin() },

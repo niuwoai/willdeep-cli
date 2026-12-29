@@ -4,6 +4,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod batches;
 mod context;
 pub(super) use context::redact as redact_source;
 #[cfg(test)]
@@ -263,6 +264,7 @@ impl Job<'_> {
     }
 
     async fn inspect(&self, progress: &mut Progress) -> Result<Option<u32>> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_secs);
         self.check()?;
         let page = self.fetch().await?;
         self.check()?;
@@ -491,6 +493,7 @@ impl Job<'_> {
                 && !waiting
             {
                 progress.ready_targets.push(AutoDeliverTarget {
+                    batch: None,
                     number,
                     fingerprint: key.clone(),
                     base_sha: self.binding.base_sha.clone(),
@@ -513,6 +516,7 @@ impl Job<'_> {
                 assessment,
             });
         }
+        self.plan_batches(progress, budget, deadline).await?;
         Ok(page.next_page)
     }
 
@@ -663,6 +667,8 @@ fn output_limit(budget: Option<u64>, bytes: usize, system_bytes: usize) -> Resul
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct AutoDeliverTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) batch: Option<u64>,
     pub(super) number: u64,
     pub(super) fingerprint: String,
     pub(super) base_sha: String,
@@ -670,6 +676,7 @@ pub(super) struct AutoDeliverTarget {
 
 #[derive(Default)]
 struct Progress {
+    batch_notes: Vec<String>,
     covered: BTreeSet<u64>,
     items: Vec<Item>,
     commented: BTreeMap<u64, store::CommentReceipt>,
@@ -733,6 +740,9 @@ impl Progress {
         // A failed page contributes only reusable assessments. Its previous
         // cursor and coverage survive so the controller can record the failure.
         if let Ok(next) = result {
+            for note in self.batch_notes {
+                scan.note("batchPlanning", None, &note);
+            }
             if next.is_none() {
                 items.retain(|n, _| {
                     seen.contains(n)

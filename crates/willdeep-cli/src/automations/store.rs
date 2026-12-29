@@ -220,7 +220,7 @@ impl Run {
 impl Project {
     pub(super) fn after_merge(&mut self, targeted: bool) {
         if targeted {
-            // One-shot, single-batch scans must never trigger a full project sweep.
+            // The continuous queue can rescan remaining targets, never the entire project.
             return;
         }
         self.pending.clear();

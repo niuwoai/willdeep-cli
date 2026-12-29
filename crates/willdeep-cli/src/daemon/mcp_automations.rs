@@ -477,7 +477,7 @@ fn tools(read_only: bool) -> Vec<Value> {
                             "delivery_target": { "type": "string", "enum": ["local", "push", "pr"], "default": "local" },
                             "continuous": { "type": "boolean", "default": false, "description": "HIGH RISK: enable recurring unattended delivery for eligible issues." },
                             "auto_merge": { "type": "boolean", "default": false, "description": "HIGH RISK: merge a verified automatic PR after successful checks on its exact head." },
-                            "batch_size": { "type": "integer", "minimum": 1, "maximum": 3 },
+                            "batch_size": { "type": "integer", "minimum": 1, "maximum": 3, "description": "1 keeps issues separate. 2 or 3 lets the triage model group related eligible issues up to this limit, sharing one worktree and one PR per batch when enabled." },
                             "issue_scope": { "type": "string", "enum": ["members","label","all"], "description": "Use members for owners, collaborators and members only. All allows untrusted authors." },
                             "builtin_fallback": { "type": "boolean" },
                             "fallback_route": route_schema(),

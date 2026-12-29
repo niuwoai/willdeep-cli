@@ -37,6 +37,7 @@ pub(crate) use store::{recover, schedules};
 pub(crate) type Access = Arc<dyn Fn() -> Result<bool> + Send + Sync>;
 
 pub(crate) const MAX_SCAN_ISSUES: usize = 3;
+const MAX_BATCH_FILES: usize = 16;
 
 pub(crate) fn valid_issue_selection(value: &Value) -> bool {
     let Some(ids) = value.as_array() else {
