@@ -781,7 +781,18 @@ pub(crate) fn check(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Check> {
-    process::run_check(dir, head, None, argv, timeout, cancelled)
+    process::run_check(dir, head, None, None, argv, timeout, cancelled)
+}
+
+pub(super) fn check_batch(
+    dir: &Path,
+    base: &str,
+    head: &str,
+    argv: &[String],
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Check> {
+    process::run_check(dir, head, None, Some(base), argv, timeout, cancelled)
 }
 
 /// Re-run the trusted regression check against the old *implementation*, with
@@ -802,6 +813,7 @@ pub(crate) fn regression(
         dir,
         head,
         Some((base, test_paths)),
+        None,
         argv,
         timeout,
         cancelled,

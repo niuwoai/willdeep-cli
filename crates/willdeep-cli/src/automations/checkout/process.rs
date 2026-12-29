@@ -294,6 +294,7 @@ pub(super) fn run_check(
     dir: &Path,
     head: &str,
     regression: Option<(&str, &[String])>,
+    batch_base: Option<&str>,
     argv: &[String],
     timeout: Duration,
     cancel: &AtomicBool,
@@ -314,14 +315,19 @@ pub(super) fn run_check(
     active(deadline, cancel)?;
     let snapshot = Snapshot::create(dir, head, regression)?;
     if argv[0] == "docker-cargo" {
-        let (code, output) = docker::check(&snapshot, argv, deadline, cancel)?;
+        let (code, mut output) = docker::check(&snapshot, argv, deadline, cancel)?;
+        runner.assess(code, &output)?;
+        let mut passed = code == 0;
+        if passed && let Some(base) = batch_base {
+            let delta = super::changed(dir, base, head)?;
+            if let Some(web) = docker::web_check(&snapshot, &delta, deadline, cancel)? {
+                passed = web.passed;
+                output = format!("{}\n{output}", web.output);
+            }
+        }
         active(deadline, cancel)?;
         verify(dir, head)?;
-        runner.assess(code, &output)?;
-        return Ok(Check {
-            passed: code == 0,
-            output,
-        });
+        return Ok(Check { passed, output });
     }
     let cmd = sandbox::command(&snapshot, argv)?;
     let (status, out, err) = run(cmd, deadline, cancel, LOG_LIMIT)?;

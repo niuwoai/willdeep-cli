@@ -238,7 +238,7 @@ fn lines(out: &mut String, sign: char, text: &str) {
     }
 }
 
-fn patch(files: &Sources, plan: Edits) -> Result<(String, Sources)> {
+pub(super) fn patch(files: &Sources, plan: Edits) -> Result<(String, Sources)> {
     ensure!(
         (1..=MAX_EDITS).contains(&plan.edits.len()),
         Block("No progress or too many edits")
@@ -375,8 +375,11 @@ impl Delivery {
         blocking(move || snapshot(&dir, &names, &indexed)).await
     }
 
-    pub(super) async fn commit(&mut self, files: Sources, plan: Edits) -> Result<()> {
-        let (diff, expected) = patch(&files, plan)?;
+    pub(super) async fn commit(
+        &mut self,
+        files: Sources,
+        (diff, expected): (String, Sources),
+    ) -> Result<()> {
         let digest = Sha256::digest(serde_json::to_vec(&(&self.run.base_sha, &expected))?);
         let fingerprint = format!("{digest:x}");
         ensure!(

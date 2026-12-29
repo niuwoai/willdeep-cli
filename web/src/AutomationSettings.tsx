@@ -45,7 +45,8 @@ function StageRoute({ stage, workspace, route, allowExternal, profiles, change, 
   </div>;
 }
 
-export function AutomationSettings({ config, workspace, programs, pending, readOnly, onChange, onSave, t }: {
+export function AutomationSettings({ config, workspace, remotes, programs, pending, readOnly, onChange, onSave, t }: {
+  remotes?: string[];
   config: AutomationConfig; workspace: string; programs?: string[]; pending: boolean; readOnly: boolean;
   onChange: (value: AutomationConfig) => void; onSave: () => void; t: Translation;
 }) {
@@ -64,14 +65,17 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
   const mode = verificationMode(config);
   const needsPr = mode === "ci_only" && config.delivery_target !== "pr";
   const invalidCommand = mode === "custom" && !parseArgv(JSON.stringify(command), programs);
+  const multipleRemotes = remotes && remotes.length > 1;
+  const missingRemote = multipleRemotes && !remotes.includes(config.remote);
   const invalidRoute = (readOnly && Boolean(config.auto_comment || config.auto_deliver)) || (external && !config.allow_external) || (readOnly && externalDelivery);
+  const cannotSave = externalBudget || incompatibleBackup || invalidRoute || needsPr || invalidCommand || missingRemote;
   const numberField = (key: "page_size" | "max_repairs" | "interval_minutes" | "timeout_secs" | "token_budget", label: string, min: number, max?: number) =>
     <label>{label}<input required type="number" value={Number.isNaN(config[key]) ? "" : config[key]} min={min} max={max}
       onChange={(e) => change({ [key]: e.target.valueAsNumber })} /></label>;
   return <>
     <form className="auto-settings" onSubmit={(event) => {
       event.preventDefault();
-      if (externalBudget || incompatibleBackup || invalidRoute || needsPr || invalidCommand || pending) return;
+      if (cannotSave || pending) return;
       if (external || config.recovery_route || config.auto_comment || config.auto_deliver) {
         setConfirmExternalOpen(true);
         return;
@@ -82,8 +86,16 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
       <section>
         <h3><GitBranch size={16} />{t("scheduled")}</h3>
         <div className="schedule-fields">
-          <label>{t("remote")}<input value={config.remote} onChange={(e) => change({ remote: e.target.value })} placeholder={t("detect")} /></label>
+          <label>{t("remote")}
+            {multipleRemotes
+              ? <select required value={missingRemote ? "" : config.remote} onChange={e => change({ remote: e.target.value })}>
+                  <option value="" disabled>{t("selectRemote")}</option>
+                  {remotes.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+              : <input value={config.remote} onChange={(e) => change({ remote: e.target.value })} placeholder={t("detect")} />}
+          </label>
           <label>{t("target")}<input value={config.branch} onChange={(e) => change({ branch: e.target.value })} placeholder={t("detect")} /></label>
+          {missingRemote && <small className="schedule-wide">{t("invalidMultipleRemotes")}</small>}
           {numberField("page_size", t("pageSize"), 1, 30)}
           {numberField("interval_minutes", t("minutes"), 15, 10080)}
           <label className="auto-check schedule-wide"><input type="checkbox" checked={config.enabled} onChange={(e) => change({ enabled: e.target.checked, ...(!e.target.checked && { continuous: false, auto_merge: false }) })} />{t("scheduled")}</label>
@@ -207,7 +219,7 @@ export function AutomationSettings({ config, workspace, programs, pending, readO
           change={(route) => change({ roles: { ...config.roles, [stage]: route } })} />)}
         {externalBudget && <p role="alert" className="schedule-error">{t("externalBudget")}</p>}
       </section>
-      <button className="auto-primary" type="submit" disabled={externalBudget || incompatibleBackup || invalidRoute || needsPr || invalidCommand}>{t("save")}</button>
+      <button className="auto-primary" type="submit" disabled={cannotSave}>{t("save")}</button>
     </fieldset>
   </form>
     <AutomationConfirmDialog

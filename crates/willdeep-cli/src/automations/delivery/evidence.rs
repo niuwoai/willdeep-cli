@@ -353,7 +353,8 @@ impl Delivery {
         if self.refresh().await? {
             return Ok(());
         }
-        self.commit(files, plan).await
+        let patch = candidate::patch(&files, plan)?;
+        self.commit(files, patch).await
     }
 
     pub(super) async fn test(&mut self, baseline: bool) -> Result<checkout::Check> {
@@ -361,6 +362,7 @@ impl Delivery {
         let base = self.run.base_sha.clone();
         let head = self.run.head_sha.clone();
         let tests = self.run.approval.test_files.clone();
+        let autonomous = self.run.approval.autonomous;
         let command = if self.run.approval.autonomous {
             self.sandbox_command().to_vec()
         } else {
@@ -380,6 +382,8 @@ impl Delivery {
             let timeout = Duration::from_secs(expires.saturating_sub(now()));
             if baseline {
                 checkout::regression(&dir, &base, &head, &tests, &command, timeout, &cancel)
+            } else if autonomous {
+                checkout::check_batch(&dir, &base, &head, &command, timeout, &cancel)
             } else {
                 checkout::check(&dir, &head, &command, timeout, &cancel)
             }
