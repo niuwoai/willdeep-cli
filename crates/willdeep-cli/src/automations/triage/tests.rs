@@ -39,6 +39,27 @@ fn issue() -> github::Issue {
 }
 
 #[tokio::test]
+async fn same_file_can_cover_distinct_late_tests_without_exposing_secrets() {
+    let binding = binding();
+    let mut snapshot = context::Snapshot::new(&binding, vec!["site_test.go".to_owned()]);
+    let mut issue = issue();
+    for symbol in ["TestFingerprintLoginPages", "TestOtherLoginPages"] {
+        issue.number += 1;
+        issue.body = format!("site_test.go 中的{symbol}需要补充断言");
+        let (packet, _) = snapshot.packet(&issue, |_, _| async {
+            let pad = "// 说明\n".repeat(1100);
+            Ok(format!("{pad}func TestFingerprintLoginPages() {{}}\ntoken: fixture-value\n{pad}func TestOtherLoginPages() {{}}\npassword: fixture-value\n"))
+        }).await.unwrap();
+        let packet: Value = serde_json::from_str(&packet).unwrap();
+        let excerpt = &packet["excerpts"][0];
+        let text = excerpt["text"].as_str().unwrap();
+        assert_eq!(excerpt["truncated"], true);
+        assert!(text.len() <= 6 * 1024 && text.contains(symbol));
+        assert!(!text.contains("fixture-value"));
+    }
+}
+
+#[tokio::test]
 async fn unsafe_excerpts_are_excluded_from_both_input_and_allowed_paths() {
     let b = binding();
     let paths = [
