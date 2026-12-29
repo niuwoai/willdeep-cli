@@ -1352,17 +1352,17 @@ pub(crate) async fn complete(
     if let Some(model) = &request.model {
         // 预设以外的 ID 必须经过独立授权，并由相同网关再次确认。
         let profile = directory.providers.get(&profile_name);
-        let allowed = profile.is_some_and(|profile| {
+        let is_preset = profile.is_some_and(|profile| {
             profile.model.as_deref() == Some(model.as_str())
                 || profile.vision_model.as_deref() == Some(model.as_str())
         });
-        if !allowed
-            && !(magpie_catalog::profile(&profile_name)
+        let allowed = is_preset
+            || (magpie_catalog::profile(&profile_name)
                 && permits(PluginPermission::AiMagpie).is_ok()
                 && magpie_catalog::lookup(&profile_name, &provider_config)
                     .await
-                    .is_some_and(|models| models.contains(model)))
-        {
+                    .is_some_and(|models| models.contains(model)));
+        if !allowed {
             return Err(PluginWebError::BadRequest("unknownModel".to_owned()));
         }
         provider_config.model = model.clone();
