@@ -313,13 +313,21 @@ describe("工作区与设置", () => {
     const { readFile } = await loadNodeModule<{
       readFile: (path: string, encoding: "utf8") => Promise<string>;
     }>("node:fs/promises");
+    const { dirname, resolve } = await loadNodeModule<{
+      dirname: (path: string) => string;
+      resolve: (...segments: string[]) => string;
+    }>("node:path");
     const { fileURLToPath } = await loadNodeModule<{
       fileURLToPath: (url: string) => string;
     }>("node:url");
-    const automationsCss = await readFile(
-      fileURLToPath(new URL("./automations.css", import.meta.url).href),
-      "utf8",
-    );
+    let cssPath: string;
+    if (import.meta.url.startsWith("file:")) {
+      cssPath = resolve(dirname(fileURLToPath(import.meta.url)), "automations.css");
+    } else {
+      const { cwd } = await loadNodeModule<{ cwd: () => string }>("node:process");
+      cssPath = resolve(cwd(), "src", "automations.css");
+    }
+    const automationsCss = await readFile(cssPath, "utf8");
     const blocks: { header: string; body: string }[] = [];
     for (let i = 0; i < automationsCss.length; i += 1) {
       if (automationsCss[i] !== "@") continue;
