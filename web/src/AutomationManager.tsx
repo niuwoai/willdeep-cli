@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity, Check, ExternalLink, FolderGit2, FolderOpen, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw,
-  ScanSearch, ShieldCheck, Sparkles, Trash2,
+  ScanSearch, Search, ShieldCheck, Sparkles, Trash2,
 } from "lucide-react";
 import { AutomationApproval } from "./AutomationApproval";
 import { AutomationConfirmDialog, type ConfirmDialogRequest } from "./AutomationConfirmDialog";
@@ -467,6 +467,7 @@ function AddProjectPanel({ candidates, pending, error, onPickFolder, onAdd, onCa
   t: Translation;
 }) {
   const [path, setPath] = useState("");
+  const [candidateFilter, setCandidateFilter] = useState("");
   const pick = async () => {
     if (!onPickFolder || pending) return;
     const picked = await onPickFolder();
@@ -475,6 +476,13 @@ function AddProjectPanel({ candidates, pending, error, onPickFolder, onAdd, onCa
       onAdd(picked);
     }
   };
+  const query = candidateFilter.trim().toLocaleLowerCase();
+  const visibleCandidates = query
+    ? candidates.filter((candidate) =>
+      candidate.name.toLocaleLowerCase().includes(query)
+      || candidate.path.toLocaleLowerCase().includes(query),
+    )
+    : candidates;
   return <section className="auto-add-panel" aria-label={t("addGitProjectTitle")}>
     <div className="auto-add-header">
       <div>
@@ -503,16 +511,34 @@ function AddProjectPanel({ candidates, pending, error, onPickFolder, onAdd, onCa
     </form>
     {error && <p role="alert">{error}</p>}
     {candidates.length > 0 && <div className="auto-candidates">
-      <p className="auto-candidates-title">{t("registeredGitRepos")}</p>
-      <div className="auto-candidates-list">
-        {candidates.map((candidate) => (
-          <button key={candidate.id} type="button" className="auto-candidate-item" disabled={pending} onClick={() => onAdd(candidate.path)}>
-            <FolderGit2 size={14} />
-            <span><strong>{candidate.name}</strong><small>{candidate.path}</small></span>
-            <Plus size={14} />
-          </button>
-        ))}
+      <div className="auto-candidates-header">
+        <p className="auto-candidates-title">{t("registeredGitRepos")}</p>
+        <div className="auto-candidates-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            className="auto-candidates-filter"
+            type="search"
+            value={candidateFilter}
+            disabled={pending}
+            placeholder={t("searchRegisteredGitRepos")}
+            aria-label={t("searchRegisteredGitRepos")}
+            onChange={(event) => setCandidateFilter(event.target.value)}
+          />
+        </div>
       </div>
+      {visibleCandidates.length === 0 ? (
+        <p className="auto-note auto-candidates-empty" role="status">{t("noMatchingGitRepos")}</p>
+      ) : (
+        <div className="auto-candidates-list">
+          {visibleCandidates.map((candidate) => (
+            <button key={candidate.id} type="button" className="auto-candidate-item" disabled={pending} onClick={() => onAdd(candidate.path)}>
+              <FolderGit2 size={14} />
+              <span><strong>{candidate.name}</strong><small>{candidate.path}</small></span>
+              <Plus size={14} />
+            </button>
+          ))}
+        </div>
+      )}
     </div>}
   </section>;
 }

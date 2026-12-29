@@ -33,6 +33,8 @@ const words = {
   folderPathLabel: ["本地 Git 目录路径", "Local Git directory path", "ローカル Git ディレクトリパス"],
   folderPathPlaceholder: ["例如 /Users/you/Projects/my-repo", "e.g. /Users/you/Projects/my-repo", "例: /Users/you/Projects/my-repo"],
   registeredGitRepos: ["已登记的本地 Git 工作区", "Registered local Git workspaces", "登録済みローカル Git ワークスペース"],
+  searchRegisteredGitRepos: ["搜索工作区名称或路径…", "Search workspaces by name or path…", "ワークスペース名やパスで検索…"],
+  noMatchingGitRepos: ["没有匹配的已登记工作区。", "No matching registered workspaces.", "一致する登録済みワークスペースがありません。"],
   removeProject: ["移除项目", "Remove project", "プロジェクトを削除"],
   removeProjectConfirm: ["从 GitHub 自动化中移除此项目？定时巡检会暂停，历史记录保留，之后随时可以重新添加。", "Remove this project from GitHub Automations? Scheduled scans will pause, history is kept, and you can add it back anytime.", "GitHub 自動化からこのプロジェクトを削除しますか？定期スキャンは停止し、履歴は保持され、いつでも再追加できます。"],
   emptyProjectsTitle: ["还没有添加 GitHub 自动化项目", "No GitHub Automation projects yet", "GitHub 自動化プロジェクトはまだありません"],

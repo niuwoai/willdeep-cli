@@ -59,7 +59,12 @@
 .auto-add-buttons { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .auto-add-buttons button { height: 38px; padding: 0 14px; }
 .auto-candidates { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
-.auto-candidates-title { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.auto-candidates-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; }
+.auto-candidates-title { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.auto-candidates-search { position: relative; display: flex; align-items: center; flex: 1 1 220px; max-width: 320px; }
+.auto-candidates-search svg { position: absolute; left: 10px; color: var(--text-muted); pointer-events: none; }
+.auto-manager .auto-candidates-search input.auto-candidates-filter { padding: 0 12px 0 32px; background: var(--bg-surface); color: var(--text); }
+.auto-manager p.auto-candidates-empty { max-width: none; margin: 0; padding: 14px 12px; border: 1px dashed var(--border); border-radius: 10px; background: var(--bg-page); text-align: center; }
 .auto-candidates-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .auto-manager button.auto-candidate-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px; gap: 10px; align-items: center; width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-page); color: var(--text); }
 .auto-manager button.auto-candidate-item:hover:enabled { border-color: var(--accent); background: var(--bg-panel-hover); }
@@ -92,6 +97,8 @@
   .auto-portfolio-signal { margin-top: 16px; }
   .auto-stat-strip { grid-template-columns: repeat(2, 1fr); }
   .auto-project-grid, .auto-candidates-list, .auto-skills-grid { grid-template-columns: 1fr; }
+  .auto-candidates-header { align-items: stretch; flex-direction: column; }
+  .auto-candidates-search { flex: none; max-width: none; }
 }
 .schedule-manager .auto-switch button { border: 1px solid transparent; padding: 6px 12px; font-size: 13px; background: transparent; color: var(--text-muted); }
 .schedule-manager .auto-switch button[aria-pressed=true] { border-color: var(--border); background: var(--bg-surface); color: var(--text-strong); }
@@ -198,4 +205,6 @@
   .auto-facts { gap: 3px; }
   .auto-facts dd { margin-bottom: 10px; }
   .auto-detail { padding: 12px 4px; }
+  .auto-candidates-header { align-items: stretch; flex-direction: column; }
+  .auto-candidates-search { flex: none; max-width: none; }
 }
