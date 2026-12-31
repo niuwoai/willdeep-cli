@@ -2,10 +2,24 @@ export const stages = ["triage", "implementation", "review", "diagnosis"] as con
 export type Stage = typeof stages[number];
 export type Route = { executor: "builtin" | "codex" | "agy" | "claude"; profile: string; model: string };
 export type DeliveryTarget = "local" | "push" | "pr";
+export const developPipelines = ["off", "standard", "xcode"] as const;
+export type DevelopPipeline = typeof developPipelines[number];
 export const verificationModes = ["smart", "custom", "ci_only", "skip"] as const;
 export type VerificationMode = typeof verificationModes[number];
 export function verificationMode(config: AutomationConfig): VerificationMode {
   return config.verification_mode ?? (config.test_command?.length ? "custom" : "smart");
+}
+export function automaticTests(config: AutomationConfig): AutomationConfig {
+  return { ...config, verification_mode: "smart", test_command: [] };
+}
+
+// Never reinterpret a running grant. Only propose a replacement in the editable form.
+export function testSettings(config: AutomationConfig, saved: AutomationConfig | null, programs?: string[]) {
+  const command = config.test_command ?? [];
+  const unavailable = verificationMode(config) === "custom" && saved && verificationMode(saved) === "custom"
+    && JSON.stringify(command) === JSON.stringify(saved.test_command ?? [])
+    && !parseArgv(JSON.stringify(command), programs);
+  return unavailable ? automaticTests(config) : config;
 }
 export type AutomationConfig = {
   revision: number;
@@ -33,7 +47,20 @@ export type AutomationConfig = {
   executor_timeout_secs?: number;
   issue_scope?: "all" | "members" | "label";
   auto_merge?: boolean;
+  develop_pipeline?: DevelopPipeline;
 };
+export function pipelinePreset(config: AutomationConfig, pipeline: DevelopPipeline): Partial<AutomationConfig> {
+  if (pipeline === "off") return {
+    develop_pipeline: pipeline, auto_deliver: false, continuous: false, auto_merge: false, delivery_target: "local",
+  };
+  const route = config.roles.implementation;
+  return {
+    develop_pipeline: pipeline, enabled: true, auto_deliver: true, auto_comment: false,
+    delivery_target: "pr", branch: "develop", issue_scope: "label", continuous: true, auto_merge: true,
+    verification_mode: "smart", test_command: [],
+    roles: { ...config.roles, implementation: route.executor === "builtin" ? route : { executor: "builtin", model: "", profile: "" } },
+  };
+}
 export function newAutomation(): AutomationConfig {
   const builtin = (): Route => ({ executor: "builtin", profile: "", model: "" });
   return {
@@ -79,7 +106,9 @@ export type Run = {
   number: number;
   revision: number;
   approval: Approval;
-  status: "queued" | "running" | "cancelling" | "awaiting_ci" | "interrupted" | "blocked" | "failed" | "completed" | "cancelled";
+  worktree?: string;
+  guidance_length?: number;
+  status: "manual_hold" | "handing_over" | "queued" | "running" | "cancelling" | "awaiting_ci" | "interrupted" | "blocked" | "failed" | "completed" | "cancelled";
   generation: number;
   intent: string | null;
   verified?: string;
@@ -111,6 +140,14 @@ export type AutomationOverview = {
   added_workspace?: string;
 };
 export type ScanStep = { stage: string; message: string; at: number };
+export type ScanSummary = {
+  page?: number | null;
+  reviewed: number;
+  cached: number[];
+  comments: number;
+  classification_failed: number[];
+  comment_failed: number[];
+};
 export type View = {
   writable?: boolean;
   verification_programs?: string[];
@@ -128,6 +165,7 @@ export type View = {
     stage?: string;
     current_issue?: number | null;
     steps?: ScanStep[];
+    summary?: ScanSummary | null;
   } | null;
 };
 export type Decision = { revision: number; number: number; fingerprint: string; base_sha: string };
@@ -136,8 +174,8 @@ export type Operation =
   | { action: "scan"; revision: number; restart: boolean; issue_numbers?: number[] }
   | { action: "cancel_scan"; scan_id: string }
   | (Decision & ({ action: "reject" } | { action: "comment"; body: string } | { action: "approve"; approval: Approval }))
-  | { action: "resume"; restart_builtin?: true; revision: number; run_id: string; generation: number }
-  | { action: "cancel" | "check_ci"; revision: number; run_id: string; generation: number };
+  | { action: "resume"; restart_builtin?: true; guidance?: string; revision: number; run_id: string; generation: number }
+  | { action: "cancel" | "check_ci" | "takeover" | "release"; revision: number; run_id: string; generation: number };
 export type Operate = (payload: Operation) => void;
 
 export function testEntry([program, subcommand, ...rest]: string[]) {
@@ -197,21 +235,41 @@ export function paths(input: string) {
   return Array.from(new Set(input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)));
 }
 
+export function blockingDelivery(view: View) {
+  return view.runs.find(run => isActive(run.status) || run.status === "awaiting_ci" || run.intent != null);
+}
+
 export function isActive(status: string) {
-  return status === "queued" || status === "running" || status === "cancelling";
+  return status === "handing_over" || status === "queued" || status === "running" || status === "cancelling";
+}
+
+export const maxGuidance = 2048;
+
+function latestForBatch(view: View, run: Run) {
+  const numbers = run.numbers ?? [run.number];
+  const index = view.runs.findIndex(r => r.id === run.id);
+  return index >= 0 && !numbers.some(n => view.runs.slice(index + 1)
+    .some(other => (other.numbers ?? [other.number]).includes(n)));
+}
+
+export function canTakeOver(view: View, run: Run) {
+  return view.config?.revision === run.revision && !isActive(view.scan?.status ?? "") && !run.intent && !run.merged
+    && ["running", "queued", "awaiting_ci", "interrupted", "blocked"].includes(run.status)
+    && latestForBatch(view, run);
+}
+
+export function canGuide(view: View, run: Run) {
+  const config = view.config;
+  if (!config || isActive(view.scan?.status ?? "") || config.revision !== run.revision || view.binding?.base_sha !== run.base_sha
+    || !["blocked", "interrupted"].includes(run.status)
+    || run.intent || run.pushed || run.pr || run.pr_url || run.merged
+    || (config.token_budget > 0 && (run.tokens == null || run.tokens >= config.token_budget))) return false;
+  return latestForBatch(view, run) && !(run.numbers ?? [run.number]).some(n => claimed(view.runs, n));
 }
 
 export function canRestartBuiltin(view: View, run: Run) {
-  const config = view.config;
-  if (!config || isActive(view.scan?.status ?? "") || config.revision !== run.revision || view.binding?.base_sha !== run.base_sha
-    || !run.approval.autonomous || !["blocked", "interrupted"].includes(run.status)
-    || run.intent || run.pushed || run.pr || run.pr_url || run.merged
-    || (config.roles.implementation.executor !== "builtin" && !config.builtin_fallback)
-    || (config.token_budget > 0 && (run.tokens == null || run.tokens >= config.token_budget))) return false;
-  const numbers = run.numbers ?? [run.number];
-  const index = view.runs.findIndex(r => r.id === run.id);
-  return index >= 0 && !numbers.some(n => claimed(view.runs, n)
-    || view.runs.slice(index + 1).some(other => (other.numbers ?? [other.number]).includes(n)));
+  return !!run.approval.autonomous && canGuide(view, run)
+    && (view.config?.roles.implementation.executor === "builtin" || !!view.config?.builtin_fallback);
 }
 
 export function canResume(run: Run, now = Date.now() / 1000) {
@@ -222,7 +280,7 @@ export function canResume(run: Run, now = Date.now() / 1000) {
 }
 
 export function claimed(runs: Run[], number: number) {
-  return runs.some((run) => (run.numbers ?? [run.number]).includes(number) && (isActive(run.status) || run.status === "awaiting_ci" || run.intent != null));
+  return runs.some((run) => (run.numbers ?? [run.number]).includes(number) && (isActive(run.status) || run.status === "manual_hold" || run.status === "awaiting_ci" || run.intent != null));
 }
 
 export function decisionFor(item: Item, revision: number): Decision {

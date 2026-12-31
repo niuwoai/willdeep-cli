@@ -275,6 +275,14 @@ impl Job<'_> {
             // A merge into develop uses Refs and leaves the issue open. A new base
             // invalidates the brief fingerprint, but does not make this new work.
             progress.skip_merged(db, &self.binding, &mut rows);
+            let held = intervention::held_numbers(db, &self.binding);
+            rows.retain(|number, _| {
+                if !held.contains(number) {
+                    return true;
+                }
+                progress.covered.insert(*number);
+                false
+            });
             let project = self.project(db)?;
             let cache = project
                 .items
@@ -309,7 +317,10 @@ impl Job<'_> {
         for (number, issue) in rows.into_iter().rev() {
             self.check()?;
             progress.covered.insert(number);
-            if !issue.open {
+            if !issue.open
+                || (self.config.develop_pipeline != policy::DevelopPipeline::Off
+                    && !self.config.accepts(&issue))
+            {
                 continue;
             }
             let key = fingerprint(&self.binding, &issue, route, &self.global_skills)?;
@@ -333,6 +344,7 @@ impl Job<'_> {
                     Some(number),
                     &format!("Reusing cached analysis for issue #{number}"),
                 );
+                progress.summary.cached.push(number);
                 hit.assessment
             } else {
                 self.note_step(
@@ -408,7 +420,12 @@ impl Job<'_> {
                             && self.issue_numbers.is_empty() =>
                     {
                         self.check()?;
-                        self.note_step("triage",Some(number),"Classification failed; continuing with other issues. Will retry on next scan.");
+                        progress.summary.classification_failed.push(number);
+                        self.note_step(
+                            "triage",
+                            Some(number),
+                            &format!("Classification failed for issue #{number}. Will retry on next scan."),
+                        );
                         continue;
                     }
                     Err(e) => return Err(e.context(format!("Could not classify issue #{number}"))),
@@ -475,6 +492,7 @@ impl Job<'_> {
                         );
                     }
                     Err(_) => {
+                        progress.summary.comment_failed.push(number);
                         self.note_step(
                             "comment",
                             Some(number),
@@ -676,6 +694,7 @@ pub(super) struct AutoDeliverTarget {
 
 #[derive(Default)]
 struct Progress {
+    summary: store::ScanSummary,
     batch_notes: Vec<String>,
     covered: BTreeSet<u64>,
     items: Vec<Item>,
@@ -723,6 +742,16 @@ impl Progress {
             .collect();
         let total_analysed = self.items.len();
         let total_commented = self.commented.len();
+        scan.summary = Some(store::ScanSummary {
+            page: if scan.issue_numbers.is_empty() {
+                scan.next_page
+            } else {
+                None
+            },
+            reviewed: total_analysed,
+            comments: total_commented,
+            ..self.summary
+        });
         for (number, receipt) in self.commented.into_iter().chain(self.refreshed) {
             project.commented.insert(number, receipt);
         }

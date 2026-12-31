@@ -5,6 +5,7 @@ import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
 import { scheduleJson, type ScheduleModels } from "./scheduleTypes";
 import { stages, parseArgv, verificationMode, verificationModes, type AutomationConfig, type Route, type Stage } from "./automationTypes";
 import type { Translation } from "./automationMessages";
+import { developPipelines, pipelinePreset } from "./automationTypes";
 
 function StageRoute({ stage, workspace, route, allowExternal, profiles, change, t }: {
   stage: Stage | "fallbackRole" | "recoveryRole"; workspace: string; route: Route; allowExternal: boolean;
@@ -45,12 +46,17 @@ function StageRoute({ stage, workspace, route, allowExternal, profiles, change, 
   </div>;
 }
 
-export function AutomationSettings({ config, workspace, remotes, programs, pending, readOnly, onChange, onSave, t }: {
+export function AutomationSettings({ config, workspace, remotes, programs, pending, readOnly, runningScanId, saveBlock, notice, replacingTest, onChange, onSave, t }: {
+  replacingTest?: boolean;
   remotes?: string[];
+  runningScanId?: string;
+  saveBlock?: string;
+  notice?: string;
   config: AutomationConfig; workspace: string; programs?: string[]; pending: boolean; readOnly: boolean;
-  onChange: (value: AutomationConfig) => void; onSave: () => void; t: Translation;
+  onChange: (value: AutomationConfig) => void; onSave: (scanId?: string) => void; t: Translation;
 }) {
-  const [confirmExternalOpen, setConfirmExternalOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ scanId?: string; revision: number } | null>(null);
+  const hintId = useId();
   const models = useQuery({
     queryKey: ["schedule-model-options"],
     queryFn: ({ signal }) => scheduleJson<ScheduleModels>("/api/settings/model-routing", { signal }),
@@ -63,12 +69,24 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
   const incompatibleBackup = !!config.recovery_route && (readOnly || config.token_budget > 0);
   const command = config.test_command ?? [];
   const mode = verificationMode(config);
+  const pipeline = config.develop_pipeline ?? "off";
+  const managed = pipeline !== "off";
+  const native = pipeline === "xcode";
+  const commandError = command[0] && programs && !programs.includes(command[0]) ? "unavailableTest"
+    : command[0] === "ruby" && command[1]?.startsWith("-") ? "customRuby" : "invalidCommand";
   const needsPr = mode === "ci_only" && config.delivery_target !== "pr";
-  const invalidCommand = mode === "custom" && !parseArgv(JSON.stringify(command), programs);
+  const effectiveMode = mode === "custom" && !command.length ? "smart" : mode;
+  const invalidCommand = effectiveMode === "custom" && !parseArgv(JSON.stringify(command), programs);
   const multipleRemotes = remotes && remotes.length > 1;
   const missingRemote = multipleRemotes && !remotes.includes(config.remote);
   const invalidRoute = (readOnly && Boolean(config.auto_comment || config.auto_deliver)) || (external && !config.allow_external) || (readOnly && externalDelivery);
-  const cannotSave = externalBudget || incompatibleBackup || invalidRoute || needsPr || invalidCommand || missingRemote;
+  const invalidFields = [
+    externalBudget && t("tokens"), incompatibleBackup && t("useBackup"), invalidRoute && t("routes"),
+    needsPr && t("deliveryTarget"), invalidCommand && t("testCommand"), missingRemote && t("remote"),
+  ].filter(Boolean);
+  const cannotSave = invalidFields.length > 0 || !!saveBlock;
+  const hint = saveBlock || (invalidFields.length ? [t("fixSettings"), ...invalidFields].join(" · ") : runningScanId && t("scanBeforeSave"));
+  const confirmOpen = confirmation && confirmation.scanId === runningScanId && confirmation.revision === config.revision && !cannotSave && !pending;
   const numberField = (key: "page_size" | "max_repairs" | "interval_minutes" | "timeout_secs" | "token_budget", label: string, min: number, max?: number) =>
     <label>{label}<input required type="number" value={Number.isNaN(config[key]) ? "" : config[key]} min={min} max={max}
       onChange={(e) => change({ [key]: e.target.valueAsNumber })} /></label>;
@@ -76,8 +94,8 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
     <form className="auto-settings" onSubmit={(event) => {
       event.preventDefault();
       if (cannotSave || pending) return;
-      if (external || config.recovery_route || config.auto_comment || config.auto_deliver) {
-        setConfirmExternalOpen(true);
+      if (runningScanId || external || config.recovery_route || config.auto_comment || config.auto_deliver) {
+        setConfirmation({ scanId: runningScanId, revision: config.revision });
         return;
       }
       onSave();
@@ -94,11 +112,11 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
                 </select>
               : <input value={config.remote} onChange={(e) => change({ remote: e.target.value })} placeholder={t("detect")} />}
           </label>
-          <label>{t("target")}<input value={config.branch} onChange={(e) => change({ branch: e.target.value })} placeholder={t("detect")} /></label>
+          <label>{t("target")}<input disabled={managed} value={config.branch} onChange={(e) => change({ branch: e.target.value })} placeholder={t("detect")} /></label>
           {missingRemote && <small className="schedule-wide">{t("invalidMultipleRemotes")}</small>}
           {numberField("page_size", t("pageSize"), 1, 30)}
           {numberField("interval_minutes", t("minutes"), 15, 10080)}
-          <label className="auto-check schedule-wide"><input type="checkbox" checked={config.enabled} onChange={(e) => change({ enabled: e.target.checked, ...(!e.target.checked && { continuous: false, auto_merge: false }) })} />{t("scheduled")}</label>
+          <label className="auto-check schedule-wide"><input disabled={managed} type="checkbox" checked={config.enabled} onChange={(e) => change({ enabled: e.target.checked, ...(!e.target.checked && { continuous: false, auto_merge: false }) })} />{t("scheduled")}</label>
         </div>
       </section>
       <section>
@@ -109,11 +127,22 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
             {t("autoComment")}
           </label>
           <small className="schedule-wide">{t("autoCommentNote")}</small>
+          <label className="schedule-wide">{t("pipeline")}
+            <select disabled={readOnly} value={pipeline} onChange={event => {
+              const next = developPipelines.find(value => value === event.target.value);
+              if (next) change(pipelinePreset(config, next));
+            }}>
+              {developPipelines.map(value => <option key={value} value={value}>{t(`pipeline_${value}`)}</option>)}
+            </select>
+          </label>
+          {managed && <small className="schedule-wide">{t("pipelineNote")} {t(native ? "nativeNote" : "standardNote")}</small>}
+          {!managed && <>
           <label className="auto-check schedule-wide">
-            <input type="checkbox" checked={Boolean(config.auto_deliver)} disabled={readOnly && !config.auto_deliver} onChange={(e) => change({ auto_deliver: e.target.checked, ...(!e.target.checked && { continuous: false, auto_merge: false }) })} />
+            <input type="checkbox" checked={Boolean(config.auto_deliver)} disabled={managed || readOnly && !config.auto_deliver} onChange={(e) => change({ auto_deliver: e.target.checked, ...(!e.target.checked && { continuous: false, auto_merge: false }) })} />
             {t("autoDeliver")}
           </label>
           <small className="schedule-wide">{t("autoDeliverNote")}</small>
+          </>}
           {config.auto_deliver && <>
             <label>{t("batchSize")}
               <select value={config.batch_size ?? 1} onChange={e => change({ batch_size: Number(e.target.value) })}>
@@ -122,48 +151,58 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
               </select>
             </label>
             <label>{t("issueScope")}
-              <select value={config.issue_scope ?? "all"} onChange={e => change({ issue_scope: e.target.value as AutomationConfig["issue_scope"] })}>
+              <select disabled={managed} value={config.issue_scope ?? "all"} onChange={e => change({ issue_scope: e.target.value as AutomationConfig["issue_scope"] })}>
                 <option value="members">{t("members")}</option>
                 <option value="label">{t("tagged")}</option>
                 <option value="all">{t("allIssues")}</option>
               </select>
             </label>
             <small className="schedule-wide">{t((config.batch_size ?? 1) === 1 ? "batchSingleHint" : "batchSmartHint")}</small>
+            {!managed && <>
             <label className="auto-check schedule-wide"><input type="checkbox" checked={!!config.continuous}
               onChange={e => change({ continuous: e.target.checked, ...(e.target.checked ? { enabled: true } : { auto_merge: false }) })} />{t(mode === "skip" ? "continuousSkip" : "continuous")}</label>
             <small className="schedule-wide">{t(mode === "skip" ? "continuousSkipNote" : "continuousNote")}</small>
+            </>}
           </>}
-          {config.allow_external && <label className="auto-check schedule-wide">
+          {!managed && config.allow_external && <label className="auto-check schedule-wide">
             <input type="checkbox" disabled={readOnly} checked={!!config.builtin_fallback} onChange={e => change({ builtin_fallback: e.target.checked })} />
             {t("fallback")}
           </label>}
-          {config.builtin_fallback && <>
+          {!managed && config.builtin_fallback && <>
             <small className="schedule-wide">{t("fallbackNote")}</small>
             <label>{t("executorTimeout")}<input required type="number" min={10} max={86400} value={config.executor_timeout_secs ?? 600}
               onChange={e => change({ executor_timeout_secs: e.target.valueAsNumber })} /></label>
           </>}
+          {replacingTest && <small className="schedule-wide" role="status">{t("replaceUnavailable")}</small>}
+          {!native && <details className="schedule-wide auto-tests">
+            <summary>{t("advancedTests")} · {t(`verify_${effectiveMode}`)}</summary>
+            <div className="schedule-fields">
           <label className="schedule-wide">{t("verificationMode")}
-            <select value={mode} disabled={readOnly} onChange={event => {
+            <select value={mode} disabled={readOnly || native} onChange={event => {
               const next = verificationModes.find(value => value === event.target.value);
               if (next) change({ verification_mode: next, test_command: [], auto_merge: next === "skip" ? false : config.auto_merge });
             }}>
-              {verificationModes.map(value => <option key={value} value={value}>{t(`verify_${value}`)}</option>)}
+              {verificationModes.filter(value => !managed || value === "smart" || value === "custom").map(value => <option key={value} value={value}>{t(`verify_${value}`)}</option>)}
             </select>
           </label>
-          <small className="schedule-wide">{t(`verifyNote_${mode}`)}</small>
+          {!native && <small className="schedule-wide">{t(`verifyNote_${mode}`)}</small>}
           {mode === "custom" && <>
             <label className="schedule-wide">{t("testCommand")}
-              <input required key={config.revision} disabled={readOnly} defaultValue={command.join(" ")} onChange={e => change({ test_command: e.target.value.trim().split(/\s+/).filter(Boolean) })} />
+              <input key={config.revision} disabled={readOnly} placeholder={t("automaticPlaceholder")} defaultValue={command.join(" ")} onChange={e => change({ test_command: e.target.value.trim().split(/\s+/).filter(Boolean) })} />
             </label>
             <small className="schedule-wide">{t("runners")} {programs?.join(", ") || t("noRunner")}</small>
             {command[0] === "docker-cargo" && <small className="schedule-wide">{t("dockerNote")}</small>}
-            {invalidCommand && <p role="alert" className="schedule-wide">{t("invalidCommand")}</p>}
+            {invalidCommand && <p role="alert" className="schedule-wide">{t(commandError)}</p>}
+            <button type="button" disabled={readOnly} onClick={() => change({ verification_mode: "smart", test_command: [] })}>{t("switchSmart")}</button>
           </>}
           {needsPr && <p role="alert" className="schedule-wide">{t("ciNeedsPr")}</p>}
+            </div>
+          </details>}
+          {!managed && <>
           <label className="schedule-wide">{t("deliveryTarget")}
             <select
               value={config.delivery_target ?? "local"}
-              disabled={readOnly}
+              disabled={managed || readOnly}
               onChange={(e) => change({ delivery_target: e.target.value as "local" | "push" | "pr", auto_merge: false })}
             >
               <option value="local">{t("targetLocal")}</option>
@@ -172,9 +211,10 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
             </select>
           </label>
           {mode !== "skip" && config.continuous && config.delivery_target === "pr" && <label className="auto-check schedule-wide">
-            <input type="checkbox" disabled={readOnly} checked={!!config.auto_merge} onChange={e => change({ auto_merge: e.target.checked })} />
+            <input type="checkbox" disabled={managed || readOnly} checked={!!config.auto_merge} onChange={e => change({ auto_merge: e.target.checked })} />
             {t("autoMerge")}
           </label>}
+          </>}
         </div>
       </section>
       <section>
@@ -217,24 +257,28 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
           t={t} profiles={models.data?.providers.map(provider => provider.id) ?? []}
           allowExternal={false} change={recovery_route => change({ recovery_route })} />}
         {stages.map((stage) => <StageRoute key={stage} stage={stage} route={config.roles[stage]} workspace={workspace}
-          profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={config.allow_external && (stage === "triage" || !readOnly)}
+          profiles={models.data?.providers.map((provider) => provider.id) ?? []} t={t} allowExternal={(!managed || stage !== "implementation") && config.allow_external && (stage === "triage" || !readOnly)}
           change={(route) => change({ roles: { ...config.roles, [stage]: route } })} />)}
         {externalBudget && <p role="alert" className="schedule-error">{t("externalBudget")}</p>}
       </section>
-      <button className="auto-primary" type="submit" disabled={cannotSave}>{t("save")}</button>
+      <div id={hintId} role="status">
+        {notice && <p className="auto-caution">{notice}</p>}
+        {hint && !pending && <p className="auto-caution">{hint}</p>}
+      </div>
+      <button className="auto-primary" type="submit" aria-describedby={hintId} disabled={cannotSave}>{t("save")}</button>
     </fieldset>
   </form>
     <AutomationConfirmDialog
-      request={confirmExternalOpen ? {
-        title: t(config.auto_comment || config.auto_deliver ? "autoActions" : "confirmExternalTitle"),
-        message: [external && t("confirmExternal"), config.recovery_route && t("backupNote"), config.builtin_fallback && t("fallback"), config.continuous && t(mode === "skip" ? "continuousSkip" : "continuous"), config.auto_merge && t("autoMerge"), config.auto_comment && t("autoComment"),
-          config.auto_deliver && t("autoDeliver"), t(`verify_${mode}`), config.auto_deliver && t(config.delivery_target === "pr" ? "targetPr" : config.delivery_target === "push" ? "targetPush" : "targetLocal")].filter(Boolean).join(" · "),
-        confirmLabel: t("confirmSaveAction"),
+      request={confirmOpen ? {
+        title: t(runningScanId ? "stopAndSave" : config.auto_comment || config.auto_deliver ? "autoActions" : "confirmExternalTitle"),
+        message: [managed && t("pipelineNote"), native && t("nativeNote"), runningScanId && t("stopSaveNote"), external && t("confirmExternal"), config.recovery_route && t("backupNote"), config.builtin_fallback && t("fallback"), config.continuous && t(mode === "skip" ? "continuousSkip" : "continuous"), config.auto_merge && t("autoMerge"), config.auto_comment && t("autoComment"),
+          config.auto_deliver && t("autoDeliver"), replacingTest && t("replaceUnavailable"), !native && t(`verify_${effectiveMode}`), config.auto_deliver && t(config.delivery_target === "pr" ? "targetPr" : config.delivery_target === "push" ? "targetPush" : "targetLocal")].filter(Boolean).join(" · "),
+        confirmLabel: t(runningScanId ? "stopAndSave" : "confirmSaveAction"),
         cancelLabel: t("cancelAction"),
-        tone: "primary",
-        onConfirm: onSave,
+        tone: runningScanId ? "danger" : "primary",
+        onConfirm: () => onSave(confirmation.scanId),
       } : null}
-      onCancel={() => setConfirmExternalOpen(false)}
+      onCancel={() => setConfirmation(null)}
     />
   </>;
 }

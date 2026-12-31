@@ -3,6 +3,77 @@ import type { Language } from "./i18n";
 import { scheduleText, type ScheduleTextKey } from "./scheduleMessages";
 
 const words = {
+  scanBeforeSave: ["巡检正在运行。可以等它结束后再保存，或在保存时确认停止本轮巡检。", "A scan is running. Wait until it ends or confirm stopping it when saving.", "スキャン中です。終了を待つか、保存時に今回のスキャンの停止を確認してください。"],
+  stopAndSave: ["停止本轮巡检并保存", "Stop this scan and save", "今回のスキャンを停止して保存"],
+  stopSaveNote: ["只停止当前巡检，确认停止后才保存新配置。定时巡检按保存后的设置执行。", "Only this scan will stop. Settings will be saved once it stops. Scheduled scans will use the saved settings.", "今回のスキャンのみを停止し、停止を確認してから保存します。定期スキャンは保存後の設定に従います。"],
+  stoppingForSave: ["正在停止本轮巡检，确认停止后将保存配置…", "Stopping this scan before saving settings…", "保存する前に今回のスキャンを停止しています…"],
+  saveWaitScan: ["巡检正在停止，结束后即可保存。", "The scan is stopping. Save once it has stopped.", "スキャンの停止後に保存できます。"],
+  saveWaitRun: ["{issues} 交付尚未结束。请先在运行历史中处理，再保存配置。", "Delivery for {issues} is pending. Resolve it in run history before saving.", "{issues} のデリバリーが未完了です。実行履歴で対応してから保存してください。"],
+  saveConflict: ["尚未保存，已保留修改。请核对当前任务状态后重试。", "Settings not saved. Your edits are retained. Check the current task and try again.", "保存できませんでした。編集内容は保持しています。タスクの状態を確認して再試行してください。"],
+  saveUnavailable: ["暂时无法保存，请查看页面顶部的提示。", "Cannot save yet. Check the notice at the top of the page.", "まだ保存できません。ページ上部のお知らせをご確認ください。"],
+  fixSettings: ["请先修正以下配置", "Check these settings before saving", "保存前に次の設定を確認してください"],
+  lastError: ["上次中断原因 · {message}", "Previous interruption · {message}", "前回の中断理由 · {message}"],
+  deliveryFailed: ["交付失败", "Delivery failed", "デリバリー失敗"],
+  currentPage: ["本页巡检成功", "Page scanned successfully", "このページのスキャン成功"],
+  classifyMiss: ["{issues} 分类失败，下次巡检重试", "Classification failed for {issues}. Will retry on the next scan.", "{issues} の分類に失敗しました。次のスキャンで再試行します。"],
+  classifyRetry: ["有 Issue 分类失败，下次巡检重试", "Classification failed. Will retry on the next scan.", "分類に失敗しました。次のスキャンで再試行します。"],
+  commentMiss: ["{issues} 评论发送失败，已保留草稿", "Could not post comments on {issues}. Drafts saved.", "{issues} のコメント投稿に失敗しました。下書きを保存しました。"],
+  scanFailed: ["巡检失败", "Scan failed", "スキャン失敗"],
+  scanStopped: ["巡检{status}", "Scan · {status}", "スキャン · {status}"],
+  scanMixed: ["巡检部分完成", "Scan partially successful", "スキャン一部完了"],
+  morePages: ["本页已完成，还有下一页", "Page complete. More pages available.", "このページは完了しました。次のページがあります。"],
+  scanSuccess: ["巡检成功", "Scan successful", "スキャン成功"],
+  scanEnded: ["巡检已结束", "Scan finished", "スキャン終了"],
+  scanCounts: ["已分析 {reviewed} 条 Issue · 已发 {comments} 条评论", "Issues reviewed · {reviewed} / Comments posted · {comments}", "分析済み Issue {reviewed} 件 · 投稿したコメント {comments} 件"],
+  usedCache: ["{issues} 复用了上次分析", "Reused previous analysis for {issues}", "{issues} の前回の分析を再利用しました"],
+  deliveryStatus: ["交付 · {status}", "Delivery · {status}", "デリバリー · {status}"],
+  unconfirmedResult: ["交付结果待核实", "Delivery unconfirmed", "デリバリー結果未確認"],
+  localSuccess: ["本地提交成功", "Local commit saved", "ローカルコミット成功"],
+  pushSuccess: ["分支推送成功", "Branch pushed", "ブランチのプッシュ成功"],
+  mergeSuccess: ["PR 合并成功", "PR merged", "PR マージ成功"],
+  prSuccess: ["PR 创建成功", "PR created", "PR 作成成功"],
+  scanStart: ["开始巡检第 {page} 页", "Starting scan on page {page}", "ページ {page} のスキャンを開始"],
+  fetchOpen: ["正在拉取第 {page} 页的未关闭 Issue", "Fetching open issues on page {page}", "ページ {page} のオープン Issue を取得中"],
+  classifyingIssue: ["正在用 {executor} 读码并分析 #{number}", "Inspecting code and classifying #{number} with {executor}", "{executor} でコードを調べ、#{number} を分類中"],
+  deliverySetting: ["自动化设置", "Automation settings", "自動化設定"],
+  noDeliveryYet: ["尚无代码交付记录", "No code delivery recorded yet", "コードのデリバリー履歴はまだありません"],
+  lastDelivery: ["最近一次交付", "Latest delivery", "直近のデリバリー"],
+  diagnostics: ["环境诊断", "Environment check", "環境診断"],
+  diagnosing: ["正在检查后台环境…", "Checking runtime…", "実行環境を確認中…"],
+  diagnoseFailed: ["无法读取后台诊断结果。请确认 Runtime 已更新并重新连接。", "Check the runtime version and reconnect.", "ランタイムを更新して再接続してください。"],
+  gitTool: ["Git", "Git", "Git"],
+  ghTool: ["GitHub CLI (gh)", "GitHub CLI (gh)", "GitHub CLI (gh)"],
+  ghLogin: ["GitHub 登录", "GitHub sign-in", "GitHub ログイン"],
+  toolReady: ["可用", "Available", "利用可能"],
+  ghMissing: ["后台找不到 gh。请安装 GitHub CLI 并检查后台 PATH。", "Install GitHub CLI and check the runtime PATH.", "GitHub CLI をインストールし、ランタイムの PATH を確認してください。"],
+  ghLaunch: ["后台无法启动 gh。请检查 GitHub CLI 的安装、PATH 和执行权限。", "Cannot start gh. Check installation, PATH and execute permissions.", "gh を起動できません。インストール、PATH、実行権限を確認してください。"],
+  gitLaunch: ["后台无法启动 Git。请检查安装和执行权限。", "Check Git installation and execute permissions.", "Git のインストールと実行権限を確認してください。"],
+  loginFailed: ["未能验证。请检查网络并运行 gh auth status。", "Check connectivity and run gh auth status.", "ネットワークと gh auth status を確認してください。"],
+  loginSkipped: ["gh 不可用，已跳过登录检查。", "Skipped because gh is unavailable.", "gh が使えないため確認を省略しました。"],
+  wrongLogin: ["当前登录账号与项目绑定不一致。请用 gh auth switch 切换。", "Account mismatch. Use gh auth switch.", "アカウントが異なります。gh auth switch で切り替えてください。"],
+  executorMissing: ["后台找不到该执行器。请检查安装和 PATH。", "Check installation and runtime PATH.", "インストールと PATH を確認してください。"],
+  diagnoseScope: ["检查后台工具和 GitHub 身份。执行器只检查本机可用性，不调用模型。", "Checks tools and GitHub identity. No model requests.", "ツールと GitHub の認証を確認します。モデルは呼び出しません。"],
+  hideReport: ["收起诊断", "Hide results", "診断結果を閉じる"],
+  conflict: ["操作未执行。请重新核对当前任务状态和权限。", "Action not applied. Review current task status and permissions.", "操作は適用されませんでした。状態と権限を再確認してください。"],
+  oldGrant: ["这次交付使用旧配置，请按当前配置重新巡检并核对授权。", "This run used older settings. Rescan and review permissions.", "以前の設定で開始したため、再スキャンして権限を確認してください。"],
+  configChanged: ["配置已有新版本。请重新核对后再保存。", "Settings have changed. Review before saving.", "設定が更新されました。保存前に再確認してください。"],
+  continueRun: ["继续执行", "Continue", "続行"],
+  guideRun: ["追加指导", "Add guidance", "指示を追加"],
+  guideText: ["补充修复要求", "Additional repair requirements", "追加の修正要件"],
+  guideExample: ["例如，将图标放大 20%，并在按钮内垂直居中。", "For example, enlarge the icon by 20% and center it vertically.", "例：アイコンを 20% 拡大し、上下中央に配置してください。"],
+  guideNote: ["还可输入 {limit} 字。指导会保存在本机并发送给执行器。保留旧工作树，在新工作树从获批基线重新实现并审查。请勿填写凭据。", "Up to {limit} more characters. Saved locally and sent to workers. Keeps the old tree and starts implementation and review from the approved base in a new tree. Omit secrets.", "残り {limit} 文字。指示はローカルに保存され実行者へ送られます。旧ツリーを残し承認済みの基準から再実装・レビューします。機密情報は入力しないでください。"],
+  guideInvalid: ["请缩短内容并移除敏感信息或本机绝对路径。", "Shorten the text and remove secrets or private paths.", "文字数を減らし、機密情報と個人用パスを除いてください。"],
+  guideConfirm: ["确认追加并执行", "Apply guidance and run", "指示を追加して実行"],
+  guided: ["已追加指导", "Guidance added", "指示を追加しました"],
+  takeover: ["人工接管", "Take over", "手動に切り替え"],
+  releaseHold: ["解除接管", "Release control", "手動管理を解除"],
+  manual_hold: ["已人工接管", "Under manual control", "手動管理中"],
+  handing_over: ["正在停止任务，等待接管", "Stopping before handoff", "引き渡しのため停止中"],
+  takeoverNote: ["停止本批自动交付并保留现有工作树。接管期间巡检将跳过这些 Issue，已推送的分支和 PR 保持不变。请等到显示已人工接管再修改。", "Stop this batch and keep its worktree. Scans skip these issues. Published branches and PRs stay intact. Wait for manual control before editing.", "バッチを停止し作業ツリーを保持します。対象 Issue はスキャンをスキップします。公開済みブランチと PR は維持します。停止完了後に編集してください。"],
+  releaseNote: ["结束人工接管并作废旧授权。不会立即执行，后续巡检将按当前项目策略处理。", "Retire the old approval without starting work. Future scans follow project policy.", "旧承認を失効させます。即時実行せず、次のスキャンから設定に従います。"],
+  released: ["已解除接管，旧授权已作废。", "Control released. Old approval retired.", "手動管理を解除し、旧承認を失効しました。"],
+  retainedTree: ["保留的工作树", "Retained worktree", "保持した作業ツリー"],
+  noTree: ["没有可用的独立工作树。请从项目的目标分支开始处理。", "No worktree available. Start from the target branch.", "作業ツリーがありません。対象ブランチから作業してください。"],
   codex: ["Codex", "Codex", "Codex"],
   agy: ["agy", "agy", "agy"],
   claude: ["Claude Code", "Claude Code", "Claude Code"],
@@ -130,7 +201,7 @@ const words = {
   authorized: ["获准操作", "Authorized actions", "許可する操作"],
   base: ["基线提交", "Base commit", "ベースコミット"],
   candidate: ["候选提交", "Candidate commit", "候補コミット"],
-  stale: ["简报、基线或配置已变更。请重新核对后授权。", "Brief, baseline or policy changed. Review again before approving.", "概要、ベースまたは設定が変わりました。再確認してください。"],
+  stale: ["当前选择已失效，请重新核对任务及授权范围。", "Selection expired. Review the task and permissions.", "選択が無効になりました。タスクと権限を再確認してください。"],
   recheck: ["重新核对", "Review again", "再確認"],
   repairCount: ["自动修复轮数", "Repair rounds", "自動修正回数"],
   usedTokens: ["Token 用量", "Tokens used", "使用した Token 数"],
@@ -267,14 +338,27 @@ const words = {
   fallbackRole: ["内置接手","Built-in fallback","内蔵の代替モデル"],
   fallbackNote: ["可指定接手模型，留空跟随默认设置。保留原工作树，重新实施并沿用所选验证方式。","Choose a fallback model or inherit the default. Keep the original checkout and retry with the selected verification mode.","引き継ぎモデルを指定できます。空欄では既定値を使用します。元の作業ツリーを残し、選択した検証方法で再実装します。"],
   executorTimeout: ["外部执行超时（秒）","External timeout (seconds)","外部実行タイムアウト（秒）"],
-  testCommand: ["沙箱验证命令","Sandbox test command","隔離テストコマンド"],
+  testCommand: ["指定测试命令（可选）","Test command (optional)","テストコマンド（任意）"],
+  advancedTests: ["高级测试设置","Advanced test settings","テストの詳細設定"],
+  automaticPlaceholder: ["留空即可自动选择","Leave blank for automatic selection","空欄で自動選択"],
+  replaceUnavailable: ["原测试工具当前不可用。保存后将根据项目和改动自动选择测试。","The previous test runner is unavailable. Saving will enable automatic test selection.","以前のテスト環境は利用できません。保存後は変更に応じて自動選択します。"],
   verificationMode: ["代码验证方式", "Code verification", "コード検証方法"],
+  switchSmart: ["改用智能选择，无需填写命令", "Use smart selection without a command", "コマンド不要の自動選択に戻す"],
+  customRuby: ["Ruby 需要指定仓库中的 .rb 测试文件，不支持 -e 执行脚本。", "Choose a repository .rb test file. Ruby -e is unsupported.", "リポジトリ内の .rb テストを指定してください。Ruby -e は使えません。"],
+  unavailableTest: ["当前环境找不到已保存的测试程序。可以恢复该程序或改用智能选择。", "The saved test runner is unavailable. Restore it or use smart selection.", "保存したテストランナーが利用できません。復元するか自動選択に切り替えてください。"],
+  pipeline: ["develop 全自动交付", "Automated develop delivery", "develop への自動配信"],
+  pipeline_off: ["关闭，单独配置各步骤", "Off, configure steps separately", "オフ、手順を個別設定"],
+  pipeline_standard: ["版本同步与自动测试", "Version sync and automatic tests", "バージョン同期と自動テスト"],
+  pipeline_xcode: ["版本同步与原生 XCTest（可信 Mac 项目）", "Version sync and native XCTest (trusted Mac projects)", "バージョン同期と XCTest（信頼済み Mac プロジェクト）"],
+  pipelineNote: ["仅处理带 willdeep-auto 标签的 Issue。内置模型实现后自动递增 RC、更新变更记录、测试并独立审查，再推送和创建 PR。CI 通过后合并到 develop。关闭此模式也会停止自动交付。", "Only willdeep-auto issues. Built-in implementation, RC bump, changelog, tests and review precede push and PR creation. Merge into develop after CI passes. Turning this off also stops automatic delivery.", "willdeep-auto のみ。内蔵モデルによる実装、RC 更新、変更履歴、テスト、レビュー後にプッシュと PR 作成を行い、CI 合格後 develop にマージします。オフにすると自動配信も停止します。"],
+  standardNote: ["支持 Cargo、package.json 或 VERSION 中的版本号。", "Supports Cargo, package.json or VERSION.", "Cargo、package.json または VERSION に対応します。"],
+  nativeNote: ["仅为可信项目启用。Xcode 将在这台 Mac 上运行项目构建脚本和测试，不受单进程沙箱限制。无需手填命令。", "Trusted projects only. Xcode runs project build scripts and tests on this Mac outside the single-process sandbox. No command required.", "信頼済みプロジェクト専用。この Mac でサンドボックス外のビルドスクリプトとテストを実行します。コマンドは不要です。"],
   verify_smart: ["智能选择（默认）", "Smart selection (default)", "自動選択（既定）"],
   verify_custom: ["自定义验证命令", "Custom test command", "テストコマンドを指定"],
   verify_ci_only: ["仅使用 GitHub CI", "GitHub CI only", "GitHub CI のみ"],
   verify_skip: ["跳过自动测试", "Skip automated tests", "自動テストをスキップ"],
-  verifyNote_smart: ["内置模型根据项目和改动选择沙箱测试，找不到合适的命令时暂停。外部执行器自行选择并报告测试结果。", "The built-in model selects a sandbox test for the project and changes, pausing if none fits. External executors choose and report their own tests.", "内蔵モデルが変更に合う隔離テストを選び、候補がなければ一時停止します。外部実行環境は自らテストを選んで報告します。"],
-  verifyNote_custom: ["在沙箱中运行指定的测试命令。只支持一条命令，不能串联。", "Run one fixed test command in the sandbox. Shell chaining is disabled.", "隔離環境で指定したテストを実行します。コマンドの連結はできません。"],
+  verifyNote_smart: ["WillDeep 根据项目和改动自动选择并运行测试。", "WillDeep selects and runs tests for the project and changes.", "プロジェクトと変更内容に応じて自動でテストします。"],
+  verifyNote_custom: ["仅在需要固定测试范围时指定一条命令。留空使用自动测试。", "Optionally pin a single test command. Leave blank for automatic tests.", "固定したい場合に限りコマンドを指定します。空欄なら自動選択します。"],
   verifyNote_ci_only: ["跳过本地测试，独立审查后创建 PR，等待 GitHub CI 结果。", "Skip local tests, open a PR after review and wait for GitHub CI.", "ローカルテストを省き、独立レビュー後に PR を作成して GitHub CI を待ちます。"],
   verifyNote_skip: ["仅做独立代码审查，不运行本地测试、不等待 CI，禁止自动合并。", "Independent review only. No local tests, CI monitoring or automatic merge.", "独立レビューのみ行います。ローカルテスト、CI 監視、自動マージは行いません。"],
   ciNeedsPr: ["请将交付终点设为「自动推送并创建 PR」。", "Choose the delivery target that pushes and opens a PR.", "配信先にプッシュと PR 作成を選んでください。"],
@@ -282,7 +366,7 @@ const words = {
   continuousSkipNote: ["同时开启定时巡检，按队列逐批处理。", "Also schedule scans and process batches in order.", "定期スキャンを有効にして順番に処理します。"],
   reviewed: ["已审查提交", "Reviewed commit", "レビュー済みコミット"],
   reviewOnly: ["已通过独立审查，已跳过自动测试，未自动合并。", "Independent review passed. Tests skipped. No automatic merge.", "独立レビュー承認済み。自動テストと自動マージは行っていません。"],
-  noMatchingTest: ["未找到合适的沙箱测试。请改用自定义验证命令或 GitHub CI。", "No suitable sandbox test. Choose a custom command or GitHub CI.", "適切な隔離テストがありません。コマンド指定または GitHub CI を選んでください。"],
+  noMatchingTest: ["未找到能覆盖本次改动的可用测试。已保留本地提交，未推送。", "No available tests cover this change. The commit is retained locally without pushing.", "変更に対応するテストがありません。コミットをローカルに保持しました。"],
   invalidCommand: ["请输入本机支持的测试命令，例如 python3 -m unittest discover。","Enter a supported test command such as python3 -m unittest discover.","対応するテストコマンドを入力してください。例 python3 -m unittest discover"],
   runnerUnavailable: ["没有取得完整的测试结果。检查本机测试程序、依赖和离线镜像。","No conclusive test result. Check the runner, dependencies and offline image.","テスト結果が不完全です。実行環境、依存関係、オフラインイメージを確認してください。"],
   dockerNote: ["docker-cargo 需要本机 Docker 和离线镜像。首次使用及依赖变化后运行 ruby scripts/prepare_automation_rust.rb。","docker-cargo requires local Docker. Run ruby scripts/prepare_automation_rust.rb before use and after dependency changes.","docker-cargo にはローカル Docker が必要です。初回と依存関係の変更時に ruby scripts/prepare_automation_rust.rb を実行してください。"],
@@ -297,6 +381,12 @@ const words = {
   stageTriage: ["读码分析", "Inspect & triage", "コード調査・分類"],
   stageComment: ["澄清评论", "Comment", "質問コメント"],
   stageImplement: ["代码实现", "Implement", "コード実装"],
+  versionStep: ["版本与变更记录", "Version and changelog", "バージョンと変更履歴"],
+  releaseInvalid: ["版本信息缺失或不一致，已暂停交付。", "Release metadata is missing or inconsistent. Delivery paused.", "バージョン情報が不足または不一致のため配信を停止しました。"],
+  releasePreparing: ["正在同步 {version} 和变更记录", "Updating {version} and the changelog", "{version} と変更履歴を更新中"],
+  nativeRunning: ["正在核对版本并运行 XCTest", "Checking versions and running XCTest", "バージョン確認と XCTest を実行中"],
+  nativeIncomplete: ["版本检查或 XCTest 未取得完整结果，已暂停交付。", "Release checks or XCTest were inconclusive. Delivery paused.", "バージョン確認または XCTest が完了していないため配信を停止しました。"],
+  ciAutomatic: ["PR 已创建，CI 通过后将自动合并。", "PR created. Will merge automatically after CI passes.", "PR を作成しました。CI 通過後に自動マージします。"],
   stageReview: ["独立审查", "Review", "独立レビュー"],
   stageShip: ["推送 / PR", "Push / PR", "プッシュ / PR"],
   recentSteps: ["执行步骤记录", "Step activity", "実行ステップ履歴"],
@@ -324,7 +414,34 @@ export function automationText(language: Language): Translation {
     : scheduleText(key as ScheduleTextKey, language);
 }
 
+export function scanTotals(message: string) {
+  const match = /^Scan finished: (\d+) issue\(s\) reviewed, (\d+) clarification comment\(s\) posted$/.exec(message);
+  return match ? { reviewed: Number(match[1]), comments: Number(match[2]) } : undefined;
+}
+
 export function automationDetail(t: Translation, value: string) {
+  const totals = scanTotals(value);
+  if (totals) return t("scanCounts").replace("{reviewed}", String(totals.reviewed)).replace("{comments}", String(totals.comments));
+  const start = /^Starting scan on page (\d+)$/.exec(value);
+  if (start) return t("scanStart").replace("{page}", start[1]);
+  const fetch = /^Fetching open issues \(page (\d+)\)/.exec(value);
+  if (fetch) return t("fetchOpen").replace("{page}", fetch[1]);
+  const classify = /^Inspecting repository & classifying issue #(\d+) with ([\w-]+)…$/.exec(value);
+  if (classify) return t("classifyingIssue").replace("{number}", classify[1]).replace("{executor}", classify[2]);
+  const cache = /^Reusing cached analysis for issue (#\d+)$/.exec(value);
+  if (cache) return t("usedCache").replace("{issues}", cache[1]);
+  const miss = /^Classification failed for issue (#\d+)\./.exec(value);
+  if (miss) return t("classifyMiss").replace("{issues}", miss[1]);
+  if (value.startsWith("Classification failed;")) return t("classifyRetry");
+  const comment = /^Could not post comment on issue (#\d+);/.exec(value);
+  if (comment) return t("commentMiss").replace("{issues}", comment[1]);
+  if (value === "Cannot launch gh") return t("ghLaunch");
+  if (value === "GitHub CLI executable not found") return t("ghMissing");
+  if (value === "Cannot launch git" || value === "Git executable not found") return t("gitLaunch");
+  if (value === "Manual control active") return t("manual_hold");
+  if (value === "Stopping for manual control") return t("handing_over");
+  if (value === "Manual control released; old grant retired") return t("released");
+  if (value === "Operator guidance added") return t("guided");
   if (value === "Planning related issues") return t("batchProgress");
   const batch = /^Batch (ai|local) (files|scope|tests|solo) (#\d+(?:, #\d+){0,2})$/.exec(value);
   if (batch) {
@@ -346,9 +463,15 @@ export function automationDetail(t: Translation, value: string) {
   if (value.startsWith("Provider unavailable. Superseded")) return t("providerReplaced");
   if (["An approved file contains binary or sensitive data", "No bounded set of safe sources covers the full batch"].includes(value)) return t("scopeBlocked");
   if (value === "Invalid implementation report" || value.startsWith("Implementation report") || value.startsWith("Implementation returned no JSON")) return t("invalidReport");
-  if (value === "No suitable sandbox test. Choose custom verification or GitHub CI.") return t("noMatchingTest");
+  if (value === "No suitable sandbox test. Choose custom verification or GitHub CI." || value === "No available test covers these changes. Retained the local candidate.") return t("noMatchingTest");
   if (value === "PR created after independent review. Tests skipped. Merge manually.") return t("reviewOnly");
   if (value === "Sandbox test unavailable or evidence incomplete") return t("runnerUnavailable");
+  if (value === "Missing, ambiguous or inconsistent release metadata") return t("releaseInvalid");
+  if (value === "Checking release metadata and running native XCTest") return t("nativeRunning");
+  if (value.startsWith("Native release checks or XCTest incomplete.")) return t("nativeIncomplete");
+  if (value === "PR created. Automatically waiting for CI before merge.") return t("ciAutomatic");
+  const version = /^Preparing (v[\d.]+-rc\d+(?: Build \d+)?) and CHANGELOG\.md$/.exec(value);
+  if (version) return t("releasePreparing").replace("{version}", version[1]);
   if (value === "Merge confirmed for the verified candidate") return t("merged");
   return safeText(value);
 }

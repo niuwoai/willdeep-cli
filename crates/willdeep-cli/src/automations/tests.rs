@@ -3,6 +3,30 @@ use admission::{Action, Request};
 use store::Ledger;
 
 #[test]
+fn develop_pipeline_never_broadens_project_permissions() {
+    let mut cfg: Config = serde_json::from_value(config()).unwrap();
+    assert_eq!(cfg.develop_pipeline, policy::DevelopPipeline::Off);
+    cfg.develop_pipeline = policy::DevelopPipeline::Standard;
+    cfg.enabled = true;
+    cfg.auto_deliver = true;
+    cfg.continuous = true;
+    cfg.delivery_target = policy::DeliveryTarget::Pr;
+    cfg.auto_merge = true;
+    assert!(cfg.validate(true).is_err());
+    cfg.issue_scope = policy::IssueScope::Label;
+    assert!(cfg.validate(true).is_ok());
+    assert!(cfg.validate(false).is_err());
+    cfg.branch = "main".into();
+    assert!(cfg.validate(true).is_err());
+    cfg.branch = "develop".into();
+    cfg.verification_mode = Some(policy::VerificationMode::CiOnly);
+    assert!(cfg.validate(true).is_err());
+    cfg.develop_pipeline = policy::DevelopPipeline::Xcode;
+    cfg.verification_mode = Some(policy::VerificationMode::Smart);
+    assert_eq!(cfg.validate(true).is_ok(), cfg!(target_os = "macos"));
+}
+
+#[test]
 fn legacy_settings_never_grant_remote_or_automatic_actions() {
     let mut settings: Config = serde_json::from_value(config()).unwrap();
     assert!(!settings.auto_comment && !settings.auto_deliver);
@@ -560,6 +584,106 @@ fn approved_project(id: Uuid, run_id: Uuid) -> (Ledger, Value) {
         Action::None
     ));
     (db, params)
+}
+
+#[test]
+fn guided_retry_preserves_scope_and_accounting_and_discards_old_proof() {
+    let (id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (mut db, _) = approved_project(id, run_id);
+    let r = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+    r.status = "interrupted".into();
+    r.tokens = Some(1234);
+    r.repairs = 1;
+    r.head_sha = "b".repeat(40);
+    r.verified = r.head_sha.clone();
+    let req = |text: &str| {
+        request(
+            id,
+            "automation.resume",
+            Uuid::new_v4(),
+            json!({"revision":1,"generation":0,"run_id":run_id,"guidance":text}),
+        )
+    };
+    assert!(req("center").admit(&mut db, None, false).is_err());
+    let action = req("图标垂直居中").admit(&mut db, None, true).unwrap();
+    assert!(matches!(action, Action::Start(Job::Delivery(job)) if job == run_id));
+    let r = &db.projects[&id].runs[0];
+    assert_eq!(
+        (r.repairs, r.tokens, r.checkout_generation),
+        (1, Some(1234), 1)
+    );
+    assert_eq!(r.guidance, "图标垂直居中");
+    assert!(r.head_sha.is_empty() && r.verified.is_empty());
+    assert!(!r.approval.allow_push && !r.approval.allow_pr);
+    assert!(
+        !store::view_in_ledger(&db, id, Path::new("project"))
+            .unwrap()
+            .to_string()
+            .contains(&r.guidance)
+    );
+    assert!(req("again").admit(&mut db, None, true).is_err());
+}
+
+#[test]
+fn guidance_refuses_unconfirmed_writes_or_published_work() {
+    for (intent, pushed) in [(Some("push"), ""), (None, "confirmed")] {
+        let (id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let (mut db, _) = approved_project(id, run_id);
+        let r = db.projects.get_mut(&id).unwrap().run_mut(run_id).unwrap();
+        r.status = "interrupted".into();
+        r.intent = intent.map(Into::into);
+        r.pushed = pushed.into();
+        for op in ["automation.resume", "automation.takeover"] {
+            let mut args = json!({"revision":1,"generation":0,"run_id":run_id});
+            if op == "automation.resume" {
+                args["guidance"] = json!("center");
+            }
+            let result = request(id, op, Uuid::new_v4(), args).admit(&mut db, None, true);
+            assert_eq!(
+                result.is_ok(),
+                op == "automation.takeover" && intent.is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn manual_hold_survives_restart_and_excludes_entire_batch_from_scheduling() -> Result<()> {
+    let (id, mut db) = continuous_queue(3);
+    let root = Path::new("project");
+    let Some(Job::Delivery(run_id)) = continuous::next(&mut db, id, root, true)? else {
+        panic!("missing batch")
+    };
+    let args = |generation| json!({"run_id":run_id,"generation":generation,"revision":1});
+    let take = || request(id, "automation.takeover", Uuid::new_v4(), args(0));
+    assert!(take().admit(&mut db, None, false).is_err());
+    assert!(matches!(
+        take().admit(&mut db, None, true)?,
+        Action::Cancel(Job::Delivery(_))
+    ));
+    assert_eq!(db.projects[&id].runs[0].status, "handing_over");
+    let home = std::env::temp_dir().join(format!("wd-takeover-{}", Uuid::new_v4()));
+    store::transaction(&home, true, |ledger| {
+        *ledger = db;
+        Ok(())
+    })?;
+    recover(&home)?;
+    store::transaction(&home, false, |db| {
+        assert_eq!(db.projects[&id].runs[0].status, "manual_hold");
+        assert_eq!(store::view_in_ledger(db, id, root)?["items"], json!([]));
+        for n in 7..=9 {
+            assert!(store::claim(db, &binding(), n).is_err());
+            assert!(!admission::available(db, &binding(), n, "new-brief", 42));
+        }
+        assert!(continuous::next(db, id, root, true)?.is_none());
+        assert!(take().admit(db, None, true).is_err());
+        request(id, "automation.release", Uuid::new_v4(), args(1)).admit(db, None, true)?;
+        assert_eq!(db.projects[&id].runs[0].status, "cancelled");
+        store::claim(db, &binding(), 8)?;
+        Ok(())
+    })?;
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
 
 #[test]

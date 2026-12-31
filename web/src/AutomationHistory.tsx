@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { CircleCheck, ExternalLink } from "lucide-react";
+import { deliveryOutcome } from "./automationResults";
+import { Intervention } from "./AutomationIntervention";
 import { Permissions } from "./AutomationApproval";
 import { AutomationConfirmDialog } from "./AutomationConfirmDialog";
 import { automationDetail, automationStatus, automationText } from "./automationMessages";
@@ -16,7 +18,7 @@ function Delivery({ onSettings, run, view, language, readOnly, disabled, operate
   const t = automationText(language);
   const label = (value: string) => automationStatus(language, value);
   const timestamp = (time: number) => new Date(time * 1000).toLocaleString(language);
-  const link = repositoryLink(view.binding, run.pr_url, "pull");
+  const link = repositoryLink(view.binding, run.pr_url, "pull", run.pr ?? undefined);
   const occurrences = new Map<string, number>();
   const eventKey = (event: Run["events"][number]) => {
     const key = `${event.at}-${event.stage}`;
@@ -24,18 +26,7 @@ function Delivery({ onSettings, run, view, language, readOnly, disabled, operate
     occurrences.set(key, count);
     return `${key}-${count}`;
   };
-  // Keep the original evidence in the timeline, and summarize the confirmed
-  // outcome using the recorded commits rather than parsing Runtime prose.
-  const outcome = () => {
-    if (run.status === "completed" && run.head_sha && run.verified === run.head_sha) {
-      if (run.merged) return t("merged");
-      if (run.verification_mode === "skip") return t("reviewOnly");
-      if (!run.pushed && !run.approval.allow_push) return t("keptLocal");
-      if (run.pushed === run.head_sha && !run.approval.allow_pr) return t("pushOnly");
-      if (run.pushed === run.head_sha && run.pr_url) return t("ciPassed");
-    }
-    return automationDetail(t, run.message);
-  };
+  const outcome = deliveryOutcome(run, view, t, language);
   const pending = run.status === "awaiting_ci";
   const stale = !view.config || view.config.revision !== run.revision;
   const numbers = run.numbers ?? [run.number];
@@ -66,11 +57,12 @@ function Delivery({ onSettings, run, view, language, readOnly, disabled, operate
     setConfirm(null);
   };
   return <details className="auto-entry">
-    <summary><strong>{(run.numbers ?? [run.number]).map(n => "#" + n).join(", ")}</strong> <span className="auto-state" data-state={run.status}>{label(run.status)}</span> <time>{timestamp(run.updated_at)}</time></summary>
+    <summary><strong>{(run.numbers ?? [run.number]).map(n => "#" + n).join(", ")}</strong> <span className="auto-state auto-outcome" data-tone={outcome.tone}>{outcome.tone === "success" && <CircleCheck size={16} aria-hidden="true" />}{outcome.title}</span> <time>{timestamp(run.updated_at)}</time></summary>
     <div className="auto-detail">
-      <p><strong>{label(run.stage)}</strong> {outcome()}</p>
+      <p>{outcome.detail}</p>
+      <Intervention view={view} run={run} t={t} operate={operate} disabled={disabled} readOnly={readOnly} />
       {(run.status === "blocked" || run.status === "interrupted") && <>
-        {stale && <p className="auto-caution">{t("stale")}</p>}
+        {stale && <p className="auto-caution">{t("oldGrant")}</p>}
         <div className="schedule-actions">
           {restart && <button className="auto-primary" disabled={disabled || readOnly} onClick={() => setRecovery("restart_builtin")}>{t("restart_builtin")}</button>}
           {rescan && scans.map(issues => <button key={issues.join(",")} disabled={disabled || readOnly} onClick={() => selectIssues(issues)}>
@@ -100,7 +92,7 @@ function Delivery({ onSettings, run, view, language, readOnly, disabled, operate
       </dl>
       {link && <a href={link} target="_blank" rel="noopener noreferrer">{t("viewPR")} <ExternalLink size={14} /></a>}
       {run.status === "interrupted" && !next && <p className="auto-caution">{t("reconcile")}</p>}
-      {pending && stale && <p className="auto-caution">{t("stale")}</p>}
+      {pending && stale && <p className="auto-caution">{t("oldGrant")}</p>}
       {confirm && next === confirm && !stale && !readOnly ? <>
         <Permissions approval={run.approval} binding={view.binding} config={view.config ?? undefined} t={t} />
         <p className="auto-caution">{t(confirm === "resume" ? "resumeNote" : "ciNote")}</p>
@@ -112,7 +104,7 @@ function Delivery({ onSettings, run, view, language, readOnly, disabled, operate
         <details><summary>{t("authorized")}</summary><Permissions approval={run.approval} binding={stale ? null : view.binding} t={t} /></details>
         <div className="schedule-actions">
           {next && !stale && <button disabled={disabled || readOnly} onClick={() => setConfirm(next)}>{t(next === "resume" ? "resumeRun" : "checkCI")}</button>}
-          {(pending || (isActive(run.status) && run.status !== "cancelling")) && <button className="auto-stop" disabled={disabled} onClick={() => setCancelDialog(true)}>{t("cancelRun")}</button>}
+          {(pending || (isActive(run.status) && run.status !== "cancelling" && run.status !== "handing_over")) && <button className="auto-stop" disabled={disabled} onClick={() => setCancelDialog(true)}>{t("cancelRun")}</button>}
         </div>
       </>}
       <AutomationConfirmDialog

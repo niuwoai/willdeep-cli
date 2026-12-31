@@ -298,6 +298,9 @@ impl Delivery {
             let checks = match self.config.verification() {
                 VerificationMode::CiOnly => "Local tests deferred to GitHub CI.",
                 VerificationMode::Skip => "Tests skipped by policy. Manual merge required.",
+                VerificationMode::Smart if self.native_tests() => {
+                    "Release metadata and native XCTest passed."
+                }
                 VerificationMode::Smart if !r.builtin => {
                     "The implementation executor reported passing tests."
                 }

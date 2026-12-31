@@ -159,7 +159,7 @@ async fn command_once(
     input: Option<&[u8]>,
     limit: u64,
 ) -> Result<Option<Vec<u8>>> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(resolve_program(bin)?);
     cmd.args(args)
         .current_dir(root)
         .env("GH_PROMPT_DISABLED", "1")
@@ -186,9 +186,7 @@ async fn command_once(
         })
         .stdout(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("Cannot launch {bin}"))?;
+    let mut child = cmd.spawn().with_context(|| launch_error(bin))?;
     if let Some(input) = input {
         child
             .stdin
@@ -232,6 +230,79 @@ async fn command_once(
         bail!("{bin} failed; check credentials, rate limits and remote state");
     }
     Ok(Some(bytes))
+}
+
+pub(super) const GH_MISSING: &str = "GitHub CLI executable not found";
+pub(super) const GIT_MISSING: &str = "Git executable not found";
+pub(super) const GH_LAUNCH: &str = "Cannot launch gh";
+pub(super) const GIT_LAUNCH: &str = "Cannot launch git";
+
+fn launch_error(bin: &str) -> &'static str {
+    if bin == "gh" { GH_LAUNCH } else { GIT_LAUNCH }
+}
+
+// A shared daemon can predate the desktop adapter. Never search relative
+// entries against the repository, or fall back after a failed remote write.
+#[cfg(unix)]
+fn executable(
+    bin: &str,
+    dirs: impl Iterator<Item = std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    dirs.filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(bin))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+#[cfg(unix)]
+fn resolve_program(bin: &str) -> Result<std::path::PathBuf> {
+    resolve_in_path(bin, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+#[cfg(unix)]
+fn resolve_in_path(bin: &str, path: &std::ffi::OsStr) -> Result<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    let extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+    #[cfg(not(target_os = "macos"))]
+    let extra: [&str; 0] = [];
+    executable(
+        bin,
+        std::env::split_paths(path).chain(extra.into_iter().map(Into::into)),
+    )
+    .context(if bin == "gh" { GH_MISSING } else { GIT_MISSING })
+}
+
+#[cfg(not(unix))]
+fn resolve_program(bin: &str) -> Result<std::path::PathBuf> {
+    Ok(bin.into())
+}
+
+pub(super) async fn tool_available(root: &Path, bin: &str) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            command(root, bin, &["--version"], None, 4096)
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+pub(super) async fn login_status(root: &Path, binding: Option<&Binding>) -> &'static str {
+    let host = binding.map_or("github.com", |b| b.host.as_str());
+    match tokio::time::timeout(Duration::from_secs(10), api(root, host, "user", None)).await {
+        Ok(Ok(user)) if user["login"].is_string() => {
+            if binding.is_some_and(|b| user["login"] != b.login) {
+                "mismatch"
+            } else {
+                "ok"
+            }
+        }
+        _ => "unverified",
+    }
 }
 
 async fn git(root: &Path, args: &[&str]) -> Result<String> {

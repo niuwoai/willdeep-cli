@@ -34,6 +34,12 @@ impl Inspection {
 #[path = "checkout/process.rs"]
 mod process;
 pub(crate) use process::{Check, Runner};
+pub(super) const SWIFT_UI: &str = "swiftui-view-check";
+pub(super) use process::check_xcode;
+
+pub(super) fn swift_available() -> bool {
+    process::swift_available()
+}
 #[path = "checkout/snapshot.rs"]
 mod snapshot;
 #[cfg(test)]
@@ -79,7 +85,7 @@ pub(super) fn git_command(dir: &Path) -> Command {
     cmd
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = git_command(dir);
     cmd.args(args);
     process::git_output(cmd, args[0])

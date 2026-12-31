@@ -27,10 +27,40 @@ pub(super) struct Notice {
     pub(super) body: String,
 }
 
+// Finder and Dock normally omit both Homebrew prefixes. Extend only the
+// service's environment, without mutating PATH in the multithreaded shell.
+#[cfg(target_os = "macos")]
+fn service_path(existing: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let defaults = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");
+    let mut dirs: Vec<_> = std::env::split_paths(existing.unwrap_or(defaults))
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    for bin in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let path = std::path::PathBuf::from(bin);
+        if !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    std::env::join_paths(dirs).expect("split and fixed PATH components")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn service_preserves_priority_and_adds_both_homebrew_prefixes_once() {
+    let path = service_path(Some(std::ffi::OsStr::new("/custom:/usr/local/bin::.:/bin")));
+    assert_eq!(path, "/custom:/usr/local/bin:/bin:/opt/homebrew/bin");
+    assert_eq!(service_path(Some(&path)), path);
+    assert!(
+        std::env::split_paths(&service_path(None)).any(|p| p == std::path::Path::new("/usr/bin"))
+    );
+}
+
 impl Service {
     pub(super) fn start() -> io::Result<Self> {
         let binary = std::env::current_exe()?.with_file_name(SERVICE);
         let mut command = Command::new(binary);
+        #[cfg(target_os = "macos")]
+        command.env("PATH", service_path(std::env::var_os("PATH").as_deref()));
         command
             .arg("desktop-serve")
             .stdin(Stdio::piped())

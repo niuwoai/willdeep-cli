@@ -7,6 +7,17 @@ use std::{path::Path, process::Command};
 const BWRAP: &str = "/usr/bin/bwrap";
 const SEATBELT: &str = "/usr/bin/sandbox-exec";
 const PYTHON: &str = "/Library/Developer/CommandLineTools/usr/bin/python3";
+pub(super) const SWIFT: &str = "/Library/Developer/CommandLineTools/usr/bin/swift-frontend";
+pub(super) const SDK: &str = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+
+pub(crate) fn swift_available() -> bool {
+    cfg!(target_os = "macos")
+        && Path::new(SEATBELT).is_file()
+        && Path::new(SWIFT).is_file()
+        && Path::new(SDK)
+            .join("System/Library/Frameworks/SwiftUI.framework")
+            .is_dir()
+}
 
 pub(super) fn supported(program: &str) -> Result<()> {
     if program == "docker-cargo" {
@@ -111,8 +122,35 @@ fn macos(snapshot: &Snapshot, binary: &str) -> Result<Command> {
     (literal "/private/etc/localtime") (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write* (subpath "{temp}") (literal "/dev/null"))"#
     );
+    let mut profile = profile;
+    if binary == SWIFT {
+        profile.push_str(
+            r#"
+(allow file-read* (subpath "/Library/Developer/CommandLineTools"))"#,
+        );
+    }
     let mut cmd = Command::new(SEATBELT);
     cmd.args(["-p", &profile, "--"]);
+    Ok(cmd)
+}
+
+// Internal compiler modes only. No driver, build scripts, plug-ins or user flags.
+pub(super) fn swift(snapshot: &Snapshot, typecheck: bool) -> Result<Command> {
+    ensure!(swift_available(), "isolated SwiftUI compiler unavailable");
+    let mut cmd = macos(snapshot, SWIFT)?;
+    cmd.arg(SWIFT)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &snapshot.temp)
+        .env("TMPDIR", &snapshot.temp)
+        .current_dir(&snapshot.source);
+    if typecheck {
+        cmd.args(["-typecheck", "-sdk", SDK, "-module-cache-path"])
+            .arg(snapshot.temp.join("modules"))
+            .arg("Views.swift");
+    } else {
+        cmd.arg("-parse");
+    }
     Ok(cmd)
 }
 

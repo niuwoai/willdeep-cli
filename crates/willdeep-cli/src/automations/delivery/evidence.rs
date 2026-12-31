@@ -211,6 +211,12 @@ impl Delivery {
                 &self.config.test_command,
             ))?);
         }
+        if self.pipeline() {
+            digest.update(serde_json::to_vec(&self.config.develop_pipeline)?);
+        }
+        if !r.guidance.is_empty() {
+            digest.update(serde_json::to_vec(&r.guidance)?);
+        }
         // Keep the proof format for existing approvals without an explicit mode.
         if r.approval.autonomous
             && (self.config.verification_mode.is_some() || !r.smart_command.is_empty())
@@ -248,14 +254,22 @@ impl Delivery {
         instructions: &str,
         input: Value,
     ) -> Result<T> {
+        let mut input = input;
+        let guided = !self.run.guidance.is_empty() && matches!(stage, "implementation" | "review");
+        if guided {
+            input["operator_guidance"] = json!(self.run.guidance);
+        }
         let context = serde_json::to_string(&input)?;
         let selected_skills = store::global_skills(&self.home).unwrap_or_default();
         let skill_section = skills::render_prompt_section(&self.home, &self.root, &selected_skills);
-        let full_instructions = if skill_section.is_empty() {
+        let mut full_instructions = if skill_section.is_empty() {
             instructions.to_owned()
         } else {
             format!("{instructions}{skill_section}")
         };
+        if guided {
+            full_instructions.push_str(intervention::GUIDANCE_POLICY);
+        }
         let previous = self.run.tokens;
         let limit = output_limit(
             self.config.token_budget,
@@ -378,10 +392,13 @@ impl Delivery {
         self.record(stage, &format!("Checking {base} against {head}"), |_| {})?;
         self.guard()?;
         let expires = self.run.expires;
+        let native = self.native_tests();
         let worker = blocking(move || {
             let timeout = Duration::from_secs(expires.saturating_sub(now()));
             if baseline {
                 checkout::regression(&dir, &base, &head, &tests, &command, timeout, &cancel)
+            } else if native {
+                checkout::check_xcode(&dir, &base, &head, timeout, &cancel)
             } else if autonomous {
                 checkout::check_batch(&dir, &base, &head, &command, timeout, &cancel)
             } else {

@@ -63,6 +63,13 @@ impl Delivery {
                 item.assessment
                     .files
                     .iter()
+                    .filter(|path| !self.pipeline() || !release::managed(path))
+                    .filter(|path| {
+                        !self.native_tests()
+                            || (path.ends_with(".swift")
+                                && !path.ends_with("Package.swift")
+                                && !path.starts_with("scripts/"))
+                    })
                     .take(MAX_PROBES_PER_ISSUE)
                     .cloned()
                     .collect::<Vec<_>>()

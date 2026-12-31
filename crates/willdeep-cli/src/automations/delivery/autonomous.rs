@@ -226,6 +226,7 @@ impl Delivery {
             );
             self.check_proof()?;
             self.verify_checkout().await?;
+            self.check_release().await?;
             if !self.run.approval.allow_push {
                 return self.finish(
                     "completed",
@@ -253,6 +254,12 @@ impl Delivery {
                 );
             }
             if !query_ci {
+                if self.run.automatic && self.config.auto_merge {
+                    return self.finish(
+                        "awaiting_ci",
+                        "PR created. Automatically waiting for CI before merge.",
+                    );
+                }
                 return self.finish(
                     "awaiting_ci",
                     "PR created. Check CI to verify remote checks on this commit.",
@@ -314,8 +321,9 @@ impl Delivery {
         let system = format!(
             "{AUTONOMOUS_IMPLEMENT}{skill_section}\n{}",
             implementation_policy(mode)
-        );
+        ) + intervention::GUIDANCE_POLICY;
         let input = serde_json::to_string(&json!({
+            "operator_guidance": self.run.guidance,
             "repository": self.binding.repo,
             "base_branch": self.binding.branch,
             "base_sha": self.run.base_sha,
@@ -450,8 +458,9 @@ impl Delivery {
         let selected_skills = store::global_skills(&self.home).unwrap_or_default();
         let skill_section = skills::render_prompt_section(&self.home, &self.root, &selected_skills);
         let instructions = review_instructions(self.config.verification());
-        let system = format!("{instructions}{skill_section}");
+        let system = format!("{instructions}{skill_section}") + intervention::GUIDANCE_POLICY;
         let input = serde_json::to_string(&json!({
+            "operator_guidance": self.run.guidance,
             "issue": self.run.item.issue,
             "additional_issues": self.run.companions,
             "brief": self.run.item.assessment.brief,

@@ -4,6 +4,15 @@ use dispatch::Route;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+pub(super) enum DevelopPipeline {
+    #[default]
+    Off,
+    Standard,
+    Xcode,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum DeliveryTarget {
     #[default]
     Local,
@@ -83,6 +92,8 @@ pub(super) struct Config {
     pub executor_timeout_secs: u64,
     #[serde(default)]
     pub issue_scope: IssueScope,
+    #[serde(default)]
+    pub develop_pipeline: DevelopPipeline,
 }
 fn one() -> usize {
     1
@@ -167,6 +178,22 @@ impl Config {
             "Continuous delivery requires scheduled scans and auto delivery"
         );
         let verification = self.verification();
+        if self.develop_pipeline != DevelopPipeline::Off {
+            ensure!(
+                self.branch == "develop"
+                    && self.issue_scope == IssueScope::Label
+                    && self.auto_merge
+                    && self.auto_deliver
+                    && !self.roles.implementation.is_external()
+                    && verification.local(),
+                "Develop delivery requires label scope, built-in implementation, tests and automatic merge"
+            );
+            ensure!(
+                self.develop_pipeline != DevelopPipeline::Xcode
+                    || (cfg!(target_os = "macos") && verification == VerificationMode::Smart),
+                "Native XCTest requires macOS and smart verification"
+            );
+        }
         ensure!(
             verification != VerificationMode::CiOnly || self.delivery_target == DeliveryTarget::Pr,
             "CI-only verification requires PR delivery"

@@ -8,6 +8,7 @@ mod autonomous;
 mod builtin;
 mod candidate;
 mod evidence;
+pub(super) mod release;
 mod remote;
 mod scope;
 mod verification;
@@ -121,6 +122,7 @@ impl Delivery {
                     && live.item.issue_hash == self.run.item.issue_hash
                     && live.branch == self.run.branch
                     && live.generation == self.run.generation
+                    && live.guidance == self.run.guidance
                     && live.checkout_generation == self.run.checkout_generation
                     && live.base_sha == self.run.base_sha
                     && live.head_sha == self.run.head_sha
@@ -212,9 +214,7 @@ impl Delivery {
     }
 
     fn dir(&self) -> PathBuf {
-        self.home
-            .join("runtime/automations/worktrees")
-            .join(format!("{}-{}", self.run.id, self.run.checkout_generation))
+        self.run.worktree(&self.home)
     }
 
     fn local_branch(&self) -> String {

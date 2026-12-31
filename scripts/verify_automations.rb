@@ -8,6 +8,7 @@ require 'net/http'
 require 'uri'
 
 class AutomationModelFixture < ModelFixture
+  GUIDANCE = 'Keep the empty-list regression and verify the two-element example.'
   TESTS = <<~PYTHON
     import unittest
     from count import count
@@ -31,6 +32,9 @@ class AutomationModelFixture < ModelFixture
     if request['model'] == 'fixture-incomplete'
       return super.tap { |response| response[:choices][0][:finish_reason] = 'length' }
     end
+    if ARGV.include?('--intervention') && text.include?('Implement every listed issue') && !text.include?(GUIDANCE)
+      return super.tap { |response| response[:choices][0][:message][:content] = JSON.generate(edits: []) }
+    end
     if ARGV.include?('--restart') && text.include?('Implement every listed issue') && !@blocked_once
       @blocked_once = true
       return super.tap { |response| response[:choices][0][:message][:content] = JSON.generate(edits: []) }
@@ -40,11 +44,14 @@ class AutomationModelFixture < ModelFixture
                 raise 'missing test options' unless text.include?('unittest') && text.include?('count.py')
                 { choice: 1 }
               when /Implement every listed issue/
-                raise 'incomplete batch' unless text.include?('issue-9') || text.include?('/issues/9')
+                raise 'incomplete batch' unless ARGV.include?('--intervention') || text.include?('issue-9') || text.include?('/issues/9')
                 { edits: [{ path: 'count.py', before: 'return len(items) + 1', after: 'return len(items)' },
                           { path: 'test_count.py', before: 'import unittest', after: TESTS.rstrip }] }
               when /independent reviewer inspecting/
-                raise 'missing companion' unless text.include?('/issues/9')
+                raise 'missing companion' unless ARGV.include?('--intervention') || text.include?('/issues/9')
+                if ARGV.include?('--intervention') && !text.include?(GUIDANCE)
+                  raise 'review missing operator guidance'
+                end
                 if text.include?('Perform static review only')
                   raise 'incorrect evidence' if text.include?('Ran 2 tests')
                   return super.tap { |r| r[:choices][0][:message][:content] = JSON.generate(approved: true, reason: 'Static review accepted the diff.') }
@@ -154,6 +161,11 @@ class AutomationProbe
     File.write(File.join(@repo, 'count.py'), "def count(items):\n    return len(items) + 1\n")
     File.write(File.join(@repo, 'test_count.py'), "import unittest\n")
     command('git', 'add', 'count.py', 'test_count.py')
+    if ARGV.include?('--pipeline')
+      File.write(File.join(@root, 'pipeline'), '1')
+      File.write(File.join(@repo, 'VERSION'), "1.2.3-rc3\n")
+      command('git', 'add', 'VERSION')
+    end
     command('git', 'config', '--local', 'user.name', 'Fixture')
     command('git', 'config', '--local', 'user.email', 'fixture@example.invalid')
     command('git', 'commit', '-qm', 'fixture')
@@ -303,6 +315,12 @@ class AutomationProbe
                           verification_mode: mode,
                           test_command: mode == 'custom' ? %w[python3 -m unittest discover] : [],
                           roles: CONFIG[:roles].merge(implementation: { executor: 'agy' }))
+    if ARGV.include?('--pipeline')
+      @report_suffix = '-pipeline'
+      config.merge!(develop_pipeline: 'standard', issue_scope: 'label', roles: CONFIG[:roles], builtin_fallback: false)
+      post('save', { config: config.merge(issue_scope: 'all') }, refused: true)
+      post('save', { config: config.merge(branch: 'main') }, refused: true)
+    end
     if ARGV.include?('--recovery')
       config[:recovery_route] = config[:fallback_route]
       config[:roles] = config[:roles].merge(triage: config[:fallback_route].merge(model: 'fixture-incomplete'))
@@ -326,7 +344,15 @@ class AutomationProbe
       raise "unexpected stop: #{r['message']}" if %w[blocked cancelled].include?(r['status'])
       r if r['status'] == 'completed'
     end
-    raise 'fallback missing' unless observed['builtin'] && observed['events'].any? { |e| e['stage'] == 'fallback' }
+    if ARGV.include?('--pipeline')
+      raise 'wrong develop head' unless command('git', 'ls-remote', 'upstream', 'refs/heads/develop').split.first == observed['verified']
+      raise 'wrong version' unless command('git', 'show', "#{observed['verified']}:VERSION").strip == '1.2.3-rc4'
+      log = command('git', 'show', "#{observed['verified']}:CHANGELOG.md")
+      raise 'wrong changelog' unless log.scan('## [1.2.3-rc4]').one? && log.include?('#7') && log.include?('#9')
+      @checks << '标签限定的全自动交付仅递增一次版本并生成变更记录，CI 等待后通过并复核，模拟远端 develop 指向已验证提交'
+    else
+      raise 'fallback missing' unless observed['builtin'] && observed['events'].any? { |e| e['stage'] == 'fallback' }
+    end
     stages = observed['events'].map { |event| event['stage'] }
     if ARGV.include?('--recovery')
       raise 'backup route not used' unless observed['events'].any? { |e| e['message'].include?('access denied. Trying configured backup model') }
@@ -356,10 +382,65 @@ class AutomationProbe
     @checks << "模拟 GitHub 操作符合预期（#{writes.join(', ')}），未触碰主工作树"
   end
 
+  def blocked_local_delivery
+    item = scan
+    id = SecureRandom.uuid
+    approval = { autonomous: true, files: [], test_files: [], command: [], expected_failure: '',
+                 allow_push: false, allow_pr: false, exclusive_writer: false }
+    post('approve', { revision: 1, number: 7, fingerprint: item.fetch('fingerprint'),
+                      base_sha: @head, approval: approval }, id: id)
+    run = settled(id)
+    raise 'expected a blocked local delivery' unless run['status'] == 'blocked' && run['head_sha'].empty?
+    { run_id: id, revision: 1, generation: run.fetch('generation') }
+  end
+
+  def verify_intervention
+    post('save', { config: CONFIG.merge(verification_mode: 'skip', max_repairs: 0) })
+    report = post('diagnose', {})
+    raise 'incorrect environment report' unless report == {
+      'git' => true, 'gh' => true, 'login' => 'ok', 'executors' => { 'builtin' => true }
+    }
+    @checks << '真实后台检查隔离环境中的 Git、模拟 gh、绑定身份和执行器'
+    control = blocked_local_delivery
+    summary = state.fetch('scan').fetch('summary')
+    expected = { 'reviewed' => 1, 'comments' => 0, 'classification_failed' => [], 'comment_failed' => [], 'cached' => [], 'page' => 1 }
+    raise 'incorrect scan outcome' unless expected.all? { |key, value| summary.fetch(key) == value }
+    @checks << '巡检结果返回本页分析、缓存、评论与失败统计，交付阻塞不会改写巡检结果'
+    held = post('takeover', control)
+    run = held.fetch('runs').last
+    tree = run.fetch('worktree')
+    raise 'missing manual checkout' unless run['status'] == 'manual_hold' && File.directory?(tree)
+    raise 'held issue remained visible' unless held.fetch('items').empty?
+    post('resume', control, refused: true)
+    post('scan', { revision: 1, restart: false })
+    wait_for('scan while held') { state.dig('scan', 'status') == 'completed' }
+    raise 'held issue returned' unless state['items'].empty? && state['runs'].size == 1
+    post('release', control.merge(generation: run.fetch('generation')))
+    @checks << '接管后保留工作树、拒绝旧授权、巡检跳过接管项，解除后重新授权'
+    retry_with_guidance(blocked_local_delivery)
+    raise 'lost held checkout' unless File.directory?(tree)
+    raise 'original workspace changed' unless @before == command('git', 'status', '--porcelain')
+    raise 'unexpected publication' if File.exist?(File.join(@root, 'writes'))
+  end
+
+  def retry_with_guidance(control)
+    message = AutomationModelFixture::GUIDANCE
+    params = control.merge(guidance: message)
+    post('resume', params.merge(guidance: ' '), refused: true)
+    post('resume', params)
+    post('resume', params, refused: true)
+    result = settled(control.fetch(:run_id))
+    raise "guided retry failed at #{result['stage']}" unless result['status'] == 'completed'
+    raise 'missing verification' unless result['verified'] == result['head_sha'] && !result['verified'].empty?
+    raise 'unexpected disclosure or push' if state.to_json.include?(message) || !result['pushed'].empty?
+    @checks << '追加指导后在新工作树实现，独立审查接收到要求，仅提交到本地，历史接口不回传原文'
+  end
+
   def verify
     health = @http.get('/health')
     raise 'version mismatch' unless health['x-app-version'] == @version && JSON.parse(health.body)['version'] == @version
     @checks << "CLI、Web 健康检查与版本响应头一致：#{@version}"
+    return verify_intervention if ARGV.include?('--intervention')
     raise 'unexpected initial state' unless state['config'].nil? && state['writable']
     post('save', { config: CONFIG }, origin: 'https://unrelated.invalid', refused: true)
     post('scan', { revision: 1, scheduled: true }, refused: true)
@@ -375,6 +456,7 @@ class AutomationProbe
     count = @model.requests.size
     raise 'incorrect issue or snapshot' unless count.positive? && item.dig('issue', 'number') == 7 && item['base_sha'] == @head && item['classification'] == 'ready'
     raise 'cache miss on unchanged input' unless scan == item && @model.requests.size == count
+    raise 'missing cache evidence' unless state.dig('scan', 'summary', 'cached') == [7]
     @checks << '固定基线提取简报，跳过 PR，第二次扫描命中缓存'
     post('reject', { revision: 1, number: 7, fingerprint: 'expired', base_sha: @head }, refused: true)
     verify_delivery(item)
@@ -385,6 +467,7 @@ class AutomationProbe
 
   def report(error)
     directory = File.join(ROOT, ARGV.include?('--batch') ? "target/automation-batch#{@report_suffix}" : 'target/automation-verification')
+    directory = File.join(ROOT, 'target/automation-intervention') if ARGV.include?('--intervention')
     FileUtils.mkdir_p(directory)
     summary = { passed: !error, checks: @checks, model_calls: @model.requests.size, loopback_only: true }
     File.write(File.join(directory, 'report.json'), JSON.pretty_generate(summary) + "\n")

@@ -42,7 +42,7 @@ pub(crate) fn valid_automation_params(operation: &str, fields: &Map<String, Valu
                     .and_then(Value::as_array)
                     .is_some_and(|items| items.iter().all(|item| item.as_str().is_some()))
         }
-        "automation.list" => fields.is_empty(),
+        "automation.list" | "automation.diagnose" => fields.is_empty(),
         "automation.save" => {
             fields.len() == 1
                 && fields
@@ -79,10 +79,15 @@ pub(crate) fn valid_automation_params(operation: &str, fields: &Map<String, Valu
                 && text("base_sha")
                 && (!approval || fields.get("approval").is_some_and(Value::is_object))
         }
-        "automation.cancel" | "automation.resume" | "automation.check_ci" => {
+        "automation.cancel"
+        | "automation.resume"
+        | "automation.check_ci"
+        | "automation.takeover"
+        | "automation.release" => {
             let restart = operation == "automation.resume"
                 && fields.get("restart_builtin") == Some(&Value::Bool(true));
-            fields.len() == 3 + usize::from(restart)
+            let guided = operation == "automation.resume" && !restart && text("guidance");
+            fields.len() == 3 + usize::from(restart || guided)
                 && number("revision")
                 && id("run_id")
                 && number("generation")
@@ -377,6 +382,8 @@ pub(super) async fn dispatch(state: &ServerState, request: &ApiRequest) -> ApiRe
         && matches!(
             request.operation.as_str(),
             "automation.comment"
+                | "automation.takeover"
+                | "automation.release"
                 | "automation.approve"
                 | "automation.resume"
                 | "automation.check_ci"
@@ -476,6 +483,9 @@ mod tests {
                 json!({"skills": ["magpie-style-dev-paradigm"]}),
             ),
             ("automation.list", json!({})),
+            ("automation.diagnose", json!({})),
+            ("automation.takeover", run.clone()),
+            ("automation.release", run.clone()),
             ("automation.save", json!({"config":{"revision":0}})),
             ("automation.scan", json!({"revision":4,"restart":true})),
             ("automation.cancel_scan", json!({"scan_id":Uuid::new_v4()})),
@@ -511,6 +521,28 @@ mod tests {
             }
         }
         assert!(!valid_automation_params("automation.merge", &Map::new()));
+    }
+
+    #[test]
+    fn guidance_cannot_be_combined_with_restart_or_other_actions() {
+        let mut params =
+            json!({"revision":4,"run_id":Uuid::new_v4(),"generation":1,"guidance":"center"});
+        for action in [
+            "automation.resume",
+            "automation.release",
+            "automation.takeover",
+            "automation.check_ci",
+        ] {
+            assert_eq!(
+                valid_automation_params(action, params.as_object().unwrap()),
+                action == "automation.resume"
+            );
+        }
+        params["restart_builtin"] = json!(true);
+        assert!(!valid_automation_params(
+            "automation.resume",
+            params.as_object().unwrap()
+        ));
     }
 
     #[test]

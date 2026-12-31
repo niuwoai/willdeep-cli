@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, Check, ExternalLink, FolderGit2, FolderOpen, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw,
+  Activity, ExternalLink, FolderGit2, FolderOpen, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw,
   ScanSearch, Search, ShieldCheck, Sparkles, Trash2,
 } from "lucide-react";
 import { AutomationApproval } from "./AutomationApproval";
 import { AutomationConfirmDialog, type ConfirmDialogRequest } from "./AutomationConfirmDialog";
+import { Diagnostics } from "./AutomationIntervention";
+import { LivePipeline } from "./AutomationPipeline";
+import { runRefs } from "./automationResults";
 import { AutomationHistory } from "./AutomationHistory";
 import { AutomationSettings } from "./AutomationSettings";
-import { automationDetail, automationStatus, automationText, type Translation } from "./automationMessages";
+import { automationText, type Translation } from "./automationMessages";
 import {
-  briefFields, claimed, currentDecision, decisionFor, isActive, newAutomation, repositoryLink, safeText, verificationMode,
+  automaticTests, blockingDelivery, briefFields, claimed, currentDecision, decisionFor, isActive, newAutomation, repositoryLink, safeText, testSettings, verificationMode,
   type AutomationConfig, type AutomationOverview, type AvailableSkill, type AvailableWorkspace,
   type Binding, type Decision, type Item, type Operate, type TrackedProject, type View,
 } from "./automationTypes";
@@ -167,96 +170,6 @@ function Inbox({ view, t, disabled, readOnly, operate, select, askConfirm }: {
   });
 }
 
-function pipelineIndex(stage: string): number {
-  switch (stage) {
-    case "fetch": return 0;
-    case "triage": return 1;
-    case "batchPlanning": return 3;
-    case "comment": return 2;
-    case "deliver":
-    case "approved":
-    case "checkout":
-    case "planning":
-    case "fallback":
-    case "implement":
-    case "repair":
-    case "regression":
-    case "test":
-    case "verification": return 3;
-    case "review":
-    case "verified": return 4;
-    case "push":
-    case "create_pr":
-    case "pr":
-    case "ci":
-    case "check_ci":
-    case "awaiting_ci":
-    case "merge": return 6;
-    case "completed": return 5;
-    default: return 0;
-  }
-}
-
-function LivePipeline({ view, language, t }: { view: View; language: Language; t: Translation }) {
-  const activeRun = view.runs.find((run) => isActive(run.status) || run.status === "awaiting_ci");
-  const latestRun = activeRun ?? [...view.runs].sort((a, b) => b.updated_at - a.updated_at)[0];
-  const scan = view.scan;
-  const scanActive = scan ? isActive(scan.status) : false;
-  if (!scanActive && !activeRun && !(scan?.steps?.length)) return null;
-
-  const focusRun = activeRun ?? (!scanActive && latestRun && (!scan || latestRun.updated_at >= scan.updated_at) ? latestRun : undefined);
-  const currentStage = focusRun ? (focusRun.stage || focusRun.status) : (scan?.stage || scan?.status || "fetch");
-  const running = focusRun ? isActive(focusRun.status) : scanActive;
-  const hasComment = scan?.steps?.some(step => step.stage === "comment");
-  const batches = scan?.steps?.filter(step => step.stage === "batchPlanning" && step.message.startsWith("Batch ")) ?? [];
-  const end = focusRun?.approval.allow_pr ? t("stageShip") : focusRun?.approval.allow_push ? t("targetPush") : t("targetLocal");
-  const steps = focusRun ? [t("stageImplement"), t("stageReview"), end, ...(focusRun.merged || (focusRun.automatic && view.config?.auto_merge && focusRun.revision === view.config.revision) ? [t("merge")] : [])]
-    : [t("stageFetch"), t("stageTriage"), ...(hasComment ? [t("stageComment")] : []), ...(batches.length || currentStage === "batchPlanning" ? [t("batchPlanning")] : [])];
-  const completed = (focusRun?.status ?? scan?.status) === "completed";
-  const activeIdx = completed ? steps.length : focusRun
-    ? Math.max(0, pipelineIndex(currentStage) - 3)
-    : Math.min(steps.length - 1, pipelineIndex(currentStage));
-  const headline = focusRun
-    ? `${(focusRun.numbers ?? [focusRun.number]).map(n => "#" + n).join(", ")} · ${automationStatus(language, focusRun.stage || focusRun.status)}${focusRun.message ? ` · ${automationDetail(t, focusRun.message)}` : ""}`
-    : `${scan?.current_issue ? `#${scan.current_issue} · ` : ""}${automationStatus(language, scan?.stage || scan?.status || "running")}${scan?.message ? ` · ${automationDetail(t, scan.message)}` : ""}`;
-  const timeline = focusRun ? focusRun.events : (scan?.steps ?? []).filter(step => !batches.includes(step));
-
-  return <section className={`auto-pipeline${running ? " is-running" : ""}`} aria-label={t("livePipeline")}>
-    <div className="auto-pipeline-head">
-      <div className="auto-pipeline-title">
-        <span className={`auto-pipeline-dot${running ? " is-pulsing" : ""}`} aria-hidden="true" />
-        <strong>{t("livePipeline")}</strong>
-        <span className="auto-pipeline-headline">{headline}</span>
-      </div>
-    </div>
-    <ol className="auto-pipeline-steps">
-      {steps.map((label, idx) => {
-        const done = idx < activeIdx;
-        const current = idx === activeIdx && (running || focusRun?.status === "awaiting_ci");
-        return <li key={label} className={`auto-pipeline-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}>
-          <span className="auto-pipeline-num">{done ? <Check size={11} /> : idx + 1}</span>
-          <span>{label}</span>
-        </li>;
-      })}
-    </ol>
-    {batches.length > 0 && <details className="auto-pipeline-log" open={batches.length <= 3}>
-      <summary>{t("batchPlan")} ({batches.length})</summary>
-      <ol>{batches.map(step => <li key={step.message}>{automationDetail(t, step.message)}</li>)}</ol>
-    </details>}
-    {timeline.length > 0 && <details className="auto-pipeline-log" open={running}>
-      <summary>{t("recentSteps")} ({timeline.length})</summary>
-      <ol className="auto-events">
-        {timeline.slice(-8).reverse().map((event, i) => (
-          <li key={`${event.at}-${event.stage}-${i}`}>
-            <time>{new Date(event.at * 1000).toLocaleTimeString(language)}</time>
-            <div><strong>{automationStatus(language, event.stage)}</strong> {automationDetail(t, event.message)}</div>
-          </li>
-        ))}
-      </ol>
-    </details>}
-  </section>;
-}
-
 function Scan({ view, language, disabled, operate, askConfirm }: {
   view: View; language: Language; disabled: boolean; operate: Operate;
   askConfirm: (request: ConfirmDialogRequest) => void;
@@ -265,8 +178,8 @@ function Scan({ view, language, disabled, operate, askConfirm }: {
   const t = automationText(language);
   if (!config) return null;
   return <div className="auto-scan">
-    {(config.auto_comment || config.auto_deliver) && <p className="auto-caution">{[config.auto_comment && t("autoComment"), config.auto_deliver && deliveryTargetLabel(config.delivery_target ?? "local", t)].filter(Boolean).join(" · ")}</p>}
-    <div><span>{t(config.enabled ? "scheduled" : "manual")}</span>{scan && <><span className="auto-state" data-state={scan.status}>{automationStatus(language, scan.status)}</span><time>{new Date(scan.updated_at * 1000).toLocaleString(language)}</time>{scan.message && <p className="auto-note">{automationDetail(t, scan.message)}</p>}</>}</div>
+    {(config.auto_comment || config.auto_deliver) && <p className="auto-note">{t("deliverySetting")} · {[config.auto_comment && t("autoComment"), config.auto_deliver && deliveryTargetLabel(config.delivery_target ?? "local", t)].filter(Boolean).join(" · ")}</p>}
+    <div><span>{t(config.enabled ? "scheduled" : "manual")}</span></div>
     <div className="schedule-actions">
       {scan && isActive(scan.status) ? <button className="auto-stop" disabled={disabled || scan.status === "cancelling"} onClick={() => askConfirm({
         title: t("confirmStopScanTitle"),
@@ -322,6 +235,8 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
   const binding = view?.binding;
   const tab = section ?? (view?.config ? "inbox" : "config");
   const config = draft ?? view?.config ?? newAutomation();
+  const settings = testSettings(config, view?.config ?? null, view?.verification_programs);
+  const toSave = verificationMode(settings) === "custom" && !settings.test_command?.length ? automaticTests(settings) : settings;
   const dirty = !!(draft || selection || uncertain || mutation.isPending);
   useEffect(() => {
     onDirty(dirty);
@@ -344,9 +259,15 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
     });
   };
   const item = view?.items.find((entry) => entry.issue.number === selection?.decision.number);
-  const stale = error === "stale" || (draft && draft.revision !== (view?.config?.revision ?? 0)) || (selection && (!view || !currentDecision(view, selection.decision) || !item || item.issue.blocked || item.classification !== "ready" || claimed(view.runs, item.issue.number) || JSON.stringify(selection.binding) !== JSON.stringify(binding)));
+  const stale = error === "conflict" || (draft && draft.revision !== (view?.config?.revision ?? 0)) || (selection && (!view || !currentDecision(view, selection.decision) || !item || item.issue.blocked || item.classification !== "ready" || claimed(view.runs, item.issue.number) || JSON.stringify(selection.binding) !== JSON.stringify(binding)));
   const refresh = async () => { if ((await query.refetch()).isSuccess) { if (stale || uncertain) clear(); mutation.reset(); } };
   const busy = disabled || !!stale || removing;
+  const delivery = view && blockingDelivery(view);
+  const saveBlock = delivery ? t("saveWaitRun").replace("{issues}", runRefs(delivery))
+    : view?.scan?.status === "cancelling" || view?.scan?.status === "queued" ? t("saveWaitScan") : undefined;
+  const saveNotice = mutation.isPending ? t(mutation.variables.stopScanId ? "stoppingForSave" : "saving")
+    : stale ? t(draft ? "configChanged" : "conflict") : error === "saveConflict" ? t(error)
+    : busy ? t("saveUnavailable") : undefined;
   return <>
     <div className="auto-repo-header">
       <div><p className="auto-kicker"><FolderGit2 size={15} />{t("selectedProject")}</p><h2>{binding ? `${binding.host}/${binding.repo}` : project.name || workspace.split(/[\\/]/).pop()}</h2><p className="auto-repo-meta"><code>{workspace}</code>{binding && <><span><GitBranch size={14} />{binding.branch}</span><span>{t("identity")} <bdi>{binding.login}</bdi></span></>}</p></div>
@@ -372,10 +293,14 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
       </nav>
       {mutation.isPending && <p role="status">{t("working")}</p>}
       {mutation.isSuccess && <p role="status">{t(mutation.variables.action === "save" ? "saved" : mutation.variables.action === "reject" ? "rejected" : mutation.variables.action === "comment" ? "commentPosted" : "accepted")}</p>}
-      {error && error !== "stale" && <p role="alert">{t(error)} {retry && !stale && <button onClick={retry}>{t("retrySame")}</button>}</p>}
-      {stale && <p role="alert">{t("stale")} <button disabled={query.isFetching} onClick={() => void refresh()}>{t("recheck")}</button></p>}
-      <LivePipeline view={view} language={language} t={t} />
-      {tab === "config" && <AutomationSettings remotes={view.git_remotes} programs={view.verification_programs} workspace={workspace} config={config} t={t} readOnly={readOnly} pending={busy} onChange={setDraft} onSave={() => operate({ action: "save", config })} />}
+      {error && error !== "conflict" && error !== "saveConflict" && <p role="alert">{t(error)} {retry && !stale && <button onClick={retry}>{t("retrySame")}</button>}</p>}
+      {stale && <p className="auto-caution" role="status">{t(error === "conflict" ? "conflict" : draft ? "configChanged" : "stale")} <button disabled={query.isFetching} onClick={() => void refresh()}>{t("recheck")}</button></p>}
+      <Diagnostics key={`${workspace}-${view.config?.revision}`} workspace={workspace} t={t} />
+      {tab === "inbox" && !selection && <LivePipeline view={view} language={language} t={t} actions={{ operate, disabled: busy, readOnly }} />}
+      {tab === "config" && <AutomationSettings remotes={view.git_remotes} programs={view.verification_programs} workspace={workspace} config={settings} t={t} readOnly={readOnly} pending={busy}
+        replacingTest={settings !== config || (view.config != null && testSettings(view.config, view.config, view.verification_programs) !== view.config && verificationMode(toSave) === "smart")}
+        runningScanId={view.scan?.status === "running" ? view.scan.id : undefined} saveBlock={saveBlock} notice={saveNotice}
+        onChange={setDraft} onSave={(scanId) => operate({ action: "save", config: toSave }, scanId)} />}
       {tab === "inbox" && !selection && <><Scan view={view} language={language} disabled={busy} operate={operate} askConfirm={setConfirmRequest} /><Inbox view={view} t={t} readOnly={readOnly} disabled={busy} operate={operate} select={setSelection} askConfirm={setConfirmRequest} /></>}
       {selection && !stale && item && binding && <><h2>#{item.issue.number} <bdi>{safeText(item.issue.title)}</bdi></h2><details><summary>{t("scope")}</summary><Brief item={item} binding={binding} t={t} /></details><p>{t("base")} <code>{item.base_sha}</code></p><AutomationApproval config={config} binding={selection.binding} programs={view.verification_programs} decision={selection.decision} t={t} disabled={busy || readOnly} operate={operate} onBack={() => runAfterDiscard(() => {})} /></>}
       {tab === "history" && <AutomationHistory onSettings={() => setSection("config")} view={view} language={language} readOnly={readOnly} disabled={busy} operate={operate} />}

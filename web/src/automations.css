@@ -172,13 +172,44 @@
 .auto-confirm-cancel:hover { background: var(--bg-panel-hover); }
 .auto-manager button.auto-confirm-danger { border: 1px solid transparent; background: var(--danger-text); color: #fff; }
 .auto-manager button.auto-confirm-danger:hover { filter: brightness(0.94); }
-.auto-pipeline { margin: 14px 0 18px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-surface); }
-.auto-pipeline.is-running { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 4%, var(--bg-surface)); }
-.auto-pipeline-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
-.auto-pipeline-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
-.auto-pipeline-headline { color: var(--text-muted); font-size: 12px; }
-.auto-pipeline-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
-.auto-pipeline-dot.is-pulsing { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); animation: pulse 1.3s ease-in-out infinite; }
+.auto-diagnostics { margin: 12px 0; font-size: 13px; }
+.auto-diagnostics > div, .auto-held { margin-top: 8px; padding: 12px; border-radius: 10px; background: var(--bg-panel); }
+.auto-diagnostics ul { display: grid; gap: 8px; margin: 0 0 10px; padding: 0; }
+.auto-diagnostics li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.auto-diagnostics .is-ok svg { color: var(--accent); }
+.auto-diagnostics small { margin-right: 12px; }
+.auto-intervention { margin-top: 12px; }
+.auto-intervention textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 10px; }
+.auto-held { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.auto-pipeline, .auto-outcome { --result-color: var(--text-muted); }
+:is(.auto-pipeline, .auto-outcome)[data-tone=success] { --result-color: var(--success); }
+:is(.auto-pipeline, .auto-outcome)[data-tone=warning] { --result-color: var(--warning); }
+:is(.auto-pipeline, .auto-outcome)[data-tone=failure] { --result-color: var(--danger-text); }
+:is(.auto-pipeline, .auto-outcome)[data-tone=running] { --result-color: var(--accent); }
+.auto-pipeline {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--result-color) 44%, var(--border));
+  border-inline-start: 4px solid var(--result-color);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--result-color) 7%, var(--bg-surface));
+}
+.auto-result { display: flex; align-items: flex-start; gap: 10px; overflow-wrap: anywhere; }
+.auto-result > svg { color: var(--result-color); flex: none; }
+.auto-result-body { flex: 1; min-width: 0; }
+.auto-result-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.auto-result-heading strong, .auto-result .auto-result-issue, .auto-state.auto-outcome {
+  color: color-mix(in srgb, var(--result-color) 68%, var(--text-strong));
+  font-weight: 700;
+}
+.auto-result-heading strong { font-size: 17px; line-height: 26px; }
+.auto-result-heading time { color: var(--text-muted); font-size: 12px; }
+.auto-result p { margin: 5px 0 0; font-size: 13px; line-height: 1.55; color: var(--text); }
+.auto-result-link, .auto-state.auto-outcome { display: inline-flex; gap: 5px; align-items: center; vertical-align: middle; }
+.auto-result-link { margin: 8px 0 0 36px; font-weight: 600; }
+.auto-pipeline .auto-pipeline-steps { margin-top: 12px; }
+.auto-tests > summary { cursor: pointer; color: inherit; font-weight: 500; }
+.auto-tests[open] > summary { margin-bottom: 12px; }
 .auto-pipeline-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
 .auto-pipeline-step { display: flex; align-items: center; gap: 6px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-page); color: var(--text-muted); font-size: 11px; min-width: 0; }
 .auto-pipeline-step span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
