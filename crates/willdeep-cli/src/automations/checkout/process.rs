@@ -21,6 +21,12 @@ mod runner;
 pub(crate) use runner::Runner;
 #[path = "sandbox.rs"]
 mod sandbox;
+#[path = "swiftui.rs"]
+mod swiftui;
+#[path = "xcode.rs"]
+mod xcode;
+pub(super) use sandbox::swift_available;
+pub(in crate::automations) use xcode::check_xcode;
 
 pub(super) fn verification_programs() -> Vec<&'static str> {
     [
@@ -303,8 +309,14 @@ pub(super) fn run_check(
         .checked_add(timeout)
         .context("invalid verification timeout")?;
     active(deadline, cancel)?;
-    let runner = super::Runner::parse(argv)?;
-    sandbox::supported(&argv[0])?;
+    let swift = argv == [super::SWIFT_UI] && batch_base.is_some() && regression.is_none();
+    let runner = if swift {
+        None
+    } else {
+        let runner = super::Runner::parse(argv)?;
+        sandbox::supported(&argv[0])?;
+        Some(runner)
+    };
     // Never unlink this inode. Queued processes may have opened it already.
     let _lock = acquire(
         Path::new("/tmp/willdeep-automation-heavy-v1.lock"),
@@ -313,6 +325,18 @@ pub(super) fn run_check(
     )?;
     verify(dir, head)?;
     active(deadline, cancel)?;
+    let Some(runner) = runner else {
+        let check = swiftui::check(
+            dir,
+            batch_base.context("missing SwiftUI baseline")?,
+            head,
+            deadline,
+            cancel,
+        )?;
+        verify(dir, head)?;
+        active(deadline, cancel)?;
+        return Ok(check);
+    };
     let snapshot = Snapshot::create(dir, head, regression)?;
     if argv[0] == "docker-cargo" {
         let (code, mut output) = docker::check(&snapshot, argv, deadline, cancel)?;

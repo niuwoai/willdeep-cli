@@ -152,6 +152,243 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); client.clear(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+describe("自动化配置与巡检冲突", () => {
+  const scan = { id: run.id, updated_at: 100, status: "running", next_page: 1, message: "", current_issue: 137 };
+  const agy = { executor: "agy" as const, profile: "", model: "external-model" };
+  const external = { ...config, allow_external: true, auto_deliver: true, delivery_target: "pr" as const,
+    enabled: true, continuous: true, auto_merge: true,
+    roles: { triage: agy, implementation: agy, review: agy, diagnosis: agy } };
+
+  async function editBuiltin(overrides: Partial<View> = {}) {
+    setWorkspaceView({ ...view, config: external, ...overrides });
+    setup();
+    await screen.findByText("Sample issue");
+    click("配置");
+    for (const role of ["巡检分类", "代码实现", "独立审查", "失败诊断"]) change(role + " 执行器", "builtin");
+  }
+
+  it("四个角色从外部改为内置，允许保留外部选项并沿用默认模型", async () => {
+    await editBuiltin();
+    click("保存配置");
+    clickDialog("确认保存");
+    await screen.findByText("配置已保存");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ action: "save", config: { ...external, roles: config.roles } });
+  });
+
+  it("巡检中点击保存需确认，等待指定巡检停止后才提交四个内置角色", async () => {
+    await editBuiltin({ scan });
+    expect(screen.getByText(/巡检正在运行/)).toBeTruthy();
+    click("保存配置");
+    clickDialog("取消");
+    expect(posts).toHaveLength(0);
+    postResponse = () => {
+      if (posts.length > 1) return json({ ...view, config: { ...external, roles: config.roles, revision: 6 } });
+      setWorkspaceView({ ...view, scan: { ...scan, status: "cancelled" } });
+      return json({ ...view, scan: { ...scan, status: "cancelling" } });
+    };
+    click("保存配置");
+    expect(screen.getByRole("alertdialog").textContent).toContain("自动合并");
+    clickDialog("停止本轮巡检并保存");
+    await screen.findByText("配置已保存", {}, { timeout: 4000 });
+    expect(posts.map(p => p.action)).toEqual(["cancel_scan", "save"]);
+    expect(posts[0]).toMatchObject({ scan_id: scan.id });
+    expect(posts[1]).toMatchObject({ config: { ...external, roles: config.roles } });
+    expect(posts[1]).not.toHaveProperty("stopScanId");
+    expect(posts[0].request_id).not.toBe(posts[1].request_id);
+  });
+
+  it("保存冲突保留草稿，刷新后无需重填或丢弃修改", async () => {
+    await editBuiltin();
+    postResponse = () => {
+      setWorkspaceView({ ...view, scan });
+      return json({ error: "private error body" }, 409);
+    };
+    click("保存配置");
+    clickDialog("确认保存");
+    await screen.findByText(/尚未保存，已保留修改/);
+    await screen.findByText(/巡检正在运行/);
+    expect(document.body.textContent).not.toContain("private error body");
+    expect(screen.getByLabelText("巡检分类 执行器").matches(":disabled")).toBe(false);
+    setWorkspaceView({ ...view, scan: { ...scan, status: "completed" } });
+    await refresh();
+    await waitFor(() => expect(screen.queryByText(/巡检正在运行/)).toBeNull());
+    expect(screen.getByLabelText("代码实现 执行器")).toHaveProperty("value", "builtin");
+    postResponse = () => json(view);
+    click("保存配置"); clickDialog("确认保存");
+    await screen.findByText("配置已保存");
+    expect(posts.map(p => p.action)).toEqual(["save", "save"]);
+    expect(posts[1]).toMatchObject({ config: { roles: config.roles } });
+  });
+
+  it("确认前巡检换代，不沿用上轮的停止授权", async () => {
+    await editBuiltin({ scan });
+    click("保存配置");
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    setWorkspaceView({ ...view, scan: { ...scan, id: "different" } });
+    await refresh();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(posts).toHaveLength(0);
+  });
+
+  it.each(["换了巡检", "修订变化", "开始交付"])("停止后发现%s，不能继续提交", async reason => {
+    await editBuiltin({ scan });
+    postResponse = () => json({ ...view, scan: { ...scan, status: "cancelled", id: reason === "换了巡检" ? "new" : scan.id },
+      config: reason === "修订变化" ? { ...external, revision: 6 } : external,
+      runs: reason === "开始交付" ? [run] : [] });
+    click("保存配置"); clickDialog("停止本轮巡检并保存");
+    await screen.findByText(/尚未保存，已保留修改/);
+    expect(posts.map(p => p.action)).toEqual(["cancel_scan"]);
+    expect(screen.getByLabelText("失败诊断 执行器")).toHaveProperty("value", "builtin");
+  });
+
+  it("等待 CI 时标明具体交付，保留编辑能力且不取消交付", async () => {
+    await editBuiltin({ runs: [{ ...run, status: "awaiting_ci" }] });
+    expect(screen.getByText(/#17 交付尚未结束/)).toBeTruthy();
+    expect(button("保存配置").matches(":disabled")).toBe(true);
+    expect(screen.getByLabelText("独立审查 执行器").matches(":disabled")).toBe(false);
+    expect(posts).toHaveLength(0);
+  });
+});
+
+describe("巡检与交付结果", () => {
+  const message = "Scan finished: 1 issue(s) reviewed, 0 clarification comment(s) posted";
+  const scan = { id: run.id, updated_at: 300, status: "completed", stage: "completed", next_page: null, message };
+  const summary = { reviewed: 1, comments: 0, cached: [], classification_failed: [], comment_failed: [] };
+
+  it("旧版巡检结束后保留分类失败、缓存命中和之前中断的交付", async () => {
+    const steps = [
+      { stage: "fetch", at: 230, message: "Starting scan on page 1" },
+      { stage: "fetch", at: 231, message: "Fetching open issues (page 1)…" },
+      { stage: "triage", at: 233, message: "Inspecting repository & classifying issue #139 with agy…" },
+      { stage: "triage", at: 298, message: "Classification failed; continuing with other issues. Will retry on next scan." },
+      { stage: "triage", at: 299, message: "Reusing cached analysis for issue #137" },
+      { stage: "completed", at: 300, message },
+    ];
+    setWorkspaceView({ ...view, scan: { ...scan, steps },
+      items: [{ ...item, issue: { ...item.issue, number: 137 } }],
+      runs: [{ ...run, number: 137, head_sha: "", status: "interrupted", stage: "interrupted", message: "Cannot launch gh" }],
+    });
+    setup();
+    const result = await screen.findByRole("region", { name: "巡检部分完成" });
+    expect(result.dataset.tone).toBe("warning");
+    const banner = within(result).getByRole("status");
+    expect(banner.textContent).toContain("#139 分类失败");
+    expect(banner.textContent).toContain("#137 复用了上次分析");
+    expect(screen.getByText("#137 · 交付 · 已中断")).toBeTruthy();
+    expect(button("继续执行")).toBeTruthy();
+    expect(screen.queryByText("执行完成")).toBeNull();
+    expect(screen.queryByText("巡检成功")).toBeNull();
+    expect(posts).toHaveLength(0);
+  });
+
+  it("只有正常结束且无失败的巡检才显示绿色成功，不暗示已交付", async () => {
+    setWorkspaceView({ ...view, scan: { ...scan, summary } });
+    setup();
+    const result = await screen.findByRole("region", { name: "巡检成功" });
+    expect(result.dataset.tone).toBe("success");
+    expect(result.textContent).toContain("尚无代码交付记录");
+    expect(result.textContent).toContain("已分析 1 条 Issue");
+    expect(screen.queryByText(/PR 创建成功/)).toBeNull();
+  });
+
+  it.each([
+    [{ ...summary, classification_failed: [139], reviewed: 0 }, "巡检失败", "failure", "#139 分类失败"],
+    [{ ...summary, comment_failed: [137] }, "巡检部分完成", "warning", "#137 评论发送失败"],
+    [{ ...summary, page: 2 }, "本页巡检成功", "success", "已分析 1 条 Issue"],
+  ] as const)("即使没有事件也按结构化结果标记 %j", async (stats, title, tone, detail) => {
+    setWorkspaceView({ ...view, scan: { ...scan, summary: { ...stats, classification_failed: [...stats.classification_failed], comment_failed: [...stats.comment_failed] } } });
+    setup();
+    const result = await screen.findByRole("region", { name: title });
+    expect(result.dataset.tone).toBe(tone);
+    expect(result.textContent).toContain(detail);
+  });
+
+  it("PR 合并后显示可点击的成功结果，提交不一致时撤掉成功标记", async () => {
+    const merged: Run = { ...run, status: "completed", stage: "completed", merged: true,
+      verified: run.head_sha, pushed: run.head_sha, approval: { ...approval, allow_push: true, allow_pr: true },
+      pr: 12, pr_url: "https://github.com/example/repo/pull/12" };
+    setWorkspaceView({ ...view, runs: [merged] });
+    setup();
+    const result = await screen.findByRole("region", { name: "最近一次交付" });
+    expect(result.dataset.tone).toBe("success");
+    expect(result.textContent).toContain("#17 · PR 合并成功");
+    expect(within(result).getByRole("link").getAttribute("href")).toBe(merged.pr_url);
+    setWorkspaceView({ ...view, runs: [{ ...merged, pushed: run.base_sha }] });
+    await refresh();
+    await screen.findByText(/交付结果待核实/);
+    expect(result.dataset.tone).toBe("warning");
+    expect(screen.queryByText(/PR 合并成功/)).toBeNull();
+  });
+});
+
+describe("执行中断与人工接管", () => {
+  const interrupted: Run = { ...run, status: "interrupted", stage: "interrupted", message: "Cannot launch gh", head_sha: "" };
+
+  it("后台启动 gh 失败时显示诊断和确认恢复入口，不提示配置变更", async () => {
+    setWorkspaceView({ ...view, runs: [interrupted] });
+    setup();
+    await screen.findByText(/后台无法启动 gh/);
+    expect(screen.queryByText("重新核对")).toBeNull();
+    click("继续执行");
+    expect(posts).toHaveLength(0);
+    click("确认恢复");
+    await waitFor(() => expect(posts[0]).toMatchObject({ action: "resume", generation: 6, revision: 5, run_id: run.id }));
+  });
+
+  it("诊断只读取当前项目后台状态，结果不覆盖项目视图", async () => {
+    postResponse = () => json({ git: true, gh: true, login: "mismatch", executors: { codex: false, builtin: true } });
+    setup();
+    await screen.findByText("Sample issue");
+    click("环境诊断");
+    await screen.findByText(/gh auth switch/);
+    expect(screen.getByText(/后台找不到该执行器/)).toBeTruthy();
+    expect(screen.getByText("Sample issue")).toBeTruthy();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ action: "diagnose", workspace });
+  });
+
+  it("指导不会自动提交，确认后只附加文字并沿用原授权", async () => {
+    setWorkspaceView({ ...view, runs: [interrupted] });
+    setup();
+    await screen.findByText("追加指导");
+    click("追加指导");
+    expect(button("确认追加并执行").matches(":disabled")).toBe(true);
+    change("补充修复要求", "  图标垂直居中  ");
+    expect(posts).toHaveLength(0);
+    click("确认追加并执行");
+    await waitFor(() => expect(posts[0]).toMatchObject({ action: "resume", generation: 6, revision: 5, run_id: run.id, guidance: "图标垂直居中" }));
+    expect(posts[0]).not.toHaveProperty("approval");
+  });
+
+  it("已发布或远端结果未知时禁止追加指导", async () => {
+    setWorkspaceView({ ...view, runs: [{ ...interrupted, intent: "push" }] });
+    setup();
+    await screen.findByText("Sample issue");
+    expect(screen.queryByText("人工接管")).toBeNull();
+    expect(screen.queryByText("追加指导")).toBeNull();
+    setWorkspaceView({ ...view, runs: [{ ...interrupted, pushed: run.head_sha }] });
+    await refresh();
+    expect(screen.queryByText("追加指导")).toBeNull();
+  });
+
+  it("接管和解除都需确认并绑定任务代次，保留工作树可定位", async () => {
+    setWorkspaceView({ ...view, runs: [run] });
+    setup();
+    await screen.findByText("人工接管");
+    click("人工接管");
+    expect(posts).toHaveLength(0);
+    setWorkspaceView({ ...view, items: [], runs: [{ ...run, status: "manual_hold", stage: "manual_hold", generation: 7, worktree: "/work/retained" }] });
+    clickDialog("人工接管");
+    await screen.findByText("/work/retained");
+    expect(posts[0]).toMatchObject({ action: "takeover", generation: 6, run_id: run.id });
+    expect(screen.queryByText("继续执行")).toBeNull();
+    click("解除接管");
+    clickDialog("解除接管");
+    await waitFor(() => expect(posts[1]).toMatchObject({ action: "release", generation: 7, run_id: run.id }));
+  });
+});
+
 describe("工作区与设置", () => {
   it("多项目切换时离开草稿需确认，按已登记目录请求", async () => {
     workspaceViews[workspaces[1].path] = { ...view, binding: { ...binding, repo: "example/beta" }, items: [] };
@@ -364,7 +601,47 @@ describe("工作区与设置", () => {
     await screen.findByText("Sample issue");
     click("配置");
     expect(screen.getByLabelText(/代码验证方式/)).toHaveProperty("value", "custom");
-    expect(screen.getByLabelText("沙箱验证命令")).toHaveProperty("value", "ruby test.rb");
+    expect(screen.getByLabelText("指定测试命令（可选）")).toHaveProperty("value", "ruby test.rb");
+  });
+  it("旧项目的 Docker 不可用时保存自动测试，无需修命令", async () => {
+    setWorkspaceView({ ...view, verification_programs: ["python3", "ruby"], config: {
+      ...config, auto_deliver: true, verification_mode: "custom", test_command: ["docker-cargo", "test"],
+    } });
+    setup(); await screen.findByText("Sample issue"); click("配置");
+    expect(screen.getByText(/高级测试设置/).closest("details")?.open).toBe(false);
+    expect(screen.getByText(/原测试工具当前不可用/)).toBeTruthy();
+    expect(screen.queryByLabelText("指定测试命令（可选）")).toBeNull();
+    click("保存配置"); clickDialog("确认保存");
+    await waitFor(() => expect(posts[0]).toMatchObject({ config: { verification_mode: "smart", test_command: [] } }));
+  });
+  it("高级设置中的空命令自动保存为智能选择", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
+    fireEvent.click(await screen.findByLabelText(/可修复时自动/));
+    fireEvent.click(screen.getByText(/高级测试设置/));
+    fireEvent.change(screen.getByLabelText(/代码验证方式/), { target: { value: "custom" } });
+    click("保存配置"); clickDialog("确认保存");
+    await waitFor(() => expect(posts[0]).toMatchObject({ config: { verification_mode: "smart", test_command: [] } }));
+  });
+  it("自定义 Ruby 命令无效时可以直接切回智能选择", async () => {
+    setWorkspaceView({ ...view, verification_programs: ["ruby"], config: { ...config, verification_mode: "custom", test_command: ["ruby", "test.rb"] } });
+    setup(); await screen.findByText("Sample issue"); click("配置");
+    fireEvent.change(screen.getByLabelText("指定测试命令（可选）"), { target: { value: "ruby -e hello" } });
+    expect(screen.getByText(/不支持 -e/)).toBeTruthy();
+    expect(button("保存配置").matches(":disabled")).toBe(true);
+    click("改用智能选择，无需填写命令");
+    expect(screen.getByLabelText(/代码验证方式/)).toHaveProperty("value", "smart");
+    expect(screen.queryByLabelText("指定测试命令（可选）")).toBeNull();
+    expect(button("保存配置").matches(":disabled")).toBe(false);
+  });
+  it("可信 Xcode 项目启用标签限定的 develop 全流程，无需手填命令", async () => {
+    setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
+    fireEvent.change(await screen.findByLabelText(/develop 全自动交付/), { target: { value: "xcode" } });
+    expect(screen.queryByLabelText("指定测试命令（可选）")).toBeNull();
+    expect(screen.getByText(/不受单进程沙箱限制/)).toBeTruthy();
+    click("保存配置");
+    clickDialog("确认保存");
+    await waitFor(() => expect(posts[0]).toMatchObject({ config: { branch: "develop", issue_scope: "label", develop_pipeline: "xcode",
+      continuous: true, auto_merge: true, auto_deliver: true, verification_mode: "smart", test_command: [], delivery_target: "pr" } }));
   });
   it("多个远端时必须明确选择，内置模型智能验证无需命令", async () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [], git_remotes: ["origin", "upstream"] });
@@ -392,7 +669,7 @@ describe("工作区与设置", () => {
     setWorkspaceView({ ...view, config: null, binding: null, items: [] }); setup();
     fireEvent.click(await screen.findByLabelText(/可修复时自动/));
     expect(screen.getByLabelText(/代码验证方式/)).toHaveProperty("value", "smart");
-    expect(screen.queryByLabelText("沙箱验证命令")).toBeNull();
+    expect(screen.queryByLabelText("指定测试命令（可选）")).toBeNull();
     click("保存配置");
     clickDialog("确认保存");
     await waitFor(() => expect(posts[0]).toMatchObject({ config: { auto_deliver: true, verification_mode: "smart", test_command: [] } }));
@@ -449,10 +726,10 @@ describe("工作区与设置", () => {
     fireEvent.change(screen.getByLabelText(/每批最多/), { target: { value: "3" } });
     expect(button("保存配置").matches(":disabled")).toBe(false);
     fireEvent.change(screen.getByLabelText(/代码验证方式/), { target: { value: "custom" } });
+    expect(button("保存配置").matches(":disabled")).toBe(false);
+    fireEvent.change(screen.getByLabelText("指定测试命令（可选）"), { target: { value: "sh evil.sh" } });
     expect(button("保存配置").matches(":disabled")).toBe(true);
-    fireEvent.change(screen.getByLabelText("沙箱验证命令"), { target: { value: "sh evil.sh" } });
-    expect(button("保存配置").matches(":disabled")).toBe(true);
-    fireEvent.change(screen.getByLabelText("沙箱验证命令"), { target: { value: "python3 -m unittest discover" } });
+    fireEvent.change(screen.getByLabelText("指定测试命令（可选）"), { target: { value: "python3 -m unittest discover" } });
     const target=screen.getByLabelText(/自动修复交付终点/);
     fireEvent.change(target,{target:{value:"pr"}});
     fireEvent.click(screen.getByLabelText(/自动合并到目标分支/));
@@ -653,7 +930,7 @@ describe("巡检与授权", () => {
     });
     setup();
     expect(await screen.findByText(/当前执行进度/)).toBeTruthy();
-    expect(screen.getAllByText(/Inspecting repository & classifying issue #18/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/正在用 agy 读码并分析 #18/).length).toBeGreaterThan(0);
 
     // 巡检结束后验证待澄清发表评论与一键开始修复
     setWorkspaceView({

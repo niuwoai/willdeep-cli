@@ -284,24 +284,28 @@ pub(super) fn patch(files: &Sources, plan: Edits) -> Result<(String, Sources)> {
                 && protected_lines(new).eq(protected_lines(before.as_deref().unwrap_or_default())),
             Block("Refusing an empty or sensitive replacement")
         );
-        let old = before.as_deref().unwrap_or_default();
-        diff.push_str(&format!("diff --git \"a/{path}\" \"b/{path}\"\n"));
-        if before.is_none() {
-            diff.push_str("new file mode 100644\n--- /dev/null\n");
-        } else {
-            diff.push_str(&format!("--- \"a/{path}\"\n"));
-        }
-        diff.push_str(&format!(
-            "+++ \"b/{path}\"\n@@ -{},{} +1,{} @@\n",
-            usize::from(!old.is_empty()),
-            old.lines().count(),
-            new.lines().count()
-        ));
-        lines(&mut diff, '-', old);
-        lines(&mut diff, '+', new);
+        append_patch(&mut diff, path, before.as_deref(), new);
     }
     ensure!(!diff.is_empty(), Block("Worker made no progress"));
     Ok((diff, result))
+}
+
+fn append_patch(diff: &mut String, path: &str, before: Option<&str>, new: &str) {
+    let old = before.unwrap_or_default();
+    diff.push_str(&format!("diff --git \"a/{path}\" \"b/{path}\"\n"));
+    if before.is_none() {
+        diff.push_str("new file mode 100644\n--- /dev/null\n");
+    } else {
+        diff.push_str(&format!("--- \"a/{path}\"\n"));
+    }
+    diff.push_str(&format!(
+        "+++ \"b/{path}\"\n@@ -{},{} +1,{} @@\n",
+        usize::from(!old.is_empty()),
+        old.lines().count(),
+        new.lines().count()
+    ));
+    lines(diff, '-', old);
+    lines(diff, '+', new);
 }
 
 impl Delivery {
@@ -378,7 +382,7 @@ impl Delivery {
     pub(super) async fn commit(
         &mut self,
         files: Sources,
-        (diff, expected): (String, Sources),
+        (mut diff, expected): (String, Sources),
     ) -> Result<()> {
         let digest = Sha256::digest(serde_json::to_vec(&(&self.run.base_sha, &expected))?);
         let fingerprint = format!("{digest:x}");
@@ -397,6 +401,23 @@ impl Delivery {
             self.sources().await? == files,
             Block("Checkout changed during implementation")
         );
+        let mut scope = self.edit_paths()?;
+        if self.pipeline() {
+            let (version, files) = self.release_files().await?;
+            if self.run.head_sha.is_empty() {
+                for (path, (before, after)) in &files {
+                    append_patch(&mut diff, path, before.as_deref(), after);
+                }
+                self.record(
+                    "candidate",
+                    &format!("Preparing {version} and CHANGELOG.md"),
+                    |_| {},
+                )?;
+            } else {
+                self.check_release().await?;
+            }
+            scope.extend(files.into_keys());
+        }
         self.guard()?;
         let dir = self.dir();
         git(
@@ -415,7 +436,6 @@ impl Delivery {
             .to_owned();
         self.guard()?;
         let base = self.run.base_sha.clone();
-        let scope = self.edit_paths()?;
         let message = format!("Address regression for {}", self.run.references());
         let path = dir.clone();
         let head = blocking(move || checkout::commit(&path, &base, &scope, &message)).await?;

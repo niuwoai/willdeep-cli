@@ -23,6 +23,7 @@ pub(crate) use continuous::{drive, waiting};
 mod delivery;
 mod dispatch;
 mod github;
+mod intervention;
 mod policy;
 pub(crate) mod skills;
 mod store;
@@ -72,6 +73,10 @@ pub(crate) fn safe_invalid_detail(error: &anyhow::Error) -> &'static str {
         "Select a remote with a single destination",
         "Select the workspace at the Git repository root",
         "Invalid target branch",
+        github::GH_MISSING,
+        github::GIT_MISSING,
+        github::GH_LAUNCH,
+        github::GIT_LAUNCH,
         github::READ_INTERRUPTED,
         github::GH_FAILED,
         "git failed; check credentials, rate limits and remote state",
@@ -163,7 +168,9 @@ fn finish(home: &Path, id: Uuid, job: Job, cancelled: bool, result: Result<()>) 
             }
             Job::Delivery(run_id) => {
                 let run = project.run_mut(run_id)?;
-                if cancelled || run.status == "cancelling" {
+                if run.status == "handing_over" {
+                    run.hold();
+                } else if cancelled || run.status == "cancelling" {
                     if run.intent.is_some() {
                         run.status = "interrupted".into();
                         run.note(
@@ -299,6 +306,11 @@ pub(crate) async fn execute(
     params: Value,
 ) -> Result<Value> {
     let writable = access()?;
+    if operation == "automation.diagnose" {
+        let report = intervention::diagnose(home, workspace_id, root).await?;
+        access()?;
+        return Ok(report);
+    }
     if operation == "automation.list" {
         return view(home, workspace_id, root, writable).await;
     }
@@ -400,6 +412,7 @@ pub(crate) fn remove_project(home: &Path, id: Uuid) -> Result<()> {
             project.pending.clear();
             project.config.continuous = false;
             project.config.auto_merge = false;
+            project.config.develop_pipeline = policy::DevelopPipeline::Off;
         }
         Ok(())
     })
@@ -415,7 +428,7 @@ pub(crate) fn save_global_skills(home: &Path, selected: Vec<String>) -> Result<V
 }
 
 async fn view(home: &Path, id: Uuid, root: &Path, writable: bool) -> Result<Value> {
-    let mut view = store::view(home, id, root)?;
+    let mut view = store::view(home, id, root, writable)?;
     view["writable"] = json!(writable);
     view["verification_programs"] = json!(checkout::verification_programs());
     // A missing checkout must not hide history or turn an accepted write into a failure.

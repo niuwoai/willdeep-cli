@@ -940,6 +940,8 @@ const MUTATING_OPERATIONS: &[&str] = &[
     "automation.comment",
     "automation.approve",
     "automation.cancel",
+    "automation.takeover",
+    "automation.release",
     "automation.resume",
     "automation.check_ci",
     "schedule.create",

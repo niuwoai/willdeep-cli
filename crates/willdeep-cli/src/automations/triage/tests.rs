@@ -314,6 +314,7 @@ fn project() -> store::Project {
             stage: String::new(),
             current_issue: None,
             steps: vec![],
+            summary: None,
         }),
         items: vec![item(3), item(1)],
         runs: Vec::new(),
@@ -348,6 +349,35 @@ fn unchanged_merged_companion_is_skipped_but_new_feedback_is_reconsidered() {
     progress.skip_merged(&db, &binding(), &mut rows);
     assert_eq!(progress.covered, [8].into());
     assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [7]);
+}
+
+#[test]
+fn scan_summary_preserves_failures_and_cached_rows_after_log_truncation() {
+    let mut project = project();
+    let progress = Progress {
+        items: vec![item(137)],
+        summary: store::ScanSummary {
+            cached: vec![137],
+            classification_failed: vec![139],
+            comment_failed: vec![137],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    progress.save(&mut project, &Ok(None)).unwrap();
+    let scan = project.scan.as_mut().unwrap();
+    for _ in 0..70 {
+        scan.note("deliver", None, "delivery activity");
+    }
+    let restored: Scan = serde_json::from_value(serde_json::to_value(scan).unwrap()).unwrap();
+    let summary = restored.summary.unwrap();
+    assert_eq!(summary.reviewed, 1);
+    assert_eq!(summary.comments, 0);
+    assert_eq!(summary.cached, [137]);
+    assert_eq!(summary.classification_failed, [139]);
+    assert_eq!(summary.comment_failed, [137]);
+    assert_eq!(restored.status, "completed");
+    assert_eq!(restored.next_page, None);
 }
 
 #[test]

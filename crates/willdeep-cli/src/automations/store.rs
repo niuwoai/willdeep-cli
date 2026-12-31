@@ -80,6 +80,20 @@ pub(super) struct Scan {
     pub current_issue: Option<u64>,
     #[serde(default)]
     pub steps: Vec<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ScanSummary>,
+}
+
+// Per-page outcome survives truncation of the activity log. The scheduler's
+// status and pagination cursor remain independent of individual issue failures.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct ScanSummary {
+    pub page: Option<u32>,
+    pub reviewed: usize,
+    pub cached: Vec<u64>,
+    pub comments: usize,
+    pub classification_failed: Vec<u64>,
+    pub comment_failed: Vec<u64>,
 }
 impl Scan {
     pub(super) fn note(&mut self, stage: &str, issue: Option<u64>, message: &str) {
@@ -166,6 +180,8 @@ pub(super) struct Run {
     // inspections invalidate old controls but must reuse the verified tree.
     #[serde(default)]
     pub checkout_generation: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guidance: String,
 }
 impl Run {
     pub(super) fn merged_into(&self, binding: &Binding) -> bool {
@@ -213,7 +229,7 @@ impl Run {
     pub fn live(&self) -> bool {
         matches!(
             self.status.as_str(),
-            "running" | "cancelling" | "queued" | "awaiting_ci"
+            "running" | "cancelling" | "handing_over" | "queued" | "awaiting_ci"
         )
     }
 }
@@ -228,13 +244,15 @@ impl Project {
         self.scan = None;
     }
 
-    fn view(&self, delivered: &std::collections::BTreeSet<&str>) -> Value {
+    fn view(&self, delivered: &BTreeSet<&str>, held: &BTreeSet<u64>) -> Value {
         // Retain the assessment in the page cache, but do not offer a brief
         // whose exact fingerprint admission will refuse, even in another root.
         let items: Vec<_> = self
             .items
             .iter()
-            .filter(|item| !delivered.contains(item.fingerprint.as_str()))
+            .filter(|item| {
+                !delivered.contains(item.fingerprint.as_str()) && !held.contains(&item.issue.number)
+            })
             .map(|item| {
                 let mut value = serde_json::to_value(item).unwrap_or(Value::Null);
                 if let Some(receipt) = self.commented.get(&item.issue.number)
@@ -259,7 +277,7 @@ impl Project {
                 "id":s.id,"status":s.status,"message":s.message,"updated_at":s.updated_at,
                 "next_page":s.next_page,"stage":s.stage,"current_issue":s.current_issue,
                 "issue_numbers":s.issue_numbers,
-                "steps":s.steps
+                "steps":s.steps, "summary":s.summary
             })
         });
         let runs = self
@@ -273,7 +291,7 @@ impl Project {
                     "events":r.events,"branch":r.branch,"base_sha":r.base_sha,"head_sha":r.head_sha,
                     "pushed":r.pushed,"pr":r.pr,"pr_url":r.pr_url,"updated_at":r.updated_at,
                     "expires":r.expires,"tokens":r.tokens,"intent":r.intent,"verified":r.verified,
-                    "generation":r.generation,"local_branch":r.local_branch()
+                    "generation":r.generation,"local_branch":r.local_branch(),"guidance_length":r.guidance.chars().count()
                 })
             })
             .collect::<Vec<_>>();
@@ -340,11 +358,36 @@ pub(super) fn view_in_ledger(db: &Ledger, id: Uuid, root: &Path) -> Result<Value
         .filter(|run| run.status == "completed")
         .flat_map(|run| run.items().map(|i| i.fingerprint.as_str()))
         .collect();
-    Ok(project.view(&delivered))
+    let held = intervention::held_numbers(db, &project.binding);
+    Ok(project.view(&delivered, &held))
 }
 
-pub(super) fn view(home: &Path, id: Uuid, root: &Path) -> Result<Value> {
-    transaction(home, false, |db| view_in_ledger(db, id, root))
+pub(super) fn view(home: &Path, id: Uuid, root: &Path, writable: bool) -> Result<Value> {
+    let (mut result, paths) = transaction(home, false, |db| {
+        let view = view_in_ledger(db, id, root)?;
+        let paths = db
+            .projects
+            .get(&id)
+            .into_iter()
+            .flat_map(|p| &p.runs)
+            .filter(|r| writable && r.status == "manual_hold")
+            .map(|r| (r.id.to_string(), r.worktree(home)))
+            .collect::<HashMap<_, _>>();
+        Ok((view, paths))
+    })?;
+    if !paths.is_empty()
+        && let Some(runs) = result["runs"].as_array_mut()
+    {
+        for run in runs {
+            if let Some(path) = run["id"].as_str().and_then(|key| paths.get(key))
+                && path.is_dir()
+                && path.canonicalize().as_ref().ok() == Some(path)
+            {
+                run["worktree"] = json!(path);
+            }
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn global_skills(home: &Path) -> Result<Vec<String>> {
@@ -366,7 +409,7 @@ pub(super) fn claim(db: &Ledger, b: &Binding, number: u64) -> Result<()> {
             && p.binding.host == b.host
             && p.runs
                 .iter()
-                .any(|r| r.owns(number) && (r.live() || r.intent.is_some()))),
+                .any(|r| r.owns(number) && (r.live() || r.held() || r.intent.is_some()))),
         "An active delivery or an unresolved remote write already owns this issue"
     );
     Ok(())
@@ -424,6 +467,10 @@ pub(crate) fn recover(home: &Path) -> Result<()> {
                 .iter_mut()
                 .filter(|r| r.live() && r.status != "awaiting_ci")
             {
+                if r.status == "handing_over" {
+                    r.hold();
+                    continue;
+                }
                 r.status = "interrupted".into();
                 r.note(
                     "interrupted",

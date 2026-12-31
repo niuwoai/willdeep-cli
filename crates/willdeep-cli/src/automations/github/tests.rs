@@ -1,5 +1,41 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn tool_resolution_ignores_workspace_and_preserves_explicit_priority() {
+    let dirs = [".", "tools", "/bin", "/usr/bin"].map(std::path::PathBuf::from);
+    assert_eq!(
+        executable("sh", dirs.into_iter()).as_deref(),
+        Some(Path::new("/bin/sh"))
+    );
+    assert!(executable("gh", [std::path::PathBuf::from(".")].into_iter()).is_none());
+    assert_eq!(
+        resolve_in_path("missing-github-tool", std::ffi::OsStr::new(""))
+            .unwrap_err()
+            .to_string(),
+        GIT_MISSING
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finder_path_can_launch_installed_homebrew_gh() {
+    let expected = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.is_file());
+    let Some(expected) = expected else { return };
+    let path = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");
+    let program = resolve_in_path("gh", path).unwrap();
+    assert_eq!(program, expected);
+    let output = std::process::Command::new(program)
+        .env("PATH", path)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stdout.starts_with(b"gh version"));
+}
+
 #[tokio::test]
 async fn retries_are_bounded_and_stop_on_definitive_errors() {
     for (responses, expected, count) in [

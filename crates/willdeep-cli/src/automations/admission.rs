@@ -46,7 +46,19 @@ enum Operation {
         run_id: Uuid,
         generation: u32,
     },
+    Takeover {
+        revision: u64,
+        run_id: Uuid,
+        generation: u32,
+    },
+    Release {
+        revision: u64,
+        run_id: Uuid,
+        generation: u32,
+    },
     Resume {
+        #[serde(default)]
+        guidance: Option<String>,
         #[serde(default)]
         restart_builtin: bool,
         revision: u64,
@@ -162,6 +174,7 @@ pub(super) fn available(
                 r.owns(number)
                     && (r.live()
                         || r.intent.is_some()
+                        || r.held()
                         || r.status == "interrupted"
                         || (r
                             .items()
@@ -323,8 +336,16 @@ impl<'a> Request<'a> {
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(id, root, &params))?)
         );
-        let operation = serde_json::from_value(params)
+        let mut operation = serde_json::from_value(params)
             .map_err(|_| anyhow::anyhow!("Invalid automation parameters"))?;
+        // A blank optional override means automatic selection. Keep invalid
+        // nonempty commands subject to the normal runner and argument checks.
+        if let Operation::Save { config } = &mut operation
+            && config.verification_mode == Some(policy::VerificationMode::Custom)
+            && config.test_command.is_empty()
+        {
+            config.verification_mode = Some(policy::VerificationMode::Smart);
+        }
         Ok(Self {
             id,
             root,
@@ -476,6 +497,10 @@ impl<'a> Request<'a> {
                     "Finish or cancel active work before editing settings"
                 );
                 if !store::same_repo(&p.binding, &binding) {
+                    ensure!(
+                        !p.runs.iter().any(Run::held),
+                        "Release manual control before rebinding"
+                    );
                     p.commented.clear();
                 }
                 if !store::same_repo(&p.binding, &binding)
@@ -541,6 +566,7 @@ impl<'a> Request<'a> {
                     stage: "fetch".into(),
                     current_issue: None,
                     steps: vec![],
+                    summary: None,
                 };
                 let message = if targeted {
                     format!("Starting targeted scan for issues {issue_numbers:?}")
@@ -699,6 +725,7 @@ impl<'a> Request<'a> {
                     verified: String::new(),
                     generation: 0,
                     checkout_generation: 0,
+                    guidance: String::new(),
                 };
                 run.note(
                     "approved",
@@ -706,6 +733,25 @@ impl<'a> Request<'a> {
                 );
                 p.runs.push(run);
                 Action::Start(Job::Delivery(id))
+            }
+            Operation::Takeover {
+                revision,
+                run_id,
+                generation,
+            } => {
+                ensure!(writable, "This workspace is read-only");
+                current(self.project(db)?, *revision)?;
+                intervention::takeover(db, self.id, *run_id, *generation)?
+            }
+            Operation::Release {
+                revision,
+                run_id,
+                generation,
+            } => {
+                ensure!(writable, "This workspace is read-only");
+                let p = self.project(db)?;
+                current(p, *revision)?;
+                intervention::release(p, *run_id, *generation)?
             }
             Operation::Cancel {
                 revision,
@@ -716,7 +762,7 @@ impl<'a> Request<'a> {
                 current(p, *revision)?;
                 let run = p.run_mut(*run_id)?;
                 ensure!(
-                    run.generation == *generation && run.live(),
+                    run.generation == *generation && run.live() && !run.held(),
                     "Delivery changed or is no longer active"
                 );
                 run.status = if run.status == "awaiting_ci" {
@@ -746,14 +792,19 @@ impl<'a> Request<'a> {
                         ..
                     }
                 );
+                let guidance = match &self.operation {
+                    Operation::Resume { guidance, .. } => guidance.as_deref(),
+                    _ => None,
+                };
+                ensure!(!restart || guidance.is_none(), InvalidSetup);
                 let check_ci = matches!(self.operation, Operation::CheckCi { .. });
                 let p = self.project(db)?;
                 current(p, *revision)?;
                 p.config.validate(writable).context(InvalidSetup)?;
                 let timeout = p.config.timeout_secs;
                 let binding = p.binding.clone();
-                if restart {
-                    check_restart(p, *run_id)?;
+                if restart || guidance.is_some() {
+                    check_restart(p, *run_id, restart)?;
                 }
                 let r = p.run_mut(*run_id)?;
                 ensure!(
@@ -773,6 +824,7 @@ impl<'a> Request<'a> {
                 } else {
                     ensure!(
                         restart
+                            || guidance.is_some()
                             || r.status == "interrupted"
                             || (r.status == "awaiting_ci" && r.expires <= now()),
                         "Delivery cannot be resumed"
@@ -785,8 +837,9 @@ impl<'a> Request<'a> {
                         && p.runs.iter().any(|other| other.id != *run_id
                             && numbers.iter().any(|&n| other.owns(n))
                             && (other.live()
+                                || other.held()
                                 || other.intent.is_some()
-                                || (restart
+                                || ((restart || guidance.is_some())
                                     && (other.merged
                                         || other.pr.is_some()
                                         || !other.pushed.is_empty()
@@ -808,6 +861,8 @@ impl<'a> Request<'a> {
                 r.status = "running".into();
                 if restart {
                     restart_builtin(r)?;
+                } else if let Some(text) = guidance {
+                    intervention::guide(r, text)?;
                 } else if check_ci {
                     r.note("check_ci", "Checking the approved candidate");
                 } else {
@@ -824,7 +879,7 @@ impl<'a> Request<'a> {
     }
 }
 
-fn check_restart(project: &Project, id: Uuid) -> Result<()> {
+fn check_restart(project: &Project, id: Uuid, builtin: bool) -> Result<()> {
     let index = project
         .runs
         .iter()
@@ -834,7 +889,7 @@ fn check_restart(project: &Project, id: Uuid) -> Result<()> {
     let newer = &project.runs[index + 1..];
     ensure!(
         !project.scanning()
-            && run.approval.autonomous
+            && (!builtin || run.approval.autonomous)
             && matches!(run.status.as_str(), "blocked" | "interrupted")
             && run.intent.is_none()
             && run.pushed.is_empty()
@@ -842,7 +897,8 @@ fn check_restart(project: &Project, id: Uuid) -> Result<()> {
             && run.pr_url.is_empty()
             && !run.merged
             && run.base_sha == project.binding.base_sha
-            && (!project.config.roles.implementation.is_external()
+            && (!builtin
+                || !project.config.roles.implementation.is_external()
                 || project.config.builtin_fallback)
             && run
                 .items()

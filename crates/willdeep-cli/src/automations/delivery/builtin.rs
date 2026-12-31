@@ -60,6 +60,7 @@ fn test_evidence(output: &str, passed: bool) -> String {
     // Keep the verdict and test counts even when compilation logs exceed the model budget.
     let verdict = if passed { "passed" } else { "failed" };
     let markers = [
+        "Native XCTest:",
         "web: node ",
         "Test Files ",
         "Tests  ",
@@ -171,6 +172,11 @@ impl Delivery {
         let files = self.sources().await?;
         let mut input = json!({"issues":self.run.items().collect::<Vec<_>>(),"files":candidate::preview(&files),"feedback":feedback,
             "verification_mode":self.config.verification(),"verification":self.sandbox_command()});
+        if self.pipeline() {
+            input["host"] = json!(
+                "The host updates version, build and changelog. Only edit supplied source files."
+            );
+        }
         // Retry only a rejected, in-memory proposal. Never replay a write or change scope.
         let patch = loop {
             self.guard()?;
@@ -212,6 +218,7 @@ impl Delivery {
     }
 
     pub(super) async fn verify_batch(&mut self, summary: String) -> Result<ImplementReport> {
+        self.check_release().await?;
         let mode = self.config.verification();
         if !mode.local() {
             let note = if mode == VerificationMode::CiOnly {
@@ -227,13 +234,25 @@ impl Delivery {
                 blocked_reason: String::new(),
             });
         }
-        if mode == VerificationMode::Smart {
+        if self.native_tests() {
+            self.record(
+                "verification",
+                "Checking release metadata and running native XCTest",
+                |r| {
+                    r.smart_command = vec!["xcodebuild".into(), "test".into()];
+                },
+            )?;
+        } else if mode == VerificationMode::Smart {
             self.select_test().await?;
         }
-        let result = self
-            .test(false)
-            .await
-            .context(Block("Sandbox test unavailable or evidence incomplete"))?;
+        let problem = if self.native_tests() {
+            "Native release checks or XCTest incomplete. Inspect Xcode, package resolution and test results."
+        } else if self.sandbox_command() == [checkout::SWIFT_UI] {
+            "SwiftUI check incomplete. Verify standalone view scope and Command Line Tools, or configure a project test / CI."
+        } else {
+            "Sandbox test unavailable or evidence incomplete"
+        };
+        let result = self.test(false).await.context(Block(problem))?;
         let passed = evidence::check_result(&result, None)?;
         let evidence = test_evidence(&result.output, passed);
         self.record(
