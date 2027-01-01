@@ -45,10 +45,10 @@ impl ChatScheduler {
         {
             return Err("schedule scope and permissions are supplied by the host".into());
         }
-        if let Some(task) = self.running_task {
-            if name != COMPLETE || fields.get("task_id") != Some(&json!(task)) {
-                return Err("a scheduled run can only complete its own task".into());
-            }
+        if let Some(task) = self.running_task
+            && (name != COMPLETE || fields.get("task_id") != Some(&json!(task)))
+        {
+            return Err("a scheduled run can only complete its own task".into());
         }
         fields.insert("_session_id".into(), json!(self.session));
         Ok(())
