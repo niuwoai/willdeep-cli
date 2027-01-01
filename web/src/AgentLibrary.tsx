@@ -18,7 +18,7 @@ type Item = { package: Package; scope: string; installation_revision: number; de
 type Library = { items: Item[]; scope: AgentLibraryScope; account: {origin: string; user_id: string; tenant_id: string} | null };
 type Index = Pick<Definition, "definition_id" | "version" | "name" | "purpose" | "base_role"> & {sha256: string; discovery?: {category: string; rank: number; summary: Record<string, string>; example: Record<string, string>} | null};
 
-export function AgentLibrary({language, onTrial, mode = "library", onNavigate, onDirty}: {language: Language; onTrial: (prompt: string) => void; mode?: "library" | "experiments"; onNavigate?: (mode: "library" | "experiments") => void; onDirty?: (dirty: boolean) => void}) {
+export function AgentLibrary({language, mode = "library", onNavigate, onDirty}: {language: Language; mode?: "library" | "experiments"; onNavigate?: (mode: "library" | "experiments") => void; onDirty?: (dirty: boolean) => void}) {
   const t = (key: AgentTextKey) => agentText(key, language);
   const client = useQueryClient();
   const displayedAccount = useRef("");
@@ -182,7 +182,6 @@ export function AgentLibrary({language, onTrial, mode = "library", onNavigate, o
             {button(item.installation.enabled ? "disable" : "enable", () => act("enable", {...precondition(item), value: !item.installation.enabled}))}
             {item.installation.origin === "local" && button("share", () => act("share", {id: definition.definition_id}), !library.data?.account)}
             {button("history", () => { void scopedMutation("history", {id: definition.definition_id}, value => {setHistoryBase(item); setHistory(value as Package[]);}); })}
-            {button("trial", () => { if (!allowDiscard()) return; const task = window.prompt(t("trialTask")); if (task) onTrial(t("trialPrompt").replace("{id}", definition.definition_id).replace("{task}", task)); }, !item.compatible || !item.installation.enabled)}
             {button("remove", () => { if (window.confirm(t("deleteConfirm"))) act("delete", {id: definition.definition_id}); })}
           </div></details></div>
           <details className="agent-definition-details"><summary>{t("agentDetails")}</summary><code>{definition.definition_id} · {item.package.sha256}</code><pre>{JSON.stringify(definition, null, 2)}</pre></details>

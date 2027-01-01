@@ -42,8 +42,6 @@ vi.mock("./desktopHost", async (importOriginal) => ({
 vi.mock("./RuntimeSidebar", () => ({ RuntimeSidebar: () => null }));
 vi.mock("./WorkflowSidebar", () => ({ WorkflowSidebar: () => null }));
 vi.mock("./ChildSessions", () => ({ ChildSessions: () => null, ChildSessionOrigin: () => null }));
-vi.mock("./SessionCollaboration", () => ({ SessionCollaboration: () => null }));
-vi.mock("./ConversationSchedules", () => ({ ConversationSchedules: () => null }));
 vi.mock("./RuntimeQueue", () => ({ RuntimeQueue: () => null, IndependentTasks: () => null }));
 vi.mock("./ModelPicker", () => ({ ModelPicker: () => null }));
 vi.mock("./SharePanel", () => ({ SharePanel: () => null }));
@@ -149,6 +147,7 @@ function mount(options: { setupResponse?: Promise<Response>; composerError?: str
       return Response.json({});
     }
     if (url === "/api/projects") return Response.json({ writable: true, projects: options.projects ?? workspaces.map((folder) => ({ id: folder.id, name: folder.name, revision: 0, folders: [folder] })) });
+    if (url === "/api/identity") return Response.json({ id: "fixture", name: "测试实例", created_at: 1 });
     if (url === "/api/workspaces") return Response.json(workspaces);
     if (url === "/api/schedules") return Response.json({ tasks: options.scheduleHistory ? [{
       task: { ...newSchedule(first.path, "UTC"), id: "daily", name: "每日巡检", enabled: true, revision: 1 },
@@ -692,7 +691,7 @@ it("groups both directories under one project and binds the first message to the
   const sidebar = within(container.querySelector<HTMLElement>(".chat-sidebar")!);
   await sidebar.findByText(project.name);
   expect(container.querySelectorAll(".project-head")).toHaveLength(1);
-  expect(sidebar.getByText(restored.title)).toBeTruthy();
+  expect(await sidebar.findByText(restored.title)).toBeTruthy();
   fireEvent.click(sidebar.getByRole("button", { name: t.newSessionIn, hidden: true }));
   const chooser = await screen.findByRole("region", { name: editorT.chooseSessionFolder });
   fireEvent.click(within(chooser).getByRole("button", { name: /Other project/ }));
@@ -802,6 +801,20 @@ it.each([true, false])("restores a model-revised goal without changing the human
   if (enabled) expect(screen.getByText("模型更新的目标")).toBeTruthy();
   else expect(screen.queryByText("模型更新的目标")).toBeNull();
   expect(screen.queryByRole("checkbox", { name: t.goalMode })).toBeNull();
+});
+
+it.each([false, true])("主会话只展示实例名，移除协作、定时任务和手动入队入口及无用轮询（桌面端 %s）", async (isDesktop) => {
+  desktop.enabled = isDesktop;
+  const { container, requests } = mount({ workspaces: [focusedWorkspace], sessions: [restored] });
+  await ready(restored.workspace);
+  fireEvent.click(await screen.findByRole("button", { name: restored.title, hidden: true }));
+  expect(await screen.findByRole("button", { name: t.agentTeam })).toBeTruthy();
+  expect(screen.queryByLabelText(/会话协作|会话定时任务/)).toBeNull();
+  fireEvent.change(container.querySelector("textarea")!, { target: { value: "检查项目进度" } });
+  expect(screen.queryByRole("button", { name: "加入待发队列", hidden: true })).toBeNull();
+  expect((await screen.findByText("测试实例")).closest("button")).toBeNull();
+  expect(requests.some(url => url.startsWith("/api/schedules"))).toBe(false);
+  expect(requests.some(url => /\/(peers|peer-messages)(?:[/?]|$)/.test(url))).toBe(false);
 });
 
 it("shows saved conversation messages when a session is selected", async () => {

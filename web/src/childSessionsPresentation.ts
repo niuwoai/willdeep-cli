@@ -1,10 +1,7 @@
 import type { Language } from "./i18n";
 import { childSessionsText } from "./childSessionsMessages";
-import { childTaskControlled, childTaskSubscription, ChildSessionFailure, type ChildSubscription, type ChildTask } from "./childSessionsApi";
+import { childTaskControlled, childTaskSubscription, ChildSessionFailure, type ChildTask } from "./childSessionsApi";
 
-export type TaskOptionsDraft = { subscription: ChildSubscription; dependsOn: string[] };
-export const emptyTaskOptions = (): TaskOptionsDraft => ({ subscription: "auto_wake", dependsOn: [] });
-export const invalidDependencies = (selected: string[], tasks: ChildTask[]) => selected.some((id) => !tasks.some((task) => task.assignment_id === id && childTaskControlled(task)));
 export function childFailureText(error: unknown, language: Language) {
   const t = childSessionsText(language);
   if (!(error instanceof ChildSessionFailure)) return t.error;

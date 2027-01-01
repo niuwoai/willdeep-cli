@@ -14,7 +14,7 @@ it.each([["保留本机并上传", "keep_local"], ["采用云端状态", "use_cl
     if(operation === "resolve") resolveCalls.push(JSON.parse(String(init.body)));
     return {ok:true,json:async()=>operation === "list" ? {items:[],account:{origin:"https://some.im",user_id:"test-a",tenant_id:"test-tenant"}} : operation === "sync" ? {conflicts:[conflict.definition_id],conflict_details:[conflict]} : {resolved:conflict.definition_id,version:"1.0.0-rc9",deleted:choice === "use_cloud"}};
   }));
-  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})}><AgentLibrary language="zh-CN" onTrial={vi.fn()} /></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})}><AgentLibrary language="zh-CN" /></QueryClientProvider>);
   await screen.findByText("https://some.im · test-a / test-tenant");
   fireEvent.click(screen.getByLabelText("智能体库操作"));
   fireEvent.click(screen.getByRole("button",{name:"主动同步"}));
@@ -36,7 +36,7 @@ it.each([["保留本机并上传", "keep_local"], ["采用云端状态", "use_cl
 it("removes conflict choices when the displayed account changes",async()=>{
   const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.endsWith("list") ? {items:[],account:{origin:"https://some.im",user_id:"a",tenant_id:"t"}} : {conflicts:["user/reviewer"],conflict_details:[{definition_id:"user/reviewer",expected_local_revision:"a".repeat(64),expected_remote_etag:"etag",remote_revision:"b".repeat(64),remote_deleted:false,local_version:"1.0.0",remote_version:"1.0.0",pinned:false}]}})));
-  render(<QueryClientProvider client={client}><AgentLibrary language="zh-CN" onTrial={vi.fn()}/></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByText("https://some.im · a / t");
   fireEvent.click(screen.getByLabelText("智能体库操作"));
   fireEvent.click(screen.getByRole("button",{name:"主动同步"}));
@@ -57,7 +57,7 @@ it("creates and validates a complete portable definition through the Runtime API
     calls.push({operation,params});
     return {ok:true,json:async () => operation === "list" ? {items:[],account:null} : {saved:true}};
   }));
-  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})}><AgentLibrary language="zh-CN" onTrial={vi.fn()} /></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})}><AgentLibrary language="zh-CN" /></QueryClientProvider>);
   await screen.findByText("服务账号尚未登录。请在终端运行 willdeep agents login；模型 Provider 可独立配置。");
   fireEvent.click(screen.getByRole("button",{name:"创建"}));
   const editor = screen.getByRole("textbox",{name:"完整定义 JSON（可配置工具和内嵌技能）"});
@@ -76,7 +76,7 @@ function installedFixture(id: string, origin = "local", revision = "a".repeat(64
 }
 it("searches and filters a compact list while retaining advanced actions",async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>({ok:true,json:async()=>({items:[installedFixture("user/local"),installedFixture("official/review","official","b".repeat(64))],account:null})})));
-  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><AgentLibrary language="zh-CN" onTrial={vi.fn()}/></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByRole("button",{name:/user\/local/});
   fireEvent.change(screen.getByRole("textbox",{name:"搜索智能体"}),{target:{value:"official"}});
   expect(screen.queryByRole("button",{name:/user\/local/})).toBeNull();
@@ -86,7 +86,7 @@ it("searches and filters a compact list while retaining advanced actions",async(
   fireEvent.change(screen.getByRole("textbox",{name:"搜索智能体"}),{target:{value:""}});
   fireEvent.change(screen.getByRole("combobox",{name:"来源"}),{target:{value:"local"}});
   fireEvent.click(screen.getByText("更多操作"));
-  for (const name of ["编辑","创建副本","导出","本地模型绑定","固定版本","停用","加入账号同步","版本历史","试运行","删除"]) expect(screen.getByRole("button",{name})).toBeTruthy();
+  for (const name of ["编辑","创建副本","导出","本地模型绑定","固定版本","停用","加入账号同步","版本历史","删除"]) expect(screen.getByRole("button",{name})).toBeTruthy();
 });
 
 it("guards a dirty baseline switch and clears account-scoped candidate state",async()=>{
@@ -95,7 +95,7 @@ it("guards a dirty baseline switch and clears account-scoped candidate state",as
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.endsWith("rsi.list") ? {items:[]} : {items,account}})));
   vi.stubGlobal("confirm",vi.fn(()=>false));
-  render(<QueryClientProvider client={client}><AgentLibrary language="zh-CN" mode="experiments" onTrial={vi.fn()}/></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><AgentLibrary language="zh-CN" mode="experiments"/></QueryClientProvider>);
   await screen.findByRole("option",{name:"user/first · 1.0.0"});
   fireEvent.change(screen.getByRole("combobox",{name:"选择一个已安装智能体"}),{target:{value:items[0].package.sha256}});
   fireEvent.change(screen.getByRole("textbox",{name:"候选专业指令"}),{target:{value:"Unsent private instructions"}});
@@ -113,7 +113,7 @@ it("does not display late history from a previous account",async()=>{
   let finish: (value:unknown)=>void=()=>undefined;
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>url.endsWith("history") ? new Promise(resolve=>{finish=resolve;}) : {ok:true,json:async()=>({items:[item],account})}));
   const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
-  render(<QueryClientProvider client={client}><AgentLibrary language="zh-CN" onTrial={vi.fn()}/></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByRole("button",{name:/user\/first/});
   fireEvent.click(screen.getByText("更多操作")); fireEvent.click(screen.getByRole("button",{name:"版本历史"}));
   await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
@@ -131,7 +131,7 @@ it("hosted loopback still loads the some.im catalog",async()=>{
     if(operation==="catalog") return {ok:true,json:async()=>({items:[{definition_id:"official/reviewer",version:"1.0.0",name:{"zh-Hans":"官方审稿","en":"Official reviewer"},purpose:"Review a pull request",base_role:"reviewer",sha256:"c".repeat(64),discovery:{category:"review",rank:1,summary:{"zh-Hans":"审阅补丁","en":"Review a patch"},example:{"zh-Hans":"审这个 PR","en":"Review this PR"}}}]})};
     return {ok:false,json:async()=>({error:"unexpected "+operation})};
   }));
-  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})}><AgentLibrary language="zh-CN" onTrial={vi.fn()}/></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByText("官方审稿");
   expect(screen.getByText("审阅补丁")).toBeTruthy();
   expect(screen.getByText("当前站点不能安装智能体。精选目录仍可浏览；安装请在本机 WillDeep 中操作。")).toBeTruthy();

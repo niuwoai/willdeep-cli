@@ -225,7 +225,7 @@ it("keeps workflows alongside regular workers and uses the selected parent sessi
   const queryClient = client();
   render(<QueryClientProvider client={queryClient}><ChakraProvider value={defaultSystem}><RuntimeSidebar activity={{ tools: [], artifacts: [], tasks: [], gates: [], attention_count: 0,
     agents: [{ id: "ordinary", parent_id: null, label: "Ordinary worker", background: true, profile: "generalist", model: "worker-model", status: "working", current_turn: 1, current_tool: null, total_tokens: null, elapsed_seconds: 1, finished_seconds_ago: null, worktree_branch: null, dedicated_worktree: false }] }} events={[]} messages={messages.en}
-    onIgnoreEvent={async () => {}} onOpenGate={() => {}} onAgentAction={async () => {}} canSpawnAgent={false} onSpawnAgent={async () => false}
+    onIgnoreEvent={async () => {}} onOpenGate={() => {}}
     workflowPanel={<WorkflowSidebar parentSessionId={PARENT} language="en" messages={messages.en} canControl />} /></ChakraProvider></QueryClientProvider>);
   fireEvent.click(screen.getByRole("button", { name: /Runtime activity/ }));
   expect(screen.getByText("Ordinary worker")).toBeTruthy();

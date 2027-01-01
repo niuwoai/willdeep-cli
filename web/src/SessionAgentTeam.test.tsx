@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
 import { messages } from "./i18n";
-import type { RuntimeActivity, AgentTeamSummary } from "./RuntimeSidebar";
+import type { RuntimeActivity, RuntimeAgent, AgentTeamSummary } from "./RuntimeSidebar";
 import { SessionAgentTeam } from "./SessionAgentTeam";
 
 const t = messages["zh-CN"];
@@ -17,57 +17,54 @@ const fixture: AgentTeamSummary = {
     { id: "user/checker", agy: true, model: "configured" },
   ],
 };
-const refresh = vi.fn(async () => {});
-function panel(team: AgentTeamSummary) {
-  const activity: RuntimeActivity = { tools: [], artifacts: [], tasks: [], agents: [], gates: [], attention_count: 0, teams: [team] };
+const child: RuntimeAgent = {
+  id: "child", parent_id: "root", label: "review", background: true, profile: "reader",
+  model: null, status: "working", current_turn: 1, current_tool: null, total_tokens: 42,
+  elapsed_seconds: 1, finished_seconds_ago: null, worktree_branch: null, dedicated_worktree: false,
+};
+
+function panel(team: AgentTeamSummary, agent = child) {
+  const activity: RuntimeActivity = { tools: [], artifacts: [], tasks: [], agents: [agent], gates: [], attention_count: 0, teams: [team] };
   return <ChakraProvider value={defaultSystem}><SessionAgentTeam activity={activity} messages={t} language="zh-CN"
-    workspace="/selected" session="session" onRefresh={refresh} onClose={vi.fn()} /></ChakraProvider>;
+    workspace="/selected" session="session" onClose={vi.fn()} /></ChakraProvider>;
 }
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it("queues the active parent's configured agy specialist without sending model or executor settings", async () => {
-  const send = vi.fn(async () => new Response("{}", { status: 202 }));
-  vi.stubGlobal("fetch", send);
-  render(panel(fixture));
-  expect(screen.getByRole("option", { name: "user/checker · agy · configured" })).toBeTruthy();
-  fireEvent.change(screen.getByLabelText(t.agentProfile), { target: { value: "user/checker" } });
-  const field = screen.getByLabelText(t.agentTask);
-  fireEvent.change(field, { target: { value: "  inspect  " } });
-  fireEvent.keyDown(field, { key: "Enter", isComposing: true });
-  expect(send).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: t.spawnAgent }));
-  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
-  expect(send).toHaveBeenCalledExactlyOnceWith("/api/runtime/agents/spawn", expect.objectContaining({
-    body: JSON.stringify({ workspace: "/selected", session_id: "session", profile: "user/checker", prompt: "inspect" }),
-  }));
-});
-
-it("never silently replaces a removed selection or dispatches to another parent", () => {
+it("主任务从运行到结束，面板始终只提供查看和关闭操作", () => {
   const send = vi.fn();
   vi.stubGlobal("fetch", send);
   const view = render(panel(fixture));
-  fireEvent.change(screen.getByLabelText(t.agentProfile), { target: { value: "user/checker" } });
-  fireEvent.change(screen.getByLabelText(t.agentTask), { target: { value: "inspect" } });
-  for (const stale of [
-    { ...fixture, read_only_profiles: fixture.read_only_profiles?.slice(0, 1) },
-    { ...fixture, parent_session_id: "another" },
-    { ...fixture, read_only_profiles: [] },
-  ]) {
-    view.rerender(panel(stale));
-    fireEvent.click(screen.getByRole("button", { name: t.spawnAgent }));
-    fireEvent.keyDown(screen.getByLabelText(t.agentTask), { key: "Enter" });
-    expect(send).not.toHaveBeenCalled();
+  const team = within(screen.getByRole("complementary", { name: t.agentTeam }));
+  for (const status of ["working", "queued", "done", "interrupted"]) {
+    const profiles = status === "working" ? fixture.read_only_profiles : undefined;
+    view.rerender(panel({ ...fixture, read_only_profiles: profiles }, { ...child, status }));
+    expect(team.getByText(new RegExp(t.teamUsage))).toBeTruthy();
+    expect(team.queryByRole("textbox")).toBeNull();
+    expect(team.queryByRole("combobox")).toBeNull();
+    expect(team.getAllByRole("button")).toEqual([
+      team.getByRole("button", { name: t.close }),
+      team.getByRole("button", { name: t.details }),
+    ]);
   }
+  expect(send).not.toHaveBeenCalled();
 });
 
-it("keeps the draft intact and displays a rejection without an automatic retry", async () => {
-  const send = vi.fn(async () => new Response(JSON.stringify({ error: "Parent ended" }), { status: 409 }));
+it("没有当前会话的团队时展示空状态，隐藏其他会话的 Agent", () => {
+  render(panel({ ...fixture, parent_session_id: "another" }));
+  expect(screen.getByText(t.agentTeamEmpty)).toBeTruthy();
+  expect(screen.queryByText("review")).toBeNull();
+  expect(screen.queryByRole("button", { name: t.details })).toBeNull();
+});
+
+it("所有 Agent 已结束并折叠后仍可查看详情和运行历史", async () => {
+  const send = vi.fn(async () => Response.json({ runs: [], next_after_sequence: null }));
   vi.stubGlobal("fetch", send);
-  render(panel(fixture));
-  fireEvent.change(screen.getByLabelText(t.agentTask), { target: { value: "inspect" } });
-  fireEvent.click(screen.getByRole("button", { name: t.spawnAgent }));
-  expect((await screen.findByRole("alert")).textContent).toContain("Parent ended");
-  expect(screen.getByDisplayValue("inspect")).toBeTruthy();
-  expect(send).toHaveBeenCalledOnce();
+  render(panel({ ...fixture, read_only_profiles: undefined }, { ...child, status: "done", finished_seconds_ago: 600 }));
+  fireEvent.click(screen.getByRole("button", { name: t.showAgentHistory }));
+  fireEvent.click(screen.getByRole("button", { name: t.details }));
+  expect(screen.getByText(t.agentDetails)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: t.runHistory }));
+  expect(await screen.findByText(t.noRunHistory)).toBeTruthy();
+  expect(send).toHaveBeenCalledExactlyOnceWith("/api/runtime/agents/child/runs?workspace=%2Fselected", { cache: "no-store" });
 });

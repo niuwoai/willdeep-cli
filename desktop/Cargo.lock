@@ -5086,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "willdeep-desktop"
-version = "0.211.0-rc6"
+version = "0.211.0-rc7"
 dependencies = [
  "serde",
  "serde_json",

@@ -33,7 +33,6 @@ const text = {
   pending: ["等待当前轮次结束后发送", "Send after the current turn", "現在のターン終了後に送信"],
   pendingShort: ["待发送", "Queued", "送信待ち"], failedShort: ["送达待确认", "Unconfirmed", "送達未確認"],
   paused: ["管理期间暂停自动发送", "Automatic sending is paused while managing", "管理中は自動送信を停止"],
-  enqueue: ["加入待发队列", "Add to queue", "送信待ちに追加"],
   enqueueNeedsSession: ["先发送一条消息开始会话，才能把内容放进队列", "Send a message to start a session before queueing", "キューに追加する前に、メッセージを送ってセッションを開始してください"],
   prioritize: ["优先处理", "Prioritize", "優先処理"],
   prioritizeHint: ["移到队首，当前轮继续", "Move to the front while the current turn continues", "キューの先頭に移動し、実行中のターンは続行"],
@@ -64,14 +63,4 @@ export function runningInputFeedback(activity: RuntimeActivity, sessionId: strin
     details.push(`${queueText(key[recent.status], language)}: ${recent.name}`);
   }
   return { gateId: undefined, text: details.join(" · ") || queueText("noProgress", language) };
-}
-
-/// 入队按钮什么时候出现、能不能点。
-///
-/// 忙时和空闲时都出现——空闲时也能选择「先入队、以后再发」，不必等这一轮跑起来，
-/// 所以这一轮是否在跑不参与判断。
-/// 输入框什么都没有时不出现，否则它只是一个点了也没效果的按钮。
-/// 还没有会话时可以看见但点不了：入队需要一个已存在的会话，不为它隐式建一个空的。
-export function enqueueButtonState(input: { hasDraft: boolean; hasSession: boolean }) {
-  return { visible: input.hasDraft, enabled: input.hasSession };
 }

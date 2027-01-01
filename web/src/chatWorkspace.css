@@ -16,9 +16,7 @@
 .mobile-session-toggle, .session-sidebar-backdrop { display: none; }
 .chat-sidebar select { border-radius: 9px; font-size: 12px; }
 .chat-workspace .chat-sidebar button { color: var(--text-dim); }
-/* 实例名：标题旁边的小徽标，点一下改名。视觉上比标题轻，但可点。 */
-.instance-name { flex: none; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-panel); color: var(--text-muted) !important; font-size: 11px; line-height: 1.7; cursor: pointer; }
-.instance-name:hover { border-color: var(--border); color: var(--text) !important; }
+.instance-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; line-height: 1.7; }
 .chat-sidebar .session-row { border-radius: 9px; margin-bottom: 2px; }
 .chat-workspace .chat-sidebar .session-title { display: flex; align-items: center; gap: 7px; padding-block: 7px; padding-inline-start: 10px; color: var(--text); font-size: 13px; }
 .chat-sidebar .session-row.selected { --row-bg: var(--accent-surface); box-shadow: inset 2px 0 var(--accent); }

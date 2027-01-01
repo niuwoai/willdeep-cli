@@ -1,9 +1,6 @@
-//! `willdeep-scheduler` 内置插件：`schedule_task` / `complete_scheduled_task` /
-//! `list_scheduled_tasks`。
-//!
-//! 语义对齐 Xedit（`AgentToolsExpertsAndSchedules.swift`、`BundledSkills/scheduler`）：
-//! 建任务不会立刻跑任何东西；到点由 daemon 的调度器开一个全新会话、把 prompt
-//! 当第一句发出去。任务写进 `$WILLDEEP_HOME/schedules.json`，调度器读同一份。
+//! Web 主聊天和可选 MCP 插件共用 Runtime 调度实现。
+mod chat;
+pub(crate) use chat::ChatScheduler;
 
 use std::path::PathBuf;
 
@@ -18,6 +15,7 @@ pub(crate) struct Scheduler {
     home: PathBuf,
     /// 没给 `workspace` 时的默认工作区：插件进程的当前目录。
     default_workspace: Option<PathBuf>,
+    request_id: Option<uuid::Uuid>,
 }
 
 impl Scheduler {
@@ -25,6 +23,7 @@ impl Scheduler {
         Self {
             home,
             default_workspace,
+            request_id: None,
         }
     }
 
@@ -122,7 +121,7 @@ impl Scheduler {
             &self.home,
             "schedule.create",
             serde_json::to_value(&draft).map_err(|e| e.to_string())?,
-            Some(uuid::Uuid::new_v4()),
+            Some(self.request_id.unwrap_or_else(uuid::Uuid::new_v4)),
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -149,7 +148,7 @@ impl Scheduler {
             &self.home,
             "schedule.action",
             json!({"id": id, "expected_revision": revision, "action":"complete"}),
-            Some(uuid::Uuid::new_v4()),
+            Some(self.request_id.unwrap_or_else(uuid::Uuid::new_v4)),
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -174,7 +173,7 @@ impl Scheduler {
         serde_json::to_string_pretty(&tasks).map_err(|error| error.to_string())
     }
 
-    async fn manage(&self, arguments: &Value, history: bool) -> Result<String, String> {
+    async fn scoped_task(&self, arguments: &Value) -> Result<ScheduledTaskView, String> {
         let id = string_arg(arguments, "task_id").ok_or("task_id is required")?;
         let data =
             crate::daemon::schedule_operation(&self.home, "schedule.get", json!({"id": id}), None)
@@ -190,6 +189,12 @@ impl Scheduler {
         {
             return Err("task does not belong to this conversation".to_owned());
         }
+        Ok(view)
+    }
+
+    async fn manage(&self, arguments: &Value, history: bool) -> Result<String, String> {
+        let view = self.scoped_task(arguments).await?;
+        let id = view.task.id;
         let (operation, params) = if history {
             (
                 "schedule.history",
@@ -209,7 +214,7 @@ impl Scheduler {
             &self.home,
             operation,
             params,
-            (!history).then(uuid::Uuid::new_v4),
+            (!history).then(|| self.request_id.unwrap_or_else(uuid::Uuid::new_v4)),
         )
         .await
         .map_err(|error| format!("{error:#}"))?;
@@ -310,7 +315,7 @@ impl BuiltinPlugin for Scheduler {
             json!({"name":"get_scheduled_task_history", "description":"Read paginated actual run statuses, reasons and results for a task in this conversation. Execution completed does not mean verification passed.", "inputSchema":{"type":"object", "properties":{"task_id":{"type":"string"}, "before":{"type":"string"}}, "required":["task_id"], "additionalProperties":false}, "annotations":{"readOnlyHint":true}}),
             json!({
                 "name": "schedule_task",
-                "description": "Schedule a recurring task that runs on its own later, in this conversation when called from chat; legacy standalone tasks use a fresh session. The WillDeep runtime daemon executes it. Use when the user asks for something to happen repeatedly or to be watched over time (\"every 30 minutes check…\", \"every morning summarize…\", \"watch X until Y\"). Chat tasks continue the current conversation and inherit its permissions. Busy conversations are skipped with a recorded reason. Give exactly one schedule. Optionally give a goal: each run then checks whether it is met and, if so, calls complete_scheduled_task to complete the task while preserving its history. This does NOT run anything now.",
+                "description": "Schedule a one-time or recurring task that runs on its own later, in this conversation when called from chat; legacy standalone tasks use a fresh session. The WillDeep runtime daemon executes it. Use when the user asks for something to happen repeatedly or to be watched over time (\"every 30 minutes check…\", \"every morning summarize…\", \"watch X until Y\"). Chat tasks continue the current conversation and inherit its permissions. Busy conversations are skipped with a recorded reason. Give exactly one schedule. Optionally give a goal: each run then checks whether it is met and, if so, calls complete_scheduled_task to complete the task while preserving its history. This does NOT run anything now.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -365,6 +370,12 @@ impl BuiltinPlugin for Scheduler {
         arguments: Value,
         _host: &HostClient,
     ) -> Result<String, String> {
+        self.invoke(name, arguments).await
+    }
+}
+
+impl Scheduler {
+    async fn invoke(&self, name: &str, arguments: Value) -> Result<String, String> {
         match name {
             "schedule_task" => self.schedule_task(&arguments).await,
             "complete_scheduled_task" => self.complete_scheduled_task(&arguments).await,

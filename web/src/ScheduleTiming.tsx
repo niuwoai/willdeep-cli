@@ -4,9 +4,9 @@ import type { Language } from "./i18n";
 import { scheduleText } from "./scheduleMessages";
 import type { ScheduleDraft, ScheduleSpec } from "./scheduleTypes";
 
-export function ScheduleTiming({ draft, timezoneOptions, onceTime, onOnceTime, onChange, language, disabled, sectioned = false }: {
+export function ScheduleTiming({ draft, timezoneOptions, onceTime, onOnceTime, onChange, language, disabled }: {
   draft: ScheduleDraft; timezoneOptions: string[]; onceTime: string; onOnceTime: (value: string) => void;
-  onChange: (draft: ScheduleDraft) => void; language: Language; disabled: boolean; sectioned?: boolean;
+  onChange: (draft: ScheduleDraft) => void; language: Language; disabled: boolean;
 }) {
   const s = (key: Parameters<typeof scheduleText>[0]) => scheduleText(key, language);
   const timezoneId = useId();
@@ -23,8 +23,7 @@ export function ScheduleTiming({ draft, timezoneOptions, onceTime, onOnceTime, o
   };
   const zones = Array.from(new Set([draft.timezone, ...timezoneOptions])).filter(Boolean);
   return <fieldset disabled={disabled} className="schedule-fields">
-    {sectioned && <legend>{s("conversationTiming")}</legend>}
-    <label>{s(sectioned ? "conversationFrequency" : "time")}<AppSelect value={spec.kind} onChange={(event) => changeKind(event.target.value as ScheduleSpec["kind"])}>
+    <label>{s("time")}<AppSelect value={spec.kind} onChange={(event) => changeKind(event.target.value as ScheduleSpec["kind"])}>
       {(["interval", "dailyAt", "weekdaysAt", "weeklyAt", "onceAt"] as const).map((kind) => <option key={kind} value={kind}>{s(kind)}</option>)}
     </AppSelect></label>
     <label>{s("timezone")}<input list={timezoneId} value={draft.timezone} onChange={(event) => onChange({ ...draft, timezone: event.target.value })} required />

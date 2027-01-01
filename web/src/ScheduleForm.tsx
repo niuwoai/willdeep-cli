@@ -8,10 +8,9 @@ import { ScheduleOptions } from "./ScheduleOptions";
 import { scheduleText } from "./scheduleMessages";
 import { ScheduleRequestError, scheduleJson, scheduleWrite, type ScheduleDraft, type ScheduleView, type ScheduleWorkspace } from "./scheduleTypes";
 
-export function ScheduleForm({ initial, id, revision, workspaces, writable, language, messages, onSaved, onDirty, conversationPanel }: {
+export function ScheduleForm({ initial, id, revision, workspaces, writable, language, messages, onSaved, onDirty }: {
   initial: ScheduleDraft; id: string | null; revision: number; workspaces: ScheduleWorkspace[]; writable: boolean;
   language: Language; messages: Messages; onSaved: (view: ScheduleView) => void; onDirty: (dirty: boolean) => void;
-  conversationPanel?: { onCancel: () => void };
 }) {
   const s = (key: Parameters<typeof scheduleText>[0]) => scheduleText(key, language);
   const [draft, setDraft] = useState(initial);
@@ -61,7 +60,6 @@ export function ScheduleForm({ initial, id, revision, workspaces, writable, lang
   const fieldsDisabled = !writable || saving || uncertain;
   const fields = <>
     <fieldset disabled={fieldsDisabled} className="schedule-fields">
-      {conversationPanel && <legend>{s("conversationTaskContent")}</legend>}
       <label>{s("name")}<input value={draft.name} maxLength={120} onChange={(event) => change({ ...draft, name: event.target.value })} required /></label>
       <label>{messages.workspace}<AppSelect value={draft.workspace} onChange={(event) => change({ ...draft, workspace: event.target.value })} required>
         <option value="">{messages.workspace}</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.path}>{workspace.name}</option>)}
@@ -71,9 +69,8 @@ export function ScheduleForm({ initial, id, revision, workspaces, writable, lang
     </fieldset>
     <ScheduleTiming draft={draft} timezoneOptions={zones.data ?? []} onceTime={onceTime} onOnceTime={(value) => {
       setOnceTime(value);
-      if (conversationPanel) setPreview(null);
       onDirty(true);
-    }} onChange={change} language={language} disabled={fieldsDisabled} sectioned={!!conversationPanel} />
+    }} onChange={change} language={language} disabled={fieldsDisabled} />
     <ScheduleOptions draft={draft} onChange={change} language={language} messages={messages} disabled={fieldsDisabled} />
   </>;
   const feedback = <>
@@ -81,30 +78,15 @@ export function ScheduleForm({ initial, id, revision, workspaces, writable, lang
     {error && <p role="alert" className="schedule-error">{error}</p>}
   </>;
   const saveButton = <button type="submit" className="schedule-primary" disabled={!writable || saving}>{s(saving ? "saving" : "save")}</button>;
-  const previewButton = <button type="button" disabled={!!conversationPanel && saving} onClick={() => void showPreview()}>{s(conversationPanel ? "conversationPreview" : "preview")}</button>;
+  const previewButton = <button type="button" onClick={() => void showPreview()}>{s("preview")}</button>;
   const previewTimes = !!preview?.length && <ul className="schedule-preview">{preview.map((at) => <li key={at}>{date(at)} · UTC</li>)}</ul>;
-  return <form className={conversationPanel ? "schedule-form schedule-form--conversation" : "schedule-form"} onSubmit={(event) => {
+  return <form className="schedule-form" onSubmit={(event) => {
     event.preventDefault();
     if (writable && !saving) void save();
   }}>
-    {conversationPanel ? <>
-      <div className="conversation-schedule-scroll conversation-schedule-fields">{fields}</div>
-      <div className="conversation-schedule-footer">
-        {(uncertain || error || preview !== null) && <div className="conversation-schedule-feedback">
-          {feedback}
-          {preview !== null && <div role="status">{previewTimes || <p>{s("noNext")}</p>}</div>}
-        </div>}
-        <div className="schedule-actions">
-          <button type="button" disabled={saving} onClick={conversationPanel.onCancel}>{messages.cancel}</button>
-          {previewButton}
-          {saveButton}
-        </div>
-      </div>
-    </> : <>
-      {fields}
-      {feedback}
-      <div className="schedule-actions">{saveButton}{previewButton}</div>
-      {previewTimes}
-    </>}
+    {fields}
+    {feedback}
+    <div className="schedule-actions">{saveButton}{previewButton}</div>
+    {previewTimes}
   </form>;
 }

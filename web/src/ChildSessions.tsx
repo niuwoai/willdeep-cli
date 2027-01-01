@@ -7,15 +7,12 @@ import { childSessionsText } from "./childSessionsMessages";
 import { childProposalText } from "./childProposalMessages";
 import { useChildProposals } from "./childProposalQueries";
 import { ChildSessionProposals } from "./ChildSessionProposals";
-import { ChildSessionFailure, childTaskControlled, childTaskRetryable, childTaskTerminal, continueChildTask, getChildLink, retryChildTask, stopChildTask, type ChildControlState, type ChildLink, type ChildProposal, type ChildTask, type ChildTaskOptions } from "./childSessionsApi";
+import { ChildSessionFailure, childTaskControlled, childTaskTerminal, getChildLink, stopChildTask, type ChildControlState, type ChildLink, type ChildProposal } from "./childSessionsApi";
 import { ChildSessionControl } from "./ChildSessionControl";
-import { ChildTaskOptionsFields, ChildTaskSubscription } from "./ChildTaskOptions";
-import { childFailureText, childNotificationLabel, emptyTaskOptions, invalidDependencies, type TaskOptionsDraft } from "./childSessionsPresentation";
+import { ChildTaskSubscription } from "./ChildTaskOptions";
+import { childFailureText, childNotificationLabel } from "./childSessionsPresentation";
 import { childLinkKey, childTasksKey, useChildCapabilities, useChildTasks } from "./childSessionsQueries";
 import "./childSessions.css";
-
-const BRIEF_LIMIT = 16_000;
-type Action = { kind: "continue"; child: string; prompt: string; options: ChildTaskOptions } | { kind: "retry"; task: ChildTask } | { kind: "stop"; task: ChildTask };
 
 export function ChildSessions({ sessionId, language, onOpenSession, onRelationshipChanged, onContinueHere, inlineProposalIds }: {
   sessionId: string; language: Language; onOpenSession: (id: string) => void; onRelationshipChanged?: (link: ChildLink) => void;
@@ -29,22 +26,15 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
   const capabilities = useChildCapabilities(sessionId);
   const proposals = useChildProposals(sessionId);
   const tasks = useChildTasks(sessionId);
-  const [continuation, setContinuation] = useState<({ child: string; prompt: string } & TaskOptionsDraft) | null>(null);
   const identities = useRef(new Map<string, string>());
   const mutation = useMutation({
-    mutationFn: (action: Action) => {
-      const fingerprint = JSON.stringify([sessionId, action]);
-      let id = identities.current.get(fingerprint);
-      if (!id) { id = createRequestId(); identities.current.set(fingerprint, id); }
-      switch (action.kind) {
-        case "continue": return continueChildTask(sessionId, action.child, action.prompt, id, action.options);
-        case "retry": return retryChildTask(sessionId, action.task, id);
-        case "stop": return stopChildTask(sessionId, action.task.assignment_id, id);
-      }
+    mutationFn: (assignmentId: string) => {
+      let id = identities.current.get(assignmentId);
+      if (!id) { id = createRequestId(); identities.current.set(assignmentId, id); }
+      return stopChildTask(sessionId, assignmentId, id);
     },
-    onSuccess: async (_, action) => {
-      if (action.kind === "continue") setContinuation(null);
-      identities.current.delete(JSON.stringify([sessionId, action]));
+    onSuccess: async (_, assignmentId) => {
+      identities.current.delete(assignmentId);
       await cache.invalidateQueries({ queryKey });
     },
     onError: async (error) => {
@@ -57,14 +47,6 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
   const uniqueTasks = [...new Map(allTasks.map((task) => [task.assignment_id, task])).values()].sort((a, b) => b.created_at - a.created_at);
   const pendingProposals = (proposals.data?.proposals ?? []).filter((proposal) => !proposal.dismissed && proposal.params.parent_session_id === sessionId && !inlineProposalIds?.has(proposal.id));
   const pending = mutation.isPending;
-  // 404/501 resolve as confirmed legacy support; failed capability reads must block new work.
-  const capabilitiesReady = capabilities.isSuccess;
-  const validPrompt = (prompt: string) => !!prompt.trim() && Array.from(prompt.trim()).length <= BRIEF_LIMIT;
-  const options = (value: TaskOptionsDraft): ChildTaskOptions => ({
-    ...(capabilities.subscriptions ? { subscription: value.subscription } : {}),
-    ...(capabilities.dependencies ? { dependsOn: value.dependsOn } : {}),
-  });
-  const dependenciesValid = (value: TaskOptionsDraft) => !capabilities.dependencies || !invalidDependencies(value.dependsOn, uniqueTasks);
   if (!uniqueTasks.length && !pendingProposals.length && !failure && !capabilities.error) return null;
   const refreshing = tasks.isFetching || proposals.isFetching || capabilities.isFetching;
   const refresh = () => { void tasks.refetch(); void proposals.refetch(); void capabilities.refetch(); };
@@ -78,7 +60,6 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
       const terminal = childTaskTerminal(task.status);
       const controlled = childTaskControlled(task);
       const result = task.result;
-      const childBusy = uniqueTasks.some((other) => other.child_session_id === task.child_session_id && !childTaskTerminal(other.status));
       const latest = uniqueTasks.find((other) => other.child_session_id === task.child_session_id)?.assignment_id === task.assignment_id;
       return <li className={`child-task ${terminal ? "terminal" : "active"}`} key={task.assignment_id}>
         <header><strong>{task.title}</strong><span className={`child-task-state ${task.status}`}>{task.status === "preparing" && task.waiting_on_dependencies ? t.waitingDependencies : t.statuses[task.status] ?? t.unknown}</span></header>
@@ -96,19 +77,9 @@ export function ChildSessions({ sessionId, language, onOpenSession, onRelationsh
         {terminal && !result && <p className="child-session-hint">{t.noReport}</p>}
         {capabilities.subscriptions && <ChildTaskSubscription task={task} language={language} disabled={pending} />}
         <div className="child-task-actions"><button type="button" onClick={() => onOpenSession(task.child_session_id)}>{t.open}<ArrowUpRight size={13} /></button>
-          {!terminal && <button type="button" disabled={pending || !controlled} onClick={() => mutation.mutate({ kind: "stop", task })}>{t.stop}</button>}
-          {childTaskRetryable(task) && <button type="button" disabled={pending || childBusy || !controlled} onClick={() => mutation.mutate({ kind: "retry", task })}>{t.retry}</button>}
-          {terminal && !result?.superseded_by && <button type="button" disabled={pending || childBusy || !controlled} onClick={() => setContinuation(continuation?.child === task.child_session_id ? continuation : { child: task.child_session_id, prompt: "", ...emptyTaskOptions() })}>{t.continue}</button>}
+          {!terminal && <button type="button" disabled={pending || !controlled} onClick={() => mutation.mutate(task.assignment_id)}>{t.stop}</button>}
         </div>
         {capabilities.control && latest && <ChildSessionControl parentId={sessionId} childId={task.child_session_id} state={task.control_state} language={language} onChanged={onRelationshipChanged} />}
-        {continuation?.child === task.child_session_id && terminal && !result?.superseded_by && latest && <form className="child-continue" onSubmit={(event) => {
-          event.preventDefault(); if (!pending && controlled && capabilitiesReady && validPrompt(continuation.prompt) && dependenciesValid(continuation)) mutation.mutate({ kind: "continue", child: continuation.child, prompt: continuation.prompt.trim(), options: options(continuation) });
-        }}>
-          <label>{t.continueLabel}<textarea value={continuation.prompt} disabled={pending || !controlled} onChange={(event) => setContinuation({ ...continuation, prompt: event.target.value })} /></label>
-          {capabilities.data && <ChildTaskOptionsFields value={continuation} onChange={(value) => setContinuation({ ...continuation, ...value })} tasks={uniqueTasks} features={capabilities} disabled={pending || !controlled || !capabilitiesReady} language={language} />}
-          {tasks.hasNextPage && capabilities.dependencies && <button type="button" disabled={tasks.isFetchingNextPage} onClick={() => void tasks.fetchNextPage()}>{t.more}</button>}
-          <footer><button type="button" disabled={pending} onClick={() => setContinuation(null)}>{t.cancel}</button><button type="submit" disabled={pending || !controlled || !capabilitiesReady || !validPrompt(continuation.prompt) || !dependenciesValid(continuation)}>{t.submit}</button></footer>
-        </form>}
       </li>;
     })}</ol>
     {tasks.hasNextPage && <button className="child-more" type="button" disabled={tasks.isFetchingNextPage} onClick={() => void tasks.fetchNextPage()}>{t.more}</button>}

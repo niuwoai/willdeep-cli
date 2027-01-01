@@ -58,15 +58,6 @@
 .runtime-agent { padding: 6px 8px; border-radius: 6px; }
 .runtime-agent:hover { background: var(--bg-panel); }
 .runtime-agent .runtime-row-meta { font-size: 10px; }
-.runtime-agent-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 3px; }
-
-.runtime-spawn-toggle { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 7px 9px; border: 1px dashed var(--border); border-radius: 8px; background: transparent; color: var(--text-dim); font: inherit; font-size: 11px; cursor: pointer; }
-.runtime-panel .runtime-spawn-toggle:hover { border-color: var(--text-faint); background: var(--bg-panel); color: var(--text); }
-.runtime-spawn-toggle[aria-expanded="true"] { border-style: solid; background: var(--bg-panel); color: var(--text); }
-.runtime-spawn-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.runtime-spawn-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-.runtime-spawn-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: var(--bg-panel); }
-.runtime-spawn-actions { display: flex; justify-content: flex-end; }
 
 .runtime-team { padding: 8px 10px; border-radius: 8px; background: var(--bg-panel); color: var(--text-dim); font-size: 11px; line-height: 1.55; }
 .runtime-team p { margin: 0; }
@@ -78,8 +69,3 @@
 .session-agent-team .runtime-body { margin: 0; max-height: none; padding: 0; overflow: visible; }
 .session-agent-team .runtime-team { display: grid; gap: 4px; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .session-agent-team .runtime-team p:first-child { font-weight: 600; color: var(--text); }
-.session-agent-team .team-action { display: grid; gap: 8px; padding: 12px; margin: 12px; font-size: 13px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
-.session-agent-team .team-action input { width: 100%; padding: 6px 8px; background: var(--bg-page); border: 1px solid var(--border); border-radius: 6px; }
-.session-agent-team .team-action div { display: flex; gap: 10px; justify-content: flex-end; }
-.session-agent-team .team-action button { color: var(--accent); cursor: pointer; }
-.session-agent-team .team-action button:disabled { opacity: .5; cursor: default; }

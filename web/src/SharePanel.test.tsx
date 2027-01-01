@@ -45,22 +45,30 @@ function mount() {
   return onOpenChange;
 }
 
-it("will not hand out a chat share until the operator acknowledges it", async () => {
+it("defaults to read-only and explains tool access before enabling chat without an extra checkbox", async () => {
   const writes = stub();
   mount();
   await screen.findByText(t.read);
+  expect(screen.queryByText(t.chatWarning)).toBeNull();
+  expect((screen.getByRole("radio", { name: new RegExp(`^${t.read}`) }) as HTMLInputElement).checked).toBe(true);
 
   fireEvent.click(screen.getByRole("radio", { name: new RegExp(`^${t.chat}`) }));
   const create = screen.getByRole("button", { name: t.create }) as HTMLButtonElement;
-  expect(create.disabled).toBe(true);
-  expect(screen.getByText(t.chatWarning)).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("checkbox"));
-  await waitFor(() => expect(create.disabled).toBe(false));
+  expect(screen.getByText(t.chatWarning).textContent).toMatch(/当前权限调用工具.*定时任务/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(writes).toHaveLength(0);
+  expect(create.disabled).toBe(false);
   fireEvent.click(create);
 
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({ method: "POST", url: "/api/sessions/s-1/share", body: { mode: "chat" } });
+});
+
+it("keeps the tool warning visible while a chat link is active", async () => {
+  stub({ share: { token: "abc123", mode: "chat", created_at: 1_700_000_000, path: "/share/abc123" } });
+  mount();
+  await screen.findByRole("link");
+  expect(screen.getByText(t.chatWarning)).toBeTruthy();
 });
 
 it("turns the token into a link on the public intake listener and stops sharing", async () => {

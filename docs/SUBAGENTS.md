@@ -423,7 +423,7 @@ Agent 列表保持最小摘要，按 `Enter` 才读取受保护的单项详情�
 
 ### Web
 
-Runtime 侧栏可查看 Agent 树、创建只读子 Agent、补充指令、停止和重试，详见 [Web 端指南](WEB_GUIDE.md)。
+在主会话聊天框描述任务和分工要求。「多 Agent 团队」仅供查看 Agent 树、状态、用量和运行历史，详见 [Web 端指南](WEB_GUIDE.md)。
 
 ## 持久化与恢复
 

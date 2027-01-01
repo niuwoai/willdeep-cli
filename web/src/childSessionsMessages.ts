@@ -4,7 +4,7 @@ const zh = {
   hint: "子会话拥有独立聊天。默认在共享工作区只读调查；选择独立工作树后可在专用检出中修改和运行命令，不会改动父工作区。",
   readOnly: "共享工作区 · 只读", worktree: "独立工作树 · 可写", fork: "继承历史", fresh: "全新上下文",
   start: "开始任务", working: "正在提交…", loading: "正在读取子会话…", empty: "暂无子会话任务。你可以把独立的工作交给另一条对话。",
-  refresh: "刷新", open: "打开完整对话", continue: "继续任务", continueLabel: "后续任务", submit: "提交后续任务", cancel: "取消", retry: "重试任务", stop: "停止本次任务", more: "加载更多任务",
+  refresh: "刷新", open: "打开完整对话", cancel: "取消", stop: "停止本次任务", more: "加载更多任务",
   result: "本次任务结果", pending: "结果待处理", consumed: "结果已送达", superseded: "已创建后续重试", noReport: "本次任务没有可用报告。", incomplete: "报告可能不完整，请打开对话查看。", briefToggle: "任务详情",
   error: "子会话操作失败，请重试。", forbidden: "此入口仅限本机访问，且需要会话工作区权限。", unsupported: "当前 Runtime 不支持子会话，请更新本机 Runtime。",
   parent: "来自「{parent}」", back: "返回父会话", parentMissing: "来源会话不可用", ended: "本次任务已结束", created: "子会话任务已创建，你可以继续当前对话。", unknown: "状态未知",
@@ -24,7 +24,7 @@ const zh = {
   subscriptionHint: "仅列表不会唤醒父会话。修改仅影响尚未送达的本次任务结果；已送达的内容不会撤回，也不会解除父会话的停止状态。",
   subscriptionSaved: "本次任务的通知偏好已更新。", subscriptionConsumed: "结果已送达，通知偏好不再影响该结果。", subscriptionUnsupported: "当前 Runtime 使用原有自动回报策略；更新后可选择通知方式。",
   notificationOff: "通知已关闭", notificationInbox: "仅在任务列表保留", notificationAuto: "等待自动回报", notificationStopped: "父会话通知已停用",
-  dependenciesLabel: "前置任务", dependenciesHint: "可选择最多 {limit} 个同一父会话的任务。全部成功后才执行；任一前置任务未成功会阻塞本次任务。创建后不能修改依赖。", dependenciesEmpty: "暂无可选的前置任务。", dependenciesUnsupported: "当前 Runtime 不支持任务依赖。", dependenciesStale: "部分已选前置任务不再受父会话管理，请取消选择后重试。", waitingDependencies: "等待前置任务", dependencyHistory: "依赖的任务", dependencyUnavailable: "未加载的任务", saveSubscription: "保存通知偏好",
+  waitingDependencies: "等待前置任务", dependencyHistory: "依赖的任务", dependencyUnavailable: "未加载的任务", saveSubscription: "保存通知偏好",
   statuses: { preparing: "准备中", queued: "排队中", running: "运行中", waiting_approval: "等待审批", waiting_answer: "等待回答", completed: "本次任务已结束", partial: "部分完成", failed: "本次任务失败", cancelled: "本次任务已取消", interrupted: "本次任务已中断", blocked: "需要处理" },
 };
 const en: typeof zh = {
@@ -32,7 +32,7 @@ const en: typeof zh = {
   hint: "A child conversation has its own chat. The default shares the workspace read-only; a dedicated worktree can edit and run commands without touching the parent checkout.",
   readOnly: "Shared workspace · read-only", worktree: "Dedicated worktree · writable", fork: "Inherited history", fresh: "Fresh context",
   start: "Start task", working: "Submitting…", loading: "Loading child conversations…", empty: "No delegated tasks yet. Hand independent work to another conversation.",
-  refresh: "Refresh", open: "Open full conversation", continue: "Continue task", continueLabel: "Follow-up task", submit: "Submit follow-up", cancel: "Cancel", retry: "Retry task", stop: "Stop this task", more: "Load more tasks",
+  refresh: "Refresh", open: "Open full conversation", cancel: "Cancel", stop: "Stop this task", more: "Load more tasks",
   result: "Task result", pending: "Result pending", consumed: "Result delivered", superseded: "A follow-up retry was created", noReport: "No report is available for this task.", incomplete: "The report may be incomplete. Open the conversation for details.", briefToggle: "Task details",
   error: "Child conversation request failed. Try again.", forbidden: "This feature needs local access and permission to the conversation's workspace.", unsupported: "This Runtime does not support child conversations. Update the local Runtime.",
   parent: "From “{parent}”", back: "Back to parent", parentMissing: "Parent conversation unavailable", ended: "This task has ended", created: "Child conversation created. You can keep chatting here.", unknown: "Unknown status",
@@ -52,7 +52,7 @@ const en: typeof zh = {
   subscriptionHint: "Task list only never wakes the parent. Changes affect only this task's undelivered result, do not retract delivered content and do not lift a parent stop.",
   subscriptionSaved: "Notification preference updated for this task.", subscriptionConsumed: "The result was delivered. Notification preferences no longer affect it.", subscriptionUnsupported: "This Runtime uses its existing automatic reporting policy. Update it to choose a notification policy.",
   notificationOff: "Notifications off", notificationInbox: "Kept in task list only", notificationAuto: "Awaiting automatic report", notificationStopped: "Parent notifications disabled",
-  dependenciesLabel: "Prerequisite tasks", dependenciesHint: "Select up to {limit} tasks from this parent. Execution waits for all to succeed; any unsuccessful prerequisite blocks this task. Dependencies cannot change after creation.", dependenciesEmpty: "No prerequisite tasks available.", dependenciesUnsupported: "This Runtime does not support task dependencies.", dependenciesStale: "Some selected prerequisites are no longer managed by this parent. Deselect them and try again.", waitingDependencies: "Waiting for prerequisites", dependencyHistory: "Depends on", dependencyUnavailable: "Task not loaded", saveSubscription: "Save notification preference",
+  waitingDependencies: "Waiting for prerequisites", dependencyHistory: "Depends on", dependencyUnavailable: "Task not loaded", saveSubscription: "Save notification preference",
   statuses: { preparing: "Preparing", queued: "Queued", running: "Running", waiting_approval: "Waiting for approval", waiting_answer: "Waiting for an answer", completed: "This task has ended", partial: "Partially completed", failed: "This task failed", cancelled: "This task was cancelled", interrupted: "This task was interrupted", blocked: "Needs attention" },
 };
 const ja: typeof zh = {
@@ -60,7 +60,7 @@ const ja: typeof zh = {
   hint: "子セッションは独立した会話です。既定では共有作業領域を読み取り専用で使います。専用ワークツリーを選ぶと、親の作業ツリーを変更せずに編集とコマンド実行ができます。",
   readOnly: "共有作業領域 · 読み取り専用", worktree: "専用ワークツリー · 書き込み可", fork: "履歴を継承", fresh: "新しい文脈",
   start: "タスクを開始", working: "送信中…", loading: "子セッションを取得中…", empty: "委任したタスクはありません。独立した作業を別の会話に依頼できます。",
-  refresh: "更新", open: "会話全体を開く", continue: "タスクを続ける", continueLabel: "追加タスク", submit: "追加タスクを送信", cancel: "キャンセル", retry: "タスクを再試行", stop: "このタスクを停止", more: "さらに読み込む",
+  refresh: "更新", open: "会話全体を開く", cancel: "キャンセル", stop: "このタスクを停止", more: "さらに読み込む",
   result: "今回のタスク結果", pending: "結果の処理待ち", consumed: "結果を送達済み", superseded: "再試行を作成済み", noReport: "このタスクの報告はありません。", incomplete: "報告が不完全な可能性があります。会話を開いて確認してください。", briefToggle: "タスクの詳細",
   error: "子セッションの操作に失敗しました。再試行してください。", forbidden: "この機能にはローカル接続と会話の作業領域への権限が必要です。", unsupported: "この Runtime は子セッションに対応していません。ローカル Runtime を更新してください。",
   parent: "「{parent}」からの依頼", back: "親の会話に戻る", parentMissing: "依頼元の会話を開けません", ended: "今回のタスクは終了しました", created: "子セッションを作成しました。現在の会話を続けられます。", unknown: "状態不明",
@@ -80,7 +80,7 @@ const ja: typeof zh = {
   subscriptionHint: "一覧のみでは親を起動しません。変更は今回の未送達の結果にのみ適用され、送達済みの内容の撤回や親の停止解除は行いません。",
   subscriptionSaved: "今回のタスクの通知設定を更新しました。", subscriptionConsumed: "結果は送達済みのため、通知設定の変更は影響しません。", subscriptionUnsupported: "この Runtime は従来の自動報告を使用します。通知方法を選ぶには更新してください。",
   notificationOff: "通知は無効", notificationInbox: "タスク一覧のみで保持", notificationAuto: "自動報告待ち", notificationStopped: "親への通知は無効",
-  dependenciesLabel: "前提タスク", dependenciesHint: "同じ親のタスクを最大 {limit} 件選べます。すべて成功すると実行し、未成功の前提があればブロックします。作成後に依存関係は変更できません。", dependenciesEmpty: "選択できる前提タスクはありません。", dependenciesUnsupported: "この Runtime はタスクの依存関係に対応していません。", dependenciesStale: "選択した前提の一部は親の管理外です。選択を解除して再試行してください。", waitingDependencies: "前提タスクを待機中", dependencyHistory: "依存先", dependencyUnavailable: "未取得のタスク", saveSubscription: "通知設定を保存",
+  waitingDependencies: "前提タスクを待機中", dependencyHistory: "依存先", dependencyUnavailable: "未取得のタスク", saveSubscription: "通知設定を保存",
   statuses: { preparing: "準備中", queued: "実行待ち", running: "実行中", waiting_approval: "承認待ち", waiting_answer: "回答待ち", completed: "今回のタスクは終了しました", partial: "一部完了", failed: "今回のタスクは失敗しました", cancelled: "今回のタスクはキャンセル済み", interrupted: "今回のタスクは中断済み", blocked: "対応が必要" },
 };
 export const childSessionsText = (language: Language) => language === "zh-CN" ? zh : language === "ja" ? ja : en;

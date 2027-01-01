@@ -40,6 +40,8 @@ mod museterm_lease;
 mod output;
 mod peer_sessions;
 mod plan_jobs;
+mod schedules;
+pub use schedules::ScheduleHost;
 mod search;
 pub mod show_image;
 mod view_image;
@@ -1279,6 +1281,7 @@ impl ToolRegistry {
 
     async fn dispatch(&self, call: &ToolCall) -> Result<String, ToolError> {
         match call.name.as_str() {
+            name if schedules::is_schedule_tool(name) => self.schedule_tool(call).await,
             name if host_tools::is_host_tool(name) => self.host_tool(call).await,
             "save_artifacts" => self.save_artifacts(call).await,
             "set_group_mention_limit" => self.group_conversation_tool(call).await,

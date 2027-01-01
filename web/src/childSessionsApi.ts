@@ -66,7 +66,6 @@ export type ChildProposalTarget = {
 };
 export type ChildProposalPage = { proposals: ChildProposal[]; can_delegate?: boolean };
 export const childTaskTerminal = (status: ChildTaskStatus) => ["completed", "partial", "failed", "cancelled", "interrupted", "blocked"].includes(status);
-export const childTaskRetryable = (task: ChildTask) => ["partial", "failed", "interrupted", "blocked"].includes(task.status) && task.result != null && task.result.superseded_by == null;
 export const childTaskControlled = (task: ChildTask) => (task.control_state ?? "delegated") === "delegated";
 export const childTaskSubscription = (task: ChildTask): ChildSubscription => task.subscription ?? (task.notify === "none" ? "none" : "auto_wake");
 export class ChildSessionFailure extends Error {
@@ -119,8 +118,6 @@ export const startChildTask = (parent: string, options: StartChildOptions, reque
   worktree_base: options.worktreeBase ?? "head",
   model: options.model ?? null, ...taskOptionsBody(options),
 });
-export const continueChildTask = (parent: string, child: string, prompt: string, requestId: string, options: ChildTaskOptions = {}) => post(`${base(parent)}/${encodeURIComponent(child)}/continue`, { prompt, request_id: requestId, ...taskOptionsBody(options) });
-export const retryChildTask = (parent: string, task: ChildTask, requestId: string) => post(`${base(parent)}/${encodeURIComponent(task.assignment_id)}/retry`, { expected_result_revision: task.result?.revision, request_id: requestId });
 export const stopChildTask = (parent: string, assignment: string, requestId: string) => post(`${base(parent)}/${encodeURIComponent(assignment)}/stop`, { request_id: requestId });
 const linkPath = (parent: string, child: string) => `${base(parent)}/links/${encodeURIComponent(child)}`;
 export const getChildLink = (parent: string, child: string, signal: AbortSignal) => request<ChildLink>(linkPath(parent, child), { signal });

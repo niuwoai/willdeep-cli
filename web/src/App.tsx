@@ -36,8 +36,7 @@ import { FederationPanel } from "./FederationPanel";
 import { McpPage } from "./McpAccess";
 import { CliInstall } from "./CliInstall";
 import { McpServers } from "./McpServers";
-import { ConversationSchedules } from "./ConversationSchedules";
-import { SessionCollaboration } from "./SessionCollaboration";
+import "./conversationInspector.css";
 import { ChildSessions, ChildSessionOrigin } from "./ChildSessions";
 import { ChildSessionProposals } from "./ChildSessionProposals";
 import { childProposalsKey, useChildProposals } from "./childProposalQueries";
@@ -79,8 +78,8 @@ import { writeClipboard } from "./markdownClipboard";
 import chatScrollRocket from "./assets/chat-scroll-rocket.png";
 import { SfIcon } from "./sfSymbols";
 import { replayToolState } from "./replayTools";
-import { enqueueButtonState, queueText, runningInputFeedback } from "./queueMessages";
-import { Folder, FolderGit2, FolderPlus, ListPlus, CalendarDays, MessageSquare, Search, GitFork, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, X } from "lucide-react";
+import { queueText, runningInputFeedback } from "./queueMessages";
+import { Folder, FolderGit2, FolderPlus, CalendarDays, MessageSquare, Search, GitFork, PanelLeft, Pin, Copy, Quote, Plus, Ellipsis, X } from "lucide-react";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionTree } from "./sessionTree";
 import { WelcomeProjects } from "./WelcomeProjects";
@@ -1124,7 +1123,6 @@ export function App() {
   }, [appendAttachment, canControlWorkflow, conciseNow, continueChildProposalHere, groupedChat, inlineChildTasks, language, liveRunId, proposalAnchors, sessionId, t]);
   const hasComposerDraft = Boolean(prompt.trim() || attachments.length || draftReferences.length);
   const ghostSuggestion = inputSuggestion.suggestion && inputSuggestion.suggestion.sessionId === sessionId && !hasComposerDraft && !busy ? inputSuggestion.suggestion.text : null;
-  const enqueueButton = enqueueButtonState({ hasDraft: hasComposerDraft, hasSession: Boolean(sessionId) });
   const commandMatches = useMemo(() => {
     const command = composerCommandText(prompt).split(/\s/, 1)[0];
     return command ? composer.commands.filter((item) => item.startsWith(command)).slice(0, 6) : [];
@@ -1973,19 +1971,6 @@ export function App() {
     </Flex>;
   }
 
-  async function renameInstance() {
-    if (!identity) return;
-    const name = window.prompt(t.instanceRenamePrompt, identity.name)?.trim();
-    if (!name || name === identity.name) return;
-    try {
-      const next = await renameIdentity(name);
-      setIdentity(next);
-      setChat((current) => [...current, { id: nextId("assistant"), role: "assistant", content: t.instanceRenamed.replace("{name}", next.name) }]);
-    } catch (reason) {
-      setError(`${t.requestFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
-    }
-  }
-
   function reportSessionActionError(reason: unknown) {
     setSessionActionError(`${t.sessionActionFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
   }
@@ -2408,7 +2393,7 @@ export function App() {
   }
 
   if (rail.kind === "agents" || rail.kind === "agent-experiments") {
-    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<AgentLibrary mode={rail.kind === "agents" ? "library" : "experiments"} onDirty={trackAgentDirty} onNavigate={mode => setRail({kind:mode === "library" ? "agents" : "agent-experiments"})} language={language} onTrial={(text) => { setPrompt(text); setRail({ kind: "conversation" }); }} />{pluginOverlays}</Flex></Box>;
+    return <Box>{setupGuide}<Flex minH="100vh" bg="var(--bg-page)" color="var(--text)">{railNav}<AgentLibrary mode={rail.kind === "agents" ? "library" : "experiments"} onDirty={trackAgentDirty} onNavigate={mode => setRail({kind:mode === "library" ? "agents" : "agent-experiments"})} language={language} />{pluginOverlays}</Flex></Box>;
   }
 
   if (rail.kind === "schedules" || rail.kind === "automations") {
@@ -2490,7 +2475,7 @@ export function App() {
         <Box minW="0">
           <Flex align="center" gap="2">
             <Heading size="md" lineHeight="1.2">{t.appName}</Heading>
-            {identity && <button type="button" className="instance-name" title={`${t.instanceRenameHint} · ${identity.id}`} onClick={() => void renameInstance()}>{identity.name}</button>}
+            {identity && <span className="instance-name" title={identity.name}>{identity.name}</span>}
           </Flex>
         </Box>
         {!isDesktop && <SidebarSettings messages={t} language={language} onLanguageChange={setLanguage} />}
@@ -2822,9 +2807,7 @@ export function App() {
         onToggle={() => setSidePanel((open) => open === "artifacts" ? null : "artifacts")} />}
       {workspace && <DesktopChangesToggle language={language} summary={desktopChanges.data?.snapshot?.summary}
         open={changesOpen} onToggle={() => setSidePanel((open) => open === "changes" ? null : "changes")} />}
-      {sessionId && <SessionCollaboration key={`peers-${sessionId}`} sessionId={sessionId} language={language} onOpenSession={(id) => void loadSession(id)} />}
       {sessionId && !childReadOnly && <SharePanel key={`share-${sessionId}`} sessionId={sessionId} language={language} open={shareOpen} onOpenChange={setShareOpen} />}
-      {sessionId && <ConversationSchedules key={sessionId} sessionId={sessionId} workspace={selectedSession?.workspace ?? workspace} workspaces={workspaces} language={language} messages={t} onOpenSession={(id, turnId) => void loadSession(id, turnId ?? undefined)} />}
     </div></header>
     <Container className="conversation-stage" flex="1" minW="0" minH="0" maxW="860px" px={{ base: "4", md: "8" }} py="6" display="flex" flexDir="column">
       {sessionId && childParentId && <ChildSessionOrigin key={`origin-${sessionId}`} parentId={childParentId} parentTitle={sessions.find((item) => item.id === childParentId)?.title} childId={sessionId} readOnly={childReadOnly} detached={childDetached} language={language} onOpenSession={openRelatedSession} onRelationshipChanged={childRelationshipChanged} />}
@@ -2908,7 +2891,6 @@ export function App() {
         {references.query && <ComposerReferences entries={references.entries} selected={references.selected} status={references.status} messages={t} choose={chooseReference} />}
         {commandMatches.length > 0 && <Box className="suggestions"><Text className="suggestion-title">{t.commands}</Text>{commandMatches.map((command) => <button key={command} type="button" onMouseDown={(event) => { event.preventDefault(); if (command === "/permissions" || command === "/model") void send(command); else setPrompt(command); }}>{command}</button>)}</Box>}
         {skillQuery !== undefined && !skillPickerDismissed && <Box className="suggestions"><Text className="suggestion-title">{t.skills}</Text><Input className="skill-search" size="sm" value={skillSearch} onChange={(event) => setSkillSearch(event.target.value)} placeholder={t.searchSkills} aria-label={t.searchSkills} />{skillMatches.length ? skillMatches.map((skill, index) => <button key={skill.identifier} type="button" aria-selected={index === skillSelected} onMouseDown={(event) => { event.preventDefault(); chooseSkill(skill); }}><strong>${skill.identifier}</strong><small>{skill.name} · {skill.description}</small></button>) : <Text className="suggestion-empty">{t.noSkills}</Text>}</Box>}
-        {enqueueButton.visible && <button type="button" className="queue-enqueue" title={enqueueButton.enabled ? queueText("enqueue", language) : queueText("enqueueNeedsSession", language)} disabled={!enqueueButton.enabled || readingFiles} onClick={() => { void enqueueDraft(); }}><ListPlus size={15} />{queueText("enqueue", language)}</button>}
         <AttachmentManager items={attachments} onChange={setAttachments} language={language} />
         {fileUploadError && <Text role="alert" className="composer-file-error">{fileUploadError}</Text>}
         <ComposerReferenceChips items={draftReferences} messages={t} remove={(id) => { removeReference(id); focusComposer(); }} />
@@ -2986,7 +2968,7 @@ export function App() {
       folders={workspaces.filter(item => item.approval_mode_configured !== false || item.access === "read_only").map(item => item.path)} onAddProject={projectsWritable && !busy && !hasComposerDraft && !readingFiles ? beginAddProject : undefined} onClose={() => setSidePanel(null)} />}
     {sessionId && workspace && !childReadOnly && sidePanel === "team" &&
       <SessionAgentTeam key={sessionId} session={sessionId} workspace={workspace} activity={runtimeActivity}
-        language={language} messages={t} onRefresh={refreshRuntimeActivity} onClose={() => setSidePanel(null)} />}
+        language={language} messages={t} onClose={() => setSidePanel(null)} />}
     {sessionId && sidePanel === "artifacts" && <SessionArtifactsPanel session={sessionId} language={language}
       busy={busy || !!selectedSession?.active} onClose={() => setSidePanel(null)} />}
     {pluginOverlays}
