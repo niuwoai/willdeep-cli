@@ -1,6 +1,6 @@
 # CLI Harness 架构
 
-> 最后更新：2027-01-01 | 当前版本：v0.211.0-rc7
+> 最后更新：2027-01-01 | 当前版本：v0.212.0
 
 项目配置 `develop_pipeline` 缺省为 `off`。启用 `standard` 或 `xcode` 必须同时绑定 develop、标签筛选、内置实现、本地验证和持续自动合并。仅自动交付任务可使用该授权。Runtime 独立于模型编辑范围生成版本文件，在测试前与发布前复核候选提交。原生测试通过固定入口运行，不允许把 xcodebuild 当成可自定义命令。交付凭据绑定配置修订、测试模式和提交。验收脚本 `ruby scripts/verify_automations.rb 19438 --assert-only --batch --pipeline` 在隔离远端模拟 CI 先等待后通过。
 
