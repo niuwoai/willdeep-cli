@@ -81,6 +81,8 @@ fn verification_degraded_read_tool(name: &str) -> bool {
             | "configuration_read"
             | "plugin_settings_read"
             | "agent_library_read"
+            | "list_scheduled_tasks"
+            | "get_scheduled_task_history"
             | "list_agent_recoveries"
     )
 }
@@ -107,7 +109,7 @@ impl ToolRegistry {
         (!self.delegation_read_only || child_read_tool(name))
             && (!self.is_verification_write_blocked() || verification_degraded_read_tool(name))
             && !(self.parent_approval_mode.is_some()
-                && matches!(
+                && (super::schedules::is_schedule_tool(name) || matches!(
                     name,
                     "configuration_read"
                         | "configuration_write"
@@ -116,10 +118,11 @@ impl ToolRegistry {
                         | "browser"
                         | "save_artifacts"
                         | "show_image"
-                ))
+                )))
             // Configuration apply validates its saved plan before the read-only denial.
             && !(self.approval_mode() == ApprovalMode::ReadOnly
                 && (child_mutation(name)
+                    || super::schedules::is_schedule_mutation(name)
                     || matches!(
                         name,
                         "rename_instance"

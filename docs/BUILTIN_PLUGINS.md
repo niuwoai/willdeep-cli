@@ -5,7 +5,7 @@
 | 插件 | 用途 | 对应 Xedit |
 |---|---|---|
 | `willdeep-favorites` 2.3.0 | 富文本备忘、图片收藏、搜索、标签与撤销；Web 插件页面与聊天选区收藏 | 同源第一方收藏夹插件 |
-| `willdeep-scheduler` | 定时任务：到点在全新会话里自动跑一个 prompt，可带自我完成的目标 | `schedule_task` / `complete_scheduled_task`、Automations（`AgentRoutine`） |
+| `willdeep-scheduler` | 按时执行任务，可带自我完成的目标 | `schedule_task` / `complete_scheduled_task`、Automations（`AgentRoutine`） |
 | `willdeep-roundtable` | 专家圆桌：几位立场各异的领域专家多轮讨论一个开放问题，收敛成决策文档 | Expert Roundtable（`AgentRoundtable`） |
 
 它们是普通的插件包，走和第三方插件一样的安装、批准、启用流程，权限逐条声明。
@@ -58,18 +58,22 @@ Agent 运行历史和工作流运行摘要/历史走专用只读路由。Rust �
 
 ## 定时任务 `willdeep-scheduler`
 
+Web 和桌面端主聊天直接提供以下工具，使用同一套 Runtime 调度能力，无需安装或启用插件。聊天中的工具限当前会话，宿主绑定工作区与会话，禁止模型指定更高权限。下表中的独立任务和可选权限参数适用于插件。
+
 **权限**：`process.execute`、`conversation.write`、`workspace.read`。
 
 | 工具 | 作用 |
 |---|---|
-| `schedule_task` | 建一个定时任务。`prompt` 必填，而且必须自给自足：每次运行都在一个看不到别的上下文的新会话里。调度方式四选一：`interval_minutes`、`daily_at`（`HH:MM`）、`weekdays_at`、`weekly_at` + `weekday`（1 = 周日 … 7 = 周六）。可选参数：`goal`、`approval_mode`（`strict` / `smart` / `workspace-write` / `full-access`，默认跟随工作区）、`workspace`（默认为当前目录）、`title`。调用时不会立刻运行。 |
+| `schedule_task` | 创建任务，必填 `prompt`。指定 `once_at`、`interval_minutes`、`daily_at`、`weekdays_at` 或 `weekly_at` 加 `weekday` 其中一种。可以指定时区和目标，创建时不立即运行。 |
 | `complete_scheduled_task` | 标记目标达成并停止未来触发，保留配置与历史。需提供任务 ID 和配置修订号，旧修订仍在执行时不能完成编辑后的任务。 |
 | `list_scheduled_tasks` | 列出任务：调度方式、下次运行的本地时间、工作区、goal、上次运行的会话。只读。 |
+| `manage_scheduled_task` | 暂停或恢复任务。 |
+| `get_scheduled_task_history` | 分页查询执行历史。 |
 
 **怎么触发**：
-- **谁来触发**：Runtime 是配置与运行历史的唯一写入方，每 30 秒检查原生任务。插件只提供自然语言入口，停用插件不会暂停已经创建的原生任务。旧任务迁移时，插件未启用则导入为暂停，避免意外无人值守执行。
+- **谁来触发**：Runtime 是配置与运行历史的唯一写入方，每 30 秒检查原生任务。停用插件不会暂停已经创建的原生任务。旧任务迁移时，插件未启用则导入为暂停，避免意外无人值守执行。
 - **管理与历史**：Web「定时任务」、`willdeep schedule` 与 TUI `/schedule` 共用 Runtime 接口，可暂停、归档、停止运行、显式重试和分页查询历史。配置在 `$WILLDEEP_HOME/schedules.json`，运行历史在 `$WILLDEEP_HOME/runtime/schedules/runs/`；更新按修订号检查冲突，归档或删除配置均保留历史。
-- **每次触发做什么**：到期的任务各开一个全新会话，标题为 `⏰ <任务名>`，并按任务的档位设好审批。第一句话是任务的 prompt；有 goal 时，后面再附上“完成后判断目标是否达成，达成就调 `complete_scheduled_task`”的说明，话术与 Xedit 相同。
+- **每次触发做什么**：聊天任务到期后在原会话续跑，忙碌时跳过并记录原因。独立任务各开一个全新会话，标题为 `⏰ <任务名>`，并按任务的档位设好审批。第一句话是任务的 prompt；有 goal 时，后面再附上“完成后判断目标是否达成，达成就调 `complete_scheduled_task`”的说明，话术与 Xedit 相同。
 - **错过与重叠**：daemon 停机期间错过的触发只补一次，不会补跑 N 次。上一次触发的会话还有没跑完的轮次时，这次跳过，避免同一个任务越堆越多。
 - **留下的记录**：事件流里会有 `schedule.fired`、`schedule.skipped`、`schedule.failed`。在反馈账本里，这些轮次的来源是 `schedule`。
 

@@ -9,7 +9,7 @@
 | 完整子会话 | 独立 Session/root Agent/历史/Turn，可持续对话 | `session child`、TUI `/session children`、Web 父聊天任务区与会话树 | P0/P1/P2 已实现；本机验证与平台限制见版本台账 |
 | 专业 Worker | 当前会话内的有界任务、执行 Run 与报告 | `spawn_agent`、Agent/Run 查询与详情 | 单层团队，职责/工具/写集合/预算受限 |
 | 手动 Fork | 从完成的历史边界另开一条对话 | 会话分叉入口 | 记录历史来源，不自动订阅委派结果 |
-| 独立会话协作 | 同宿主同项目会话间协调消息 | TUI `/peers`、Web/手机收件箱 | 已读、模型消费和执行结果分开记录 |
+| 独立会话协作 | 同宿主同项目会话间协调消息 | Web 和桌面端主聊天框、TUI `/peers`、手机收件箱 | 已读、模型消费和执行结果分开记录 |
 
 这些对象不能互换：打开另一会话不等于派工，发送协作消息也不是新的用户授权。共同 Session/Turn 与恢复契约见[Runtime 模块](runtime-sessions.md)。
 
@@ -35,7 +35,7 @@ P0/P1 已通过既有本机隔离 Rust/Web、Runtime/API/CLI、宽窄 PTY 与浏
 - Agent 树记录实际模型、状态、工具、时长、Token、Worktree 与跨 Turn/重试/重启累计。缺少开始时间不以存续时间冒充任务耗时。受保护详情可查看有界报告（最多 64KiB），公开候选不下发 Prompt 原文或报告正文。
 - 主 Agent 可发有界补充指令、停止本会话后台 Worker，下一 Provider 请求边界生效；终态后台 Worker 可原模型或指定新模型重试，运行中不热切。取消当前会话持有 Job 在 full-access 可免审，跨会话/无主 Job 仍确认。
 - 私有目录保存派工、历史与工具输出，恢复沿用原 ID、Task Packet、写集合和工作树；已有前台完成报告直接交回，不重复工具或 verifier。后台取消/失败/重试沿用 UUID 与持久命令审计；重启不能证明完成的执行收敛为 Interrupted，Worktree 原地保留。
-- TUI/Web 的公开手动只读入口仍接受兼容 `reader/judge`，不开放 Shell 或写目标；父级、Task、Workspace 与 Child ID 由 Runtime 推导，不能借外部参数指定写入范围。
+- Web 和桌面端从主会话聊天框发起任务。「多 Agent 团队」仅展示状态、用量、历史和详情。TUI 和 Web API 仍兼容只读角色 `reader/judge`，不开放 Shell 或写目标。父级、Task、Workspace 与 Child ID 由 Runtime 推导。
 
 ### 声明式工作流
 
@@ -48,6 +48,7 @@ P0/P1 已通过既有本机隔离 Rust/Web、Runtime/API/CLI、宽窄 PTY 与浏
 - CLI `agents`、TUI `/agents`、Web 智能体库管理自定义定义、签名官方固定版本、导入导出、fork/pin、历史及回滚。Web 支持精选目录、搜索、来源筛选与安装状态；Hermes config.yaml/SOUL.md 与 Multica JSON 可转换，未映射字段明列，外部 Runtime、技能与预算不伪装成已接通。
 - some.im 服务账号与模型 Provider 分开；私有定义需显式加入账号同步并主动同步，缓存按 origin/user/tenant 隔离。不兼容定义可见但停用。冲突用本机 revision 与云端 ETag 绑定用户选择，保留两支历史；账号/版本变化中止操作，云端删除可明确接受或恢复。
 - 对话 `agent_library_read/manage` 支持读取、创建、更新、fork、绑定、启停；按宿主 scope、request 收据及 `installation_revision` 原子校验。官方正文先 fork；保存并刷新后本轮后续新派工用新快照，在途/续做/恢复 Worker 保留原定义与绑定，当前权限和预算重新核验。本机安装元数据不进入 v1 交换包。
+- Web 和桌面端通过主聊天框表达协作需求。AI 可调用 `list_workspace_sessions` 查找会话、`send_session_message` 发送消息、`read_session_messages` 查看往来记录。工具栏不再单独打开收件箱或轮询协作消息。
 - 项目范围的持久协调收件箱支持来源、关联回复、独立已读及模型消费回执，TUI/Web/Android 共用；忙时安全边界消费，用户主动停止后只提醒。模型来信不冒充人类授权，分工声明不等于文件锁。跨宿主联邦另见[集成模块](integrations.md)。
 
 ### 后台 Shell、监视器与 Worktree

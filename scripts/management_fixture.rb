@@ -27,6 +27,8 @@ File.chmod(0600, config)
 environment = %w[WILLDEEP_API_KEY WILLDEEP_API_BASE WILLDEEP_MODEL WILLDEEP_CONFIG OPENAI_API_KEY ANTHROPIC_API_KEY].to_h { |key| [key, nil] }.merge('WILLDEEP_HOME' => home)
 requests = []
 requests_lock = Mutex.new
+schedule_fixture = ENV['WILLDEEP_FIXTURE_CHAT_SCHEDULE'] == '1'
+schedule_sent = false
 Thread.new do
   loop do
     connection = provider.accept
@@ -42,13 +44,17 @@ Thread.new do
         end
         body = socket.read(headers.fetch('content-length', '0').to_i)
         parsed = body.empty? ? {} : JSON.parse(body)
-        requests_lock.synchronize do
+        record = requests_lock.synchronize do
           record = { method: method, path: target, model: parsed['model'], message_count: parsed.fetch('messages', []).size }
           if ENV['WILLDEEP_FIXTURE_CAPTURE_CONVERSATION'] == '1'
             record[:messages] = parsed.fetch('messages', []).select { |message| message['role'] == 'user' }
           end
+          if schedule_fixture && parsed['stream']
+            record[:tools] = parsed.fetch('tools', []).map { |tool| tool.dig('function', 'name') }
+          end
           requests << record
           File.write(File.join(root, 'provider-requests.json'), JSON.pretty_generate(requests))
+          record
         end
         if target.start_with?('/v1/models')
           result = JSON.generate(object: 'list', data: [{ id: 'fixture-model', object: 'model' }])
@@ -56,7 +62,12 @@ Thread.new do
         elsif parsed['stream']
           socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
           budget_loop = parsed.fetch('messages', []).to_s.include?('budget-loop')
-          delta = if budget_loop
+          schedule = schedule_fixture && !schedule_sent && record[:tools].include?('schedule_task')
+          delta = if schedule
+            schedule_sent = true
+            args = { title: '工作日汇总', weekdays_at: '09:00', timezone: 'Asia/Shanghai', prompt: '汇总项目进展' }
+            { tool_calls: [{ index: 0, id: 'call_schedule', type: 'function', function: { name: 'schedule_task', arguments: JSON.generate(args) } }] }
+          elsif budget_loop
             { tool_calls: [{ index: 0, id: "call_#{SecureRandom.hex(4)}", type: 'function', function: { name: 'read_file', arguments: JSON.generate(path: 'fixture.txt') } }] }
           else
             { content: 'Fixture result: ' }
@@ -64,7 +75,7 @@ Thread.new do
           chunk = { id: 'fixture', object: 'chat.completion.chunk', model: 'fixture-model', choices: [{ index: 0, delta: delta, finish_reason: nil }] }
           socket.write("data: #{JSON.generate(chunk)}\n\n")
           sleep(parsed.fetch('messages', []).to_s.include?('slow') ? 20 : reply_delay)
-          chunk[:choices] = [{ index: 0, delta: budget_loop ? {} : { content: 'completed' }, finish_reason: budget_loop ? 'tool_calls' : 'stop' }]
+          chunk[:choices] = [{ index: 0, delta: (budget_loop || schedule) ? {} : { content: 'completed' }, finish_reason: (budget_loop || schedule) ? 'tool_calls' : 'stop' }]
           chunk[:usage] = parsed.fetch('messages', []).to_s.include?('token-budget-loop') ? { prompt_tokens: 1100, completion_tokens: 3, total_tokens: 1103 } : { prompt_tokens: 20, completion_tokens: 3, total_tokens: 23 }
           socket.write("data: #{JSON.generate(chunk)}\n\ndata: [DONE]\n\n")
         else

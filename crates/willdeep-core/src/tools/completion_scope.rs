@@ -37,6 +37,8 @@ impl ToolRegistry {
                     | "get_session_task"
                     | "configuration_read"
                     | "plugin_settings_read"
+                    | "list_scheduled_tasks"
+                    | "get_scheduled_task_history"
                     | "agent_library_read"
                     | "list_agent_recoveries"
                     | "update_plan"

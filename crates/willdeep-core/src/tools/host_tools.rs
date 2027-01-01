@@ -43,6 +43,7 @@ pub trait PluginSettingsHost: Send + Sync {
 
 #[derive(Default)]
 pub(super) struct HostServices {
+    pub(super) schedules: Option<Arc<dyn ScheduleHost>>,
     pub(super) agent_definition: Option<Arc<dyn AgentDefinitionHost>>,
     pub(super) configuration: Option<Arc<dyn ConfigurationHost>>,
     pub(super) workflow: Option<Arc<dyn WorkflowHost>>,
@@ -283,6 +284,9 @@ impl ToolRegistry {
 
     pub(super) fn host_definitions(&self) -> Vec<ToolDefinition> {
         let mut definitions = Vec::new();
+        if let Some(host) = &self.host_services.schedules {
+            definitions.extend(host.definitions());
+        }
         if self.host_services.agent_definition.is_some() {
             definitions.push(host_definition(
                 "agent_library_read",

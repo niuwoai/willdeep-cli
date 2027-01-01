@@ -3,7 +3,6 @@ import { CHILD_CAPABILITIES, getChildCapabilities, listChildTasks, type ChildLin
 
 export const childTasksKey = (parent: string) => ["child-session-tasks", parent];
 export const childLinkKey = (parent: string, child: string) => ["child-session-link", parent, child];
-export const CHILD_DEPENDENCY_LIMIT = 16;
 
 export function useChildTasks(parent: string, enabled = true) {
   return useInfiniteQuery({

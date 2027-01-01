@@ -33,7 +33,7 @@ it("shows waiting as active and opens the real child conversation", async () => 
   expect(onOpenSession).toHaveBeenCalledWith("child");
 });
 
-it("keeps a terminal assignment distinct from its conversation and sends guarded retry revisions", async () => {
+it("shows the report without offering manual retry or follow-up actions", async () => {
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   const failed = task({ status: "interrupted", result: { revision: 7, summary: "", report: null, report_complete: false, consumed_at: null, superseded_by: null } });
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
@@ -46,36 +46,29 @@ it("keeps a terminal assignment distinct from its conversation and sends guarded
   fireEvent.click(screen.getByText("本次任务结果"));
   expect(screen.getByText("本次任务没有可用报告。")).toBeTruthy();
   expect(screen.getByText(/报告可能不完整/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "重试任务" }));
-  await waitFor(() => expect(requests.length).toBe(1));
-  expect(requests[0].path).toBe("/api/sessions/parent-retry/children/assignment/retry");
-  expect(requests[0].body).toMatchObject({ expected_result_revision: 7 });
-  expect(requests[0].body.request_id).toBeTypeOf("string");
+  expect(screen.queryByRole("button", { name: "重试任务" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "继续任务" })).toBeNull();
+  expect(screen.queryByLabelText("后续任务")).toBeNull();
+  expect(requests).toHaveLength(0);
 });
 
-it("continues the same child with a new prompt and stops only the selected assignment", async () => {
+it("stops only the selected assignment", async () => {
   const requests: { path: string; body: Record<string, unknown> }[] = [];
-  let current = task({ status: "cancelled" });
+  let current = task({ status: "running" });
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === "POST") {
       requests.push({ path, body: JSON.parse(String(init.body)) });
-      current = task({ status: "running" });
+      current = task({ status: "cancelled" });
       return Response.json(current);
     }
     return emptyProposals(path) ?? Response.json({ tasks: [current], next_cursor: null });
   }));
   mount("parent-continue");
-  await screen.findByText("本次任务已取消");
-  expect(screen.queryByRole("button", { name: "重试任务" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
-  fireEvent.change(screen.getByLabelText("后续任务"), { target: { value: "继续检查边界" } });
-  fireEvent.click(screen.getByRole("button", { name: "提交后续任务" }));
   await screen.findByText("运行中");
-  expect(requests[0]).toMatchObject({ path: "/api/sessions/parent-continue/children/child/continue", body: { prompt: "继续检查边界" } });
   fireEvent.click(screen.getByRole("button", { name: "停止本次任务" }));
-  await waitFor(() => expect(requests.length).toBe(2));
-  expect(requests[1].path).toBe("/api/sessions/parent-continue/children/assignment/stop");
-  expect(Object.keys(requests[1].body)).toEqual(["request_id"]);
+  await waitFor(() => expect(requests.length).toBe(1));
+  expect(requests[0].path).toBe("/api/sessions/parent-continue/children/assignment/stop");
+  expect(Object.keys(requests[0].body)).toEqual(["request_id"]);
 });
 
 it.each([[501, "当前 Runtime 不支持子会话"], [403, "此入口仅限本机访问"]])("explains unavailable Runtime or private permissions (%s)", async (status, text) => {

@@ -125,7 +125,6 @@ const text = {
   advanced: ["完整定义 JSON（可配置工具和内嵌技能）", "Definition JSON (tools and embedded skills)", "完全な定義 JSON（ツールとスキル）"],
   editorHelp: ["工具请求会与基础职责及本次授权取交集。编辑必须使用新版本；官方定义需创建副本。", "Requested tools are intersected with the base role and run authorization. Edits require a new version; fork official definitions.", "ツールは基本役割と実行権限の範囲に制限されます。編集には新版が必要です。公式版は複製してください。"],
   newRevision: ["待安装定义", "Candidate definition", "候補の定義"], currentRevision: ["当前定义", "Installed definition", "現在の定義"],
-  trial: ["试运行", "Try agent", "試す"], trialTask: ["请输入试运行任务", "Enter a trial task", "試すタスクを入力"], trialPrompt: ["请使用专业智能体 {id} 执行以下试运行任务，保留其定义和权限边界：\n{task}", "Use specialist {id} for this trial, preserving its definition and permission boundaries:\n{task}", "専門エージェント {id} で次のタスクを試してください。定義と権限を保持してください：\n{task}"],
   dirty: ["待同步修改", "Pending sync", "同期待ち"], synced: ["已同步", "Synchronized", "同期済み"],
   modelBinding: ["本地模型绑定", "Local model binding", "ローカルモデル設定"],
   modelBindingHelp: ["Provider 与模型只保存在本机，不进入导出包或跨端同步。留空沿用基础职责模型。", "Provider and model stay on this device and are excluded from export and synchronization. Leave empty to inherit the base role.", "プロバイダーとモデルはこの端末にのみ保存され、出力と同期には含まれません。空欄で基本役割を継承します。"],

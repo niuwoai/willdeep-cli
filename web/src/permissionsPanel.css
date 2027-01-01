@@ -1,4 +1,4 @@
-/* 会话审批档位面板。基础外壳（disclosure、inspector）沿用 sessionCollaboration.css，
+/* 会话审批档位面板。基础外壳（disclosure、inspector）沿用 conversationInspector.css，
    这里只补这一屏自己的排版。 */
 .permissions-inspector { width: 460px; }
 .smart-approval-tip { display: flex; align-items: center; gap: 4px; margin: 0 0 6px; min-width: 0; }

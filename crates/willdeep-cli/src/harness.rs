@@ -1343,6 +1343,22 @@ pub(crate) async fn build(
         }
         _ => None,
     };
+    let schedule_host = match &frontend {
+        HarnessFrontend::Runtime {
+            usage_origin,
+            independent_execution: false,
+            ..
+        } if !delegation_child => usage_origin.origin_client.as_deref().and_then(|origin| {
+            crate::builtin_plugins::scheduler::ChatScheduler::for_origin(
+                home,
+                &workspace,
+                session_id,
+                usage_origin.turn_id?,
+                origin,
+            )
+        }),
+        _ => None,
+    };
     let maintenance_enabled = matches!(&frontend, HarnessFrontend::Runtime { usage_origin, .. }
         if willdeep_core::usage_ledger::ClientKind::parse_origin(usage_origin.origin_client.as_deref()).0 == willdeep_core::usage_ledger::ClientKind::Tui);
     let turn_id = match &frontend {
@@ -1709,6 +1725,9 @@ pub(crate) async fn build(
     let configured_rules = loaded.file.rules.as_ref().map(|rules| rules.files.clone());
     let global_rules = willdeep_core::prompt::global_user_instructions(configured_rules.as_deref());
     let mut stable = willdeep_core::prompt::stable_prefix(global_rules.as_deref());
+    if schedule_host.is_some() && artifact_task.is_some() {
+        stable.push_str("\n\n# Scheduled tasks\nFor explicit requests to run work later or on a recurring schedule, use the native schedule_task tool when available. Resolve ambiguous timing first. Use list_scheduled_tasks to identify an existing task in this conversation before changing it. Only report success after the tool confirms it. Do not install a plugin or create a system cron job for these requests.\n");
+    }
     if child_proposals {
         stable.push_str("\n\n# Child conversation proposals\nUse start_session when the user explicitly asks for a separate conversation, or proactively propose one for a new task with a distinct goal and acceptance criteria that can be delivered independently. Keep corrections, quick tasks, ordinary chat and follow-ups that depend on the current investigation in this conversation. For an independent task, prefer fresh context and provide a title and a short brief covering the goal, baseline, relevant paths, constraints and acceptance checks. Use a worktree for edits or command-based verification, and shared_read_only for inspection only. A pending proposal requires the user to confirm before execution. Do not ask the user to retype the brief or use another tool to bypass confirmation.\n");
     }
@@ -1925,6 +1944,11 @@ pub(crate) async fn build(
                     language,
                 ),
             ))
+    };
+    let tools = if let Some(host) = schedule_host {
+        tools.with_schedule_host(Arc::new(host))
+    } else {
+        tools
     };
     let tools = if let Some(task) = artifact_task {
         crate::web::artifacts::bind_artifacts(tools, home, &workspace, session_id, task)

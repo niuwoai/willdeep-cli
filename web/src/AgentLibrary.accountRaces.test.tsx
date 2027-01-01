@@ -15,7 +15,7 @@ it("does not submit an A-selected file whose text finishes after switching to B"
   const calls:string[]=[];
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>{calls.push(url);return {ok:true,json:async()=>({items:[fixture],account:a})};}));
   const q=client();
-  const view=render(<QueryClientProvider client={q}><AgentLibrary language="zh-CN" onTrial={vi.fn()}/></QueryClientProvider>);
+  const view=render(<QueryClientProvider client={q}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByText("https://fixture.invalid · a / synthetic");
   let finish:(text:string)=>void=()=>undefined;
   const text=new Promise<string>(resolve=>{finish=resolve;});
@@ -32,7 +32,7 @@ it("does not display a late A-export failure in the B account result",async()=>{
   let finish:(response:unknown)=>void=()=>undefined;
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>url.endsWith("export")?new Promise(resolve=>{finish=resolve;}):{ok:true,json:async()=>({items:[fixture],account:a})}));
   const q=client();
-  render(<QueryClientProvider client={q}><AgentLibrary language="zh-CN" onTrial={vi.fn()}/></QueryClientProvider>);
+  render(<QueryClientProvider client={q}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByText("https://fixture.invalid · a / synthetic");
   fireEvent.click(screen.getByText("更多操作"));
   fireEvent.click(screen.getByRole("button",{name:"导出"}));
@@ -44,16 +44,11 @@ it("does not display a late A-export failure in the B account result",async()=>{
   expect(screen.queryByText(agentText("failed","zh-CN"))).toBeNull();
 });
 
-it("does not leave an unsaved definition through trial when discard is rejected",async()=>{
+it("智能体库不再单独弹窗输入试运行任务",async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>({ok:true,json:async()=>({items:[fixture],account:a})})));
-  vi.stubGlobal("confirm",vi.fn(()=>false));
-  vi.stubGlobal("prompt",vi.fn(()=>"Synthetic trial task"));
-  const onTrial=vi.fn();
-  render(<QueryClientProvider client={client()}><AgentLibrary language="zh-CN" onTrial={onTrial}/></QueryClientProvider>);
+  render(<QueryClientProvider client={client()}><AgentLibrary language="zh-CN"/></QueryClientProvider>);
   await screen.findByText("https://fixture.invalid · a / synthetic");
-  fireEvent.click(screen.getByRole("button",{name:"创建"}));
   fireEvent.click(screen.getByText("更多操作"));
-  fireEvent.click(screen.getByRole("button",{name:"试运行"}));
-  expect(onTrial).not.toHaveBeenCalled();
-  expect(window.confirm).toHaveBeenCalled();
+  expect(screen.getByRole("button",{name:"导出"})).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"试运行"})).toBeNull();
 });

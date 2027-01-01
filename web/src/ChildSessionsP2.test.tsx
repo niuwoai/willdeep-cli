@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChildSessionOrigin, ChildSessions } from "./ChildSessions";
 import { CHILD_CAPABILITIES, type ChildLink, type ChildTask } from "./childSessionsApi";
@@ -49,19 +49,12 @@ function mount(parent: string) {
 }
 const fieldValue = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
 const subscriptionSelect = async () => within((await screen.findByText("检查恢复", { selector: "strong" })).closest("li")!).findByLabelText("结果通知");
-const fillDraft = () => {
-  fireEvent.click(screen.getAllByRole("button", { name: "继续任务" })[0]);
-  fireEvent.change(screen.getByLabelText("后续任务"), { target: { value: "保留子任务草稿" } });
-};
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("requires a fresh Link and explicit confirmation, and preserves drafts and focus after takeover", async () => {
   const { state, fetcher } = mockApi("p2-takeover", [task()]);
   const { open, changed } = mount("p2-takeover");
   await screen.findByRole("button", { name: "由我接管" });
-  fillDraft();
-  fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
-  fireEvent.change(screen.getByLabelText("后续任务"), { target: { value: "保留续做草稿" } });
   fireEvent.click(screen.getByRole("button", { name: "由我接管" }));
   const dialog = await screen.findByRole("dialog", { name: "确认接管" });
   expect(state.posts).toHaveLength(0);
@@ -80,10 +73,9 @@ it("requires a fresh Link and explicit confirmation, and preserves drafts and fo
   expect(state.posts[0].body.request_id).toBeTypeOf("string");
   expect(fetcher.mock.calls.some(([path, init]) => path.endsWith("/links/child-a") && !init?.method)).toBe(true);
   expect(screen.queryByText("发起子会话")).toBeNull();
-  expect(fieldValue("后续任务")).toBe("保留续做草稿"); expect(fieldValue("父会话草稿")).toBe("保留父聊天草稿");
+  expect(fieldValue("父会话草稿")).toBe("保留父聊天草稿");
   expect(document.activeElement).toBe(screen.getByLabelText("父会话草稿"));
-  expect((screen.getByRole("button", { name: "继续任务" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "继续任务" })).toBeNull();
   expect(screen.queryByRole("button", { name: "由我接管" })).toBeNull();
   expect(screen.getByRole("button", { name: "解除父子关系" })).toBeTruthy();
   expect(open).not.toHaveBeenCalled(); expect(changed).toHaveBeenCalledWith(state.link);
@@ -129,7 +121,7 @@ it("refreshes a conflicting control revision before allowing another confirmatio
   fireEvent.click(within(dialog).getByRole("button", { name: "确认接管" }));
   await within(dialog).findByText(/状态已被其他操作更新/);
   await waitFor(() => expect((within(dialog).getByRole("button", { name: "确认接管" }) as HTMLButtonElement).disabled).toBe(true));
-  expect((screen.getByRole("button", { name: "继续任务" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "继续任务" })).toBeNull();
   expect(state.posts).toHaveLength(1);
 });
 
@@ -156,37 +148,11 @@ it.each(["user_owned", "detached"] as const)("disables parent stop/retry/continu
   ]);
   const { open } = mount(`p2-disabled-${control_state}`);
   await screen.findByText("本次任务失败");
-  for (const name of ["重试任务", "继续任务", "停止本次任务"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+  for (const name of ["重试任务", "继续任务"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect((screen.getByRole("button", { name: "停止本次任务" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText("任务报告")).toBeTruthy();
   fireEvent.click(screen.getAllByRole("button", { name: "打开完整对话" })[0]);
   expect(open).toHaveBeenCalledWith("child-a"); expect(state.posts).toHaveLength(0);
-});
-
-it("continues a task with multiple assignment prerequisites and an inbox subscription", async () => {
-  const { state } = mockApi("p2-start-options", [task(), task({ assignment_id: "assignment-b", title: "检查权限", child_session_id: "child-b" })]);
-  mount("p2-start-options");
-  await screen.findAllByRole("button", { name: "由我接管" });
-  fillDraft();
-  const form = screen.getByLabelText("后续任务").closest("form")!;
-  fireEvent.change(within(form).getByLabelText("结果通知"), { target: { value: "inbox" } });
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查恢复/ }));
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查权限/ }));
-  fireEvent.click(screen.getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(state.posts[0].body).toMatchObject({ subscription: "inbox", depends_on: ["assignment-a", "assignment-b"] });
-});
-
-it("sends dependency and notification choices when continuing the same conversation", async () => {
-  const { state } = mockApi("p2-continue-options", [task()]);
-  mount("p2-continue-options");
-  fireEvent.click(await screen.findByRole("button", { name: "继续任务" }));
-  const form = screen.getByLabelText("后续任务").closest("form")!;
-  fireEvent.change(screen.getByLabelText("后续任务"), { target: { value: "根据上一轮结果继续" } });
-  fireEvent.change(within(form).getByLabelText("结果通知"), { target: { value: "none" } });
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查恢复/ }));
-  fireEvent.click(screen.getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(state.posts[0]).toMatchObject({ path: "/api/sessions/p2-continue-options/children/child-a/continue", body: { subscription: "none", depends_on: ["assignment-a"], prompt: "根据上一轮结果继续" } });
 });
 
 it("shows dependency waiting separately from preparation, with recognizable assignment IDs and titles", async () => {
@@ -199,33 +165,6 @@ it("shows dependency waiting separately from preparation, with recognizable assi
   expect(within(history).getByText("unloaded-dependency")).toBeTruthy();
   expect(within(history).getByText("未加载的任务")).toBeTruthy();
   expect(screen.queryByText("准备中")).toBeNull();
-});
-
-it("limits prerequisite selection to 16 and excludes conversations outside parent control", async () => {
-  mockApi("p2-dependency-limit", [...Array.from({ length: 17 }, (_, index) => task({ assignment_id: `dep-${index}`, child_session_id: `child-${index}`, title: `前置 ${index}` })), task({ assignment_id: "owned", child_session_id: "owned-child", title: "已接管前置", control_state: "user_owned" })]);
-  mount("p2-dependency-limit");
-  await screen.findByText("已接管前置"); fillDraft();
-  const form = screen.getByLabelText("后续任务").closest("form")!;
-  await waitFor(() => expect(within(form).getAllByRole("checkbox")).toHaveLength(17));
-  const boxes = within(form).getAllByRole("checkbox") as HTMLInputElement[];
-  boxes.slice(0, 16).forEach((box) => fireEvent.click(box));
-  expect(boxes[16].disabled).toBe(true);
-  fireEvent.click(boxes[0]); expect(boxes[16].disabled).toBe(false);
-  expect(within(form).queryByRole("checkbox", { name: /已接管前置/ })).toBeNull();
-});
-
-it("keeps a selected prerequisite visible for removal after it is taken over", async () => {
-  const { state } = mockApi("p2-dependency-stale", [task(), task({ assignment_id: "continuation", child_session_id: "child-b", title: "后续调查", created_at: 2 })]);
-  const { client } = mount("p2-dependency-stale");
-  await screen.findAllByRole("button", { name: "由我接管" }); fillDraft();
-  const form = screen.getByLabelText("后续任务").closest("form")!;
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查恢复/ }));
-  state.tasks = state.tasks.map((value) => value.assignment_id === "assignment-a" ? { ...value, control_state: "user_owned" } : value);
-  await client.invalidateQueries({ queryKey: childTasksKey("p2-dependency-stale") });
-  await within(form).findByText(/部分已选前置任务不再受父会话管理/);
-  expect((screen.getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查恢复/ }));
-  expect((screen.getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("updates only the assignment subscription with its expected revision, preserving drafts", async () => {
@@ -282,78 +221,22 @@ it("keeps existing history visible but blocks new continuation after initial cap
   await screen.findByRole("alert");
   expect(screen.getByText("任务报告")).toBeTruthy();
   expect(screen.queryByText("发起子会话")).toBeNull();
-  fillDraft();
-  const form = screen.getByLabelText("后续任务").closest("form")!;
-  expect(fieldValue("后续任务")).toBe("保留子任务草稿");
-  expect((within(form).getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(within(form).queryByText(/当前 Runtime 使用原有自动回报策略/)).toBeNull();
-  expect(within(form).queryByText(/当前 Runtime 不支持任务依赖/)).toBeNull();
-  await act(async () => { fireEvent.submit(form); });
+  expect(screen.queryByLabelText("后续任务")).toBeNull();
   expect(state.posts).toHaveLength(0);
-  state.capabilitiesStatus = 200;
-  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
-  await waitFor(() => expect((within(form).getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.change(within(form).getByLabelText("结果通知"), { target: { value: "inbox" } });
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查恢复/ }));
-  fireEvent.click(within(form).getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(state.posts[0]).toMatchObject({ path: `/api/sessions/${parent}/children/child-a/continue`, body: {
-    prompt: "保留子任务草稿", subscription: "inbox", depends_on: ["assignment-a"],
-  } });
 });
 
-it.each(["refresh", "reset"] as const)("blocks an existing continuation after capability %s fails and preserves its chosen options", async (mode) => {
-  const parent = `p2-continue-capabilities-error-${mode}`;
-  const { state } = mockApi(parent, [task()]);
-  const { client } = mount(parent);
-  await screen.findByRole("button", { name: "由我接管" });
-  fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
-  const form = screen.getByLabelText("后续任务").closest("form")!;
-  fireEvent.change(screen.getByLabelText("后续任务"), { target: { value: "保留续做依赖与通知" } });
-  fireEvent.change(within(form).getByLabelText("结果通知"), { target: { value: "inbox" } });
-  fireEvent.click(within(form).getByRole("checkbox", { name: /检查恢复/ }));
-
-  state.capabilitiesStatus = 500;
-  if (mode === "reset") await client.resetQueries({ queryKey: ["child-session-capabilities", parent] });
-  else fireEvent.click(screen.getByRole("button", { name: "刷新" }));
-  await screen.findByRole("alert");
-  expect(fieldValue("后续任务")).toBe("保留续做依赖与通知");
-  expect((within(form).getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(true);
-  await act(async () => { fireEvent.submit(form); });
-  expect(state.posts).toHaveLength(0);
-
-  state.capabilitiesStatus = 200;
-  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
-  await waitFor(() => expect((within(form).getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(false));
-  expect((within(form).getByLabelText("结果通知") as HTMLSelectElement).value).toBe("inbox");
-  expect((within(form).getByRole("checkbox", { name: /检查恢复/ }) as HTMLInputElement).checked).toBe(true);
-  fireEvent.click(within(form).getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(state.posts[0]).toMatchObject({ path: `/api/sessions/${parent}/children/child-a/continue`, body: {
-    prompt: "保留续做依赖与通知", subscription: "inbox", depends_on: ["assignment-a"],
-  } });
-});
-
-it.each([404, 501])("falls back on an older host without sending P2 fields (%s)", async (status) => {
+it.each([404, 501])("shows history without subscription controls on an older host (%s)", async (status) => {
   const { state } = mockApi(`p2-legacy-${status}`, [task()]); state.capabilitiesStatus = status;
   mount(`p2-legacy-${status}`);
-  await screen.findByText("检查恢复", { selector: "strong" }); fillDraft();
-  await waitFor(() => expect((screen.getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(false));
-  expect(screen.getByText(/当前 Runtime 使用原有自动回报策略/)).toBeTruthy();
+  await screen.findByText("检查恢复", { selector: "strong" });
   expect(screen.queryByLabelText("结果通知")).toBeNull(); expect(screen.queryByRole("checkbox")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(state.posts[0].body).not.toHaveProperty("subscription"); expect(state.posts[0].body).not.toHaveProperty("depends_on");
 });
 
 it("gates each feature by its own capability", async () => {
   const { state } = mockApi("p2-partial-caps", [task()]); state.capabilities = [CHILD_CAPABILITIES.subscriptions];
   mount("p2-partial-caps");
-  await subscriptionSelect(); fillDraft();
+  await subscriptionSelect();
   expect(screen.queryByRole("button", { name: "由我接管" })).toBeNull(); expect(screen.queryByRole("checkbox")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(state.posts[0].body).toHaveProperty("subscription", "auto_wake"); expect(state.posts[0].body).not.toHaveProperty("depends_on");
 });
 
 it("does not let an older cached Link restore parent controls after a task projection changes", async () => {
@@ -368,18 +251,7 @@ it("does not let an older cached Link restore parent controls after a task proje
   await screen.findByText("已解除父子关系");
   expect(screen.queryByRole("button", { name: "由我接管" })).toBeNull();
   expect(screen.queryByRole("button", { name: "解除父子关系" })).toBeNull();
-  expect((screen.getByRole("button", { name: "继续任务" }) as HTMLButtonElement).disabled).toBe(true);
-});
-
-it("continues on an old host with only the original request fields", async () => {
-  const { state } = mockApi("p2-legacy-continue", [task()]); state.capabilitiesStatus = 404;
-  mount("p2-legacy-continue");
-  fireEvent.click(await screen.findByRole("button", { name: "继续任务" }));
-  fireEvent.change(screen.getByLabelText("后续任务"), { target: { value: "兼容旧宿主的续做" } });
-  await waitFor(() => expect((screen.getByRole("button", { name: "提交后续任务" }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "提交后续任务" }));
-  await waitFor(() => expect(state.posts).toHaveLength(1));
-  expect(Object.keys(state.posts[0].body).sort()).toEqual(["prompt", "request_id"]);
+  expect(screen.queryByRole("button", { name: "继续任务" })).toBeNull();
 });
 
 it("shows a detached child's parent as historical origin without implying active parent controls", async () => {

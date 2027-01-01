@@ -25,7 +25,7 @@ function setup(fail = false) {
     calls.push({operation,params});
     return {ok:!(fail && operation === "save"),json:async()=> operation === "list" ? {items:[fixture],account:null,scope} : operation === "catalog" ? {items:[]} : operation === "history" ? [fixture.package] : fail ? {error:"agent_revision_conflict: synthetic stale revision"} : {saved:true}};
   }));
-  render(<QueryClientProvider client={client}><AgentLibrary language="en" onTrial={vi.fn()} /></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><AgentLibrary language="en" /></QueryClientProvider>);
   return {calls,client};
 }
 function precondition(params:Record<string,unknown>) {

@@ -24,7 +24,6 @@ export function SharePanel({ sessionId, language, open, onOpenChange }: {
   const share = useQuery({ queryKey: ["share", sessionId], queryFn: ({ signal }) => loadShare(sessionId, signal), enabled: open });
   const intake = useQuery({ queryKey: ["intake"], queryFn: ({ signal }) => loadIntake(signal), enabled: open });
   const [mode, setMode] = useState<ShareMode>("read");
-  const [acknowledged, setAcknowledged] = useState(false);
   const [pending, setPending] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
@@ -34,7 +33,7 @@ export function SharePanel({ sessionId, language, open, onOpenChange }: {
     if (node && node.open !== open) node.open = open;
   }, [open, panel]);
 
-  useEffect(() => { if (!open) { setNotice(null); setCopied(false); setAcknowledged(false); } }, [open]);
+  useEffect(() => { if (!open) { setNotice(null); setCopied(false); setMode("read"); } }, [open]);
 
   const current: ShareView | null = share.data?.share ?? null;
   const url = current ? shareUrl(current, intake.data ?? null) : null;
@@ -46,6 +45,7 @@ export function SharePanel({ sessionId, language, open, onOpenChange }: {
     setPending(true); setNotice(null);
     try {
       await createShare(sessionId, mode);
+      setMode("read");
       share.refetch().catch(() => undefined);
       setNotice({ tone: "ok", text: t.created });
     } catch (reason) {
@@ -110,17 +110,14 @@ export function SharePanel({ sessionId, language, open, onOpenChange }: {
             <legend>{t.mode}</legend>
             {(["read", "chat"] as const).map((option) => (
               <label key={option} className={`permissions-option${mode === option ? " selected" : ""}`}>
-                <input type="radio" name="share-mode" value={option} checked={mode === option} onChange={() => { setMode(option); setAcknowledged(false); }} />
+                <input type="radio" name="share-mode" value={option} checked={mode === option} onChange={() => setMode(option)} />
                 <span><strong>{option === "chat" ? t.chat : t.read}</strong><small>{option === "chat" ? t.chatHint : t.readHint}</small></span>
               </label>
             ))}
           </fieldset>
-          {mode === "chat" && <label className="permissions-ack">
-            <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
-            {t.chatWarning}
-          </label>}
+          {mode === "chat" && <p className="permissions-warning" role="note" aria-live="polite">{t.chatWarning}</p>}
           <div className="permissions-footer">
-            <button type="button" className="permissions-apply" disabled={pending || (mode === "chat" && !acknowledged)} onClick={() => void create()}>{pending ? t.creating : t.create}</button>
+            <button type="button" className="permissions-apply" disabled={pending} onClick={() => void create()}>{pending ? t.creating : t.create}</button>
           </div>
         </>}
       </div>
