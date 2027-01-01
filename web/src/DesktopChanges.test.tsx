@@ -161,7 +161,10 @@ it("previews another workspace without attributing its files to the chat", async
   vi.stubGlobal("fetch", requests);
   fireEvent.click(workbench());
   const pick = await screen.findByRole("combobox", { name: "选择工作区查看 Git 改动" });
-  fireEvent.change(pick, { target: { value: "/fixture/repo" } });
+  fireEvent.click(pick);
+  const menu = screen.getByRole("listbox", { name: "选择工作区查看 Git 改动" });
+  fireEvent.click(within(menu).getByRole("option", { name: "/fixture/repo" }));
+  expect(screen.queryByRole("listbox")).toBeNull();
   expect(await screen.findByText("当前工作区没有改动")).toBeTruthy();
   const query = params(requests.mock.calls.at(-1)![0]);
   expect(query.get("workspace")).toBe("/fixture/repo");

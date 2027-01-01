@@ -2134,13 +2134,14 @@ a { color: var(--willdeep-accent); }\n\
 </style>";
 
 fn compose_page(source: &str, storage: &BTreeMap<String, String>) -> String {
-    compose_page_with_base(source, storage, None)
+    compose_page_with_base(source, storage, None, "")
 }
 
 fn compose_page_with_base(
     source: &str,
     storage: &BTreeMap<String, String>,
     base: Option<&str>,
+    plugin: &str,
 ) -> String {
     // 只把垫片自己的键注进快照：结构化存储走异步 API，塞进 localStorage
     // 快照只会让同名的两份数据互相打架。
@@ -2153,8 +2154,14 @@ fn compose_page_with_base(
     let base_tag = base.map_or_else(String::new, |base| {
         format!("<base href=\"{base}\"><script>window.__WILLDEEP_ASSET_BASE__ = true;</script>")
     });
+    let controls = match plugin {
+        "willdeep-video-studio" | "willdeep-token-stats" | "willdeep-config" => {
+            crate::SELECT_ASSETS
+        }
+        _ => "",
+    };
     let bootstrap = format!(
-        "{base_tag}{DEFAULT_THEME_STYLE}\n<script>window.__WILLDEEP_STORAGE__ = {storage_json};</script>\n<script>{BRIDGE_SCRIPT}</script>"
+        "{base_tag}{DEFAULT_THEME_STYLE}{controls}\n<script>window.__WILLDEEP_STORAGE__ = {storage_json};</script>\n<script>{BRIDGE_SCRIPT}</script>"
     );
     let lowered = source.to_ascii_lowercase();
     if let Some(start) = lowered.find("<head")
@@ -2204,7 +2211,8 @@ async fn serve_plugin_asset(
         let source = String::from_utf8(bytes)
             .map_err(|_| PluginWebError::BadRequest("page is not valid UTF-8".to_owned()))?;
         let storage = read_storage(&state.home, &plugin);
-        return Ok(html_response(compose_page(&source, &storage), &headers));
+        let page = compose_page_with_base(&source, &storage, None, &plugin);
+        return Ok(html_response(page, &headers));
     }
     let mut response = (
         StatusCode::OK,
@@ -2462,6 +2470,19 @@ mod tests {
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn only_bundled_forms_receive_shared_selects() {
+        for plugin in [
+            "willdeep-config",
+            "willdeep-token-stats",
+            "willdeep-video-studio",
+            "other",
+        ] {
+            let page = compose_page_with_base("<select></select>", &BTreeMap::new(), None, plugin);
+            assert_eq!(page.contains("<script data-wd-selects>"), plugin != "other");
+        }
     }
 
     #[test]

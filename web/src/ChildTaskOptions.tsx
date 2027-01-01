@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Language } from "./i18n";
@@ -15,9 +16,9 @@ export function ChildTaskOptionsFields({ value, onChange, tasks, features, disab
   const candidates = tasks.filter((task) => childTaskControlled(task) || value.dependsOn.includes(task.assignment_id));
   const unavailable = value.dependsOn.filter((id) => !tasks.some((task) => task.assignment_id === id));
   return <div className="child-task-options">
-    {features.subscriptions ? <><label>{t.subscriptionLabel}<select value={value.subscription} disabled={disabled} onChange={(event) => onChange({ ...value, subscription: event.target.value as ChildSubscription })}>
+    {features.subscriptions ? <><label>{t.subscriptionLabel}<AppSelect value={value.subscription} disabled={disabled} onChange={(event) => onChange({ ...value, subscription: event.target.value as ChildSubscription })}>
       {Object.entries(t.subscriptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select></label><p className="child-session-hint">{t.subscriptionHint}</p></> : <p className="child-session-hint">{t.subscriptionUnsupported}</p>}
+    </AppSelect></label><p className="child-session-hint">{t.subscriptionHint}</p></> : <p className="child-session-hint">{t.subscriptionUnsupported}</p>}
     {features.dependencies ? <fieldset className="child-dependencies" disabled={disabled}>
       <legend>{t.dependenciesLabel}</legend><p className="child-session-hint">{t.dependenciesHint.replace("{limit}", String(CHILD_DEPENDENCY_LIMIT))}</p>
       {!candidates.length && !unavailable.length && <p className="child-session-hint">{t.dependenciesEmpty}</p>}
@@ -59,9 +60,9 @@ export function ChildTaskSubscription({ task, language, disabled }: { task: Chil
   });
   const locked = disabled || mutation.isPending || consumed || !childTaskControlled(task);
   return <div className="child-subscription-editor">
-    <label>{t.subscriptionLabel}<select value={subscription} disabled={locked} onChange={(event) => { setSelection(event.target.value as ChildSubscription); mutation.reset(); }}>
+    <label>{t.subscriptionLabel}<AppSelect value={subscription} disabled={locked} onChange={(event) => { setSelection(event.target.value as ChildSubscription); mutation.reset(); }}>
       {Object.entries(t.subscriptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select></label>
+    </AppSelect></label>
     <button type="button" disabled={locked || subscription === childTaskSubscription(task)} onClick={() => mutation.mutate({ value: subscription, snapshot: task })}>{mutation.isPending ? t.working : t.saveSubscription}</button>
     <p className="child-session-hint">{consumed ? t.subscriptionConsumed : t.subscriptionHint}</p>
     {mutation.error && <p role="alert" className="child-session-error">{childFailureText(mutation.error, language)}</p>}

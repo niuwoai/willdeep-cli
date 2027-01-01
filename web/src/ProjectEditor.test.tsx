@@ -59,9 +59,9 @@ describe("ProjectEditor", () => {
       project: { ...existingProject, name: "", revision: 0 },
     });
     const editor = within(screen.getByRole("dialog", { name: t.createTitle }));
-    const name = editor.getByRole<HTMLInputElement>("textbox", { name: t.projectName });
-    await waitFor(() => expect(document.activeElement).toBe(name));
-    await user.type(name, "My project");
+    const path = editor.getByRole("textbox", { name: t.folderPath });
+    await waitFor(() => expect(document.activeElement).toBe(path));
+    expect(editor.queryByRole("textbox", { name: t.projectName })).toBeNull();
     expect(editor.getByRole<HTMLButtonElement>("button", { name: t.save }).disabled).toBe(true);
     await user.type(editor.getByRole("textbox", { name: t.folderPath }), "/alias/source");
     await user.click(editor.getByRole("button", { name: t.addFolder }));
@@ -78,17 +78,22 @@ describe("ProjectEditor", () => {
     const add = editor.getByRole("button", { name: t.addFolder });
     expect(document.activeElement).toBe(add);
     expect(editor.getByRole<HTMLInputElement>("textbox", { name: t.folderPath }).value).toBe("/alias/source");
-    expect(editor.getByRole<HTMLInputElement>("textbox", { name: t.projectName }).value).toBe("My project");
+    expect(editor.queryByRole("textbox", { name: t.projectName })).toBeNull();
     expect(editor.queryByText(candidate.path)).toBeNull();
     expect(save).not.toHaveBeenCalled();
 
     await user.click(add);
     await user.click(await screen.findByRole("button", { name: t.trustFolder }));
     const folderPath = editor.getByRole<HTMLInputElement>("textbox", { name: t.folderPath });
-    expect(document.activeElement).toBe(folderPath);
+    const name = editor.getByRole<HTMLInputElement>("textbox", { name: t.projectName });
+    expect(name.value).toBe(candidate.name);
+    expect(document.activeElement).toBe(name);
+    expect(name.selectionEnd).toBe(candidate.name.length);
+    expect(name.selectionStart).toBe(0);
     expect(folderPath.value).toBe("");
     expect(editor.getByText(candidate.path)).toBeTruthy();
     expect(save).not.toHaveBeenCalled();
+    await user.keyboard("My project");
     await user.click(editor.getByRole("button", { name: t.save }));
     expect(save).toHaveBeenCalledExactlyOnceWith({
       name: "My project",
@@ -98,6 +103,42 @@ describe("ProjectEditor", () => {
       confirm_delete: false,
     });
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("focuses the desktop folder picker and can save the suggested name unchanged", async () => {
+    exposeFocusableElements();
+    const pickFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("/alias/source");
+    const { user, save } = mount({ creating: true, project: { ...existingProject, name: "" }, pickFolder });
+    const browse = screen.getByRole("button", { name: t.browse });
+    await waitFor(() => expect(document.activeElement).toBe(browse));
+    await user.click(browse);
+    expect(screen.queryByRole("textbox", { name: t.projectName })).toBeNull();
+    await user.click(browse);
+    await user.click(await screen.findByRole("button", { name: t.trustFolder }));
+    await user.click(screen.getByRole("button", { name: t.save }));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: candidate.name }));
+  });
+
+  it("tracks the first trusted folder until the user edits the suggested name", async () => {
+    const { user, prepare } = mount({ creating: true, project: { ...existingProject, name: "" } });
+    async function add(folder: string) {
+      prepare.mockResolvedValueOnce({ candidate_id: folder, name: folder, path: "/" + folder });
+      await user.type(screen.getByRole("textbox", { name: t.folderPath }), "/" + folder);
+      await user.click(screen.getByRole("button", { name: t.addFolder }));
+      await user.click(await screen.findByRole("button", { name: t.trustFolder }));
+    }
+    const name = () => screen.getByRole<HTMLInputElement>("textbox", { name: t.projectName });
+    await add("First");
+    await add("Second");
+    expect(name().value).toBe("First");
+    await user.click(screen.getByRole("button", { name: t.removeFolder("/First") }));
+    expect(name().value).toBe("Second");
+    await user.clear(name());
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: t.save }).disabled).toBe(true);
+    await user.type(name(), "Custom");
+    await add("Third");
+    await user.click(screen.getByRole("button", { name: t.removeFolder("/Second") }));
+    expect(name().value).toBe("Custom");
   });
 
   it("rejects an alias of a folder already in the draft", async () => {
@@ -185,6 +226,7 @@ describe("ProjectEditor", () => {
     expect(save).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: t.save }));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      name: existingProject.name,
       folders: [{ workspace_id: existingFolder.id }, { candidate_id: candidate.candidate_id }],
     }));
   });

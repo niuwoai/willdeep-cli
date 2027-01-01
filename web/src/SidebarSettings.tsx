@@ -4,8 +4,9 @@
 // 把每天都在用的会话列表挤到了下半屏。收进一个齿轮里：常用的留在外面，
 // 偶尔用的点开再说。
 
+import { AppSelect } from "./AppSelect";
 import { useEffect, useRef, useState } from "react";
-import { Box, NativeSelect, Text } from "@chakra-ui/react";
+import { Box, Text } from "@chakra-ui/react";
 import { languageLabels, languages, type Language, type Messages } from "./i18n";
 import { ModelRoutingSettings } from "./ModelRoutingSettings";
 import { SfIcon } from "./sfSymbols";
@@ -53,23 +54,19 @@ export function SidebarSettings({ messages, language, onLanguageChange }: Props)
       {open && (
         <Box className="sidebar-settings-panel">
           <Text className="sidebar-settings-label">{messages.language}</Text>
-          <NativeSelect.Root size="sm" mb="3">
-            <NativeSelect.Field
+          <Box mb="3">
+            <AppSelect
               aria-label={messages.language}
               value={language}
               onChange={(event) => onLanguageChange(event.target.value as Language)}
-              bg="var(--bg-raised)"
-              borderColor="var(--border)"
-              color="var(--text)"
             >
               {languages.map((code) => (
                 <option key={code} value={code}>
                   {languageLabels[code]}
                 </option>
               ))}
-            </NativeSelect.Field>
-            <NativeSelect.Indicator />
-          </NativeSelect.Root>
+            </AppSelect>
+          </Box>
 
           <button
             type="button"

@@ -618,6 +618,11 @@ fn render_form_with_token(form: &IntakeForm, token: &str) -> String {
             field_control(field, required)
         ));
     }
+    let controls = if form.fields.iter().any(|field| field.kind == "choice") {
+        crate::SELECT_ASSETS
+    } else {
+        ""
+    };
     let token_field = format!(
         "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
         escape(INTAKE_FORM_TOKEN_FIELD),
@@ -628,7 +633,7 @@ fn render_form_with_token(form: &IntakeForm, token: &str) -> String {
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"color-scheme\" content=\"light dark\">\
          <title>{}</title>\
-         <style>{FORM_STYLE}</style>\
+         <style>{FORM_STYLE}</style>{controls}\
          <form method=\"post\">{token_field}<h1>{}</h1>{fields}<button type=\"submit\">提交</button></form></html>",
         escape(&form.title),
         escape(&form.title)

@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Gauge, X } from "lucide-react";
@@ -206,11 +207,11 @@ export function ReasoningPicker({ sessionId, language, current, currentProviderI
         {sessionId && providers.isSuccess && !slider && (levels.length > 0 || selected !== null) && <>
           <label className="model-provider-field reasoning-level-field">
             <span>{t.title}</span>
-            <select aria-label={t.title} value={selected ?? ""} disabled={disabled} onChange={(event) => void apply(event.target.value || null)}>
+            <AppSelect aria-label={t.title} value={selected ?? ""} disabled={disabled} onChange={(event) => void apply(event.target.value || null)}>
               <option value="">{defaultLevel ? t.providerDefault.replace("{level}", levelName(defaultLevel)) : t.followDefault}</option>
               {selected && !levels.includes(selected) && <option value={selected}>{levelName(selected)}</option>}
               {levels.map((level) => <option key={level} value={level}>{levelName(level)}</option>)}
-            </select>
+            </AppSelect>
           </label>
           {pending && <p className="permissions-blocked">{t.applying}</p>}
           {levels.length > 0 && <p className="permissions-blocked">{t.available}: {levels.map(levelName).join(", ")}</p>}

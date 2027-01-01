@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -272,7 +273,7 @@ function Repository({ project, projects, workspaces, language, onDirty, choose, 
     <div className="auto-repo-header">
       <div><p className="auto-kicker"><FolderGit2 size={15} />{t("selectedProject")}</p><h2>{binding ? `${binding.host}/${binding.repo}` : project.name || workspace.split(/[\\/]/).pop()}</h2><p className="auto-repo-meta"><code>{workspace}</code>{binding && <><span><GitBranch size={14} />{binding.branch}</span><span>{t("identity")} <bdi>{binding.login}</bdi></span></>}</p></div>
       <div className="auto-repo-controls">
-        {projects.length > 1 && <label className="auto-project-select">{t("choose")}<select value={workspace} disabled={mutation.isPending} onChange={(event) => { const next = event.target.value; runAfterDiscard(() => choose(next)); }}>{projects.map((entry) => <option key={entry.workspace_id} value={entry.workspace}>{entry.name || entry.workspace.split(/[\\/]/).pop()}</option>)}</select></label>}
+        {projects.length > 1 && <label className="auto-project-select">{t("choose")}<AppSelect value={workspace} disabled={mutation.isPending} onChange={(event) => { const next = event.target.value; runAfterDiscard(() => choose(next)); }}>{projects.map((entry) => <option key={entry.workspace_id} value={entry.workspace}>{entry.name || entry.workspace.split(/[\\/]/).pop()}</option>)}</AppSelect></label>}
         <button type="button" className="auto-refresh" disabled={query.isFetching || mutation.isPending} onClick={() => void refresh()}><RefreshCw size={14} />{t("refresh")}</button>
         <button type="button" className="auto-remove-btn" disabled={mutation.isPending || removing} onClick={() => runAfterDiscard(() => setConfirmRequest({
           title: t("confirmRemoveTitle"),

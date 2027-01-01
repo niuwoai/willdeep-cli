@@ -267,6 +267,7 @@ fn form_page_renders_typed_controls_and_bounds() {
     ];
     let html = render_form(&form);
     assert!(html.contains("type=\"number\""), "{html}");
+    assert!(!html.contains("data-wd-selects"));
     assert!(html.contains("step=\"1\""), "{html}");
     assert!(html.contains("min=\"18\""), "{html}");
     assert!(html.contains("max=\"99\""), "{html}");
@@ -380,6 +381,7 @@ fn form_page_escapes_the_title() {
     assert!(html.contains("联系 &lt;us&gt;"));
     assert!(!html.contains("<us>"));
     assert!(html.contains("<option value=\"咨询\">"));
+    assert!(html.contains("<script data-wd-selects>"));
 }
 
 #[test]

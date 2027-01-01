@@ -88,6 +88,15 @@ mod workspace_approval_startup;
 
 use config::{LoadedConfig, ProviderProfile, willdeep_home};
 
+// Standalone first-party pages share the same controls as the React workspace.
+const SELECT_ASSETS: &str = concat!(
+    "<style>",
+    include_str!("../assets/controls/app-select.css"),
+    "</style><script data-wd-selects>",
+    include_str!("../assets/controls/app-select.js"),
+    "</script>"
+);
+
 #[derive(Parser, Debug)]
 #[command(
     name = "willdeep",

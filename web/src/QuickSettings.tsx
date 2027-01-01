@@ -1,4 +1,5 @@
-import { Box, Flex, NativeSelect, Text } from "@chakra-ui/react";
+import { AppSelect } from "./AppSelect";
+import { Box, Flex, Text } from "@chakra-ui/react";
 import { useEffect, useRef, useState } from "react";
 import { SfIcon } from "./sfSymbols";
 import { languageLabels, languages, type Language, type Messages } from "./i18n";
@@ -56,46 +57,34 @@ export function QuickSettings({
     {open && <Flex id="quick-settings-panel" role="group" aria-label={t.quickSettings} className="quick-settings quick-settings-panel" gap="3" align="flex-end">
     <Box>
       <Text className="quick-settings-label">{t.language}</Text>
-      <NativeSelect.Root size="xs">
-        <NativeSelect.Field
-          aria-label={t.language}
-          value={language}
-          onChange={(event) => onLanguageChange(event.target.value as Language)}
-          className="quick-settings-field"
-        >
-          {languages.map((code) => <option key={code} value={code}>{languageLabels[code]}</option>)}
-        </NativeSelect.Field>
-        <NativeSelect.Indicator />
-      </NativeSelect.Root>
+      <AppSelect compact
+        aria-label={t.language}
+        value={language}
+        onChange={(event) => onLanguageChange(event.target.value as Language)}
+      >
+        {languages.map((code) => <option key={code} value={code}>{languageLabels[code]}</option>)}
+      </AppSelect>
     </Box>
     <Box>
       <Text className="quick-settings-label">{t.theme}</Text>
-      <NativeSelect.Root size="xs">
-        <NativeSelect.Field
-          aria-label={t.theme}
-          value={theme}
-          onChange={(event) => onThemeChange(event.target.value as ThemeMode)}
-          className="quick-settings-field"
-        >
-          {themeModes.map((mode) => <option key={mode} value={mode}>{themeLabels[mode]}</option>)}
-        </NativeSelect.Field>
-        <NativeSelect.Indicator />
-      </NativeSelect.Root>
+      <AppSelect compact
+        aria-label={t.theme}
+        value={theme}
+        onChange={(event) => onThemeChange(event.target.value as ThemeMode)}
+      >
+        {themeModes.map((mode) => <option key={mode} value={mode}>{themeLabels[mode]}</option>)}
+      </AppSelect>
     </Box>
     {onUsageTipsChange && <Box>
       <Text className="quick-settings-label">{t.usageTips}</Text>
-      <NativeSelect.Root size="xs">
-        <NativeSelect.Field
-          aria-label={t.usageTips}
-          value={usageTipsEnabled ? "on" : "off"}
-          onChange={(event) => onUsageTipsChange(event.target.value === "on")}
-          className="quick-settings-field"
-        >
-          <option value="on">{t.usageTipsOn}</option>
-          <option value="off">{t.usageTipsOff}</option>
-        </NativeSelect.Field>
-        <NativeSelect.Indicator />
-      </NativeSelect.Root>
+      <AppSelect compact
+        aria-label={t.usageTips}
+        value={usageTipsEnabled ? "on" : "off"}
+        onChange={(event) => onUsageTipsChange(event.target.value === "on")}
+      >
+        <option value="on">{t.usageTipsOn}</option>
+        <option value="off">{t.usageTipsOff}</option>
+      </AppSelect>
     </Box>}
     {onCheckUpdates && <Box>
       <Text className="quick-settings-label">{t.checkUpdates}</Text>

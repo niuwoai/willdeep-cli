@@ -5,6 +5,7 @@
 //
 // 密钥不经过这里：webhook 只填「从哪个环境变量读」，密钥本身留在环境里。
 
+import { AppSelect } from "./AppSelect";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Dialog, Flex, Portal, Text } from "@chakra-ui/react";
@@ -456,10 +457,10 @@ function FormsTab({ draft, writable, update, t, view, onBrowse }: {
           </div>
         </label>
         <label>{t.session}
-          <select value={form.session} disabled={!writable} onChange={(event) => changeForm(form.key, (row) => ({ ...row, session: event.target.value as IntakeForm["session"] }))}>
+          <AppSelect value={form.session} disabled={!writable} onChange={(event) => changeForm(form.key, (row) => ({ ...row, session: event.target.value as IntakeForm["session"] }))}>
             <option value="continue">{t.sessionContinue}</option>
             <option value="new">{t.sessionNew}</option>
-          </select>
+          </AppSelect>
         </label>
         <label className="intake-wide">{t.prompt}
           <textarea aria-label={t.prompt} rows={2} value={form.prompt} disabled={!writable} onChange={(event) => changeForm(form.key, (row) => ({ ...row, prompt: event.target.value }))} />
@@ -470,11 +471,11 @@ function FormsTab({ draft, writable, update, t, view, onBrowse }: {
           {form.fields.map((field, index) => <div className="intake-field-row" key={field.key}>
             <div className="intake-field-line">
               <input className="intake-field-label" aria-label={t.fieldLabel} value={field.label} disabled={!writable} placeholder={t.fieldLabelPlaceholder} onChange={(event) => changeLabel(form.key, field.key, event.target.value)} />
-              <select className="intake-field-type" aria-label={t.fieldType} value={field.type} disabled={!writable} onChange={(event) => changeField(form.key, field.key, (row) => ({ ...row, type: event.target.value as IntakeFieldType, typeAuto: false }))}>
+              <AppSelect className="intake-field-type" aria-label={t.fieldType} value={field.type} disabled={!writable} onChange={(event) => changeField(form.key, field.key, (row) => ({ ...row, type: event.target.value as IntakeFieldType, typeAuto: false }))}>
                 {fieldTypeGroups.map((group) => <optgroup key={group.key} label={t[group.label]}>
                   {group.types.map((type) => <option key={type} value={type}>{fieldTypeLabel(type, t)}</option>)}
                 </optgroup>)}
-              </select>
+              </AppSelect>
               <label className="intake-inline"><input type="checkbox" checked={field.required} disabled={!writable} onChange={(event) => changeField(form.key, field.key, (row) => ({ ...row, required: event.target.checked }))} />{t.fieldRequired}</label>
               <div className="intake-field-actions">
                 <button type="button" title={t.moveUp} aria-label={t.moveUp} disabled={!writable || index === 0} onClick={() => moveField(form.key, field.key, -1)}>↑</button>
@@ -541,10 +542,10 @@ function WebhooksTab({ draft, writable, update, t, view, onBrowse }: {
         </div>
       </label>
       <label>{t.session}
-        <select value={hook.session} disabled={!writable} onChange={(event) => change(hook.key, (row) => ({ ...row, session: event.target.value as IntakeWebhook["session"] }))}>
+        <AppSelect value={hook.session} disabled={!writable} onChange={(event) => change(hook.key, (row) => ({ ...row, session: event.target.value as IntakeWebhook["session"] }))}>
           <option value="continue">{t.sessionContinue}</option>
           <option value="new">{t.sessionNew}</option>
-        </select>
+        </AppSelect>
       </label>
       <label>{t.secretEnv}
         <input value={hook.secret_env} disabled={!writable} placeholder="INTAKE_SECRET" onChange={(event) => change(hook.key, (row) => ({ ...row, secret_env: event.target.value }))} />

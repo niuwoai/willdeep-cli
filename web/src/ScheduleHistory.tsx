@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { Language } from "./i18n";
@@ -21,9 +22,9 @@ export function ScheduleHistory({ taskId, language, writable, onOperation, onOpe
   const date = (at: number | null) => at === null ? s("unknown") : new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" }).format(new Date(at * 1000));
   const run = detail.data;
   return <section className="schedule-history">
-    <label>{s("history")}<select value={status} onChange={(event) => setStatus(event.target.value)}>
+    <label>{s("history")}<AppSelect value={status} onChange={(event) => setStatus(event.target.value)}>
       <option value="">{s("all")}</option>{runStatuses.map((item) => <option key={item} value={item}>{s(item)}</option>)}
-    </select></label>
+    </AppSelect></label>
     {history.error && <p role="alert">{s("error")}: {history.error.message}</p>}
     <div className="schedule-run-list">{history.data?.pages.flatMap((page) => page.runs).map((item) => <button key={item.id} type="button" className={selected === item.id ? "active" : ""} onClick={() => setSelected(item.id)}>
       <span>{date(item.scheduled_at)}</span><strong>{s(item.status)}</strong><span>{s(item.trigger)}</span>

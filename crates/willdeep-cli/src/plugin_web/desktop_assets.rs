@@ -209,7 +209,7 @@ pub(super) async fn page(
     };
     let storage = super::read_storage(&state.home, plugin);
     Ok(super::html_response_with_policy(
-        super::compose_page_with_base(&source, &storage, Some(&base)),
+        super::compose_page_with_base(&source, &storage, Some(&base), plugin),
         headers,
         super::content_security_policy_for(
             &asset_source,

@@ -100,7 +100,7 @@ window.willdeep = {{
         locale = serde_json::to_string(locale).expect("known locale is JSON serializable"),
         scheme = serde_json::to_string(scheme).unwrap_or_else(|_| "\"dark\"".to_owned()),
     );
-    let html = inject_head(&html, &bootstrap);
+    let html = inject_head(&html, &format!("{bootstrap}{}", crate::SELECT_ASSETS));
     Ok((
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),

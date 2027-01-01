@@ -8,7 +8,7 @@
 .schedule-manager p { margin: 8px 0; }
 .schedule-manager input, .schedule-manager textarea, .schedule-manager select { width: 100%; border: 1px solid var(--bg-panel-hover); border-radius: 7px; padding: 8px; background: var(--bg-surface); color: var(--text); }
 .schedule-manager button { border: 1px solid var(--bg-panel-hover); border-radius: 7px; background: var(--bg-surface); padding: 8px 12px; text-align: start; }
-.schedule-manager button:hover, .schedule-manager button.active, .schedule-manager button[aria-pressed=true] { background: var(--bg-panel-hover); }
+.schedule-manager button:where(:enabled:hover), .schedule-manager button.active, .schedule-manager button[aria-pressed=true] { background: var(--bg-panel-hover); }
 .schedule-manager button:disabled { opacity: .5; cursor: default; }
 .schedule-filter-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin: 0 0 16px; border-bottom: 1px solid var(--border); }
 .schedule-manager .schedule-filter-tab { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 40px; padding: 8px 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-muted); font-size: 12px; white-space: nowrap; cursor: pointer; }

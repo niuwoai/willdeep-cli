@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, MessageSquare, RefreshCw, Send, X } from "lucide-react";
@@ -72,10 +73,10 @@ export function SessionCollaboration({ sessionId, language, onOpenSession }: {
     {(peers.isPending || inbox.isPending) && <p role="status">{t.loading}</p>}
     {(peers.error || inbox.error || error) && <p role="alert">{t.failed}: {error ?? peers.error?.message ?? inbox.error?.message}</p>}
     <section className="peer-compose">
-    <label>{t.target}<select value={target} disabled={pending} onChange={(event) => chooseTarget(event.target.value)}>
+    <label>{t.target}<AppSelect value={target} disabled={pending} onChange={(event) => chooseTarget(event.target.value)}>
       <option value="">{t.choose}</option>
       {(peers.data ?? []).filter((peer) => peer.id !== sessionId).map((peer) => <option value={peer.id} key={peer.id}>{peer.title || peer.last_user_request || peer.id.slice(0, 8)}</option>)}
-    </select></label>
+    </AppSelect></label>
     {(peers.data ?? []).filter((peer) => peer.id === target).map((peer) => <details className="peer-context" key={peer.id}><summary>{peer.title || t.target}<span>{Object.entries(t.sessionStates).find(([key]) => key === peer.status)?.[1] ?? t.sessionStates.unknown}</span></summary><dl>
       <dt>{t.status}</dt><dd>{Object.entries(t.sessionStates).find(([key]) => key === peer.status)?.[1] ?? t.sessionStates.unknown}</dd>
       <dt>{t.workspace}</dt><dd>{peer.workspace}</dd>

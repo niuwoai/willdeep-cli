@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Language, Messages } from "./i18n";
@@ -62,9 +63,9 @@ export function ScheduleForm({ initial, id, revision, workspaces, writable, lang
     <fieldset disabled={fieldsDisabled} className="schedule-fields">
       {conversationPanel && <legend>{s("conversationTaskContent")}</legend>}
       <label>{s("name")}<input value={draft.name} maxLength={120} onChange={(event) => change({ ...draft, name: event.target.value })} required /></label>
-      <label>{messages.workspace}<select value={draft.workspace} onChange={(event) => change({ ...draft, workspace: event.target.value })} required>
+      <label>{messages.workspace}<AppSelect value={draft.workspace} onChange={(event) => change({ ...draft, workspace: event.target.value })} required>
         <option value="">{messages.workspace}</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.path}>{workspace.name}</option>)}
-      </select></label>
+      </AppSelect></label>
       <label className="schedule-wide">{s("prompt")}<textarea rows={5} value={draft.prompt} onChange={(event) => change({ ...draft, prompt: event.target.value })} required /></label>
       <label className="schedule-wide">{s("goal")}<textarea rows={2} value={draft.goal ?? ""} onChange={(event) => change({ ...draft, goal: event.target.value || null })} /></label>
     </fieldset>

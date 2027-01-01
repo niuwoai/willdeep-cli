@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Cloud, Server, RefreshCw, ChevronDown } from "lucide-react";
 import type { Language, Messages } from "./i18n";
@@ -161,9 +162,9 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
             <button type="button" onClick={() => { reset(); setEditing(undefined); setAdvanced(true); setDraft(blank(`provider-${providers.length + 1}`)); }}>{t.configAddProvider}</button>
           </div>}
           <div className="setup-fields">
-            <label>{t.configProviderType}<select value={draft.provider} onChange={e => change({ ...defaults(e.target.value), model: "" })}>
+            <label>{t.configProviderType}<AppSelect value={draft.provider} onChange={e => change({ ...defaults(e.target.value), model: "" })}>
               <option value="openai-compatible">{t.configApiCompatible}</option><option value="anthropic">{t.configAnthropic}</option><option value="some-im">{t.configSomeIm}</option>
-            </select></label>
+            </AppSelect></label>
             <label>{t.configModel}<input {...attributes("model", t.configModel)} required value={draft.model} onChange={e => change({ model: e.target.value })} />{hint("model", copy.modelHint)}</label>
             <label>{t.configApiBase}<input {...attributes("api_base", t.configApiBase)} type="url" required spellCheck={false} value={draft.api_base} onChange={e => change({ api_base: e.target.value })} />{hint("api_base", copy.baseHint)}</label>
             <label>{t.configApiKey}<input {...attributes("api_key", t.configApiKey)} type="password" autoComplete="off" required={!hasKey}
@@ -175,11 +176,11 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
           <button type="button" className="setup-more" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><ChevronDown />{copy.advanced}</button>
           {advanced && <div className="setup-fields">
             <label>{t.configProviderId}<input {...attributes("id", t.configProviderId)} required value={draft.id} onChange={e => change({ id: e.target.value })} />{hint("id")}</label>
-            <label>{t.configProtocol}<select {...attributes("api", t.configProtocol)} value={draft.api} onChange={e => change({ api: e.target.value })}>
+            <label>{t.configProtocol}<AppSelect {...attributes("api", t.configProtocol)} value={draft.api} onChange={e => change({ api: e.target.value })}>
               {draft.provider === "anthropic" ? <option value="anthropic-messages">{t.configAnthropicMessages}</option> : <>
                 <option value="chat-completions">{t.configChatCompletions}</option><option value="responses">{t.configResponses}</option>
               </>}
-            </select>{hint("api")}</label>
+            </AppSelect>{hint("api")}</label>
           </div>}
         </> : <div className="setup-local" key={mode}>
           <p>{copy.localHint}</p>
@@ -195,9 +196,9 @@ export function QuickSetup({ language, messages: t, snapshot, onDone, onLater, o
               }} />
             {hint("api_key", catalog.requires_key ? copy.required : copy.gatewayHint)}
           </label>}
-          {catalog && !catalog.requires_key && !keyEdited && (catalog.models.length ? <label>{t.configModel}<select value={model} onChange={e => setModel(e.target.value)}>
+          {catalog && !catalog.requires_key && !keyEdited && (catalog.models.length ? <label>{t.configModel}<AppSelect value={model} onChange={e => setModel(e.target.value)}>
             <option value="">{copy.choose}</option>{catalog.models.map(id => <option key={id} value={id}>{id}</option>)}
-          </select></label> : <p role="alert">{copy.empty}</p>)}
+          </AppSelect></label> : <p role="alert">{copy.empty}</p>)}
         </div>}
         {failure && <div role="alert" tabIndex={-1} ref={alert}>{failure}
           {(cloud || failure === t.configStale || failure === copy.notReady) && <button type="button" onClick={onReload}>{copy.again}</button>}</div>}

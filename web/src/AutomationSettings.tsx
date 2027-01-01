@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { GitBranch, Route as Routing, ShieldCheck } from "lucide-react";
@@ -22,20 +23,20 @@ function StageRoute({ stage, workspace, route, allowExternal, profiles, change, 
   return <div className="auto-route">
     <strong>{t(stage)}</strong>
     <label>{t("executor")}
-      <select value={route.executor} aria-label={t(stage) + " " + t("executor")}
+      <AppSelect value={route.executor} aria-label={t(stage) + " " + t("executor")}
         onChange={(event) => change({ executor: event.target.value as Route["executor"], profile: "", model: "" })}>
         <option value="builtin">{t("builtin")}</option>
         {allowExternal && (["codex", "agy", "claude"] as const).map(name =>
           <option key={name} value={name}>{t(name)}</option>)}
         {!builtin && !allowExternal && <option value={route.executor} disabled>{t("invalidRoute")}</option>}
-      </select>
+      </AppSelect>
     </label>
     <label>{t("profile")}
-      <select value={route.profile} disabled={!builtin} aria-label={t(stage) + " " + t("profile")}
+      <AppSelect value={route.profile} disabled={!builtin} aria-label={t(stage) + " " + t("profile")}
         onChange={(event) => change({ ...route, profile: event.target.value, model: "" })}>
         <option value="">{builtin ? t("inherited") : "—"}</option>
         {Array.from(new Set([route.profile, ...profiles])).filter(Boolean).map((profile) => <option key={profile}>{profile}</option>)}
-      </select>
+      </AppSelect>
     </label>
     <label>{t("model")}
       <input list={builtin ? id : undefined} value={route.model} placeholder={t("runtimeDefault")}
@@ -106,10 +107,10 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
         <div className="schedule-fields">
           <label>{t("remote")}
             {multipleRemotes
-              ? <select required value={missingRemote ? "" : config.remote} onChange={e => change({ remote: e.target.value })}>
+              ? <AppSelect required value={missingRemote ? "" : config.remote} onChange={e => change({ remote: e.target.value })}>
                   <option value="" disabled>{t("selectRemote")}</option>
                   {remotes.map(name => <option key={name} value={name}>{name}</option>)}
-                </select>
+                </AppSelect>
               : <input value={config.remote} onChange={(e) => change({ remote: e.target.value })} placeholder={t("detect")} />}
           </label>
           <label>{t("target")}<input disabled={managed} value={config.branch} onChange={(e) => change({ branch: e.target.value })} placeholder={t("detect")} /></label>
@@ -128,12 +129,12 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
           </label>
           <small className="schedule-wide">{t("autoCommentNote")}</small>
           <label className="schedule-wide">{t("pipeline")}
-            <select disabled={readOnly} value={pipeline} onChange={event => {
+            <AppSelect disabled={readOnly} value={pipeline} onChange={event => {
               const next = developPipelines.find(value => value === event.target.value);
               if (next) change(pipelinePreset(config, next));
             }}>
               {developPipelines.map(value => <option key={value} value={value}>{t(`pipeline_${value}`)}</option>)}
-            </select>
+            </AppSelect>
           </label>
           {managed && <small className="schedule-wide">{t("pipelineNote")} {t(native ? "nativeNote" : "standardNote")}</small>}
           {!managed && <>
@@ -145,17 +146,17 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
           </>}
           {config.auto_deliver && <>
             <label>{t("batchSize")}
-              <select value={config.batch_size ?? 1} onChange={e => change({ batch_size: Number(e.target.value) })}>
+              <AppSelect value={config.batch_size ?? 1} onChange={e => change({ batch_size: Number(e.target.value) })}>
                 <option value={1}>{t("batchSingle")}</option>
                 {[2,3].map(n => <option key={n} value={n}>{t("batchSmart").replace("{count}", String(n))}</option>)}
-              </select>
+              </AppSelect>
             </label>
             <label>{t("issueScope")}
-              <select disabled={managed} value={config.issue_scope ?? "all"} onChange={e => change({ issue_scope: e.target.value as AutomationConfig["issue_scope"] })}>
+              <AppSelect disabled={managed} value={config.issue_scope ?? "all"} onChange={e => change({ issue_scope: e.target.value as AutomationConfig["issue_scope"] })}>
                 <option value="members">{t("members")}</option>
                 <option value="label">{t("tagged")}</option>
                 <option value="all">{t("allIssues")}</option>
-              </select>
+              </AppSelect>
             </label>
             <small className="schedule-wide">{t((config.batch_size ?? 1) === 1 ? "batchSingleHint" : "batchSmartHint")}</small>
             {!managed && <>
@@ -178,12 +179,12 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
             <summary>{t("advancedTests")} · {t(`verify_${effectiveMode}`)}</summary>
             <div className="schedule-fields">
           <label className="schedule-wide">{t("verificationMode")}
-            <select value={mode} disabled={readOnly || native} onChange={event => {
+            <AppSelect value={mode} disabled={readOnly || native} onChange={event => {
               const next = verificationModes.find(value => value === event.target.value);
               if (next) change({ verification_mode: next, test_command: [], auto_merge: next === "skip" ? false : config.auto_merge });
             }}>
               {verificationModes.filter(value => !managed || value === "smart" || value === "custom").map(value => <option key={value} value={value}>{t(`verify_${value}`)}</option>)}
-            </select>
+            </AppSelect>
           </label>
           {!native && <small className="schedule-wide">{t(`verifyNote_${mode}`)}</small>}
           {mode === "custom" && <>
@@ -200,7 +201,7 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
           </details>}
           {!managed && <>
           <label className="schedule-wide">{t("deliveryTarget")}
-            <select
+            <AppSelect
               value={config.delivery_target ?? "local"}
               disabled={managed || readOnly}
               onChange={(e) => change({ delivery_target: e.target.value as "local" | "push" | "pr", auto_merge: false })}
@@ -208,7 +209,7 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
               <option value="local">{t("targetLocal")}</option>
               <option value="push">{t("targetPush")}</option>
               <option value="pr">{t("targetPr")}</option>
-            </select>
+            </AppSelect>
           </label>
           {mode !== "skip" && config.continuous && config.delivery_target === "pr" && <label className="auto-check schedule-wide">
             <input type="checkbox" disabled={managed || readOnly} checked={!!config.auto_merge} onChange={e => change({ auto_merge: e.target.checked })} />
@@ -220,9 +221,9 @@ export function AutomationSettings({ config, workspace, remotes, programs, pendi
       <section>
         <h3><ShieldCheck size={16} />{t("policy")}</h3>
         <div className="schedule-fields">
-          <label>{t("baseline")}<select value={config.approval} onChange={(e) => change({ approval: e.target.value as AutomationConfig["approval"] })}>
+          <label>{t("baseline")}<AppSelect value={config.approval} onChange={(e) => change({ approval: e.target.value as AutomationConfig["approval"] })}>
             {(["strict", "smart", "autonomous"] as const).map((mode) => <option value={mode} key={mode}>{t(mode)}</option>)}
-          </select></label>
+          </AppSelect></label>
           {numberField("max_repairs", t("repairs"), 0, 6)}
           <small className="schedule-wide">{t(`${config.approval}Note`)}</small>
           {numberField("timeout_secs", t("timeout"), 30, 86400)}

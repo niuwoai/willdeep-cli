@@ -54,13 +54,14 @@ function failureFrom(key: FailureKey, reason: unknown): Failure {
 
 export function ProjectEditor({ project, creating, language, prepare, save, close, pickFolder, initialPath }: ProjectEditorProps) {
   const t = projectEditorMessages[language];
-  const [name, setName] = useState(project.name);
+  const [editedName, setEditedName] = useState<string | null>(creating && !project.name ? null : project.name);
   const [folders, setFolders] = useState<DraftFolder[]>(() => creating ? [] : project.folders.map((folder) => ({
     workspace_id: folder.id,
     path: folder.path,
     name: folder.name,
   })));
   const [path, setPath] = useState(initialPath ?? "");
+  const name = editedName ?? folders[0]?.name ?? "";
   const [view, setView] = useState<EditorView>({ kind: "edit" });
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -72,7 +73,7 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
   const deleteButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const confirmationCancel = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef<"add" | "path" | DeleteTrigger | null>(null);
+  const returnFocus = useRef<"add" | "path" | "name" | DeleteTrigger | null>(null);
   const nameId = useId();
   const pathId = useId();
   const folderHeadingId = useId();
@@ -86,8 +87,9 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
       confirmationCancel.current?.focus();
       return;
     }
-    const targets = { add: addButton, path: pathInput, delete: deleteButton, save: saveButton };
+    const targets = { add: addButton, path: pathInput, name: nameInput, delete: deleteButton, save: saveButton };
     if (returnFocus.current) targets[returnFocus.current].current?.focus();
+    if (returnFocus.current === "name") nameInput.current?.select();
     returnFocus.current = null;
   }, [screen]);
 
@@ -127,7 +129,7 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
       ...current, { candidate_id, path: canonicalPath, name: folderName },
     ]);
     setPath("");
-    returnFocus.current = pickFolder ? "add" : "path";
+    returnFocus.current = creating && !folders.length ? "name" : pickFolder ? "add" : "path";
     setView({ kind: "edit" });
   }
 
@@ -188,6 +190,13 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
     : creating ? t.createTitle : t.editTitle;
   const addLabel = pending === "picking" ? t.picking : pending === "preparing" ? t.checking : pickFolder ? t.browse : t.addFolder;
   const addDisabled = !pickFolder && !path.trim();
+  const nameField = <div className="project-editor-field">
+    <label htmlFor={nameId}>{t.projectName}</label>
+    <input id={nameId} ref={nameInput} value={name} disabled={isPending} required onChange={(event) => {
+      setEditedName(event.target.value);
+      setFailure(null);
+    }} />
+  </div>;
 
   return <Dialog.Root
     open
@@ -195,7 +204,7 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
     scrollBehavior="inside"
     role={screen === "edit" ? "dialog" : "alertdialog"}
     ids={{ description: descriptionId }}
-    initialFocusEl={() => nameInput.current}
+    initialFocusEl={() => creating ? pathInput.current ?? addButton.current : nameInput.current}
     closeOnEscape={!isPending}
     closeOnInteractOutside={false}
     onOpenChange={({ open }) => { if (!open) dismiss(); }}
@@ -209,13 +218,7 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
           </Dialog.Header>
           <Dialog.Body className="project-editor-body">
             {view.kind === "edit" && <>
-              <div className="project-editor-field">
-                <label htmlFor={nameId}>{t.projectName}</label>
-                <input id={nameId} ref={nameInput} value={name} disabled={isPending} required onChange={(event) => {
-                  setName(event.target.value);
-                  setFailure(null);
-                }} />
-              </div>
+              {!creating && nameField}
               <section className="project-editor-folders" aria-labelledby={folderHeadingId}>
                 <h3 id={folderHeadingId}>{t.folders}</h3>
                 {folders.length ? <ul className="project-editor-list" role="list">
@@ -246,6 +249,7 @@ export function ProjectEditor({ project, creating, language, prepare, save, clos
                   </div>
                 </form>}
               </section>
+              {creating && folders.length > 0 && nameField}
             </>}
             {view.kind === "trust" && <div id={descriptionId} className="project-editor-confirmation">
               <p className="project-editor-path project-editor-confirm-path" dir="auto">{view.candidate.path}</p>
