@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useState } from "react";
 import type { Language } from "./i18n";
 import { agentText } from "./agentLibraryMessages";
@@ -38,7 +39,7 @@ export function ForeignAgentImport({ language, scope, onDone }: { language: Lang
   return <details className="agent-library-editor"><summary>{t("foreignImport")}</summary>
     <p>{t("foreignImportHelp")}</p>
     <fieldset disabled={pending}>
-      <label>{t("importFormat")}<select value={format} onChange={event => {setFormat(event.target.value as ForeignFormat); setDraft(null);}}><option value="hermes">{t("hermesFormat")}</option><option value="multica">{t("multicaFormat")}</option></select></label>
+      <label>{t("importFormat")}<AppSelect value={format} onChange={event => {setFormat(event.target.value as ForeignFormat); setDraft(null);}}><option value="hermes">{t("hermesFormat")}</option><option value="multica">{t("multicaFormat")}</option></AppSelect></label>
       <label>{t("id")}<input value={id} onChange={event => {setId(event.target.value); setDraft(null);}} /></label>
       <label>{t("name")}<input value={name} onChange={event => {setName(event.target.value); setDraft(null);}} /></label>
       <label>{t(format === "hermes" ? "hermesConfig" : "multicaConfig")}<input type="file" accept={format === "hermes" ? ".yaml,.yml" : ".json"} onChange={event => void read(event.target.files?.[0], setSource)} /></label>

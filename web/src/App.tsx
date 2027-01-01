@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ComposerReferenceChips, ComposerReferences } from "./ComposerReferences";
 import { backspaceDraftReference, editComposerText, EMPTY_COMPOSER_DRAFT, selectDraftReference, serializeComposerDraft, type ComposerDraft, type DraftReference } from "./composerDraft";
@@ -48,7 +49,9 @@ import { childSessionsText } from "./childSessionsMessages";
 import { PermissionsPanel } from "./PermissionsPanel";
 import { DesktopUpdateBanner } from "./DesktopUpdateBanner";
 import { SmartApprovalTip } from "./SmartApprovalTip";
-import { AppToast, UsageTipStrip } from "./UsageTipStrip";
+import { AppToast } from "./UsageTipStrip";
+import { ComposerStatus } from "./ComposerStatus";
+import { useComposerNotices } from "./useComposerNotices";
 import { useAppToast, useUsageTipsPreference } from "./useAppFeedback";
 import { WorkspaceApprovalGuide } from "./WorkspaceApprovalGuide";
 import { WorkspaceVerificationBanner } from "./WorkspaceVerificationBanner";
@@ -422,16 +425,7 @@ export function App() {
   const [modelOpen, setModelOpen] = useState(false);
   // 分享面板同理：工具栏一个按钮，开合状态留在 App 里，换会话时收起来。
   const [shareOpen, setShareOpen] = useState(false);
-  // 模型和审批档位选完就把弹窗收起来，成功反馈改由这里常驻几秒——
-  // 提示若只画在面板里，面板一关就再也看不见，用户会以为没切换成功。
-  const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
-  const selectionNoticeTimer = useRef<number | undefined>(undefined);
-  const showSelectionNotice = useCallback((text: string) => {
-    window.clearTimeout(selectionNoticeTimer.current);
-    setSelectionNotice(text);
-    selectionNoticeTimer.current = window.setTimeout(() => setSelectionNotice(null), 4000);
-  }, []);
-  useEffect(() => () => window.clearTimeout(selectionNoticeTimer.current), []);
+  const { notice, showSelectionNotice, setNotice } = useComposerNotices(sessionId);
   // 简洁模式还没落进聊天区的最近一段中途文字。轮次收尾时据此去重，中断时补写。
   const conciseLineRef = useRef<ConciseLine | null>(null);
   const [conciseNow, setConciseNow] = useState(() => Date.now());
@@ -530,8 +524,6 @@ export function App() {
   const draftSendRequest = useRef<{ fingerprint: string; id: string } | null>(null);
   const pluginSendRequest = useRef<{ fingerprint: string; id: string } | null>(null);
   const queueSubmitting = useRef(false);
-  const [submissionNotice, setSubmissionNotice] = useState<{ sessionId: string; text: string } | null>(null);
-  useEffect(() => { setSubmissionNotice(null); }, [sessionId]);
   const inputSuggestion = useInputSuggestion();
   // 预测回包时要看「此刻」输入框空不空、有没有新一轮，闭包里的值是发起时的旧值。
   const composerEmptyRef = useRef(true);
@@ -601,15 +593,15 @@ export function App() {
     queueSubmitting.current = true;
     const running = busy || selectedSession?.active || activeRuntimeSessionId === target;
     const progress = running || visibleHumanGates.length ? runningInputFeedback(runtimeActivity, target, language).text : "";
-    setSubmissionNotice({ sessionId: target, text: [progress, queueText("sending", language)].filter(Boolean).join(" · ") });
+    setNotice({ sessionId: target, kind: "sending", text: [queueText("sending", language), progress].filter(Boolean).join(" · ") });
     try {
       await queueRequest(`/api/sessions/${encodeURIComponent(target)}/queue`, { method: "POST", headers: { "content-type": "application/json" }, body });
       if (outgoing.request.current === request) outgoing.request.current = null;
       outgoing.accepted();
-      setSubmissionNotice({ sessionId: target, text: [progress, queueText("saved", language)].filter(Boolean).join(" · ") });
+      setNotice({ sessionId: target, kind: "saved", text: [queueText("saved", language), progress].filter(Boolean).join(" · ") });
       setError("");
     } catch (reason) {
-      setSubmissionNotice({ sessionId: target, text: [progress, queueText("failed", language)].filter(Boolean).join(" · ") });
+      setNotice({ sessionId: target, kind: "failed", text: [queueText("failed", language), progress].filter(Boolean).join(" · ") });
       setError(`${t.requestFailed}: ${reason instanceof Error ? reason.message : String(reason)}`);
     } finally { queueSubmitting.current = false; }
   }
@@ -1086,6 +1078,8 @@ export function App() {
     setComposerDraft((draft) => draft.text.includes(text) ? draft : editComposerText(draft, `${draft.text.trimEnd()}${draft.text.trim() ? "\n\n" : ""}${text}`));
   }, [language]);
   const liveRunId = busy ? activeRunRef.current : null;
+  const statusLabel = activity || t.thinking;
+  const showActivity = busy && needsActivityStrip(statusLabel, chat.find(message => message.id === liveRunId)?.steps ?? [], t.thinking);
   const canControlWorkflow = identity !== null && workspacePolicy !== "read_only";
   // 草稿和光标可以独立更新，聊天行只随聊天、运行状态和行内操作所需的数据更新。
   const chatRows = useMemo(() => {
@@ -2282,7 +2276,7 @@ export function App() {
     // 普通输入不是审批决定或工具提问的答案。恢复现有入口，并保留草稿。
     if (!typed.startsWith("/") && visibleHumanGates.length) {
       const feedback = runningInputFeedback(runtimeActivity, sessionId, language);
-      setSubmissionNotice({ sessionId, text: `${feedback.text} · ${queueText("inputRetained", language)}` });
+      setNotice({ sessionId, kind: "retained", text: `${queueText("inputRetained", language)} · ${feedback.text}` });
       if (feedback.gateId) openRuntimeGate(feedback.gateId);
       return;
     }
@@ -2290,7 +2284,7 @@ export function App() {
     if (fromComposer) inputSuggestion.settleSent(messageText);
     // 旧 steer 仅内存入箱且无幂等键；保留 Runtime 持久队列，不能把入队说成模型已读。
     if (busy || selectedSession?.active || activeRuntimeSessionId === sessionId && Boolean(sessionId)) { await enqueueDraft(content, source); return; }
-    setSubmissionNotice(null);
+    setNotice(null);
     const activeGoal = goalToStart || (goalEnabled ? goal : "");
     const harnessPrompt = activeGoal && content !== "/compress" ? `<goal>\n${activeGoal}\n</goal>\nContinue until this goal is genuinely complete.\n\n${content}` : content;
     // 新会话第一条消息顺便把开局选好的模型与档位带上：会话是这条消息建的，
@@ -2736,7 +2730,7 @@ export function App() {
                   <Dialog.Description mt="1" mb="3" fontSize="xs" color="var(--text-dim)">{t.forkTitleHint}</Dialog.Description>
                   <label className="fork-field">
                     <Text as="span" fontSize="sm">{t.forkWorkspaceLabel}</Text>
-                    <select
+                    <AppSelect
                       className="fork-workspace-select"
                       aria-label={t.forkWorkspaceLabel}
                       value={forkWorkspace}
@@ -2749,7 +2743,7 @@ export function App() {
                       {forkTarget?.workspace && !orderedProjects.some((project) => project.path === forkTarget.workspace) && (
                         <option value={forkTarget.workspace}>{forkTarget.workspace}</option>
                       )}
-                    </select>
+                    </AppSelect>
                   </label>
                   <Text mt="1" fontSize="xs" color="var(--text-dim)">{t.forkWorkspaceHint}</Text>
                   {forkFailure && <Text role="alert" mt="2" fontSize="sm">{forkFailure}</Text>}
@@ -2890,8 +2884,6 @@ export function App() {
       </button>}
       </div>
       <RuntimeQueue key={sessionId ?? "new"} sessionId={sessionId || null} language={language} />
-      {selectionNotice && <Text className="selection-notice" role="status">{selectionNotice}</Text>}
-      {submissionNotice?.sessionId === sessionId && <Text className="selection-notice" role="status">{submissionNotice.text}</Text>}
       <GoalModeControl key={desktopDraftId(workspace, sessionId)} goal={goal} enabled={goalEnabled} messages={t} />
       <WorkspaceVerificationBanner
         workspace={workspace}
@@ -2901,16 +2893,19 @@ export function App() {
         onDismissRecovered={() => setWorkspaceVerification(null)}
       />
       <DesktopUpdateBanner messages={t} enabled={isDesktop} />
-      <SmartApprovalTip language={language}
-        visible={Boolean(sessionId && chat.length && projectsWritable && !loadingSessionId && !childReadOnly
-          && !selectedSession?.archived && !selectedSession?.active && !busy && !visibleHumanGates.length
-          && !hasComposerDraft && !readingFiles && !permissionsOpen && !modelOpen && !selectionNotice && !error
-          && workspacePolicy !== "read_only" && (approvalMode ?? workspacePolicy) === "strict")}
-        onReview={() => { setSmartPreviewFor(sessionId); setPermissionsOpen(true); }} />
-    <UsageTipStrip language={language} messages={t} enabled={usageTipsEnabled} suppressed={Boolean(hasComposerDraft || references.query || commandMatches.length > 0 || (skillQuery !== undefined && !skillPickerDismissed) || visibleHumanGates.length > 0 || permissionsOpen || modelOpen || selectionNotice || error || readingFiles || (busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking)))} />
+      <ComposerStatus language={language} messages={t} notice={notice}
+        activity={showActivity ? statusLabel : ""} tipsEnabled={usageTipsEnabled}
+        suppressTips={Boolean(hasComposerDraft || references.query || commandMatches.length > 0 || (skillQuery !== undefined && !skillPickerDismissed)
+          || visibleHumanGates.length > 0 || permissionsOpen || modelOpen || error || readingFiles)}>
+        <SmartApprovalTip language={language}
+          visible={Boolean(sessionId && chat.length && projectsWritable && !loadingSessionId && !childReadOnly
+            && !selectedSession?.archived && !selectedSession?.active && !busy && !visibleHumanGates.length
+            && !hasComposerDraft && !readingFiles && !permissionsOpen && !modelOpen && !notice && !error
+            && workspacePolicy !== "read_only" && (approvalMode ?? workspacePolicy) === "strict")}
+          onReview={() => { setSmartPreviewFor(sessionId); setPermissionsOpen(true); }} />
+      </ComposerStatus>
       <Box className="composer-shell">
         {references.query && <ComposerReferences entries={references.entries} selected={references.selected} status={references.status} messages={t} choose={chooseReference} />}
-        {busy && needsActivityStrip(activity || t.thinking, chat.find((message) => message.id === activeRunRef.current)?.steps ?? [], t.thinking) && <Flex className="thinking-strip"><Box className="thinking-pulse" /><Text title={activity}>{activity || t.thinking}</Text></Flex>}
         {commandMatches.length > 0 && <Box className="suggestions"><Text className="suggestion-title">{t.commands}</Text>{commandMatches.map((command) => <button key={command} type="button" onMouseDown={(event) => { event.preventDefault(); if (command === "/permissions" || command === "/model") void send(command); else setPrompt(command); }}>{command}</button>)}</Box>}
         {skillQuery !== undefined && !skillPickerDismissed && <Box className="suggestions"><Text className="suggestion-title">{t.skills}</Text><Input className="skill-search" size="sm" value={skillSearch} onChange={(event) => setSkillSearch(event.target.value)} placeholder={t.searchSkills} aria-label={t.searchSkills} />{skillMatches.length ? skillMatches.map((skill, index) => <button key={skill.identifier} type="button" aria-selected={index === skillSelected} onMouseDown={(event) => { event.preventDefault(); chooseSkill(skill); }}><strong>${skill.identifier}</strong><small>{skill.name} · {skill.description}</small></button>) : <Text className="suggestion-empty">{t.noSkills}</Text>}</Box>}
         {enqueueButton.visible && <button type="button" className="queue-enqueue" title={enqueueButton.enabled ? queueText("enqueue", language) : queueText("enqueueNeedsSession", language)} disabled={!enqueueButton.enabled || readingFiles} onClick={() => { void enqueueDraft(); }}><ListPlus size={15} />{queueText("enqueue", language)}</button>}

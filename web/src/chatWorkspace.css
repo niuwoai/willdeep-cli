@@ -301,7 +301,41 @@
 .request-error { flex: 0 0 auto; margin-top: 10px; padding: 10px 12px; border-inline-start: 3px solid var(--danger-text); border-radius: 7px; background: var(--bg-page); color: var(--danger-text); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 /* 模型 / 审批档位选完后的短暂确认。面板同时收起，所以提示挂在输入框正上方，
    而不是留在已经关掉的面板里。 */
-.selection-notice { flex: 0 0 auto; margin-bottom: 8px; padding: 6px 10px; border-radius: 7px; background: var(--bg-page); color: var(--success); font-size: 12px; line-height: 1.6; }
+/* One permanent row keeps the queue and transcript still as messages change. */
+.composer-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 28px;
+  flex: 0 0 32px;
+  min-width: 0;
+  padding-bottom: 4px;
+  align-items: center;
+}
+.composer-status > * { grid-area: 1 / 1; min-width: 0; }
+.composer-status .usage-tip-strip, .composer-status .smart-approval-tip { margin-block: 0; }
+.composer-status .smart-approval-tip ~ .usage-tip-strip { display: none; }
+.composer-status .selection-notice, .composer-status .thinking-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--bg-page);
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 20px;
+}
+.composer-status .selection-notice { font-size: 12px; }
+.composer-status .selection-notice:is(.saved, .selection) { color: var(--success); }
+.composer-status .notice-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.composer-status .selection-notice.failed { color: var(--danger-text); }
+.composer-status-text, .composer-status .smart-approval-review span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .runtime-failure-details { margin-top: 5px; color: var(--text-dim); }
 .runtime-failure-details > summary { width: fit-content; cursor: pointer; color: var(--text); }
 .runtime-failure-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

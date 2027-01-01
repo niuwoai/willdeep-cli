@@ -1,5 +1,6 @@
+import { AppSelect } from "./AppSelect";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Box, Button, NativeSelect, Textarea } from "@chakra-ui/react";
+import { Box, Button, Textarea } from "@chakra-ui/react";
 import { ChevronDown, ChevronRight, ChevronUp, Plus } from "lucide-react";
 import type { Language, Messages } from "./i18n";
 import { attentionMessages } from "./attentionMessages";
@@ -347,17 +348,14 @@ export function RuntimeSidebar({ teamOnly = false, activity, events, onIgnoreEve
           {spawnOpen ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
         </button>
         {spawnOpen && <div className="runtime-spawn-form">
-          <NativeSelect.Root disabled={!canSpawnAgent || !choices.length || controlBusy}>
-            <NativeSelect.Field aria-label={t.agentProfile} value={spawnProfile ?? ""}
-              onChange={(event) => {
-                const next = choices.find(profile => profile.id === event.target.value);
-                if (next) setSelection(JSON.stringify(next));
-              }} fontSize="xs" h="8" bg="var(--bg-raised)" borderColor="var(--border-strong)" color="var(--text)">
-              {!spawnProfile && <option value="" disabled>{t.agentProfile}</option>}
-              {choices.map((profile) => <option key={profile.id} value={profile.id}>{profileName(profile, t)}</option>)}
-            </NativeSelect.Field>
-            <NativeSelect.Indicator />
-          </NativeSelect.Root>
+          <AppSelect compact disabled={!canSpawnAgent || !choices.length || controlBusy} aria-label={t.agentProfile} value={spawnProfile ?? ""}
+            onChange={(event) => {
+              const next = choices.find(profile => profile.id === event.target.value);
+              if (next) setSelection(JSON.stringify(next));
+            }}>
+            {!spawnProfile && <option value="" disabled>{t.agentProfile}</option>}
+            {choices.map((profile) => <option key={profile.id} value={profile.id}>{profileName(profile, t)}</option>)}
+          </AppSelect>
           <Textarea size="xs" rows={2} resize="none" value={spawnPrompt} aria-label={t.agentTask} placeholder={t.agentTaskPlaceholder} bg="var(--bg-raised)" borderColor="var(--border-strong)" color="var(--text)" _placeholder={{ color: "var(--text-ghost)" }} onChange={(event) => setSpawnPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void spawnAgent(); } }} />
           <div className="runtime-spawn-actions">
             <Button size="2xs" disabled={!canSpawnAgent || !spawnProfile || !spawnPrompt.trim() || controlBusy} onClick={() => void spawnAgent()}>{t.spawnAgent}</Button>

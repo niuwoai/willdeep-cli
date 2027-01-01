@@ -1,5 +1,6 @@
+import { AppSelect } from "./AppSelect";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Box, Button, Flex, Heading, Input, NativeSelect, Text } from "@chakra-ui/react";
+import { Box, Button, Flex, Heading, Input, Text } from "@chakra-ui/react";
 import { ModelRoutingSettings } from "./ModelRoutingSettings";
 import { QuickSetup } from "./QuickSetup";
 import { defaults, ProviderSaveError, saveCloud, validate, type Errors, type InvalidField } from "./setupApi";
@@ -83,11 +84,17 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
     requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
   }
 
-  function fieldProps(field: InvalidField, label: string) {
+  function selectFieldProps(field: InvalidField, label: string) {
     return {
       "aria-label": label,
       "aria-invalid": Boolean(fieldErrors[field]),
       "aria-describedby": fieldErrors[field] ? `config-error-${field}` : undefined,
+    };
+  }
+
+  function fieldProps(field: InvalidField, label: string) {
+    return {
+      ...selectFieldProps(field, label),
       borderColor: fieldErrors[field] ? "var(--danger-text)" : control.borderColor,
     };
   }
@@ -159,14 +166,14 @@ export function ConfigurationSettings({ messages: t, language, compact = false, 
     <form ref={formRef} onSubmit={(event) => void save(event)} className="configuration-form" noValidate>
       {!reasoningOnly && <>
       <label><span>{t.configProviderId}</span><Input required maxLength={64} pattern="[A-Za-z0-9_-]+" value={draft.id} onChange={event => { setDraft({ ...draft, id: event.target.value }); clearField("id"); }} {...control} {...fieldProps("id", t.configProviderId)} />{fieldAlert("id")}</label>
-      <label><span>{t.configProviderType}</span><NativeSelect.Root><NativeSelect.Field value={draft.provider} onChange={event => { setDraft({ ...draft, ...defaults(event.target.value) }); setFieldErrors(prev => ({ ...prev, provider: undefined, api: undefined, api_base: undefined })); setError(""); setSaved(false); }} {...control} {...fieldProps("provider", t.configProviderType)}>
+      <label><span>{t.configProviderType}</span><AppSelect value={draft.provider} onChange={event => { setDraft({ ...draft, ...defaults(event.target.value) }); setFieldErrors(prev => ({ ...prev, provider: undefined, api: undefined, api_base: undefined })); setError(""); setSaved(false); }} {...selectFieldProps("provider", t.configProviderType)}>
         <option value="openai-compatible">{t.configApiCompatible}</option><option value="anthropic">{t.configAnthropic}</option><option value="some-im">{t.configSomeIm}</option>
-      </NativeSelect.Field><NativeSelect.Indicator /></NativeSelect.Root>{fieldAlert("provider")}</label>
-      <label><span>{t.configProtocol}</span><NativeSelect.Root><NativeSelect.Field value={draft.api} onChange={event => { setDraft({ ...draft, api: event.target.value }); clearField("api"); }} {...control} {...fieldProps("api", t.configProtocol)}>
+      </AppSelect>{fieldAlert("provider")}</label>
+      <label><span>{t.configProtocol}</span><AppSelect value={draft.api} onChange={event => { setDraft({ ...draft, api: event.target.value }); clearField("api"); }} {...selectFieldProps("api", t.configProtocol)}>
         {draft.provider === "anthropic" ? <option value="anthropic-messages">{t.configAnthropicMessages}</option> : <>
           <option value="chat-completions">{t.configChatCompletions}</option><option value="responses">{t.configResponses}</option>
         </>}
-      </NativeSelect.Field><NativeSelect.Indicator /></NativeSelect.Root>{fieldAlert("api")}</label>
+      </AppSelect>{fieldAlert("api")}</label>
       <label><span>{t.configApiBase}</span><Input required type="url" value={draft.api_base} onChange={event => { setDraft({ ...draft, api_base: event.target.value }); clearField("api_base"); }} {...control} {...fieldProps("api_base", t.configApiBase)} />{fieldAlert("api_base")}</label>
       <label><span>{t.configApiKey}{snapshot?.providers.find(provider => provider.id === draft.id)?.api_key_configured ? ` · ${t.configKeySaved}` : ""}</span>
         <Input key={JSON.stringify([draft.id, draft.provider, draft.api_base])} type="password" autoComplete="off"

@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useState } from "react";
 import type { Messages } from "./i18n";
 import { setPluginSetting, type PluginView } from "./plugins";
@@ -72,7 +73,7 @@ export function PluginSettings({ plugin, messages, onChanged, disabled = false }
                   onChange={(event) => edit(setting.id, String(event.target.checked), setting.value ?? setting.default_value ?? "false")}
                 />
               ) : setting.type === "enum" && choices?.length ? (
-                <select
+                <AppSelect
                   id={`${plugin.id}-${setting.id}`}
                   className="plugin-setting-input"
                   value={selected}
@@ -82,7 +83,7 @@ export function PluginSettings({ plugin, messages, onChanged, disabled = false }
                   {choices.map((key, index) => (
                     <option key={key} value={key}>{setting.options[index] || key}</option>
                   ))}
-                </select>
+                </AppSelect>
               ) : (
                 <input
                   id={`${plugin.id}-${setting.id}`}

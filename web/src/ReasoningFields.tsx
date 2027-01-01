@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { useId } from "react";
 import { createRequestId } from "./requestId";
 import { CANONICAL_REASONING_LEVELS } from "./reasoningLevels";
@@ -33,13 +34,13 @@ export function ReasoningFields({ draft, labels: t, disabled, onChange }: {
     </div>
     {draft.levels.map(entry => <div key={entry.id} className="configuration-reasoning-row">
       <LevelInput label={t.levelName} hint={t.levelNameHint} value={entry.level} onChange={level => changeEntry(entry.id, { level })} />
-      <label><span>{t.valueType}</span><select value={entry.kind} onChange={event => {
+      <label><span>{t.valueType}</span><AppSelect value={entry.kind} onChange={event => {
         const kind = event.target.value as Entry["kind"];
         changeEntry(entry.id, { kind, value: kind === "boolean" ? "false" : kind === "number" ? "0" : "" });
-      }}><option value="string">{t.string}</option><option value="number">{t.number}</option><option value="boolean">{t.boolean}</option></select></label>
-      <label><span>{t.value}</span>{entry.kind === "boolean" ? <select value={entry.value} onChange={event => changeEntry(entry.id, { value: event.target.value })}>
+      }}><option value="string">{t.string}</option><option value="number">{t.number}</option><option value="boolean">{t.boolean}</option></AppSelect></label>
+      <label><span>{t.value}</span>{entry.kind === "boolean" ? <AppSelect value={entry.value} onChange={event => changeEntry(entry.id, { value: event.target.value })}>
         <option value="false">{t.falseValue}</option><option value="true">{t.trueValue}</option>
-      </select> : <input type={entry.kind === "number" ? "number" : "text"} step={entry.kind === "number" ? "any" : undefined} value={entry.value} onChange={event => changeEntry(entry.id, { value: event.target.value })} />}</label>
+      </AppSelect> : <input type={entry.kind === "number" ? "number" : "text"} step={entry.kind === "number" ? "any" : undefined} value={entry.value} onChange={event => changeEntry(entry.id, { value: event.target.value })} />}</label>
       <button type="button" className="btn btn-sm configuration-reasoning-remove" onClick={() => onChange({ ...draft, levels: draft.levels.filter(row => row.id !== entry.id) })}>{t.remove}</button>
     </div>)}
     <button type="button" className="btn btn-sm" onClick={() => onChange({ ...draft, levels: [...draft.levels, { id: createRequestId(), level: "", kind: "string", value: "" }] })}>{t.addLevel}</button>

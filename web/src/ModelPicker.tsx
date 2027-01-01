@@ -3,6 +3,7 @@
 //
 // 外壳与授权模式面板同一套 disclosure：工具栏里一个按钮，点开是一个浮层。
 
+import { AppSelect } from "./AppSelect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, Cpu, Search, X } from "lucide-react";
@@ -123,9 +124,9 @@ export function ModelPicker({ sessionId, language, current, currentProviderId, o
           <div className="model-cascade-controls">
             <label className="model-provider-field">
               <span>{t.provider}</span>
-              <select aria-label={t.provider} value={selectedProviderId} onChange={(event) => { providerTouched.current = true; setProviderId(event.target.value); setSearch(""); }}>
+              <AppSelect aria-label={t.provider} value={selectedProviderId} onChange={(event) => { providerTouched.current = true; setProviderId(event.target.value); setSearch(""); }}>
                 {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id} · {provider.provider}{provider.id === providerSettings.data?.default_provider ? ` · ${t.defaultProvider}` : ""}</option>)}
-              </select>
+              </AppSelect>
             </label>
             <label className="model-search-field">
               <span>{t.searchModels}</span>

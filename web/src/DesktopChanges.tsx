@@ -1,3 +1,4 @@
+import { AppSelect } from "./AppSelect";
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, FileDiff, RefreshCw, X } from "lucide-react";
@@ -94,9 +95,9 @@ export function DesktopChangesPanel(props: PanelProps) {
     <div className="desktop-changes-summary">
       {paths.length > 1 && <>
         <label className="changes-workspace">{t.previewWorkspace}
-          <select value={workspace} onChange={event => setPreview(event.target.value)}>
+          <AppSelect value={workspace} title={workspace} onChange={event => setPreview(event.target.value)}>
             {paths.map(path => <option value={path} key={path}>{path}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <p>{t.previewHint}</p>
       </>}

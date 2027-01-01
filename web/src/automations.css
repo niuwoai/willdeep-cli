@@ -104,9 +104,8 @@
 .schedule-manager .auto-switch button[aria-pressed=true] { border-color: var(--border); background: var(--bg-surface); color: var(--text-strong); }
 .auto-manager { max-width: 1040px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; container-type: inline-size; padding-bottom: 40px; }
 .auto-manager :is(input, select, textarea, fieldset) { min-width: 0; border-color: var(--border-strong); }
-.auto-manager :is(input:not([type=checkbox]), select) { display: block; width: 100%; height: 38px; margin: 0; padding: 0 12px; border-radius: 8px; font-size: 13px; line-height: 1.2; box-sizing: border-box; }
-.auto-manager select { appearance: none; -webkit-appearance: none; padding-right: 32px; background-color: var(--bg-surface); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%236b7280' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; background-size: 12px 12px; }
-.auto-manager select:disabled { opacity: .6; cursor: default; }
+.auto-manager input:not([type=checkbox]) { display: block; width: 100%; height: 38px; margin: 0; padding: 0 12px; border-radius: 8px; font-size: 13px; line-height: 1.2; box-sizing: border-box; }
+.auto-manager select { display: block; height: 38px; margin: 0; }
 .auto-manager textarea { display: block; margin-top: 4px; border-radius: 8px; }
 .auto-manager :is(textarea, code) { font-size: 13px; font-family: ui-monospace, monospace; white-space: pre-wrap; }
 .auto-manager :where(h3, a, button, .auto-binding span) { display: inline-flex; align-items: center; gap: 6px; }
@@ -119,7 +118,7 @@
 .auto-manager :is(button, a, summary, select):not(:disabled), .auto-switch button { cursor: pointer; }
 .auto-manager :focus-visible, .auto-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .auto-manager button.auto-primary { background: var(--accent-strong); color: var(--on-accent); border-color: transparent; }
-.auto-manager button.auto-primary:hover:enabled { box-shadow: inset 0 0 0 1px var(--on-accent); }
+.auto-manager button.auto-primary:hover:enabled { background: color-mix(in srgb, var(--accent-strong) 86%, black); }
 .auto-workspace, .auto-binding, .auto-scan { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
 .auto-workspace { align-items: flex-end; margin: 20px 0 8px; }
 .auto-workspace label { flex: 1 1 220px; max-width: 460px; min-width: 0; }
@@ -170,8 +169,8 @@
 .auto-confirm-actions button { min-width: 78px; height: 36px; padding: 0 14px; justify-content: center; border-radius: 8px; font-size: 13px; font-weight: 500; }
 .auto-confirm-cancel { border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text); }
 .auto-confirm-cancel:hover { background: var(--bg-panel-hover); }
-.auto-manager button.auto-confirm-danger { border: 1px solid transparent; background: var(--danger-text); color: #fff; }
-.auto-manager button.auto-confirm-danger:hover { filter: brightness(0.94); }
+.auto-manager button.auto-confirm-danger { border: 1px solid transparent; background: var(--danger-text); color: var(--danger-surface); }
+.auto-manager button.auto-confirm-danger:hover:enabled { filter: brightness(0.94); }
 .auto-diagnostics { margin: 12px 0; font-size: 13px; }
 .auto-diagnostics > div, .auto-held { margin-top: 8px; padding: 12px; border-radius: 10px; background: var(--bg-panel); }
 .auto-diagnostics ul { display: grid; gap: 8px; margin: 0 0 10px; padding: 0; }

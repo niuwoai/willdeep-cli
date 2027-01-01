@@ -1,5 +1,6 @@
+import { AppSelect } from "./AppSelect";
 import { useCallback, useEffect, useState } from "react";
-import { Box, Button, Dialog, Flex, Input, NativeSelect, Portal, Text } from "@chakra-ui/react";
+import { Box, Button, Dialog, Flex, Input, Portal, Text } from "@chakra-ui/react";
 import type { Messages } from "./i18n";
 import { ModelPoolInput } from "./ModelPoolInput";
 
@@ -184,10 +185,10 @@ export function ModelRoutingSettings({
                 <Text fontSize="sm" color="var(--text-dim)" mb="4">{t.routingApplyHint}</Text>
                 {settings.active_provider_override && <Text className="routing-warning">{t.routingOverrideHint}: {settings.active_provider_override}</Text>}
                 <Box className="routing-grid routing-root-grid">
-                  <label><span>{t.routingRootProvider}</span><NativeSelect.Root><NativeSelect.Field value={settings.default_provider} onChange={(event) => {
+                  <label><span>{t.routingRootProvider}</span><AppSelect value={settings.default_provider} onChange={(event) => {
                     const provider = settings.providers.find((item) => item.id === event.target.value);
                     setSettings({ ...settings, default_provider: event.target.value, root_model: provider?.model || settings.root_model }); setSaved(false);
-                  }}>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id} · {provider.provider}</option>)}</NativeSelect.Field><NativeSelect.Indicator /></NativeSelect.Root></label>
+                  }}>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id} · {provider.provider}</option>)}</AppSelect></label>
                   <label><span>{t.routingRootModel}</span><Input value={settings.root_model} onChange={(event) => { setSettings({ ...settings, root_model: event.target.value }); setSaved(false); }} /></label>
                   <label><span>{t.routingDeepBudget}</span><Input type="number" min={0} max={16} value={settings.max_deep_calls_per_harness} onChange={(event) => { setSettings({ ...settings, max_deep_calls_per_harness: Number(event.target.value) }); setSaved(false); }} /></label>
                 </Box>
@@ -199,12 +200,12 @@ export function ModelRoutingSettings({
                   {settings.profiles.map((profile, index) => <tr key={profile.id}>
                     <td>{profileLabel(profile.id)}</td>
                     <td><input aria-label={`${t.routingRecommended} ${profileLabel(profile.id)}`} type="checkbox" checked={profile.automatic} onChange={(event) => updateProfile(index, event.target.checked ? { provider_profile: null, model: null, models: [], automatic: true } : { models: [profile.effective_model], model: null, automatic: false })} /></td>
-                    <td><select value={profile.provider_profile || ""} onChange={(event) => updateProfile(index, { provider_profile: event.target.value || null })}><option value="">{t.routingInheritRoot}</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id}</option>)}</select></td>
+                    <td><AppSelect aria-label={`${t.routingProvider} ${profileLabel(profile.id)}`} value={profile.provider_profile || ""} onChange={(event) => updateProfile(index, { provider_profile: event.target.value || null })}><option value="">{t.routingInheritRoot}</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id}</option>)}</AppSelect></td>
                     <td><ModelPoolInput messages={t} models={profile.models.length ? profile.models : profile.model ? [profile.model] : []}
                       onChange={models => updateProfile(index, { models, model: null })} />
-                      <label>{t.routingSelection}<select value={profile.model_selection} onChange={event => updateProfile(index, { model_selection: event.target.value === "random" ? "random" : "round_robin" })}>
+                      <label>{t.routingSelection}<AppSelect value={profile.model_selection} onChange={event => updateProfile(index, { model_selection: event.target.value === "random" ? "random" : "round_robin" })}>
                         <option value="round_robin">{t.routingRoundRobin}</option><option value="random">{t.routingRandom}</option>
-                      </select></label><Text fontSize="xs">{t.routingPoolHint}</Text></td>
+                      </AppSelect></label><Text fontSize="xs">{t.routingPoolHint}</Text></td>
                     <td><input type="number" min={4000} max={1000000} value={profile.context_window} onChange={(event) => updateProfile(index, { context_window: Number(event.target.value) })} /></td>
                     <td><Text fontSize="xs" color="var(--text-dim)">{profile.effective_provider} · {profile.effective_model}</Text></td>
                   </tr>)}
@@ -215,7 +216,7 @@ export function ModelRoutingSettings({
                   {settings.tiers.map((tier, index) => <tr key={tier.id}>
                     <td>{tierLabel(tier.id)}{tier.requires_admission && <Text as="span" fontSize="xs" color="var(--warning)" ml="2" title={t.routingTierTicket}>🎟</Text>}</td>
                     <td><input aria-label={`${t.routingRecommended} ${tierLabel(tier.id)}`} type="checkbox" checked={tier.automatic} onChange={(event) => updateTier(index, event.target.checked ? { provider_profile: null, model: null, automatic: true } : { model: tier.effective_model, automatic: false })} /></td>
-                    <td><select value={tier.provider_profile || ""} onChange={(event) => updateTier(index, { provider_profile: event.target.value || null })}><option value="">{t.routingInheritRoot}</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id}</option>)}</select></td>
+                    <td><AppSelect aria-label={`${t.routingProvider} ${tierLabel(tier.id)}`} value={tier.provider_profile || ""} onChange={(event) => updateTier(index, { provider_profile: event.target.value || null })}><option value="">{t.routingInheritRoot}</option>{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id}</option>)}</AppSelect></td>
                     <td><input value={tier.model || ""} placeholder={tier.recommended_model || t.routingProviderDefault} onChange={(event) => updateTier(index, { model: event.target.value.trim() ? event.target.value : null })} /></td>
                     <td><input type="number" min={4000} max={1000000} value={tier.context_window} onChange={(event) => updateTier(index, { context_window: Number(event.target.value) })} /></td>
                     <td><Text fontSize="xs" color="var(--text-dim)">{tier.effective_provider} · {tier.effective_model}</Text></td>
